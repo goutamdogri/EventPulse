@@ -4,11 +4,12 @@
 
 import { classifyParseCode } from '@eventpulse/retry';
 import { parseMessage } from '@eventpulse/sink-common';
-import type { DeadLetter, ParseOptions, RawMessage } from '@eventpulse/sink-common';
+import type { DeadLetter, EventRow, ParseOptions, RawMessage } from '@eventpulse/sink-common';
 import { extractValue } from '@eventpulse/windowing';
 import type { EngineEvent } from '@eventpulse/windowing';
 
-export type Decoded = { ok: true; event: EngineEvent } | { ok: false; letter: DeadLetter };
+/** row: the full parsed record (payload, schema version), kept for the side output. */
+export type Decoded = { ok: true; event: EngineEvent; row: EventRow } | { ok: false; letter: DeadLetter };
 
 export function decodeRecord(m: RawMessage, opts: ParseOptions, valuePath: readonly string[]): Decoded {
   const r = parseMessage(m, opts);
@@ -17,6 +18,7 @@ export function decodeRecord(m: RawMessage, opts: ParseOptions, valuePath: reado
   const v = extractValue(row.payload_obj ?? JSON.parse(row.payload), valuePath);
   return {
     ok: true,
+    row,
     event: {
       tenantId: row.tenant_id,
       eventId: row.event_id.toLowerCase(),

@@ -14,7 +14,7 @@ const msg = (payload: Record<string, unknown>, occurred = '2026-11-28T10:07:30.2
 
 describe('decodeRecord', () => {
   it('maps a record to an engine event: UTC ms times, lower-case id, the numeric value', () => {
-    expect(decodeRecord(msg({ value: 4.5 }), { acceptJson: true }, ['value'])).toEqual({
+    expect(decodeRecord(msg({ value: 4.5 }), { acceptJson: true }, ['value'])).toMatchObject({
       ok: true,
       event: { tenantId: 'acme', eventId: 'a1b2c3d4-0000-4000-8000-000000000001', type: 'click', occurredAtMs: Date.parse('2026-11-28T04:37:30.250Z'), receivedAtMs: Date.parse('2026-11-28T04:37:31.000Z'), value: 4.5, hasValue: true },
     });

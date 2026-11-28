@@ -1,9 +1,9 @@
-// services/sink-clickhouse (S4-F1). Plain node:http like outbox-relay:
+// services/sink-clickhouse (S4-F1 raw, S4-F3 late). One consumer group per role in SINK_ROLES. Plain node:http:
 //
 //   GET  /healthz        process alive
 //   GET  /readyz         joined the group, ClickHouse answers, no partition failing for > CH_UNHEALTHY_AFTER_MS
 //   GET  /metrics        ep_ch_sink_* + process metrics
-//   GET  /debug/stats    per-partition buffers, last token, last error, counters, config
+//   GET  /debug/stats    per role: per-partition buffers, last token, last error, counters, dedup hits, lag; config
 //   GET|POST|DELETE /debug/faults   fault injector (only with DEBUG_FAULTS=true)
 //
 // Shutdown (SIGTERM/SIGINT): stop the flush timer, flush every buffered batch and commit, leave the group.
@@ -13,12 +13,16 @@ import pg from 'pg';
 import { Ch } from '@eventpulse/clickhouse';
 import { FaultConfigError, FaultInjector, describeCrash, describeError } from '@eventpulse/fault-injector';
 import { DlqMetaStore, DlqPublisher } from '@eventpulse/sink-common';
-import { EventSerde, RegistryClient, latestSchema } from '@eventpulse/schema';
+import { EventSerde, RecordSerde, RegistryClient, latestSchema } from '@eventpulse/schema';
 import { loadConfig } from './config.js';
+import type { Role } from './config.js';
 import { DedupTracker } from './dedup-tracker.js';
+import { lateDecoder } from './late/decoder.js';
+import type { LateRecord } from './late/decoder.js';
 import { SinkMetrics } from './metrics.js';
 import { RawSink } from './raw/raw-sink.js';
-import { RawBatchWriter } from './raw/writer.js';
+import type { SinkBinding, Writer } from './raw/raw-sink.js';
+import { BatchWriter, RawBatchWriter } from './raw/writer.js';
 
 const cfg = loadConfig();
 const log = (s: string) => {
@@ -30,25 +34,40 @@ const ch = new Ch(cfg.clickhouse);
 
 const pool = cfg.databaseUrl ? new pg.Pool({ connectionString: cfg.databaseUrl, max: 2, connectionTimeoutMillis: 3_000, idleTimeoutMillis: 30_000, application_name: 'sink-clickhouse' }) : undefined;
 pool?.on('error', (e) => console.error('[pg idle client error]', e.message));
-const dlqPublisher = cfg.dlq.enabled ? new DlqPublisher(cfg.kafka, cfg.dlq.topic, { sourceTopic: cfg.consumer.topic, groupId: cfg.consumer.groupId }) : undefined;
+const registry = new RegistryClient({ url: cfg.schema.registryUrl, timeoutMs: cfg.schema.registryTimeoutMs });
+const insertSettings = cfg.batch.asyncInsert ? ({ async_insert: 1, wait_for_async_insert: 1 } as const) : undefined;
 
-const reader = latestSchema(cfg.schema.subject);
-const serde = new EventSerde(new RegistryClient({ url: cfg.schema.registryUrl, timeoutMs: cfg.schema.registryTimeoutMs }), { subject: cfg.schema.subject, schema: reader.parsed });
+interface RoleRuntime {
+  sink: RawSink;
+  dedup: DedupTracker;
+  dlq?: DlqPublisher;
+  lag: Record<string, number>;
+}
 
-const dedup = new DedupTracker(ch, metrics, 'raw', cfg.dedupPollMs);
-const writer = new RawBatchWriter({
-  ch,
-  table: cfg.batch.table,
-  serde,
-  acceptJson: cfg.schema.acceptJson,
-  valuePath: cfg.valuePath,
-  dlq: dlqPublisher && pool ? { sink: dlqPublisher, recorder: new DlqMetaStore(pool) } : undefined,
-  faults,
-  insertSettings: cfg.batch.asyncInsert ? { async_insert: 1, wait_for_async_insert: 1 } : undefined,
-  insertDelayMs: cfg.batch.insertDelayMs,
-  queryId: dedup.nextQueryId,
-});
-const raw = new RawSink(cfg, writer, metrics, faults, log);
+/** One consumer + writer + DLQ publisher + dedup tracker per role in SINK_ROLES. */
+function buildRole(role: Role): RoleRuntime {
+  const binding: SinkBinding =
+    role === 'raw'
+      ? { role, topic: cfg.consumer.topic, groupId: cfg.consumer.groupId, table: cfg.batch.table }
+      : { role, topic: cfg.late.topic, groupId: cfg.late.groupId, table: cfg.late.table };
+  const dlq = cfg.dlq.enabled ? new DlqPublisher(cfg.kafka, cfg.dlq.topic, { sourceTopic: binding.topic, groupId: binding.groupId }) : undefined;
+  const dlqDeps = dlq && pool ? { sink: dlq, recorder: new DlqMetaStore(pool) } : undefined;
+  const dedup = new DedupTracker(ch, metrics, role, cfg.dedupPollMs);
+  let writer: Writer;
+  if (role === 'raw') {
+    const serde = new EventSerde(registry, { subject: cfg.schema.subject, schema: latestSchema(cfg.schema.subject).parsed });
+    writer = new RawBatchWriter({ ch, table: binding.table, serde, acceptJson: cfg.schema.acceptJson, valuePath: cfg.valuePath, dlq: dlqDeps, faults, insertSettings, insertDelayMs: cfg.batch.insertDelayMs, queryId: dedup.nextQueryId });
+  } else {
+    const serde = new RecordSerde<LateRecord>(registry, { subject: cfg.late.subject, schema: latestSchema(cfg.late.subject).parsed });
+    writer = new BatchWriter({ ch, table: binding.table, decoder: lateDecoder(serde), dlq: dlqDeps, insertSettings, insertDelayMs: cfg.batch.insertDelayMs, queryId: dedup.nextQueryId });
+  }
+  // The raw-sink:* crash points belong to the raw role: the other roles get an injector with nothing armed.
+  const sink = new RawSink(cfg, binding, writer, metrics, role === 'raw' ? faults : new FaultInjector(), log);
+  return { sink, dedup, dlq, lag: {} };
+}
+
+const roles = new Map<Role, RoleRuntime>(cfg.roles.map((r) => [r, buildRole(r)]));
+const runtimes = () => [...roles.values()];
 
 let chUp = false;
 async function pingClickHouse() {
@@ -57,21 +76,22 @@ async function pingClickHouse() {
   } catch {
     chUp = false;
   }
-  if (!raw.lastInsertFailureAt) metrics.clickhouseUp.set(chUp ? 1 : 0);
+  if (runtimes().every((r) => !r.sink.lastInsertFailureAt)) metrics.clickhouseUp.set(chUp ? 1 : 0);
 }
 const pingTimer = setInterval(() => void pingClickHouse(), 5_000);
 
-let lastLag: Record<string, number> = {};
 async function pollLag() {
-  try {
-    const lag = await raw.lag();
-    lastLag = {};
-    for (const [p, n] of lag) {
-      metrics.consumerLag.labels('raw', String(p)).set(n);
-      lastLag[p] = n;
+  for (const r of runtimes()) {
+    try {
+      const lag = await r.sink.lag();
+      r.lag = {};
+      for (const [p, n] of lag) {
+        metrics.consumerLag.labels(r.sink.role, String(p)).set(n);
+        r.lag[p] = n;
+      }
+    } catch {
+      /* Kafka unreachable: keep the last values */
     }
-  } catch {
-    /* Kafka unreachable: keep the last values */
   }
 }
 const lagTimer = cfg.lagPollMs > 0 ? setInterval(() => void pollLag(), cfg.lagPollMs) : undefined;
@@ -95,7 +115,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (req.method === 'GET' && path === '/healthz') return json(res, 200, { status: 'ok' });
   if (req.method === 'GET' && path === '/readyz') {
     await pingClickHouse();
-    const checks = { consumer_joined: raw.ready, clickhouse: chUp, inserts_healthy: !raw.unhealthy() };
+    const checks = { consumer_joined: runtimes().every((r) => r.sink.ready), clickhouse: chUp, inserts_healthy: runtimes().every((r) => !r.sink.unhealthy()) };
     const ok = Object.values(checks).every(Boolean);
     return json(res, ok ? 200 : 503, { status: ok ? 'ready' : 'not_ready', checks });
   }
@@ -104,14 +124,19 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return res.end(await metrics.registry.metrics());
   }
   if (req.method === 'GET' && path === '/debug/stats') {
-    if ((req.url ?? '').includes('fresh=1')) await dedup.poll();
+    if ((req.url ?? '').includes('fresh=1')) for (const r of runtimes()) await r.dedup.poll();
+    const byRole = Object.fromEntries(
+      runtimes().map((r) => [r.sink.role, { ...r.sink.stats(), binding: r.sink.binding, dedup: { query_id_prefix: r.dedup.prefix, ...r.dedup.totals }, lag: r.lag }]),
+    );
+    const raw = roles.get('raw');
     return json(res, 200, {
       roles: cfg.roles,
-      raw: raw.stats(),
-      dedup: { query_id_prefix: dedup.prefix, ...dedup.totals },
-      lag: lastLag,
+      ...byRole,
+      // step 1 shape (raw role), kept for its tools and tests
+      dedup: raw ? { query_id_prefix: raw.dedup.prefix, ...raw.dedup.totals } : null,
+      lag: raw?.lag ?? {},
       clickhouse_up: chUp,
-      config: { consumer: cfg.consumer, batch: cfg.batch, dlq: cfg.dlq, value_field: cfg.valueField, clickhouse: { url: cfg.clickhouse.url, database: cfg.clickhouse.database, user: cfg.clickhouse.username } },
+      config: { consumer: cfg.consumer, batch: cfg.batch, late: cfg.late, dlq: cfg.dlq, value_field: cfg.valueField, clickhouse: { url: cfg.clickhouse.url, database: cfg.clickhouse.database, user: cfg.clickhouse.username } },
       faults: faults.describe(),
     });
   }
@@ -141,10 +166,14 @@ async function shutdown(signal: string) {
   console.log(`[sink-clickhouse] ${signal}: flushing buffered batches`);
   clearInterval(pingTimer);
   if (lagTimer) clearInterval(lagTimer);
-  dedup.stop();
   server.close();
-  await raw.stop().catch((e) => console.error(`[sink-clickhouse] stop: ${(e as Error).message}`));
-  await dlqPublisher?.disconnect().catch(() => undefined);
+  await Promise.all(
+    runtimes().map(async (r) => {
+      r.dedup.stop();
+      await r.sink.stop().catch((e) => console.error(`[sink-clickhouse] ${r.sink.role} stop: ${(e as Error).message}`));
+      await r.dlq?.disconnect().catch(() => undefined);
+    }),
+  );
   await pool?.end().catch(() => undefined);
   await ch.close().catch(() => undefined);
   process.exit(0);
@@ -159,11 +188,15 @@ async function main() {
   if (!cfg.dlq.enabled) console.warn('SINK_DLQ_ENABLED=false: a poison record blocks its partition');
 
   await new Promise<void>((r) => server.listen(cfg.port, '0.0.0.0', r));
-  console.log(`sink-clickhouse listening on :${cfg.port} pid=${process.pid} roles=${cfg.roles.join(',')} group=${cfg.consumer.groupId} topic=${cfg.consumer.topic} table=${cfg.clickhouse.database}.${cfg.batch.table}`);
+  console.log(
+    `sink-clickhouse listening on :${cfg.port} pid=${process.pid} roles: ${runtimes().map((r) => `${r.sink.role} (${r.sink.binding.groupId}: ${r.sink.topic} -> ${cfg.clickhouse.database}.${r.sink.binding.table})`).join(', ')}`,
+  );
   await pingClickHouse();
-  if (dlqPublisher) await dlqPublisher.connect();
-  await raw.start();
-  dedup.start();
+  for (const r of runtimes()) {
+    if (r.dlq) await r.dlq.connect();
+    await r.sink.start();
+    r.dedup.start();
+  }
   void pollLag();
 }
 

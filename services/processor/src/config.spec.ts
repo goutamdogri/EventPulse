@@ -9,6 +9,8 @@ describe('loadConfig', () => {
     expect(c.windows.map((w) => [w.name, w.sizeMs, w.slideMs])).toEqual([['1m', 60_000, 60_000], ['1h', 3_600_000, 3_600_000], ['5m_s1m', 300_000, 60_000]]);
     expect(c.consumer).toMatchObject({ topic: 'events.raw', groupId: 'processor', partitionsConcurrently: 6 });
     expect(c).toMatchObject({ start: 'earliest', debugState: false, port: 8040, maxKeysPerPartition: 1_000_000, valuePath: ['value'] });
+    expect(c.watermark).toEqual({ outOfOrdernessMs: 10_000, idleTimeoutMs: 30_000, idleDetection: true, idleAdvance: 'off' });
+    expect(c).toMatchObject({ allowedLatenessMs: 120_000, timerTickMs: 1_000, late: { topic: 'events.late', subject: 'events.late-value' } });
   });
 
   it('custom windows, value field and key bound', () => {
@@ -23,6 +25,8 @@ describe('loadConfig', () => {
     [{ ...base, PROCESSOR_WINDOWS: '1m:90000:60000' }, /multiple/],
     [{ ...base, PROCESSOR_START: 'committed' }, /PROCESSOR_START/],
     [{}, /DATABASE_URL/],
+    [{ ...base, ALLOWED_LATENESS_MS: '-1' }, /ALLOWED_LATENESS_MS/],
+    [{ ...base, IDLE_ADVANCE: 'sometimes' }, /IDLE_ADVANCE/],
   ])('rejects %j', (env, msg) => {
     expect(() => loadConfig(env as Record<string, string>)).toThrow(msg);
   });

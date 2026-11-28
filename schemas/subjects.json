@@ -15,6 +15,12 @@
       ],
       "compatibility": "FULL_TRANSITIVE",
       "fixtures": "fixtures/config"
+    },
+    "events.late-value": {
+      "files": [
+        "events-late/v1.avsc"
+      ],
+      "compatibility": "FULL_TRANSITIVE"
     }
   }
 }

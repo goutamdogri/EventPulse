@@ -1,7 +1,10 @@
-// sink-clickhouse env (S4-F1). One process, roles chosen by SINK_ROLES; Stage 4 step 1 ships role "raw"
-// (group sink-clickhouse: events.raw -> events_raw). Roles "late" and "agg" come in steps 4 and 6.
+// sink-clickhouse env. One process, roles chosen by SINK_ROLES (each role = its own consumer group):
+//   raw   (S4-F1)  group sink-clickhouse       events.raw   -> events_raw
+//   late  (S4-F3)  group sink-clickhouse-late  events.late  -> late_events   (the processor's side output)
+// Role "agg" comes in step 6.
 //
-//   SINK_ROLES                     raw (default). Comma list once more roles exist.
+//   SINK_ROLES                     raw,late (default)
+//   LATE_TOPIC / LATE_GROUP_ID / LATE_TABLE   events.late / sink-clickhouse-late / late_events
 //   METRICS_PORT                   HTTP: /healthz /readyz /metrics /debug/stats /debug/faults (default 8030)
 //   LOG_ENABLED                    assignment / flush logs (default true)
 //
@@ -42,16 +45,16 @@
 //   DEBUG_FAULTS, FAULTS, FAULT_ERRORS    crash points raw-sink:* (tests)
 //   DEBUG_INSERT_DELAY_MS          sleep before every INSERT (debug only, W6/W9)
 
-import { envBool, envInt, envList, GROUP_SINK_CLICKHOUSE, loadKafkaClientConfig, TOPIC_EVENTS_DLQ, TOPIC_EVENTS_RAW } from '@eventpulse/kafka-config';
+import { envBool, envInt, envList, GROUP_SINK_CLICKHOUSE, GROUP_SINK_CLICKHOUSE_LATE, loadKafkaClientConfig, TOPIC_EVENTS_DLQ, TOPIC_EVENTS_LATE, TOPIC_EVENTS_RAW } from '@eventpulse/kafka-config';
 import type { KafkaClientConfig } from '@eventpulse/kafka-config';
 import { loadChConfig } from '@eventpulse/clickhouse';
 import type { ChConfig } from '@eventpulse/clickhouse';
 import { loadFaultConfig } from '@eventpulse/fault-injector';
 import type { FaultConfig } from '@eventpulse/fault-injector';
-import { SUBJECT_EVENTS_RAW } from '@eventpulse/schema';
+import { SUBJECT_EVENTS_LATE, SUBJECT_EVENTS_RAW } from '@eventpulse/schema';
 import { DEFAULT_VALUE_FIELD, parseValuePath } from '@eventpulse/windowing';
 
-export const ROLES = ['raw'] as const;
+export const ROLES = ['raw', 'late'] as const;
 export type Role = (typeof ROLES)[number];
 
 export interface ConsumerConfig {
@@ -87,6 +90,7 @@ export interface SinkConfig {
   logEnabled: boolean;
   consumer: ConsumerConfig;
   batch: BatchConfig;
+  late: { topic: string; groupId: string; table: string; subject: string };
   dlq: { enabled: boolean; topic: string };
   databaseUrl?: string;
   schema: { registryUrl: string; registryTimeoutMs: number; subject: string; acceptJson: boolean };
@@ -100,7 +104,8 @@ export interface SinkConfig {
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): SinkConfig {
-  const roles = envList(env, 'SINK_ROLES', ['raw']);
+  const roles = envList(env, 'SINK_ROLES', ['raw', 'late']);
+  if (roles.length === 0) throw new Error('SINK_ROLES: no role');
   for (const r of roles) if (!(ROLES as readonly string[]).includes(r)) throw new Error(`SINK_ROLES: unknown role "${r}" (known: ${ROLES.join(', ')})`);
 
   const maxRows = envInt(env, 'CH_BATCH_MAX_ROWS', 10_000, 1);
@@ -142,6 +147,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       partitionsConcurrently: envInt(env, 'CONSUMER_PARTITIONS_CONCURRENTLY', 6, 1),
     },
     batch,
+    late: { topic: env.LATE_TOPIC || TOPIC_EVENTS_LATE, groupId: env.LATE_GROUP_ID || GROUP_SINK_CLICKHOUSE_LATE, table: env.LATE_TABLE || 'late_events', subject: SUBJECT_EVENTS_LATE },
     dlq: { enabled: dlqEnabled, topic: env.DLQ_TOPIC || TOPIC_EVENTS_DLQ },
     databaseUrl: env.DATABASE_URL || undefined,
     schema: {

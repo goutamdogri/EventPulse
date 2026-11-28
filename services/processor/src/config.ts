@@ -10,6 +10,18 @@
 //                                  the committed offset would come back with an EMPTY state for the earlier records,
 //                                  an undercount. Kafka commits are kept for lag monitoring only. Step 7 replaces this
 //                                  with checkpointed state + offsets.
+//   --- event time (S4-F3) ---
+//   OUT_OF_ORDERNESS_MS            10000: partition watermark = max occurred_at seen - this
+//   ALLOWED_LATENESS_MS            120000: a fired window is kept (and updated by late events) until the watermark
+//                                  passes end + this; later events go to the side output
+//   IDLE_TIMEOUT_MS                30000: a partition silent this long AND caught up leaves the watermark minimum
+//   WATERMARK_IDLE_DETECTION       true. false = a silent partition freezes the watermark (W4)
+//   IDLE_ADVANCE                   off | processing-time: when EVERY partition is idle, hold the watermark (off) or
+//                                  move it on wall clock - OUT_OF_ORDERNESS_MS
+//   TIMER_TICK_MS                  1000: recompute the watermark and fire / evict even without new events
+//   WATERMARK_SHARE_INTERVAL_MS    2000: reading the other instances' watermarks (used from step 7; until then a
+//                                  group with more than one member gets a startup warning)
+//   LATE_TOPIC                     events.late: the side output (Avro events.late-value)
 //   DEBUG_STATE                    false: true enables GET /debug/state (a read-only snapshot of the state)
 //   METRICS_PORT                   8040: /healthz /readyz /metrics /debug/stats /debug/state
 //   LOG_ENABLED                    true
@@ -23,11 +35,11 @@
 //   LAG_POLL_MS                    5000
 //   KAFKA_*                        packages/kafka-config
 
-import { GROUP_PROCESSOR, TOPIC_EVENTS_DLQ, TOPIC_EVENTS_RAW, envBool, envEnum, envInt, loadKafkaClientConfig } from '@eventpulse/kafka-config';
+import { GROUP_PROCESSOR, TOPIC_EVENTS_DLQ, TOPIC_EVENTS_LATE, TOPIC_EVENTS_RAW, envBool, envEnum, envInt, loadKafkaClientConfig } from '@eventpulse/kafka-config';
 import type { KafkaClientConfig } from '@eventpulse/kafka-config';
-import { SUBJECT_EVENTS_RAW } from '@eventpulse/schema';
-import { DEFAULT_PROCESSOR_WINDOWS, DEFAULT_VALUE_FIELD, parseValuePath, parseWindowSpecs } from '@eventpulse/windowing';
-import type { WindowSpec } from '@eventpulse/windowing';
+import { SUBJECT_EVENTS_LATE, SUBJECT_EVENTS_RAW } from '@eventpulse/schema';
+import { DEFAULT_PROCESSOR_WINDOWS, DEFAULT_VALUE_FIELD, IDLE_ADVANCE_MODES, parseValuePath, parseWindowSpecs } from '@eventpulse/windowing';
+import type { WatermarkOptions, WindowSpec } from '@eventpulse/windowing';
 
 export const START_MODES = ['earliest'] as const;
 
@@ -37,6 +49,11 @@ export interface ProcessorConfig {
   valueField: string;
   valuePath: readonly string[];
   maxKeysPerPartition: number;
+  watermark: WatermarkOptions;
+  allowedLatenessMs: number;
+  timerTickMs: number;
+  watermarkShareIntervalMs: number;
+  late: { topic: string; subject: string };
   start: (typeof START_MODES)[number];
   debugState: boolean;
   port: number;
@@ -71,6 +88,16 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     valueField,
     valuePath: parseValuePath(valueField),
     maxKeysPerPartition: envInt(env, 'PROCESSOR_MAX_KEYS_PER_PARTITION', 1_000_000, 1),
+    watermark: {
+      outOfOrdernessMs: envInt(env, 'OUT_OF_ORDERNESS_MS', 10_000, 0),
+      idleTimeoutMs: envInt(env, 'IDLE_TIMEOUT_MS', 30_000, 0),
+      idleDetection: envBool(env, 'WATERMARK_IDLE_DETECTION', true),
+      idleAdvance: envEnum(env, 'IDLE_ADVANCE', IDLE_ADVANCE_MODES, 'off'),
+    },
+    allowedLatenessMs: envInt(env, 'ALLOWED_LATENESS_MS', 120_000, 0),
+    timerTickMs: envInt(env, 'TIMER_TICK_MS', 1_000, 10),
+    watermarkShareIntervalMs: envInt(env, 'WATERMARK_SHARE_INTERVAL_MS', 2_000, 10),
+    late: { topic: env.LATE_TOPIC || TOPIC_EVENTS_LATE, subject: SUBJECT_EVENTS_LATE },
     start: envEnum(env, 'PROCESSOR_START', START_MODES, 'earliest'),
     debugState: envBool(env, 'DEBUG_STATE', false),
     port: envInt(env, 'METRICS_PORT', 8040, 0),

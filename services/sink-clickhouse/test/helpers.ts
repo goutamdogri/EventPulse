@@ -29,7 +29,8 @@ export function spawnChSink(env: Record<string, string>): ChSinkProcess {
   const log: string[] = [];
   const proc = spawn(process.execPath, ['dist/main.js'], {
     cwd: resolve(import.meta.dirname, '..'),
-    env: { ...process.env, LOG_ENABLED: 'true', KAFKA_LOG_LEVEL: 'error', CONSUMER_FROM_BEGINNING: 'true', LAG_POLL_MS: '1000', METRICS_PORT: String(port), ...env },
+    // SINK_ROLES=raw unless a test asks for more: the other roles would consume the REAL events.late topic.
+    env: { ...process.env, LOG_ENABLED: 'true', KAFKA_LOG_LEVEL: 'error', CONSUMER_FROM_BEGINNING: 'true', LAG_POLL_MS: '1000', SINK_ROLES: 'raw', METRICS_PORT: String(port), ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   proc.stdout!.on('data', (d) => log.push(String(d)));

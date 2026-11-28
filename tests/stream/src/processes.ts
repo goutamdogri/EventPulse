@@ -2,6 +2,7 @@
 // against throw-away topics and groups. Built first by pretest:e2e.
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { createKafka, encodeEvent, loadKafkaClientConfig } from '@eventpulse/kafka-config';
 import type { KeyMode } from '@eventpulse/kafka-config';
@@ -25,11 +26,13 @@ export interface ProcessorProcess {
 }
 
 export function spawnProcessor(env: Record<string, string>): ProcessorProcess {
+  // Never the REAL side output topic: every test passes its own throw-away LATE_TOPIC.
+  if (!env.LATE_TOPIC || env.LATE_TOPIC === 'events.late') throw new Error('spawnProcessor: pass a throw-away LATE_TOPIC');
   const port = nextPort++;
   const log: string[] = [];
   const proc = spawn(process.execPath, ['dist/main.js'], {
     cwd: resolve(import.meta.dirname, '../../../services/processor'),
-    env: { ...process.env, LOG_ENABLED: 'true', KAFKA_LOG_LEVEL: 'error', DEBUG_STATE: 'true', LAG_POLL_MS: '0', METRICS_PORT: String(port), ...env },
+    env: { ...process.env, LOG_ENABLED: 'true', KAFKA_LOG_LEVEL: 'error', DEBUG_STATE: 'true', LAG_POLL_MS: '0', TIMER_TICK_MS: '200', METRICS_PORT: String(port), ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   proc.stdout!.on('data', (d) => log.push(String(d)));
@@ -96,4 +99,36 @@ export async function produceGolden(topic: string, events: GoldenEvent[], keyMod
   } finally {
     await producer.disconnect();
   }
+}
+
+/** Produce events to ONE partition (idle / skew tests). */
+export async function produceToPartition(topic: string, partition: number, events: GoldenEvent[]): Promise<void> {
+  const producer = createKafka({ ...loadKafkaClientConfig(process.env, 'stream-partition'), logLevel: 'error' }).producer({ kafkaJS: { acks: -1, idempotent: true }, 'linger.ms': 5 } as any);
+  await producer.connect();
+  try {
+    for (let i = 0; i < events.length; i += 500) {
+      const messages = events.slice(i, i + 500).map((e) => {
+        const enc = encodeEvent({
+          tenantId: e.tenant_id,
+          event: { event_id: e.event_id, type: e.type, occurred_at: e.occurred_at, schema_version: 1, payload: e.payload },
+          receivedAt: new Date(e.received_at),
+          requestId: 'stream-partition',
+          keyMode: 'tenant',
+        });
+        return { key: enc.key, value: enc.value, headers: enc.headers, partition };
+      });
+      await producer.send({ topic, messages });
+    }
+  } finally {
+    await producer.disconnect();
+  }
+}
+
+/** Every 'sec' seconds from 'fromIso' for 'n' events, value i % 10. */
+export function timeline(tenant: string, fromIso: string, n: number, sec: number, type = 'click'): GoldenEvent[] {
+  const t0 = Date.parse(fromIso);
+  return Array.from({ length: n }, (_, i) => {
+    const t = t0 + i * sec * 1000;
+    return { event_id: randomUUID(), tenant_id: tenant, type, occurred_at: new Date(t).toISOString(), received_at: new Date(t + 500).toISOString(), payload: { value: i % 10 } };
+  });
 }

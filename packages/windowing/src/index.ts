@@ -4,8 +4,9 @@
 //   aggregate count / sum / min / max per window, mergeable                                    S4-F2
 //   key       the deterministic window key (state key, later the Kafka key of aggregates.out)  S4-F2
 //   state     keyed state of one partition, indexed by window end                              S4-F2
-//   engine    assign + merge for one partition                                                 S4-F2
-// Watermarks, timers, lateness and emission come in steps 4 and 5.
+//   engine    assign + classify + merge, fire / evict, for one partition                       S4-F2 / S4-F3
+//   watermark per-partition and global watermarks, idleness                                    S4-F3
+// Emission comes in step 5.
 export { DEFAULT_VALUE_FIELD, extractValue, parseValuePath } from './value.js';
 export type { ExtractedValue } from './value.js';
 export {
@@ -29,4 +30,6 @@ export type { WindowKey } from './key.js';
 export { PartitionState } from './state.js';
 export type { StateStats, WindowEntry } from './state.js';
 export { WindowEngine, mergeAcrossPartitions } from './engine.js';
-export type { EngineEvent, EventResult, SnapshotFilter, SnapshotRow } from './engine.js';
+export type { AdvanceResult, EngineEvent, EngineOptions, EventResult, SnapshotFilter, SnapshotRow } from './engine.js';
+export { DEFAULT_WATERMARK_OPTIONS, IDLE_ADVANCE_MODES, WatermarkTracker } from './watermark.js';
+export type { IdleAdvance, PartitionClock, WatermarkOptions, WatermarkSnapshot } from './watermark.js';

@@ -6,9 +6,9 @@ This document is written step by step, with one section per requirement:
 
 | Section | Requirement | Status |
 | --- | --- | --- |
-| Window semantics | S4-F2 (assignment), S4-F3 (fire / keep / evict) | assignment done; firing and lateness in step 4 |
+| Window semantics | S4-F2 (assignment), S4-F3 (fire / keep / evict) | done |
 | State model | S4-F2 | done |
-| Watermark and lateness policy | S4-F3 | step 4 |
+| Watermark and lateness policy | S4-F3 | done |
 | Emission | S4-F4 | step 5 |
 | Idempotent emission | S4-F6 | step 6 |
 | Checkpoint protocol | S4-F5 | step 7 |
@@ -25,11 +25,84 @@ These are the PRD's rules, written exactly:
 - **Tumbling** (`1m`, `1h`): slide = size, so each event belongs to exactly one window.
 - **Sliding** (`5m_s1m`): size 5 min, slide 1 min, so each event belongs to exactly `size / slide = 5` windows. These are `last = windowStart(ts, slide)`, then `last - slide`, and so on while `start > ts - size`. Property-tested against brute force.
 - An event's window is decided by **`occurred_at`** (event time), never by when it arrives. Results are therefore the same for any arrival order (property-tested in `tests/stream/test/golden.spec.ts`).
-- *(Step 4)* A window is **fired** when the global watermark is at or past `start + size`.
-- *(Step 4)* Its state is **kept** until the watermark reaches `start + size + allowedLateness`. Events arriving in that period update the window and re-emit it with an incremented version.
-- *(Step 4)* Events whose window state has been evicted are **late beyond the policy**. They go to `events.late` and to the `late_events` table, for inspection and offline correction.
+- A window is **fired** when the global watermark is at or past `start + size` (inclusive: `end <= watermark`).
+- Its state is **kept** until the watermark reaches `start + size + allowedLateness`. Events arriving in that period update the window and re-emit it with an incremented version (the emission is step 5).
+- Events whose window state has been evicted are **late beyond the policy**. They go to `events.late` and to the `late_events` table, for inspection and offline correction.
 
 The same window definition is used by the SQL reference ([`clickhouse/queries/reference/windows.sql`](../../clickhouse/queries/reference/windows.sql): epoch-aligned `toStartOfInterval`, fan-out to `size / slide` windows) and by Path A. That is what lets the three be compared window by window.
+
+## Watermark and lateness policy
+
+### Definitions
+
+- **Watermark:** a statement that event time has progressed to `W`: events with timestamps at or below `W` are not expected any more. It is a heuristic, *bounded out-of-orderness*:
+  - **partition watermark** = the highest `occurred_at` seen in the partition − `OUT_OF_ORDERNESS_MS` (default 10 s). It is −∞ before the partition's first event.
+  - **global watermark** = the **minimum** over the active partitions. It is the minimum because a window holds events from every partition, so it may only close when *every* partition has moved past its end.
+  - **Monotonic:** the global watermark never goes back (`max(previous, computed)`). A slow partition can hold it, but never pull it back.
+- **Allowed lateness** (`ALLOWED_LATENESS_MS`, default 2 min): how long a fired window keeps its state, so late events can still update it.
+- **Classification** of each window an event belongs to, with `W` the global watermark at the moment the event is processed and `L` the lateness:
+
+| Condition | Class | What happens |
+| --- | --- | --- |
+| `end > W` | on time | merged |
+| `end <= W < end + L` | late, within policy | merged into the fired window (re-emitted in step 5); counted `ep_processor_late_events_total{outcome="accepted"}` |
+| `end + L <= W` | late, beyond policy | **not** merged (its state is gone, or would be). The event goes to the side output **once**, listing the window specs that rejected it. An event can be accepted by its 1h window and rejected by its 1m window. |
+
+- **Firing and eviction** run after every batch and on every `TIMER_TICK_MS` tick (default 1 s), so windows close even when no event arrives. They walk the state's index by window end: fire `end <= W`, evict `end + L <= W`.
+
+### Idle partitions
+
+The minimum makes one silent partition stop the clock for everybody: no window fires, state grows without bound (W4). So a partition is **idle**, and left out of the minimum, when both of these hold:
+
+- it has had no event for `IDLE_TIMEOUT_MS` (default 30 s, wall clock), **and**
+- it is **caught up**: its position has reached the log end, checked every tick with the partition offsets.
+
+The second condition matters. Silence with a backlog means the processor is slow, not that the partition is quiet, and treating it as idle would declare its unread events late.
+
+- **Reactivation:** the next event of an idle partition puts it back in the minimum. It cannot pull the watermark back, so its old events may now be late. They are side-output with reason `late_after_idle`, which tells the operator that the cause was idleness, not a slow client.
+- **Every partition idle:** the watermark **holds** (`IDLE_ADVANCE=off`, the default, and Flink's behavior). The windows of the last burst then stay open until traffic resumes, which is noticeable on a quiet dev pipeline. `IDLE_ADVANCE=processing-time` moves the watermark on the wall clock − `OUT_OF_ORDERNESS_MS` instead. Windows then close without traffic, at the price of declaring late whatever a slow producer still sends. That is a product choice, documented and not the default.
+- `WATERMARK_IDLE_DETECTION=false` turns detection off to show the freeze (W4, asserted in `tests/stream/test/late.e2e-spec.ts`).
+
+### Worked example (1m windows, out-of-orderness 10 s, lateness 2 min)
+
+Events arrive in the order shown, in a single partition. Times are event times in seconds.
+
+| Arrives | Max seen | Watermark | Effect |
+| --- | --- | --- | --- |
+| events at 0, 10, ..., 50 | 50 | 40 | window [0, 60) open |
+| event at 60 | 60 | 50 | [60, 120) opens |
+| event at 70 | 70 | **60** | **[0, 60) fires** (end 60 <= 60) and is kept until the watermark reaches 180 |
+| event at **55** (15 s behind the max) | 70 | 60 | [0, 60) is fired but within lateness (60 <= 60 < 180): **merged**, re-emitted with a higher version (step 5) |
+| events at 80 ... 190 | 190 | 180 | [60, 120) fired at 120; at 180, **[0, 60) is evicted** (60 + 120 <= 180) with its final aggregate |
+| event at **10** (3 min behind the watermark) | 190 | 180 | [0, 60): 60 + 120 <= 180, **beyond the policy**: not merged; side output with `lateness_ms` 170 000 and `rejected_windows` [1m]. Its 1h window [0, 3600) is open and counts it. Of its 5m windows, the one ending at 60 rejects it and the ones ending at 120 ... 300 count it. |
+
+### Determinism and the cross-partition caveat
+
+Within a partition the order of events is fixed, so the classification is deterministic. The **global** watermark, though, depends on how far the *other* partitions have been read when an event is processed. So whether an event lying **right at** the eviction boundary goes to the side output can differ between two runs that read the partitions at different speeds.
+
+Final aggregates **are** deterministic for every event whose disorder is within `OUT_OF_ORDERNESS_MS + ALLOWED_LATENESS_MS`. The property tests check exactly this (`tests/stream/test/order-property.spec.ts`, 250 runs each, with the late path proven exercised):
+- any arrival order with disorder up to the out-of-orderness gives the reference aggregates and no side output;
+- the same holds up to out-of-orderness + lateness;
+- beyond that, every event is counted or side-output, never lost.
+
+### Watermark across instances, and on rebuild
+
+- The tracker covers the partitions **this** instance owns. If the group has more members, their partitions are not in the minimum: a warning is logged and `ep_processor_watermark_partial` is 1. Until step 7 shares watermarks through `processor_checkpoint`, run one processor per group.
+- **Rebuild resets event time:** v1 rebuilds from the earliest offset on every assignment, so when the last partition is revoked (the client rebalances eagerly), the tracker starts over at −∞. Otherwise the replayed history would meet a watermark that had already moved on, and be side-output as "late".
+
+### Side output
+
+| | |
+| --- | --- |
+| Topic | `events.late` (partitions = `events.raw`, retention 14 d), Avro `events.late-value` ([`schemas/events-late/v1.avsc`](../../schemas/events-late/v1.avsc)) |
+| Record | the event (ids, times, payload, value), `watermark_ms`, `lateness_ms` (watermark − occurred_at), `rejected_windows`, `reason` (`beyond_lateness` / `late_after_idle` / `state_limit`), `processor_id`, source topic / partition / offset, `emitted_at` |
+| Key | `tenant\|event_id`: a replay produces the same key |
+| Delivery | acknowledged before the batch's offsets can advance: at least once (exactly-once storage comes from the table below) |
+| Table | `late_events` (sink-clickhouse role `late`, group `sink-clickhouse-late`), `ReplacingMergeTree` on `(tenant_id, occurred_at, event_id)`, TTL 30 days: copies collapse, exact under `FINAL` |
+
+### Metrics
+
+`ep_processor_watermark_ms{scope="global"|"partition"}`, `ep_processor_watermark_lag_seconds` (wall clock − global watermark), `ep_processor_partition_idle{partition}`, `ep_processor_open_windows{window}`, `ep_processor_fired_windows_total{window}`, `ep_processor_evicted_windows_total{window}`, `ep_processor_late_events_total{bucket,outcome}` (buckets `<5s`, `<1m`, `<5m`, `<1h`, `>=1h`, matching the W3 injections), `ep_processor_side_output_total{reason}`, `ep_processor_watermark_partial`. `/debug/stats` shows the global and per-partition watermarks, idle and caught-up flags, and per-partition fired / evicted / open counts.
 
 ## State model
 
@@ -61,8 +134,8 @@ These use the defaults: out-of-orderness 10 s, allowed lateness 2 min.
 
 **Worked example:** 50 tenants × 20 event types, all active every minute, gives 1,000 keys.
 
-- From step 4 (eviction): 1,000 × (4 + 2 + 8) ≈ **14,000 entries**, about 14,000 × 400 B ≈ **5.6 MB** in total over all partitions. The sliding window is 8/14 of it: the multiplier is the cost of a sliding window.
-- **v1 (this step) has no eviction.** Every window since the earliest retained record stays in memory. With the 24 h retention of `events.raw` (`retention.ms=86400000`), that is 1,000 × (1,440 + 24 + 1,440) ≈ **2.9 M entries ≈ 1.2 GB**. This is why v1 is a correctness milestone, not a deployment, and why the key bound exists. Step 4 fixes it.
+- With eviction (step 4 onwards): 1,000 × (4 + 2 + 8) ≈ **14,000 entries**, about 14,000 × 400 B ≈ **5.6 MB** in total over all partitions. The sliding window is 8/14 of it: the multiplier is the cost of a sliding window.
+- Without eviction (step 3, or `ALLOWED_LATENESS_MS` set huge), every window since the earliest retained record stays in memory. With the 24 h retention of `events.raw` (`retention.ms=86400000`), that is 1,000 × (1,440 + 24 + 1,440) ≈ **2.9 M entries ≈ 1.2 GB**. That is why the key bound exists.
 - Cardinality is the real driver. One tenant that sends 100,000 distinct `type` values adds 100,000 × 14 entries (W5), which is what `PROCESSOR_MAX_KEYS_PER_PARTITION` and later per-tenant limits (Stage 5) are for.
 
 ### Where the state lives (v1)

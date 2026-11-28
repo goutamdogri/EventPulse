@@ -404,6 +404,19 @@ An event can be accepted for its 1h window and rejected for its 1m window. The s
 | Idle e2e | Stop producing to partition 0 while traffic continues on the others | With detection on, windows still fire after `IDLE_TIMEOUT_MS`. With detection off, the watermark freezes (asserted, documented) |
 | Unit | Single instance with more than one group member | Startup warning (until step 7) |
 
+### 4.9 Implementation notes (where the build differs from the plan above)
+
+- **No `evictedHorizon`:** the late check is the stateless rule `end + lateness <= watermark`, evaluated per window of each event, so no per-spec horizon is kept. A window whose state still exists (not yet advanced) is classified the same way, and is not updated.
+- **Rebuild resets the watermark:** v1 rebuilds partitions from the earliest offset on every assignment (step 3). A monotonic watermark left at its old value would side-output the whole replayed history as "late". When the last partition is revoked (eager rebalance), the tracker starts over at −∞.
+- **Every partition idle = hold** (default `IDLE_ADVANCE=off`). The windows of a last burst stay open until traffic resumes, which is noticeable on a quiet dev pipeline. This is documented in the design doc, with `IDLE_ADVANCE=processing-time` as the switch. The idle e2e test keeps traffic on the other partition, as the plan describes.
+- **Caught up** = position >= log end (`fetchTopicOffsets` every tick, plus `batch.offsetLag()` after each batch).
+- **Multi-member warning** is logged when the instance owns fewer partitions than the topic has (`ep_processor_watermark_partial`), at the first tick after the assignment.
+- **The property tests caught their own vacuity.** The first version never hit the late-within-policy path: an empty partition pinned the minimum at −∞, and fast-check's default array sizes are small. They now track partitions from their first event, use full-size streams with realistic delays, and assert the late path and the side output are exercised.
+- **Sink refactor:** `BatchWriter` is generic over a `RecordDecoder` (raw and late share batching, tokens, bisect, DLQ). The consumer class takes a role binding (topic, group, table). `/debug/stats` keeps the step 1 fields and adds one entry per role. The e2e helper defaults to `SINK_ROLES=raw`, and `spawnProcessor` refuses to start without a throw-away `LATE_TOPIC`.
+- **Golden e2e tests** run with `ALLOWED_LATENESS_MS` = 10 years: the recorded log is shuffled over two hours, and they compare the complete state.
+- **Late-record timestamps** are plain epoch-ms `long`s in Avro (as in `events.raw`). `late_events.watermark_at` is a `DateTime64`.
+- ADR 0011 has no measured numbers yet: the Stage 3 lateness histogram is empty in the lab. It names the metrics that confirm or replace the defaults (W3, W4).
+
 ### Done when
 
 - [ ] Watermark, fire, evict and late classification are implemented with the configured defaults.

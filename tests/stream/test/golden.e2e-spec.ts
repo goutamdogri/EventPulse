@@ -31,6 +31,10 @@ const ch = new Ch(loadChConfig(process.env, 'stream-golden'));
 const procs: (ChSinkProcess | ProcessorProcess)[] = [];
 const topics: string[] = [];
 const range = { from: '2026-11-27T22:00:00Z', to: '2026-11-28T02:00:00Z' };
+// The golden log is SHUFFLED over two hours, and these tests compare the processor's COMPLETE state: with the
+// default 2 min lateness most of it would (correctly) go to the side output. A lateness of 10 years keeps every
+// window in state; the lateness policy itself is tested in late.e2e-spec.ts and order-property.spec.ts.
+const NO_EVICTION = { ALLOWED_LATENESS_MS: String(10 * 365 * 86_400_000) };
 
 afterEach(async () => {
   for (const p of procs.splice(0)) {
@@ -54,9 +58,10 @@ function renamed(tag: string): { events: GoldenEvent[]; tenants: string[] } {
 async function setup(tag: string) {
   const topic = await createTopic(6);
   const dlq = await createTopic(1);
-  topics.push(topic, dlq);
+  const late = await createTopic(1);
+  topics.push(topic, dlq, late);
   const id = randomUUID().slice(0, 8);
-  return { topic, dlq, sinkGroup: `golden-sink-${id}`, procGroup: `golden-proc-${id}`, ...renamed(tag) };
+  return { topic, dlq, late, sinkGroup: `golden-sink-${id}`, procGroup: `golden-proc-${id}`, ...renamed(tag) };
 }
 
 /** Processor state of a tenant (merged across partitions) vs the SQL reference, for every window spec. */
@@ -75,7 +80,7 @@ describe('golden log: processor state equals the SQL reference over events_raw',
     const s = await setup('e2e');
     await produceGolden(s.topic, s.events, 'event'); // spread over all 6 partitions: per-partition sub-aggregates
     const sink = spawnChSink({ CONSUMER_TOPIC: s.topic, CONSUMER_GROUP_ID: s.sinkGroup, DLQ_TOPIC: s.dlq, CH_FLUSH_INTERVAL_MS: '300' });
-    const proc = spawnProcessor({ CONSUMER_TOPIC: s.topic, CONSUMER_GROUP_ID: s.procGroup, DLQ_TOPIC: s.dlq });
+    const proc = spawnProcessor({ CONSUMER_TOPIC: s.topic, CONSUMER_GROUP_ID: s.procGroup, DLQ_TOPIC: s.dlq, LATE_TOPIC: s.late, ...NO_EVICTION });
     procs.push(sink, proc);
     await Promise.all([waitChSinkReady(sink), waitProcessorReady(proc)]);
     await waitFor(async () => (await processedEvents(proc)) === s.events.length, 60_000, 'processor caught up');
@@ -101,7 +106,7 @@ describe('golden log: processor state equals the SQL reference over events_raw',
     await produceGolden(s.topic, s.events, 'tenant');
     const sink = spawnChSink({ CONSUMER_TOPIC: s.topic, CONSUMER_GROUP_ID: s.sinkGroup, DLQ_TOPIC: s.dlq, CH_FLUSH_INTERVAL_MS: '300' });
     procs.push(sink);
-    const first = spawnProcessor({ CONSUMER_TOPIC: s.topic, CONSUMER_GROUP_ID: s.procGroup, DLQ_TOPIC: s.dlq });
+    const first = spawnProcessor({ CONSUMER_TOPIC: s.topic, CONSUMER_GROUP_ID: s.procGroup, DLQ_TOPIC: s.dlq, LATE_TOPIC: s.late, ...NO_EVICTION });
     procs.push(first);
     await waitProcessorReady(first);
     await waitFor(async () => (await processedEvents(first)) === s.events.length, 60_000, 'first run caught up');
@@ -109,7 +114,7 @@ describe('golden log: processor state equals the SQL reference over events_raw',
     first.proc.kill('SIGKILL');
     await first.exited;
 
-    const second = spawnProcessor({ CONSUMER_TOPIC: s.topic, CONSUMER_GROUP_ID: s.procGroup, DLQ_TOPIC: s.dlq, CONSUMER_SESSION_TIMEOUT_MS: '10000' });
+    const second = spawnProcessor({ CONSUMER_TOPIC: s.topic, CONSUMER_GROUP_ID: s.procGroup, DLQ_TOPIC: s.dlq, LATE_TOPIC: s.late, CONSUMER_SESSION_TIMEOUT_MS: '10000', ...NO_EVICTION });
     procs.push(second);
     await waitProcessorReady(second);
     await waitFor(async () => (await processedEvents(second)) === s.events.length, 90_000, 'second run rebuilt');
@@ -126,7 +131,7 @@ describe('golden log: processor state equals the SQL reference over events_raw',
     await produceGolden(topic, few.slice(0, 25));
     await produceRaw(topic, [{ key: 'poison', value: '{not json' }]);
     await produceGolden(topic, few.slice(25));
-    const proc = spawnProcessor({ CONSUMER_TOPIC: topic, CONSUMER_GROUP_ID: s.procGroup, DLQ_TOPIC: s.dlq });
+    const proc = spawnProcessor({ CONSUMER_TOPIC: topic, CONSUMER_GROUP_ID: s.procGroup, DLQ_TOPIC: s.dlq, LATE_TOPIC: s.late, ...NO_EVICTION });
     procs.push(proc);
     await waitProcessorReady(proc);
     await waitFor(async () => (await processedEvents(proc)) === 50, 60_000, 'past the poison');

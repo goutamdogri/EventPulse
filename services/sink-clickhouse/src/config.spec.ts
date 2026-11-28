@@ -3,9 +3,10 @@ import { loadConfig } from './config.js';
 const base = { CLICKHOUSE_PASSWORD: 'p', DATABASE_URL: 'postgres://x/y' };
 
 describe('loadConfig', () => {
-  it('defaults: role raw, group sink-clickhouse on events.raw, 10k rows / 16 MiB / 1 s batches, dedup token on', () => {
+  it('defaults: roles raw and late, group sink-clickhouse on events.raw, 10k rows / 16 MiB / 1 s batches, dedup token on', () => {
     const c = loadConfig(base);
-    expect(c.roles).toEqual(['raw']);
+    expect(c.roles).toEqual(['raw', 'late']);
+    expect(c.late).toEqual({ topic: 'events.late', groupId: 'sink-clickhouse-late', table: 'late_events', subject: 'events.late-value' });
     expect(c.consumer).toMatchObject({ topic: 'events.raw', groupId: 'sink-clickhouse', fromBeginning: true });
     expect(c.batch).toMatchObject({ table: 'events_raw', maxRows: 10_000, maxBytes: 16 * 1024 * 1024, flushIntervalMs: 1000, maxBufferedRows: 40_000, dedupToken: true, asyncInsert: false });
     expect(c.dlq).toEqual({ enabled: true, topic: 'events.dlq' });

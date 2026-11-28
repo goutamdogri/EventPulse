@@ -15,6 +15,15 @@ export class ProcessorMetrics {
   readonly consumerLag: Gauge;
   readonly rebuilds: Counter;
   readonly assignedPartitions: Gauge;
+  readonly watermark: Gauge;
+  readonly watermarkLag: Gauge;
+  readonly partitionIdle: Gauge;
+  readonly openWindows: Gauge;
+  readonly fired: Counter;
+  readonly evicted: Counter;
+  readonly lateEvents: Counter;
+  readonly sideOutput: Counter;
+  readonly watermarkPartial: Gauge;
 
   constructor() {
     collectDefaultMetrics({ register: this.registry });
@@ -40,5 +49,28 @@ export class ProcessorMetrics {
     this.consumerLag = new Gauge({ name: 'ep_processor_consumer_lag', help: 'Log end offset minus the committed offset of the group, per partition.', labelNames: ['partition'], registers });
     this.rebuilds = new Counter({ name: 'ep_processor_partition_rebuilds_total', help: 'Partitions assigned and rebuilt from their earliest offset (v1: state is in memory only).', registers });
     this.assignedPartitions = new Gauge({ name: 'ep_processor_assigned_partitions', help: 'Partitions of the source topic this instance owns.', registers });
+    this.watermark = new Gauge({
+      name: 'ep_processor_watermark_ms',
+      help: 'Watermark (UTC epoch ms): scope=global (the minimum over active partitions, monotonic) or scope=partition (max occurred_at - OUT_OF_ORDERNESS_MS). Unset before it is known.',
+      labelNames: ['scope', 'partition'],
+      registers,
+    });
+    this.watermarkLag = new Gauge({ name: 'ep_processor_watermark_lag_seconds', help: 'Wall clock minus the global watermark. Grows when a partition holds the watermark back (W4) or when events arrive late.', registers });
+    this.partitionIdle = new Gauge({ name: 'ep_processor_partition_idle', help: '1 if the partition is idle (silent for IDLE_TIMEOUT_MS and caught up) and left out of the watermark minimum.', labelNames: ['partition'], registers });
+    this.openWindows = new Gauge({ name: 'ep_processor_open_windows', help: 'Windows not fired yet (the watermark has not passed their end), per window spec.', labelNames: ['window'], registers });
+    this.fired = new Counter({ name: 'ep_processor_fired_windows_total', help: 'Windows fired (watermark >= end), per window spec.', labelNames: ['window'], registers });
+    this.evicted = new Counter({ name: 'ep_processor_evicted_windows_total', help: 'Windows evicted (watermark >= end + ALLOWED_LATENESS_MS), per window spec.', labelNames: ['window'], registers });
+    this.lateEvents = new Counter({
+      name: 'ep_processor_late_events_total',
+      help: 'Events with at least one window whose end the watermark had passed, by lateness (watermark - occurred_at) bucket and outcome: accepted (within the allowed lateness) or side_output.',
+      labelNames: ['bucket', 'outcome'],
+      registers,
+    });
+    this.sideOutput = new Counter({ name: 'ep_processor_side_output_total', help: 'Records produced to the side output (events.late), by reason.', labelNames: ['reason'], registers });
+    this.watermarkPartial = new Gauge({
+      name: 'ep_processor_watermark_partial',
+      help: '1 if this instance owns only some partitions of the topic: its watermark ignores the others (until step 7 shares watermarks).',
+      registers,
+    });
   }
 }

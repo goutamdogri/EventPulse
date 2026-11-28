@@ -19,6 +19,8 @@ export interface WindowEntry {
   /** windowStart + size: the window covers [start, end). */
   end: number;
   agg: Agg;
+  /** The watermark passed `end` (step 4): the window's result is final unless a late event (within lateness) updates it. */
+  fired: boolean;
 }
 
 export interface StateStats {
@@ -57,7 +59,7 @@ export class PartitionState {
     const found = this.entries.get(id);
     if (found) return found;
     if (this.entries.size >= this.maxKeys) return null;
-    const e: WindowEntry = { key, id, end, agg: emptyAgg() };
+    const e: WindowEntry = { key, id, end, agg: emptyAgg(), fired: false };
     this.entries.set(id, e);
     let set = this.byEnd.get(end);
     if (!set) {

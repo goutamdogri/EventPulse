@@ -10,3 +10,6 @@ export const GROUP_SINK_POSTGRES = 'sink-postgres';
 export const GROUP_SINK_CLICKHOUSE = 'sink-clickhouse';
 /** Stage 4 (S4-F2): the event-time processor (Path B). */
 export const GROUP_PROCESSOR = 'processor';
+/** Stage 4 (S4-F3): the processor's side output (events late beyond the allowed lateness) and its sink. */
+export const TOPIC_EVENTS_LATE = 'events.late';
+export const GROUP_SINK_CLICKHOUSE_LATE = 'sink-clickhouse-late';

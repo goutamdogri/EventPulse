@@ -1,6 +1,14 @@
 # sink-clickhouse
 
-Stage 4, requirement **S4-F1**. Consumer group `sink-clickhouse` reads `events.raw` and batch-inserts into the ClickHouse table `events_raw`. One process, with roles chosen by `SINK_ROLES`. This step ships role `raw`. Roles `late` (S4-F3) and `agg` (S4-F6) come later.
+Stage 4. One process, with roles chosen by `SINK_ROLES` (default `raw,late`). Each role is its own consumer group, and they share the batching, dedup tokens, retries, bisect and DLQ described below:
+
+| Role | Requirement | Group | Topic | Table |
+| --- | --- | --- | --- | --- |
+| `raw` | S4-F1 | `sink-clickhouse` | `events.raw` | `events_raw` |
+| `late` | S4-F3 | `sink-clickhouse-late` | `events.late` (the processor's side output, Avro `events.late-value`) | `late_events` |
+| `agg` | S4-F6 (step 6) | | `aggregates.out` | `agg_*` |
+
+The `raw-sink:*` crash points belong to the raw role.
 
 ```
 events.raw --(group sink-clickhouse)--> per-partition buffer --(rows | bytes | time)--> INSERT events_raw (dedup token) --> commit offset

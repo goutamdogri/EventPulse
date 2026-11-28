@@ -1,4 +1,4 @@
-// services/processor (S4-F2, v1). Plain node:http like outbox-relay:
+// services/processor (S4-F2 windows, S4-F3 watermarks + side output). Plain node:http like outbox-relay:
 //
 //   GET /healthz       process alive
 //   GET /readyz        joined the consumer group
@@ -17,6 +17,7 @@ import { DlqMetaStore, DlqPublisher } from '@eventpulse/sink-common';
 import { loadConfig } from './config.js';
 import { ProcessorMetrics } from './metrics.js';
 import { Processor } from './processor.js';
+import { LatePublisher } from './side-output.js';
 
 const cfg = loadConfig();
 const log = (s: string) => {
@@ -28,7 +29,8 @@ pool?.on('error', (e) => console.error('[pg idle client error]', e.message));
 const dlqPublisher = cfg.dlq.enabled ? new DlqPublisher(cfg.kafka, cfg.dlq.topic, { sourceTopic: cfg.consumer.topic, groupId: cfg.consumer.groupId }) : undefined;
 const reader = latestSchema(cfg.schema.subject);
 const serde = new EventSerde(new RegistryClient({ url: cfg.schema.registryUrl, timeoutMs: cfg.schema.registryTimeoutMs }), { subject: cfg.schema.subject, schema: reader.parsed });
-const processor = new Processor(cfg, { serde, dlq: dlqPublisher && pool ? { sink: dlqPublisher, recorder: new DlqMetaStore(pool) } : undefined, metrics, log });
+const late = new LatePublisher(cfg.kafka, cfg.late.topic, cfg.late.subject, cfg.schema.registryUrl, cfg.schema.registryTimeoutMs);
+const processor = new Processor(cfg, { serde, dlq: dlqPublisher && pool ? { sink: dlqPublisher, recorder: new DlqMetaStore(pool) } : undefined, late, metrics, log });
 
 let lastLag: Record<string, number> = {};
 const lagTimer =
@@ -62,7 +64,11 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return res.end(await metrics.registry.metrics());
   }
   if (url.pathname === '/debug/stats') {
-    return json(res, 200, { ...processor.stats(), lag: lastLag, config: { windows: cfg.windows, value_field: cfg.valueField, max_keys_per_partition: cfg.maxKeysPerPartition, start: cfg.start, consumer: cfg.consumer, dlq: cfg.dlq } });
+    return json(res, 200, {
+      ...processor.stats(),
+      lag: lastLag,
+      config: { windows: cfg.windows, value_field: cfg.valueField, max_keys_per_partition: cfg.maxKeysPerPartition, watermark: cfg.watermark, allowed_lateness_ms: cfg.allowedLatenessMs, timer_tick_ms: cfg.timerTickMs, late: cfg.late, start: cfg.start, consumer: cfg.consumer, dlq: cfg.dlq },
+    });
   }
   if (url.pathname === '/debug/state') {
     if (!cfg.debugState) return json(res, 404, { message: 'state snapshots are disabled (DEBUG_STATE is not true)' });
@@ -85,6 +91,7 @@ async function shutdown(signal: string) {
   if (lagTimer) clearInterval(lagTimer);
   server.close();
   await processor.stop().catch((e) => console.error(`[processor] stop: ${(e as Error).message}`));
+  await late.stop().catch(() => undefined);
   await dlqPublisher?.disconnect().catch(() => undefined);
   await pool?.end().catch(() => undefined);
   process.exit(0);
@@ -98,6 +105,11 @@ async function main() {
   await new Promise<void>((r) => server.listen(cfg.port, '0.0.0.0', r));
   console.log(`processor listening on :${cfg.port} pid=${process.pid} id=${cfg.processorId} group=${cfg.consumer.groupId} topic=${cfg.consumer.topic}`);
   if (dlqPublisher) await dlqPublisher.connect();
+  try {
+    await late.start();
+  } catch (e) {
+    throw new Error(`side output ${cfg.late.topic}: cannot look up schema ${cfg.late.subject} (run make schemas; is the registry up?): ${(e as Error).message}`);
+  }
   await processor.start();
 }
 

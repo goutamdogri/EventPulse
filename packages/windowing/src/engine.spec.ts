@@ -15,7 +15,7 @@ const ev = (iso: string, value: number | null, o: Partial<{ tenantId: string; ty
 describe('WindowEngine', () => {
   it('one event lands in 1 + 1 + 5 windows', () => {
     const e = new WindowEngine(0, specs);
-    expect(e.onEvent(ev('2026-11-28T10:07:30Z', 2))).toEqual({ assigned: 7, rejectedWindows: [] });
+    expect(e.onEvent(ev('2026-11-28T10:07:30Z', 2))).toMatchObject({ assigned: 7, beyondWindows: [], stateLimitWindows: [] });
     expect(e.state.stats().byWindow).toEqual({ '1m': 1, '1h': 1, '5m_s1m': 5 });
   });
 
@@ -34,11 +34,11 @@ describe('WindowEngine', () => {
   });
 
   it('maxKeys: events needing a new key are counted as rejected; existing keys are still updated', () => {
-    const e = new WindowEngine(0, [specs[0]], 2);
+    const e = new WindowEngine(0, [specs[0]], { maxKeys: 2 });
     e.onEvent(ev('2026-11-28T10:07:00Z', 1, { type: 'a' }));
     e.onEvent(ev('2026-11-28T10:07:00Z', 1, { type: 'b' }));
-    expect(e.onEvent(ev('2026-11-28T10:07:00Z', 1, { type: 'c' }))).toEqual({ assigned: 0, rejectedWindows: ['1m'] });
-    expect(e.onEvent(ev('2026-11-28T10:07:30Z', 4, { type: 'a' }))).toEqual({ assigned: 1, rejectedWindows: [] });
+    expect(e.onEvent(ev('2026-11-28T10:07:00Z', 1, { type: 'c' }))).toMatchObject({ assigned: 0, stateLimitWindows: ['1m'] });
+    expect(e.onEvent(ev('2026-11-28T10:07:30Z', 4, { type: 'a' }))).toMatchObject({ assigned: 1, stateLimitWindows: [] });
     expect(e.stats()).toMatchObject({ entries: 2, events: 4, rejectedEvents: 1 });
     expect(e.snapshot({ type: 'a' })[0]).toMatchObject({ cnt: 2, sum: 5 });
   });

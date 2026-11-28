@@ -1,4 +1,7 @@
-// Role "raw" (S4-F1): consumer group sink-clickhouse reads events.raw and batch-inserts into events_raw.
+// One sink role: a consumer group reading one topic and batch-inserting into one ClickHouse table.
+//   raw  (S4-F1)  group sink-clickhouse       events.raw   -> events_raw
+//   late (S4-F3)  group sink-clickhouse-late  events.late  -> late_events
+// The role decides the decoder (the writer); everything below is shared.
 //
 // Per partition, one LANE: a PartitionBuffer plus a serial flush queue (a flush of a partition never overlaps
 // another flush of the same partition; partitions flush in parallel).
@@ -33,9 +36,21 @@ import type { SinkMetrics } from '../metrics.js';
 import { PartitionBuffer, dedupToken } from './buffer.js';
 import type { Batch, FlushReason } from './buffer.js';
 import { PoisonBlockedError } from './writer.js';
-import type { RawBatchWriter } from './writer.js';
+import type { WriteResult } from './writer.js';
 
-const ROLE = 'raw';
+/** Which role this consumer is: its topic, group and table. */
+export interface SinkBinding {
+  role: string;
+  topic: string;
+  groupId: string;
+  table: string;
+}
+
+/** What a role's writer does with one batch (raw/writer.ts BatchWriter). */
+export interface Writer {
+  write(messages: RawMessage[], token: string | undefined): Promise<WriteResult>;
+}
+
 type TopicPartition = { topic: string; partition: number };
 
 interface Lane {
@@ -68,6 +83,7 @@ export interface RawSinkStats {
   lastFlushAt?: string;
 }
 
+/** A sink role's consumer (the class kept its step 1 name). */
 export class RawSink {
   private readonly consumer: Consumer;
   /** "<topic>@<Kafka topic id>": the dedup token prefix, unique to this incarnation of the topic (buffer.ts). */
@@ -85,15 +101,16 @@ export class RawSink {
 
   constructor(
     private readonly cfg: SinkConfig,
-    private readonly writer: RawBatchWriter,
+    readonly binding: SinkBinding,
+    private readonly writer: Writer,
     private readonly metrics: SinkMetrics,
     private readonly faults: FaultInjector,
-    private readonly log: (s: string) => void,
+    private readonly logFn: (s: string) => void,
   ) {
     const c = cfg.consumer;
-    this.consumer = createKafka(cfg.kafka).consumer({
+    this.consumer = createKafka({ ...cfg.kafka, clientId: `${cfg.kafka.clientId}-${binding.role}` }).consumer({
       kafkaJS: {
-        groupId: c.groupId,
+        groupId: binding.groupId,
         fromBeginning: c.fromBeginning,
         autoCommit: false,
         sessionTimeout: c.sessionTimeoutMs,
@@ -110,7 +127,15 @@ export class RawSink {
   }
 
   get topic() {
-    return this.cfg.consumer.topic;
+    return this.binding.topic;
+  }
+
+  get role() {
+    return this.binding.role;
+  }
+
+  private log(s: string) {
+    this.logFn(s.replace(/^\[raw\]/, `[${this.binding.role}]`));
   }
 
   /** Joined the group (an assignment arrived, possibly empty) and running. */
@@ -171,7 +196,7 @@ export class RawSink {
           appended++;
         }
         if (appended > 0) this.faults.hit('raw-sink:after-fetch', { rows: appended });
-        this.metrics.bufferedRows.labels(ROLE, String(lane.partition)).set(lane.buf.size);
+        this.metrics.bufferedRows.labels(this.role, String(lane.partition)).set(lane.buf.size);
 
         // Size-triggered flushes happen here, so a busy partition is only fetched as fast as it is stored.
         for (;;) {
@@ -186,7 +211,7 @@ export class RawSink {
     this.running = true;
     const tickMs = Math.max(20, Math.min(250, Math.floor(this.cfg.batch.flushIntervalMs / 4)));
     this.tick = setInterval(() => this.onTick(), tickMs);
-    this.log(`[raw] joined group ${this.cfg.consumer.groupId}, subscribed to ${this.topic} -> ${this.cfg.batch.table} (batch ${this.cfg.batch.maxRows} rows / ${this.cfg.batch.flushIntervalMs} ms)`);
+    this.log(`[raw] joined group ${this.binding.groupId}, subscribed to ${this.topic} -> ${this.binding.table} (batch ${this.cfg.batch.maxRows} rows / ${this.cfg.batch.flushIntervalMs} ms)`);
   }
 
   async stop(timeoutMs = 15_000) {
@@ -236,7 +261,7 @@ export class RawSink {
     await admin.connect();
     try {
       const ends = await admin.fetchTopicOffsets(this.topic);
-      const committed = await admin.fetchOffsets({ groupId: this.cfg.consumer.groupId, topics: [this.topic] });
+      const committed = await admin.fetchOffsets({ groupId: this.binding.groupId, topics: [this.topic] });
       const byPart = new Map<number, number>((committed[0]?.partitions ?? []).map((p: any) => [p.partition, Number(p.offset)]));
       const out = new Map<number, number>();
       for (const e of ends) {
@@ -319,19 +344,19 @@ export class RawSink {
       this.rowsWritten += res.rows;
       this.lastFlushAt = new Date().toISOString();
       const m = this.metrics;
-      m.flushed(ROLE, reason);
-      m.batches.labels(ROLE, res.inserts > 1 ? 'bisected' : 'ok').inc();
-      m.batchRows.labels(ROLE).observe(b.records.length);
-      m.batchBytes.labels(ROLE).observe(b.bytes);
-      m.insertDuration.labels(ROLE).observe(res.insertMs / 1000);
-      m.rowsInserted.labels(ROLE).inc(res.rows);
+      m.flushed(this.role, reason);
+      m.batches.labels(this.role, res.inserts > 1 ? 'bisected' : 'ok').inc();
+      m.batchRows.labels(this.role).observe(b.records.length);
+      m.batchBytes.labels(this.role).observe(b.bytes);
+      m.insertDuration.labels(this.role).observe(res.insertMs / 1000);
+      m.rowsInserted.labels(this.role).inc(res.rows);
       for (const [reasonCode, n] of res.deadLetters) {
-        m.dlq.labels(ROLE, reasonCode).inc(n);
+        m.dlq.labels(this.role, reasonCode).inc(n);
         this.deadLetters += n;
       }
       const nowMs = Date.now();
-      for (const r of res.receivedAt) m.ingestToStored.labels(ROLE).observe(Math.max(0, (nowMs - Date.parse(r)) / 1000));
-      m.bufferedRows.labels(ROLE, String(lane.partition)).set(lane.buf.size);
+      for (const r of res.receivedAt) m.ingestToStored.labels(this.role).observe(Math.max(0, (nowMs - Date.parse(r)) / 1000));
+      m.bufferedRows.labels(this.role, String(lane.partition)).set(lane.buf.size);
     } catch (e) {
       this.failed(lane, b, e);
     }
@@ -344,8 +369,8 @@ export class RawSink {
     lane.failingSince ??= Date.now();
     lane.lastError = { at: new Date().toISOString(), message: err.message };
     const name = e instanceof PoisonBlockedError ? 'poison_blocked' : chErrorName(e) !== 'none' ? chErrorName(e) : err.name || 'error';
-    this.metrics.retries.labels(ROLE, name).inc();
-    this.metrics.batches.labels(ROLE, 'failed').inc();
+    this.metrics.retries.labels(this.role, name).inc();
+    this.metrics.batches.labels(this.role, 'failed').inc();
     const isCh = !(e instanceof PoisonBlockedError) && err.name !== 'RegistryUnavailableError';
     if (isCh) {
       this.lastInsertFailureAt = Date.now();
@@ -395,7 +420,7 @@ export class RawSink {
   }
 
   private updatePausedGauge() {
-    this.metrics.pausedPartitions.labels(ROLE).set([...this.lanes.values()].filter((l) => l.paused).length);
+    this.metrics.pausedPartitions.labels(this.role).set([...this.lanes.values()].filter((l) => l.paused).length);
   }
 
   private onRebalance(err: { code: number }, assignment: TopicPartition[]) {
@@ -410,14 +435,14 @@ export class RawSink {
         },
         (e) => this.log(`[raw] topic id refresh failed (keeping ${this.topicRef}): ${(e as Error).message}`),
       );
-      this.metrics.rebalances.labels(ROLE, 'assign').inc();
+      this.metrics.rebalances.labels(this.role, 'assign').inc();
       for (const p of parts) {
         this.dropLane(p); // a fresh lane: start from the committed offset
         this.lane(p);
       }
       this.log(`[raw] assigned ${parts.join(', ') || '(none)'}`);
     } else if (err.code === RdKafkaErrors.ERR__REVOKE_PARTITIONS) {
-      this.metrics.rebalances.labels(ROLE, 'revoke').inc();
+      this.metrics.rebalances.labels(this.role, 'revoke').inc();
       for (const p of parts) this.dropLane(p);
       this.updatePausedGauge();
       this.log(`[raw] revoked ${parts.join(', ') || '(none)'}`);
@@ -432,6 +457,6 @@ export class RawSink {
     if (l.buf.size > 0) this.log(`[raw] p${p}: dropping ${l.buf.size} buffered record(s) (not committed: the next owner re-reads them)`);
     l.buf.clear();
     this.lanes.delete(p);
-    this.metrics.bufferedRows.labels(ROLE, String(p)).set(0);
+    this.metrics.bufferedRows.labels(this.role, String(p)).set(0);
   }
 }

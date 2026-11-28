@@ -1,4 +1,5 @@
-// Writes ONE batch of one partition to events_raw (S4-F1). Everything it talks to is injected (unit-tested).
+// Writes ONE batch of one partition to one ClickHouse table (S4-F1; generic over the record decoder since S4-F3, so
+// the raw and the late roles share batching, dedup tokens, bisect and DLQ). Everything it talks to is injected.
 //
 //   1. Prefetch the Avro writer schemas of the batch. Registry down -> throw (retryable: the batch is retried
 //      later, never dead-lettered).
@@ -20,7 +21,7 @@ import type { InsertOptions, InsertOutcome } from '@eventpulse/clickhouse';
 import type { CrashPointName, FaultInjector } from '@eventpulse/fault-injector';
 import { classifyParseCode } from '@eventpulse/retry';
 import { parseMessage } from '@eventpulse/sink-common';
-import type { DeadLetter, DlqRecorder, DlqSink, EventRow, ParseOptions, RawMessage } from '@eventpulse/sink-common';
+import type { DeadLetter, DlqRecorder, DlqSink, ParseOptions, RawMessage } from '@eventpulse/sink-common';
 import { toRawRow } from './row.js';
 import type { RawRow } from './row.js';
 
@@ -56,6 +57,32 @@ export interface WriteResult {
   receivedAt: string[];
 }
 
+/** One record decoded for a table: the row to insert, or a dead letter. */
+export type Decoded<Row> =
+  | { ok: true; row: Row; raw: RawMessage; tenantId: string; eventId: string; receivedAt: string; /** for injected-error markers */ marker: string }
+  | { ok: false; letter: DeadLetter };
+
+/** How a role turns records into rows (raw: events.raw -> events_raw; late: events.late -> late_events). */
+export interface RecordDecoder<Row> {
+  /** Fetch the Avro writer schemas of the batch first; throws RegistryUnavailableError when it cannot (retried). */
+  prefetch?(values: (Buffer | null | undefined)[]): Promise<void>;
+  decode(m: RawMessage): Decoded<Row>;
+}
+
+export interface BatchWriterDeps<Row> {
+  ch: Inserter;
+  table: string;
+  decoder: RecordDecoder<Row>;
+  dlq?: { sink: DlqSink; recorder: DlqRecorder };
+  /** Crash / error injection at "<role>-sink:before-insert" (raw role only). */
+  faults?: FaultInjector;
+  faultPoint?: CrashPointName;
+  insertSettings?: InsertOptions['settings'];
+  insertDelayMs?: number;
+  /** query_id for each INSERT of n rows (DedupTracker finds this process's inserts by its prefix). */
+  queryId?: (rows: number) => string;
+}
+
 export interface WriterDeps {
   ch: Inserter;
   table: string;
@@ -66,7 +93,6 @@ export interface WriterDeps {
   faults?: FaultInjector;
   insertSettings?: InsertOptions['settings'];
   insertDelayMs?: number;
-  /** query_id for each INSERT of n rows (DedupTracker finds this process's inserts by its prefix). */
   queryId?: (rows: number) => string;
 }
 
@@ -74,46 +100,46 @@ const POINT_BEFORE_INSERT: CrashPointName = 'raw-sink:before-insert';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export class RawBatchWriter {
-  constructor(private readonly d: WriterDeps) {}
+type Good<Row> = Extract<Decoded<Row>, { ok: true }>;
+
+/** Writes ONE batch of one partition to one table (see the header). */
+export class BatchWriter<Row extends object> {
+  constructor(private readonly d: BatchWriterDeps<Row>) {}
 
   async write(messages: RawMessage[], token: string | undefined): Promise<WriteResult> {
     const res: WriteResult = { records: messages.length, rows: 0, deadLetters: new Map(), inserts: 0, insertMs: 0, receivedAt: [] };
-    if (this.d.serde) await this.d.serde.prefetch(messages.map((m) => m.value));
+    if (this.d.decoder.prefetch) await this.d.decoder.prefetch(messages.map((m) => m.value));
 
-    const good: { row: RawRow; raw: RawMessage; parsed: EventRow }[] = [];
+    const good: Good<Row>[] = [];
     const poison: DeadLetter[] = [];
     for (const m of messages) {
-      const r = parseMessage(m, { serde: this.d.serde, acceptJson: this.d.acceptJson });
-      if (!r.ok) {
-        poison.push({ raw: m, errorClass: classifyParseCode(r.error.code), errorCode: r.error.code, errorMessage: r.error.message, attempts: 0, ...ids(m) });
-        continue;
-      }
-      good.push({ row: toRawRow(r.row, this.d.valuePath), raw: m, parsed: r.row });
+      const r = this.d.decoder.decode(m);
+      if (r.ok) good.push(r);
+      else poison.push(r.letter);
     }
     await this.deadLetter(poison, res);
 
-    this.d.faults?.hit(POINT_BEFORE_INSERT, { rows: good.length });
+    if (this.d.faultPoint) this.d.faults?.hit(this.d.faultPoint, { rows: good.length });
     await this.insert(good, token, res);
     return res;
   }
 
-  private async insert(items: { row: RawRow; raw: RawMessage; parsed: EventRow }[], token: string | undefined, res: WriteResult): Promise<void> {
+  private async insert(items: Good<Row>[], token: string | undefined, res: WriteResult): Promise<void> {
     if (items.length === 0) return;
     try {
-      this.d.faults?.maybeFail(POINT_BEFORE_INSERT, () => items.map((i) => i.row.payload));
+      if (this.d.faultPoint) this.d.faults?.maybeFail(this.d.faultPoint, () => items.map((i) => i.marker));
       if (this.d.insertDelayMs) await sleep(this.d.insertDelayMs);
       const t0 = performance.now();
       res.inserts++;
       await this.d.ch.insertBatch(this.d.table, items.map((i) => i.row), { dedupToken: token, queryId: this.d.queryId?.(items.length), settings: this.d.insertSettings });
       res.insertMs += performance.now() - t0;
       res.rows += items.length;
-      for (const i of items) res.receivedAt.push(i.parsed.received_at);
+      for (const i of items) res.receivedAt.push(i.receivedAt);
     } catch (e) {
       if (classifyChError(e) !== 'permanent') throw e; // retryable or config: the caller retries the same batch
       if (items.length === 1) {
         const [i] = items;
-        await this.deadLetter([{ raw: i.raw, errorClass: 'PERMANENT_DB', errorCode: chErrorName(e), errorMessage: (e as Error).message, attempts: 0, tenantId: i.parsed.tenant_id, eventId: i.parsed.event_id }], res);
+        await this.deadLetter([{ raw: i.raw, errorClass: 'PERMANENT_DB', errorCode: chErrorName(e), errorMessage: (e as Error).message, attempts: 0, tenantId: i.tenantId, eventId: i.eventId }], res);
         return;
       }
       // Bisect. Deterministic sub-tokens: a retry of the same batch splits the same way, so dedup still holds.
@@ -129,6 +155,26 @@ export class RawBatchWriter {
     const published = await this.d.dlq.sink.publish(letters);
     await this.d.dlq.recorder.record(published);
     for (const l of letters) res.deadLetters.set(l.errorCode, (res.deadLetters.get(l.errorCode) ?? 0) + 1);
+  }
+}
+
+/** events.raw records -> events_raw rows (packages/sink-common parseMessage, the same rules as every consumer). */
+export function rawDecoder(d: Pick<WriterDeps, 'serde' | 'acceptJson' | 'valuePath'>): RecordDecoder<RawRow> {
+  return {
+    prefetch: d.serde ? (values) => d.serde!.prefetch(values) : undefined,
+    decode(m) {
+      const r = parseMessage(m, { serde: d.serde, acceptJson: d.acceptJson });
+      if (!r.ok) return { ok: false, letter: { raw: m, errorClass: classifyParseCode(r.error.code), errorCode: r.error.code, errorMessage: r.error.message, attempts: 0, ...ids(m) } };
+      const row = toRawRow(r.row, d.valuePath);
+      return { ok: true, row, raw: m, tenantId: r.row.tenant_id, eventId: r.row.event_id, receivedAt: r.row.received_at, marker: row.payload };
+    },
+  };
+}
+
+/** The raw role's writer (events.raw -> events_raw), with the raw-sink:before-insert fault point. */
+export class RawBatchWriter extends BatchWriter<RawRow> {
+  constructor(d: WriterDeps) {
+    super({ ch: d.ch, table: d.table, decoder: rawDecoder(d), dlq: d.dlq, faults: d.faults, faultPoint: POINT_BEFORE_INSERT, insertSettings: d.insertSettings, insertDelayMs: d.insertDelayMs, queryId: d.queryId });
   }
 }
 

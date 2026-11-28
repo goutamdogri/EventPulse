@@ -115,6 +115,8 @@ services:
       EVENTS_DLQ_RETENTION_MS: ${EVENTS_DLQ_RETENTION_MS:-604800000}  # 7 days
       # Stage 3 (S3-F5): retry tiers keep records at least 10x the longest tier delay (10 min) -> 7 days.
       EVENTS_RETRY_RETENTION_MS: ${EVENTS_RETRY_RETENTION_MS:-604800000}
+      # Stage 4 (S4-F3): the processor's side output of late events, kept 14 days for inspection and correction.
+      EVENTS_LATE_RETENTION_MS: ${EVENTS_LATE_RETENTION_MS:-1209600000}
     entrypoint: ["/bin/bash", "-c"]
     command:
       - |
@@ -136,6 +138,11 @@ services:
         $$T --bootstrap-server "$$BOOTSTRAP" --create --if-not-exists --topic config.changed \
           --partitions 3 --replication-factor 3 \
           --config min.insync.replicas=2 --config cleanup.policy=compact
+        # Stage 4 (S4-F3): events the processor did not count (late beyond the allowed lateness, or state full).
+        # Same partition count as events.raw; key tenant|event_id.
+        $$T --bootstrap-server "$$BOOTSTRAP" --create --if-not-exists --topic events.late \
+          --partitions "$$EVENTS_RAW_PARTITIONS" --replication-factor 3 \
+          --config min.insync.replicas=2 --config retention.ms="$$EVENTS_LATE_RETENTION_MS"
         $$T --bootstrap-server "$$BOOTSTRAP" --describe --topic events.raw
         $$T --bootstrap-server "$$BOOTSTRAP" --describe --topic events.dlq
 

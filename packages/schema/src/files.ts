@@ -7,6 +7,8 @@ import type { CompatibilityLevel } from './registry.js';
 export const SUBJECT_EVENTS_RAW = 'events.raw-value';
 /** S3-F4: tenant config change events (services/admin-api via the outbox). */
 export const SUBJECT_CONFIG_CHANGED = 'config.changed-value';
+/** Stage 4 (S4-F3): the processor's side output of late events. */
+export const SUBJECT_EVENTS_LATE = 'events.late-value';
 
 /** schemas/ at the repo root (packages/schema/dist -> ../../../schemas), or SCHEMAS_DIR. */
 export function schemasDir(env: Record<string, string | undefined> = process.env): string {
