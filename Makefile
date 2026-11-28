@@ -20,6 +20,7 @@ CHSINK        := pnpm --filter @eventpulse/sink-clickhouse
 CH_ENV        := node --env-file-if-exists=infra/compose/.env
 CH_EXEC       := docker exec -i ep-clickhouse sh -c
 CORRECTNESS   := pnpm --filter @eventpulse/correctness-tests
+STREAM        := pnpm --filter @eventpulse/stream-tests
 UNIT_PACKAGES := --filter "./packages/*" --filter "./services/*" --filter "./tools/*" --filter "./tests/*"
 TOXI_URL      ?= http://localhost:8474
 # S3-F9: Vitest JSON of the e2e suites, stamped (commit + source hash) into docs/generated/test-reports/<suite>.json
@@ -99,6 +100,15 @@ ch-reset: ## DESTRUCTIVE: empty the dev ClickHouse database eventpulse (asks fir
 	@$(CH_EXEC) 'clickhouse-client --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" --queries-file /dev/stdin' < clickhouse/queries/diagnostics/reset-dev.sql
 	$(MAKE) ch-migrate
 
+# --- Path A and aggregate comparison (S4-F7: clickhouse/queries, tools/agg-compare, docs/design/path-a.md) ---
+.PHONY: agg-compare path-a-backfill
+agg-compare: ## Compare two aggregate sources: make agg-compare ARGS="compare --tenant T --from 2026-11-28T10:00 --to 2026-11-28T11:00 --window 5m"
+	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null
+	$(CH_ENV) tools/agg-compare/src/cli.ts $(or $(ARGS),help)
+path-a-backfill: ## One-off: copy events_raw rows older than the Path A views into their targets (refuses a 2nd run)
+	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null
+	$(CH_ENV) tools/agg-compare/src/cli.ts backfill-path-a
+
 # --- Database (db/migrations, run through consumer-sink, which owns the events table) ---
 .PHONY: migrate migrate-down migrate-test migrate-new
 migrate: ## Apply pending migrations to the dev database (services/consumer-sink/.env)
@@ -158,7 +168,7 @@ consumer-start-pinned: ## Same, pinned with taskset to CONSUMER_CPUS (default 0,
 	$(SINK) start:pinned
 
 # --- Tests ---
-.PHONY: test test-e2e test-e2e-ch correctness crash-matrix test-all guarantees
+.PHONY: test test-e2e test-e2e-ch stream correctness crash-matrix test-all guarantees
 test: ## Unit tests of every package, service, tool and the correctness suite (no infrastructure)
 	pnpm --filter "./packages/*" build >/dev/null
 	pnpm $(UNIT_PACKAGES) --workspace-concurrency=1 test
@@ -170,12 +180,15 @@ test-e2e: toxiproxy migrate-test ch-migrate-test ## Service e2e suites (Kafka + 
 test-e2e-ch: toxiproxy migrate-test ch-migrate-test ## Only the sink-clickhouse e2e suite (S4-F1); writes its test report
 	@mkdir -p $(REPORT_TMP)
 	$(CHSINK) test:e2e $(call json_report,sink-clickhouse-e2e); $(call stamp,sink-clickhouse-e2e)
+stream: ch-migrate-test ## Stage 4 stream suite (tests/stream: Path A vs the SQL reference, later the processor); writes its report
+	@mkdir -p $(REPORT_TMP)
+	$(STREAM) test:e2e $(call json_report,stream); $(call stamp,stream)
 correctness: toxiproxy migrate-test ch-migrate-test ## Correctness suite (crash matrix, replay, retry, DLQ replay, outbox, time, G1/G4): regenerates the matrix + report
 	@mkdir -p $(REPORT_TMP)
 	$(CORRECTNESS) test:e2e $(call json_report,correctness); $(call stamp,correctness)
 crash-matrix: toxiproxy migrate-test ch-migrate-test ## Only the crash matrix; one point: make crash-matrix ONLY=consumer:after-db-commit
 	$(if $(ONLY),CRASH_MATRIX_ONLY=$(ONLY)) $(CORRECTNESS) crash-matrix
-test-all: test test-e2e correctness guarantees ## Everything above, in order
+test-all: test test-e2e stream correctness guarantees ## Everything above, in order
 guarantees: ## Every claim of docs/delivery-guarantees.md proved by a passing, current test; crash matrix complete (what CI runs)
 	pnpm --filter @eventpulse/fault-injector build >/dev/null
 	$(GCHECK) check

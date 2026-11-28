@@ -7,7 +7,9 @@
 //     value into the SQL text. (Identifiers such as a table name are checked by assertIdentifier.)
 //   - insertBatch() always sends an insert_deduplication_token when one is given: a retry of the SAME batch (same
 //     token) is dropped by ClickHouse instead of stored twice. On a non-replicated table that only works when the
-//     table has non_replicated_deduplication_window > 0 (clickhouse/migrations/0001_events_raw.sql).
+//     table has non_replicated_deduplication_window > 0 (clickhouse/migrations/0001_events_raw.sql). It also turns
+//     on deduplicate_blocks_in_dependent_materialized_views, so the table's materialized views drop the retried
+//     block too (their targets need the same window: 0002_path_a.sql).
 
 import { createClient } from '@clickhouse/client';
 import type { ClickHouseClient, ClickHouseSettings } from '@clickhouse/client';
@@ -114,6 +116,9 @@ export class Ch {
     if (opts.dedupToken) {
       settings.insert_deduplicate = 1;
       settings.insert_deduplication_token = opts.dedupToken;
+      // Without this, a retried block is dropped from the table but STILL aggregated by its materialized views
+      // (Path A would count a retried batch twice). See clickhouse/migrations/0002_path_a.sql.
+      settings.deduplicate_blocks_in_dependent_materialized_views = 1;
     }
     const r = await this.client.insert({ table: assertIdentifier(table), values: rows as object[], format: 'JSONEachRow', clickhouse_settings: settings, query_id: opts.queryId });
     return {

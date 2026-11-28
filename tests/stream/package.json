@@ -1,0 +1,27 @@
+{
+  "name": "@eventpulse/stream-tests",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 4 stream and analytics suite: Path A vs the SQL reference (S4-F7), later golden, property, late-data, dedup, sink and recovery tests of the processor.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "pretest": "pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build",
+    "test": "vitest run",
+    "pretest:e2e": "pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build",
+    "test:e2e": "vitest run --config ./vitest.config.e2e.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@eventpulse/agg-queries": "workspace:*",
+    "@eventpulse/clickhouse": "workspace:*",
+    "@eventpulse/windowing": "workspace:*",
+    "dotenv": "^18.0.10"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "fast-check": "^4.11.0",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

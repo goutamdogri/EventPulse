@@ -172,6 +172,28 @@ importers:
         specifier: ^0.16.1
         version: 0.16.1
 
+  packages/agg-queries:
+    dependencies:
+      '@eventpulse/clickhouse':
+        specifier: workspace:*
+        version: link:../clickhouse
+      '@eventpulse/windowing':
+        specifier: workspace:*
+        version: link:../windowing
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      fast-check:
+        specifier: ^4.11.0
+        version: 4.11.0
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
   packages/clickhouse:
     dependencies:
       '@clickhouse/client':
@@ -693,6 +715,9 @@ importers:
       '@clickhouse/client':
         specifier: ^1.25.0
         version: 1.25.0
+      '@eventpulse/agg-queries':
+        specifier: workspace:*
+        version: link:../../packages/agg-queries
       '@types/node':
         specifier: ^24.19.2
         version: 24.19.2
@@ -748,6 +773,53 @@ importers:
       fast-check:
         specifier: ^4.11.0
         version: 4.11.0
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  tests/stream:
+    dependencies:
+      '@eventpulse/agg-queries':
+        specifier: workspace:*
+        version: link:../../packages/agg-queries
+      '@eventpulse/clickhouse':
+        specifier: workspace:*
+        version: link:../../packages/clickhouse
+      '@eventpulse/windowing':
+        specifier: workspace:*
+        version: link:../../packages/windowing
+      dotenv:
+        specifier: ^18.0.10
+        version: 18.0.10
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      fast-check:
+        specifier: ^4.11.0
+        version: 4.11.0
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  tools/agg-compare:
+    dependencies:
+      '@eventpulse/agg-queries':
+        specifier: workspace:*
+        version: link:../../packages/agg-queries
+      '@eventpulse/clickhouse':
+        specifier: workspace:*
+        version: link:../../packages/clickhouse
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
       typescript:
         specifier: ^6.0.3
         version: 6.0.3

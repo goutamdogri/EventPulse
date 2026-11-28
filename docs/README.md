@@ -23,6 +23,10 @@
 | [0009](adr/0009-clickhouse-raw-schema.md) | ClickHouse `events_raw`: ordering key, day partitions, column types (hypotheses for W1/W7/W10) |
 | [0010](adr/0010-clickhouse-dedup.md) | ClickHouse dedup: ReplacingMergeTree + insert dedup token for raw; the processor protects aggregates |
 
+## Design
+
+- [Path A: aggregates from ClickHouse materialized views](design/path-a.md) (S4-F7): what it does, what it double counts, how to check it
+
 ## Runbooks
 
 - [DLQ triage and replay](runbooks/dlq-triage-and-replay.md)

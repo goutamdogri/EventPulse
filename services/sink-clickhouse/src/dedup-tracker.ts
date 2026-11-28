@@ -3,10 +3,12 @@
 // Why from system.query_log: ClickHouse (25.8) answers a deduplicated insert exactly like a stored one (same
 // written_rows in the summary), so the insert response cannot tell. The server counts it in the query's
 // ProfileEvents['DuplicatedInsertedBlocks']. Every INSERT of this process gets a query_id "<prefix>-<seq>", and this
-// tracker sums, for the queries with that prefix, the blocks and rows that were dropped.
+// tracker counts the queries with that prefix whose block was dropped, and the rows THIS process sent in them. (Not the
+// query's written_rows: with materialized views on events_raw it also counts the rows written to their targets.)
 //
 // It runs behind: query_log is flushed every 2 s (infra/compose/clickhouse/config.d), and it is polled every
-// pollMs. Counters only grow (the totals are recomputed and the positive delta is added).
+// pollMs. Each dropped insert is counted once (its query_id is remembered); the rows come from what this process
+// recorded when it sent the insert (the last 20000 inserts; dedup hits are found within seconds).
 
 import { randomUUID } from 'node:crypto';
 import type { Ch } from '@eventpulse/clickhouse';
@@ -17,6 +19,10 @@ export class DedupTracker {
   private seq = 0;
   private blocks = 0;
   private rows = 0;
+  /** Rows sent per query_id (recent inserts only: a hit is found within seconds). */
+  private readonly sent = new Map<string, number>();
+  private readonly counted = new Set<string>();
+  private static readonly KEEP = 20_000;
   private timer?: NodeJS.Timeout;
   private readonly since = new Date();
 
@@ -29,8 +35,13 @@ export class DedupTracker {
     this.prefix = `sink-clickhouse-${role}-${randomUUID().slice(0, 8)}`;
   }
 
-  /** query_id for the next INSERT. */
-  nextQueryId = (): string => `${this.prefix}-${++this.seq}`;
+  /** query_id for the next INSERT of `rows` rows. */
+  nextQueryId = (rows: number): string => {
+    const id = `${this.prefix}-${++this.seq}`;
+    this.sent.set(id, rows);
+    if (this.sent.size > DedupTracker.KEEP) this.sent.delete(this.sent.keys().next().value!);
+    return id;
+  };
 
   get totals() {
     return { blocks: this.blocks, rows: this.rows };
@@ -46,20 +57,25 @@ export class DedupTracker {
 
   async poll(): Promise<void> {
     try {
-      const r = await this.ch.query<{ blocks: string; rows: string }>(
-        `SELECT countIf(ProfileEvents['DuplicatedInsertedBlocks'] > 0) AS blocks,
-                sumIf(written_rows, ProfileEvents['DuplicatedInsertedBlocks'] > 0) AS rows
+      const r = await this.ch.query<{ query_id: string }>(
+        `SELECT DISTINCT query_id
            FROM system.query_log
-          WHERE type = 'QueryFinish' AND query_kind = 'Insert'
+          WHERE type = 'QueryFinish' AND query_kind = 'Insert' AND ProfileEvents['DuplicatedInsertedBlocks'] > 0
             AND event_time >= {since:DateTime} AND startsWith(query_id, {prefix:String})`,
         { since: Math.floor(this.since.getTime() / 1000) - 60, prefix: `${this.prefix}-` },
       );
-      const blocks = Number(r[0]?.blocks ?? 0);
-      const rows = Number(r[0]?.rows ?? 0);
-      if (blocks > this.blocks) this.metrics.dedupTokenHits.labels(this.role).inc(blocks - this.blocks);
-      if (rows > this.rows) this.metrics.rowsDeduplicated.labels(this.role).inc(rows - this.rows);
-      this.blocks = Math.max(this.blocks, blocks);
-      this.rows = Math.max(this.rows, rows);
+      let blocks = 0;
+      let rows = 0;
+      for (const { query_id } of r) {
+        if (this.counted.has(query_id)) continue;
+        this.counted.add(query_id);
+        blocks++;
+        rows += this.sent.get(query_id) ?? 0;
+      }
+      if (blocks > 0) this.metrics.dedupTokenHits.labels(this.role).inc(blocks);
+      if (rows > 0) this.metrics.rowsDeduplicated.labels(this.role).inc(rows);
+      this.blocks += blocks;
+      this.rows += rows;
     } catch {
       /* ClickHouse down or no access to system.query_log: try again next poll */
     }

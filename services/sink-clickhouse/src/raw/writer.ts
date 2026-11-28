@@ -66,8 +66,8 @@ export interface WriterDeps {
   faults?: FaultInjector;
   insertSettings?: InsertOptions['settings'];
   insertDelayMs?: number;
-  /** query_id for each INSERT (DedupTracker finds this process's inserts by its prefix). */
-  queryId?: () => string;
+  /** query_id for each INSERT of n rows (DedupTracker finds this process's inserts by its prefix). */
+  queryId?: (rows: number) => string;
 }
 
 const POINT_BEFORE_INSERT: CrashPointName = 'raw-sink:before-insert';
@@ -105,7 +105,7 @@ export class RawBatchWriter {
       if (this.d.insertDelayMs) await sleep(this.d.insertDelayMs);
       const t0 = performance.now();
       res.inserts++;
-      await this.d.ch.insertBatch(this.d.table, items.map((i) => i.row), { dedupToken: token, queryId: this.d.queryId?.(), settings: this.d.insertSettings });
+      await this.d.ch.insertBatch(this.d.table, items.map((i) => i.row), { dedupToken: token, queryId: this.d.queryId?.(items.length), settings: this.d.insertSettings });
       res.insertMs += performance.now() - t0;
       res.rows += items.length;
       for (const i of items) res.receivedAt.push(i.parsed.received_at);

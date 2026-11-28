@@ -248,6 +248,19 @@ FROM events_raw GROUP BY tenant_id, type, window_start;
 | Events with `has_value = 0` | Counted in `cnt`, excluded from sum/min/max |
 | `agg-compare` exit codes | 0 on equal data, 1 on an injected difference |
 
+### 2.6 Implementation notes (where the build differs from the plan above)
+
+- **A retried batch was double counted by Path A.** With default settings, ClickHouse drops a block retried with the same `insert_deduplication_token` from `events_raw` but still runs the materialized views on it (measured: a retried batch of 2 events gave `cnt = 4`). Fixed with both of:
+  - `deduplicate_blocks_in_dependent_materialized_views = 1`, sent by `packages/clickhouse` `insertBatch` with every dedup token;
+  - `non_replicated_deduplication_window` on both targets.
+
+  The view's dedup id comes from the source insert, never from the aggregated content, so different batches with identical aggregates are both kept. Both cases are asserted in `tests/stream/test/path-a.e2e-spec.ts`.
+- **One reference query for every window:** `reference/windows.sql`, with `size_s` / `slide_s` (tumbling = sliding with slide = size), epoch-aligned like the processor's `windowStart`. Path A has `path_a/tumbling.sql` (the table is an `{table:Identifier}` parameter, allow-listed in code) and `path_a/sliding.sql`. `top_types.sql` exists for both.
+- **Shared code:** `packages/agg-queries` (fetch from any source in one row shape, compare window by window, backfill) is used by `tools/agg-compare`, the tests, and later the query API. The window specs now live in `packages/windowing/src/windows.ts` (`1m`, `1h`, `5m_s1m`; the CLI accepts `5m`).
+- **Backfill:** `make path-a-backfill` (`agg-compare backfill-path-a`) copies `events_raw` rows inserted before the views' creation time, records itself in `path_a_backfills`, and refuses a second run (`--force` to override).
+- **Tests:** `tests/stream` is a new workspace package (`make stream`, report `stream`, part of `make test-all`). Its fixture generator (seeded, values that are multiples of 0.25) is meant for step 3's golden tests.
+- Diagnostics are in `clickhouse/queries/diagnostics/` (from step 1), not in a single `diagnostics.sql`.
+
 ### Done when
 
 - [ ] Path A tables and MVs exist through migrations. 1m and 1h fill up as the raw sink inserts.

@@ -1,0 +1,30 @@
+{
+  "name": "@eventpulse/agg-queries",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 4 (S4-F7): runs the committed aggregate queries (clickhouse/queries: SQL reference, Path A, later Path B) with one row shape, and compares two sources window by window.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@eventpulse/clickhouse": "workspace:*",
+    "@eventpulse/windowing": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "fast-check": "^4.11.0",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

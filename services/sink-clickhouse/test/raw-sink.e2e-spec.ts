@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { CRASH_POINTS, pointsOf } from '@eventpulse/fault-injector';
+import { compareAggs, fetchAggregates } from '@eventpulse/agg-queries';
 import {
   ChProbe,
   createTopic,
@@ -250,6 +251,13 @@ describe('sink-clickhouse raw', () => {
       // The re-read backlog is cut into the same 500-row batches, so the re-inserted batch carries the same token and
       // is dropped: no copy exists even before a merge.
       expect(await probe.count(s.tenant)).toBe(N);
+      // S4-F7: the re-inserted batch is dropped by the Path A views too (deduplicate_blocks_in_dependent_materialized_views),
+      // so Path A still equals the reference after the crash, in every window.
+      for (const window of ['1m', '1h']) {
+        const q = { tenant: s.tenant, window, from: new Date(Date.now() - 3 * 3_600_000), to: new Date(Date.now() + 3_600_000) };
+        const res = compareAggs(await fetchAggregates(probe.ch, 'reference', q), await fetchAggregates(probe.ch, 'path-a', q), { tolerance: 0 });
+        expect(res.diffs, `${point}: path-a vs reference, ${window}`).toEqual([]);
+      }
       await recovered.stop();
     });
   });
