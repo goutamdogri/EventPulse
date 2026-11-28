@@ -9,7 +9,7 @@ This document is written step by step, with one section per requirement:
 | Window semantics | S4-F2 (assignment), S4-F3 (fire / keep / evict) | done |
 | State model | S4-F2 | done |
 | Watermark and lateness policy | S4-F3 | done |
-| Emission | S4-F4 | step 5 |
+| Emission | S4-F4 | done |
 | Idempotent emission | S4-F6 | step 6 |
 | Checkpoint protocol | S4-F5 | step 7 |
 
@@ -103,6 +103,55 @@ Final aggregates **are** deterministic for every event whose disorder is within 
 ### Metrics
 
 `ep_processor_watermark_ms{scope="global"|"partition"}`, `ep_processor_watermark_lag_seconds` (wall clock − global watermark), `ep_processor_partition_idle{partition}`, `ep_processor_open_windows{window}`, `ep_processor_fired_windows_total{window}`, `ep_processor_evicted_windows_total{window}`, `ep_processor_late_events_total{bucket,outcome}` (buckets `<5s`, `<1m`, `<5m`, `<1h`, `>=1h`, matching the W3 injections), `ep_processor_side_output_total{reason}`, `ep_processor_watermark_partial`. `/debug/stats` shows the global and per-partition watermarks, idle and caught-up flags, and per-partition fired / evicted / open counts.
+
+## Emission
+
+The processor publishes what it knows about a window to `aggregates.out` (key = the window key `tenant|type|window|start|src_partition`, so all versions of a window go to one output partition, in order). The value is JSON in step 5, and step 6 replaces it with the Avro contract and adds the sink.
+
+### Kinds and triggers
+
+| Kind | When | `is_final` | Throttled? |
+| --- | --- | --- | --- |
+| `early` | an open window changed, on the early tick (`EARLY_EMIT_INTERVAL_MS`, default 1 s) | false | yes: all changes of a window in one interval give **one** record (`ep_processor_early_emit_coalesced_total`); `EARLY_EMIT=false` turns them off |
+| `final` | the window fires (watermark >= end): built **at that moment**, as a snapshot | true | no: one per window, always |
+| `late_update` | a fired window changed by a late event within the allowed lateness | true | coalesced per collection (after each batch and each tick) |
+
+### The version
+
+```
+version = 2 × contributions + (fired ? 1 : 0)        (contributions = accepted events in the window)
+```
+
+| Events in the window | Record | Version |
+| --- | --- | --- |
+| 2 (open) | early | 4 |
+| 3 (open) | early | 6 |
+| 3, then the window fires | final | **7** |
+| 4 (a late event within the lateness) | late_update | 9 |
+
+- **Monotonic per window:** every new contribution adds 2, and firing adds 1, which comes after every early version at the same count. Records are published in version order. Property-tested over arbitrary events, watermark moves and collection points.
+- **Deterministic:** the same events give the same version **and** the same content. A replay after a crash (step 7) re-emits identical records, so two records with one version never disagree. The replacing sink of step 6 can keep the highest version without ever having to choose between two different contents.
+
+### What is deterministic, exactly
+
+- **Finals are identical on every run over the same input in one partition.** They are built when the window fires, and the engine advances to the current watermark *before* merging each event. So an event that arrives after the watermark passed a window's end is never folded into that window's final, whatever batch it shares. The e2e test runs the same log with fetch batches of 1000 and of 37: same finals.
+- **The last record of every window is identical on every run.** It is the final, or its last late update, and the last record equals the SQL reference (e2e and property tests).
+- **Not deterministic:** the set of `early` records (they follow the wall-clock tick), the intermediate `late_update` records (several late events between two collections coalesce into one), and `watermark_ms` in a record (the watermark at the moment it was built). With several partitions, which events count as late also depends on how the partitions interleave (see the cross-partition caveat).
+
+### Pending records and the outbox
+
+- Built records wait in the engine's **pending** store until the producer acknowledges them. Early and late-update records keep one slot per window (a newer one replaces an unsent older one). Finals have their own slot and are never replaced, so every window emits exactly one final.
+- Pending records are **not window state**: a window evicted before its record is acknowledged keeps the record until the ack. A window evicted with an unbuilt late change gets that record built first. Step 7 checkpoints the pending records.
+- **The outbox rule:** once a batch is merged, `eachBatch` must never throw, or the client would deliver the batch again and merge it twice. Everything a batch produces (dead letters, side-output records, aggregate records) waits in the lane's outbox. A failed publish is counted (`ep_processor_emit_errors_total`) and retried on the next tick. A partition whose outbox holds more than `MAX_PENDING_EMITS` records is **paused** until it drains (`ep_processor_backpressure_pauses_total`). The batch's offsets are resolved by hand right after the merge, because a pause during the batch makes the client re-deliver an unresolved batch (the emission e2e test caught exactly that: 600 events, 1098 merged).
+- `POST /debug/flush?watermark=inf` (with `DEBUG_FLUSH=true`) fires everything and publishes all pending records: the end of input for tests and backfills.
+
+### What a dashboard sees
+
+- `is_final = false`: the window is still open, so the number will grow.
+- `is_final = true`: the watermark passed the window's end. The number can still change for up to `ALLOWED_LATENESS_MS` (a `late_update`, with a higher version), and after that never.
+- `watermark_ms` says how far event time had progressed when the record was built. A reader that keeps the highest version per window always shows the newest number.
+
+Metrics: `ep_processor_emits_total{kind,window}`, `ep_processor_reemits_total{window}`, `ep_processor_emit_batch_size`, `ep_processor_emit_latency_seconds` (dirty until acked), `ep_processor_pending_emits{partition}`, `ep_processor_early_emit_coalesced_total`, `ep_processor_emit_errors_total`, `ep_processor_backpressure_pauses_total`.
 
 ## State model
 

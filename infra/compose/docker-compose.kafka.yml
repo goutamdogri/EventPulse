@@ -117,6 +117,9 @@ services:
       EVENTS_RETRY_RETENTION_MS: ${EVENTS_RETRY_RETENTION_MS:-604800000}
       # Stage 4 (S4-F3): the processor's side output of late events, kept 14 days for inspection and correction.
       EVENTS_LATE_RETENTION_MS: ${EVENTS_LATE_RETENTION_MS:-1209600000}
+      # Stage 4 (S4-F4): the processor's aggregate records; compacted (only the newest version per window key matters,
+      # so a rebuild of the aggregate tables from the topic is cheap) and deleted after 7 days.
+      AGGREGATES_OUT_RETENTION_MS: ${AGGREGATES_OUT_RETENTION_MS:-604800000}
     entrypoint: ["/bin/bash", "-c"]
     command:
       - |
@@ -143,6 +146,10 @@ services:
         $$T --bootstrap-server "$$BOOTSTRAP" --create --if-not-exists --topic events.late \
           --partitions "$$EVENTS_RAW_PARTITIONS" --replication-factor 3 \
           --config min.insync.replicas=2 --config retention.ms="$$EVENTS_LATE_RETENTION_MS"
+        # Stage 4 (S4-F4): early / final / late-update aggregate records, key = the window key (tenant|type|window|start|partition).
+        $$T --bootstrap-server "$$BOOTSTRAP" --create --if-not-exists --topic aggregates.out \
+          --partitions "$$EVENTS_RAW_PARTITIONS" --replication-factor 3 \
+          --config min.insync.replicas=2 --config cleanup.policy=compact,delete --config retention.ms="$$AGGREGATES_OUT_RETENTION_MS"
         $$T --bootstrap-server "$$BOOTSTRAP" --describe --topic events.raw
         $$T --bootstrap-server "$$BOOTSTRAP" --describe --topic events.dlq
 

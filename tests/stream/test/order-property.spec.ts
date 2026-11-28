@@ -1,9 +1,10 @@
-// S4-F3 property tests (in process, no infrastructure): the processor's loop (watermark tracker + one engine per
-// partition, advanced after every event) over generated streams in generated arrival orders. The FINAL aggregate of a
-// window is what it holds when it is evicted (after every late update within the policy).
+// S4-F3 / S4-F4 property tests (in process, no infrastructure): the processor's loop (watermark tracker + one engine
+// per partition, advance + collect + publish after every event) over generated streams in generated arrival orders.
+// The FINAL aggregate of a window is its LAST emitted record (highest version: the final, or its last late update),
+// exactly what a reader of aggregates.out ends up with.
 import fc from 'fast-check';
 import { WatermarkTracker, WindowEngine, mergeAcrossPartitions, parseWindowSpecs } from '@eventpulse/windowing';
-import type { SnapshotRow } from '@eventpulse/windowing';
+import type { AggregateRecord, SnapshotRow } from '@eventpulse/windowing';
 import { naiveAggregate } from '../src/golden.js';
 import type { GoldenEvent } from '../src/golden.js';
 
@@ -57,7 +58,20 @@ function runProcessor(events: GoldenEvent[], gens: Gen[]): RunResult {
   // A partition joins the watermark with its first event. (Tracking an EMPTY partition would pin the global minimum
   // at -Infinity for the whole run, so nothing would ever fire or be late: the W4 freeze, which idle detection exists
   // for. That made this property vacuous until the non-vacuity check below caught it.)
-  const finals: SnapshotRow[] = [];
+  const lastById = new Map<string, AggregateRecord>();
+  const publish = (wm: number) => {
+    for (const en of engines) {
+      en.advance(wm);
+      en.collect(wm, { early: false });
+      const out = en.pending.list();
+      en.pending.ack(out);
+      for (const r of out) {
+        const prev = lastById.get(r.id);
+        expect(r.version).toBeGreaterThan(prev?.version ?? -1); // versions only grow per window, in emission order
+        lastById.set(r.id, r);
+      }
+    }
+  };
   const sideOutput: RunResult['sideOutput'] = [];
   let lateAccepted = 0;
   let wall = 0;
@@ -68,12 +82,16 @@ function runProcessor(events: GoldenEvent[], gens: Gen[]): RunResult {
     tracker.observe(p, ts, ++wall);
     const wm = tracker.compute(wall);
     const v = e.payload.value;
-    const r = engines[p].onEvent({ tenantId: e.tenant_id, eventId: e.event_id, type: e.type, occurredAtMs: ts, receivedAtMs: Date.parse(e.received_at), value: typeof v === 'number' ? v : 0, hasValue: typeof v === 'number' }, wm);
+    const r = engines[p].onEvent({ tenantId: e.tenant_id, eventId: e.event_id, type: e.type, occurredAtMs: ts, receivedAtMs: Date.parse(e.received_at), value: typeof v === 'number' ? v : 0, hasValue: typeof v === 'number' }, wm, wall);
     if (r.beyondWindows.length > 0) sideOutput.push({ event: e, windows: r.beyondWindows });
     if (r.lateAcceptedWindows.length > 0) lateAccepted++;
-    for (const en of engines) finals.push(...en.advance(wm).evicted);
+    publish(wm);
   }
-  for (const en of engines) finals.push(...en.advance(Number.POSITIVE_INFINITY).evicted); // terminal flush
+  publish(Number.POSITIVE_INFINITY); // terminal flush: every window fires, is evicted, and its final is emitted
+  const last = [...lastById.values()];
+  for (const r of last) expect(r.isFinal, `${r.id} ended on a final record`).toBe(true);
+  for (const en of engines) expect([en.state.size, en.pending.size]).toEqual([0, 0]);
+  const finals: SnapshotRow[] = last.map((r) => ({ ...r, fired: r.isFinal }));
   return { finals: mergeAcrossPartitions(finals), sideOutput, lateAccepted };
 }
 

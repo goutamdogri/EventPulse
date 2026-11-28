@@ -28,11 +28,12 @@ export interface ProcessorProcess {
 export function spawnProcessor(env: Record<string, string>): ProcessorProcess {
   // Never the REAL side output topic: every test passes its own throw-away LATE_TOPIC.
   if (!env.LATE_TOPIC || env.LATE_TOPIC === 'events.late') throw new Error('spawnProcessor: pass a throw-away LATE_TOPIC');
+  if (!env.AGG_TOPIC || env.AGG_TOPIC === 'aggregates.out') throw new Error('spawnProcessor: pass a throw-away AGG_TOPIC');
   const port = nextPort++;
   const log: string[] = [];
   const proc = spawn(process.execPath, ['dist/main.js'], {
     cwd: resolve(import.meta.dirname, '../../../services/processor'),
-    env: { ...process.env, LOG_ENABLED: 'true', KAFKA_LOG_LEVEL: 'error', DEBUG_STATE: 'true', LAG_POLL_MS: '0', TIMER_TICK_MS: '200', METRICS_PORT: String(port), ...env },
+    env: { ...process.env, LOG_ENABLED: 'true', KAFKA_LOG_LEVEL: 'error', DEBUG_STATE: 'true', DEBUG_FLUSH: 'true', LAG_POLL_MS: '0', TIMER_TICK_MS: '200', METRICS_PORT: String(port), ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   proc.stdout!.on('data', (d) => log.push(String(d)));

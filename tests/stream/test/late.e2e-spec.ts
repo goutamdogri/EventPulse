@@ -41,8 +41,9 @@ async function topicsFor(partitions: number) {
   const src = await createTopic(partitions);
   const late = await createTopic(partitions);
   const dlq = await createTopic(1);
-  topics.push(src, late, dlq);
-  return { src, late, dlq, id: randomUUID().slice(0, 8) };
+  const agg = await createTopic(partitions);
+  topics.push(src, late, dlq, agg);
+  return { src, late, dlq, agg, id: randomUUID().slice(0, 8) };
 }
 
 const at = (tenant: string, iso: string, value: number): GoldenEvent => ({ event_id: randomUUID(), tenant_id: tenant, type: 'click', occurred_at: iso, received_at: new Date().toISOString(), payload: { value } });
@@ -52,8 +53,8 @@ describe('late events: within the lateness they update, beyond it they go to the
   it('5 s and 1 min behind the watermark: counted; 3 min and 1 h behind: side output with lateness and rejected windows', async () => {
     const t = await topicsFor(1);
     const tenant = `late_${t.id}`;
-    const proc = spawnProcessor({ CONSUMER_TOPIC: t.src, CONSUMER_GROUP_ID: `late-proc-${t.id}`, DLQ_TOPIC: t.dlq, LATE_TOPIC: t.late });
-    const sink = spawnChSink({ SINK_ROLES: 'late', LATE_TOPIC: t.late, LATE_GROUP_ID: `late-sink-${t.id}`, DLQ_TOPIC: t.dlq, CH_FLUSH_INTERVAL_MS: '300' });
+    const proc = spawnProcessor({ CONSUMER_TOPIC: t.src, CONSUMER_GROUP_ID: `late-proc-${t.id}`, DLQ_TOPIC: t.dlq, LATE_TOPIC: t.late, AGG_TOPIC: t.agg });
+    const sink = spawnChSink({ SINK_ROLES: 'late', LATE_TOPIC: t.late, AGG_TOPIC: t.agg, LATE_GROUP_ID: `late-sink-${t.id}`, DLQ_TOPIC: t.dlq, CH_FLUSH_INTERVAL_MS: '300' });
     procs.push(proc, sink);
     await Promise.all([waitProcessorReady(proc), waitChSinkReady(sink)]);
 
@@ -113,11 +114,11 @@ describe('late events: within the lateness they update, beyond it they go to the
     const old = [at(tenant, '2026-11-27T23:30:00Z', 3)];
     await produceGolden(t.src, base);
     await produceGolden(t.src, old);
-    const sink = spawnChSink({ SINK_ROLES: 'late', LATE_TOPIC: t.late, LATE_GROUP_ID: `late-sink-${t.id}`, DLQ_TOPIC: t.dlq, CH_FLUSH_INTERVAL_MS: '300' });
+    const sink = spawnChSink({ SINK_ROLES: 'late', LATE_TOPIC: t.late, AGG_TOPIC: t.agg, LATE_GROUP_ID: `late-sink-${t.id}`, DLQ_TOPIC: t.dlq, CH_FLUSH_INTERVAL_MS: '300' });
     procs.push(sink);
     for (let run = 0; run < 2; run++) {
       // a fresh group each run: the whole topic is processed again (a replay / backfill of the processor)
-      const proc = spawnProcessor({ CONSUMER_TOPIC: t.src, CONSUMER_GROUP_ID: `late-proc-${t.id}-${run}`, DLQ_TOPIC: t.dlq, LATE_TOPIC: t.late });
+      const proc = spawnProcessor({ CONSUMER_TOPIC: t.src, CONSUMER_GROUP_ID: `late-proc-${t.id}-${run}`, DLQ_TOPIC: t.dlq, LATE_TOPIC: t.late, AGG_TOPIC: t.agg });
       procs.push(proc);
       await waitFor(async () => (await processedEvents(proc)) === 102, 60_000, `run ${run}`);
       await proc.stop();
@@ -142,7 +143,7 @@ describe('idle partitions and the global watermark', () => {
     const tenant = `idle_${t.id}`;
     await produceToPartition(t.src, 0, timeline(tenant, '2026-11-28T00:00:00Z', 121, 1));
     await produceToPartition(t.src, 1, timeline(`${tenant}_b`, '2026-11-28T00:00:00Z', 31, 1));
-    const proc = spawnProcessor({ CONSUMER_TOPIC: t.src, CONSUMER_GROUP_ID: `idle-proc-${t.id}`, DLQ_TOPIC: t.dlq, LATE_TOPIC: t.late, IDLE_TIMEOUT_MS: '2000', ...env });
+    const proc = spawnProcessor({ CONSUMER_TOPIC: t.src, CONSUMER_GROUP_ID: `idle-proc-${t.id}`, DLQ_TOPIC: t.dlq, LATE_TOPIC: t.late, AGG_TOPIC: t.agg, IDLE_TIMEOUT_MS: '2000', ...env });
     procs.push(proc);
     await waitProcessorReady(proc);
     await waitFor(async () => (await processedEvents(proc)) === 152, 60_000, 'processed');
@@ -211,7 +212,7 @@ describe('idle partitions and the global watermark', () => {
 describe('more than one processor in a group (until step 7 shares watermarks)', () => {
   it('each instance warns that its watermark ignores the partitions it does not own', async () => {
     const t = await topicsFor(2);
-    const env = { CONSUMER_TOPIC: t.src, CONSUMER_GROUP_ID: `multi-proc-${t.id}`, DLQ_TOPIC: t.dlq, LATE_TOPIC: t.late, CONSUMER_SESSION_TIMEOUT_MS: '10000' };
+    const env = { CONSUMER_TOPIC: t.src, CONSUMER_GROUP_ID: `multi-proc-${t.id}`, DLQ_TOPIC: t.dlq, LATE_TOPIC: t.late, AGG_TOPIC: t.agg, CONSUMER_SESSION_TIMEOUT_MS: '10000' };
     const a = spawnProcessor(env);
     const b = spawnProcessor(env);
     procs.push(a, b);

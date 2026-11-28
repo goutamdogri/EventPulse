@@ -474,6 +474,17 @@ An event can be accepted for its 1h window and rejected for its 1m window. The s
 | E2E | `EARLY_EMIT=false` | Only `final` and `late_update` records |
 | E2E | Determinism: run the same fixture twice into a fresh state | The set of (key, version, content) for finals and late updates is identical. Early emissions may differ, and that is documented |
 
+### 5.6 Implementation notes (where the build differs from the plan above)
+
+- **Finals are built at the moment a window fires** (a snapshot), not at the next collection. `onEvent` advances to the watermark before merging, using a cursor over window ends, so only newly passed ends are visited. Otherwise a final's content depended on which later events shared its batch, and finals were not deterministic.
+- **One final per window, never coalesced:** finals have their own pending slot. Early and late-update records coalesce, and records are listed in version order. So the plan's "set of finals and late updates identical" holds for the **finals** and for the **last record per window**. The intermediate late updates may coalesce differently. The e2e test checks the first two, with fetch batches of 1000 vs 37.
+- **A window created by a late event** (its first event is already past its end) fires on creation, after that event is merged.
+- **The outbox (fixes a step 4 bug):** a failed side-output or DLQ publish used to throw from `eachBatch` *after* the merge, so the batch was delivered and merged again. Everything a batch produces now waits in a per-lane outbox, retried on the tick, with backpressure at `MAX_PENDING_EMITS`.
+- **Offsets are resolved by hand right after the merge** (`eachBatchAutoResolve: false`). A pause during a batch makes the client re-deliver an unresolved batch. The outbox e2e test caught it (600 events, 1098 merged).
+- **The value is JSON** (`application/vnd.eventpulse.aggregate+json`) with the Avro contract's field names. Step 6 switches to Avro `aggregates.out-value`. `aggregates.out` is created here with the step 6 settings (compact,delete, 7 d).
+- **Added beyond the plan:** `EMIT_SEND_TIMEOUT_MS`, `ep_processor_emit_errors_total`, `ep_processor_backpressure_pauses_total`. The fired / evicted metrics follow the engine's totals, since windows now fire inside `onEvent`.
+- **Test helper:** `spawnProcessor` refuses to run without a throw-away `AGG_TOPIC` too.
+
 ### Done when
 
 - [ ] Early, final and late-update emissions are produced to `aggregates.out` with the deterministic version.

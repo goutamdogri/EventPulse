@@ -24,6 +24,14 @@ export class ProcessorMetrics {
   readonly lateEvents: Counter;
   readonly sideOutput: Counter;
   readonly watermarkPartial: Gauge;
+  readonly emits: Counter;
+  readonly reemits: Counter;
+  readonly emitBatchSize: Histogram;
+  readonly emitLatency: Histogram;
+  readonly pendingEmits: Gauge;
+  readonly earlyCoalesced: Counter;
+  readonly emitErrors: Counter;
+  readonly backpressured: Counter;
 
   constructor() {
     collectDefaultMetrics({ register: this.registry });
@@ -67,6 +75,19 @@ export class ProcessorMetrics {
       registers,
     });
     this.sideOutput = new Counter({ name: 'ep_processor_side_output_total', help: 'Records produced to the side output (events.late), by reason.', labelNames: ['reason'], registers });
+    this.emits = new Counter({ name: 'ep_processor_emits_total', help: 'Aggregate records acknowledged by aggregates.out, by kind (early, final, late_update) and window spec.', labelNames: ['kind', 'window'], registers });
+    this.reemits = new Counter({ name: 'ep_processor_reemits_total', help: 'Late updates (a fired window changed by a late event within the lateness), per window spec.', labelNames: ['window'], registers });
+    this.emitBatchSize = new Histogram({ name: 'ep_processor_emit_batch_size', help: 'Aggregate records per produce call.', buckets: [1, 10, 50, 100, 500, 1000, 5000], registers });
+    this.emitLatency = new Histogram({
+      name: 'ep_processor_emit_latency_seconds',
+      help: 'A window became dirty (an event or its firing) -> its record acknowledged by Kafka. Early records include the throttle.',
+      buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30],
+      registers,
+    });
+    this.pendingEmits = new Gauge({ name: 'ep_processor_pending_emits', help: 'Records of a partition waiting to be published (aggregates + side output + dead letters).', labelNames: ['partition'], registers });
+    this.earlyCoalesced = new Counter({ name: 'ep_processor_early_emit_coalesced_total', help: 'Events merged into an open window that was already waiting for its early record (no record of their own).', registers });
+    this.emitErrors = new Counter({ name: 'ep_processor_emit_errors_total', help: 'Output flushes that failed (kept and retried on the next tick).', registers });
+    this.backpressured = new Counter({ name: 'ep_processor_backpressure_pauses_total', help: 'Times a partition was paused because its outbox exceeded MAX_PENDING_EMITS.', registers });
     this.watermarkPartial = new Gauge({
       name: 'ep_processor_watermark_partial',
       help: '1 if this instance owns only some partitions of the topic: its watermark ignores the others (until step 7 shares watermarks).',

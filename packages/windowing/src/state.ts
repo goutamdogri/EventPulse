@@ -21,6 +21,14 @@ export interface WindowEntry {
   agg: Agg;
   /** The watermark passed `end` (step 4): the window's result is final unless a late event (within lateness) updates it. */
   fired: boolean;
+  /** Changed since its last emission was built (step 5). */
+  dirty: boolean;
+  /** Wall-clock ms when it last became dirty (emit latency). */
+  dirtySince: number;
+  /** Version of the last emission built for it (-1: none yet). */
+  lastBuiltVersion: number;
+  /** A final (is_final) record was built for it: later changes are late updates. */
+  finalBuilt: boolean;
 }
 
 export interface StateStats {
@@ -59,7 +67,7 @@ export class PartitionState {
     const found = this.entries.get(id);
     if (found) return found;
     if (this.entries.size >= this.maxKeys) return null;
-    const e: WindowEntry = { key, id, end, agg: emptyAgg(), fired: false };
+    const e: WindowEntry = { key, id, end, agg: emptyAgg(), fired: false, dirty: false, dirtySince: 0, lastBuiltVersion: -1, finalBuilt: false };
     this.entries.set(id, e);
     let set = this.byEnd.get(end);
     if (!set) {
@@ -99,6 +107,17 @@ export class PartitionState {
     }
   }
 
+  /** Entries whose window ends in (lo, hi], smallest end first: only the ends in that range are visited (binary search). */
+  *endingBetween(lo: number, hi: number): Generator<WindowEntry> {
+    let i = this.upperBound(lo);
+    for (; i < this.ends.length && this.ends[i] <= hi; i++) {
+      for (const id of [...this.byEnd.get(this.ends[i])!]) {
+        const e = this.entries.get(id);
+        if (e) yield e;
+      }
+    }
+  }
+
   /** Smallest window end held, or undefined. */
   get minEnd(): number | undefined {
     return this.ends[0];
@@ -126,6 +145,18 @@ export class PartitionState {
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
       if (this.ends[mid] < x) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  /** First index with ends[i] > x. */
+  private upperBound(x: number): number {
+    let lo = 0;
+    let hi = this.ends.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.ends[mid] <= x) lo = mid + 1;
       else hi = mid;
     }
     return lo;

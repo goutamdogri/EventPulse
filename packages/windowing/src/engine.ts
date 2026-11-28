@@ -10,11 +10,19 @@
 //                        the side output once, listing the specs that rejected it (an event can be accepted by its
 //                        1h window and rejected by its 1m window)
 // advance(W): fire every window with end <= W (inclusive, PRD), then evict every window with end + L <= W.
+// onEvent(e, W) advances to W FIRST, then merges: a window always fires before an event that arrives after the
+// watermark passed its end is merged, so a final's content never depends on batch boundaries (determinism).
 //
-// Step 5 adds emission, step 6 the event dedup.
+// Emission (S4-F4, emitter.ts): every change marks the window dirty; collect() turns dirty windows into records
+// (early / final / late_update, with the deterministic version) in `pending`, which the processor publishes and acks.
+// A window evicted with an unbuilt change has its record built first: no final is ever lost to eviction.
+//
+// Step 6 adds the event dedup.
 
 import { addEvent, aggOut } from './aggregate.js';
 import type { AggOut } from './aggregate.js';
+import { PendingEmissions, buildRecord } from './emitter.js';
+import type { EmitKind } from './emitter.js';
 import { PartitionState } from './state.js';
 import type { StateStats, WindowEntry } from './state.js';
 import { assignWindows, validateSpec } from './windows.js';
@@ -96,7 +104,16 @@ export class WindowEngine {
   readonly assignmentsByWindow: Record<string, number> = {};
   readonly firedByWindow: Record<string, number> = {};
   readonly evictedByWindow: Record<string, number> = {};
+  /** Records built, per kind and window spec (monotonic, for metrics). */
+  readonly builtByKind: Record<EmitKind, Record<string, number>> = { early: {}, final: {}, late_update: {} };
+  /** Events merged into a window that was already dirty and open: they did not cause an emission of their own. */
+  coalesced = 0;
+  /** Built, not yet acknowledged emissions (survive eviction until acked). */
+  readonly pending = new PendingEmissions();
   private readonly openByWindow = new Map<string, number>();
+  private readonly dirty = new Set<string>();
+  /** Every window with end <= firedUpTo has fired: advance() only visits ends after it. */
+  private firedUpTo = Number.NEGATIVE_INFINITY;
 
   constructor(
     readonly partition: number,
@@ -109,8 +126,9 @@ export class WindowEngine {
     this.state = new PartitionState(partition, opts.maxKeys ?? Number.POSITIVE_INFINITY);
   }
 
-  /** Merge one event, given the current (global) watermark (-Infinity before it is known). */
-  onEvent(e: EngineEvent, watermark = Number.NEGATIVE_INFINITY): EventResult {
+  /** Merge one event, given the current (global) watermark (-Infinity before it is known) and the wall clock. */
+  onEvent(e: EngineEvent, watermark = Number.NEGATIVE_INFINITY, nowMs = 0): EventResult {
+    this.advance(watermark, nowMs); // fire / evict first: see the header
     this.events++;
     let assigned = 0;
     const beyond: string[] = [];
@@ -131,9 +149,15 @@ export class WindowEngine {
           if (!stateLimit.includes(spec.name)) stateLimit.push(spec.name);
           continue;
         }
-        if (this.state.size > existed) this.openByWindow.set(spec.name, (this.openByWindow.get(spec.name) ?? 0) + 1);
+        const created = this.state.size > existed;
+        if (created) this.openByWindow.set(spec.name, (this.openByWindow.get(spec.name) ?? 0) + 1);
         if (end <= watermark && !lateAccepted.includes(spec.name)) lateAccepted.push(spec.name);
+        if (entry.dirty && !entry.fired) this.coalesced++;
         addEvent(entry.agg, e.value, e.hasValue, e.receivedAtMs);
+        if (end <= watermark && !entry.fired) {
+          // Created by a late event, after the watermark passed its end: it fires now, its final holding this event.
+          this.fire(entry, nowMs, watermark);
+        } else this.markDirty(entry, nowMs);
         n++;
       }
       if (n > 0) this.assignmentsByWindow[spec.name] = (this.assignmentsByWindow[spec.name] ?? 0) + n;
@@ -144,25 +168,81 @@ export class WindowEngine {
     return { assigned, beyondWindows: beyond, lateAcceptedWindows: lateAccepted, stateLimitWindows: stateLimit, latenessMs: Number.isFinite(watermark) ? watermark - e.occurredAtMs : null };
   }
 
-  /** Fire every window with end <= watermark, then evict every window with end + lateness <= watermark. */
-  advance(watermark: number): AdvanceResult {
+  /**
+   * Fire every window with end <= watermark, then evict every window with end + lateness <= watermark (its record is
+   * built first if it has an unbuilt change). Cheap when nothing is due: only ends after the last advance are visited.
+   */
+  advance(watermark: number, nowMs = 0): AdvanceResult {
     const fired: SnapshotRow[] = [];
     const evicted: SnapshotRow[] = [];
-    if (watermark === Number.NEGATIVE_INFINITY) return { fired, evicted };
-    for (const e of this.state.endingBy(watermark)) {
+    if (watermark === Number.NEGATIVE_INFINITY || watermark <= this.firedUpTo) return { fired, evicted };
+    for (const e of this.state.endingBetween(this.firedUpTo, watermark)) {
       if (e.fired) continue;
-      e.fired = true;
-      this.firedByWindow[e.key.window] = (this.firedByWindow[e.key.window] ?? 0) + 1;
-      this.openByWindow.set(e.key.window, (this.openByWindow.get(e.key.window) ?? 1) - 1);
+      this.fire(e, nowMs, watermark);
       fired.push(toRow(e, this.partition));
     }
+    this.firedUpTo = watermark;
     const toEvict = [...this.state.endingBy(watermark - this.allowedLatenessMs)];
     for (const e of toEvict) {
+      if (this.dirty.has(e.id)) this.build(e, watermark);
       evicted.push(toRow(e, this.partition));
+      this.dirty.delete(e.id);
       this.state.delete(e.id);
       this.evictedByWindow[e.key.window] = (this.evictedByWindow[e.key.window] ?? 0) + 1;
     }
     return { fired, evicted };
+  }
+
+  /**
+   * Turn dirty windows into records in `pending`: fired ones always (late_update; their final was built when they
+   * fired), open ones only when `early` is true (the processor passes it on the EARLY_EMIT_INTERVAL_MS tick).
+   * Returns the number built.
+   */
+  collect(watermark: number, opts: { early: boolean }): number {
+    let n = 0;
+    for (const id of [...this.dirty]) {
+      const e = this.state.get(id);
+      if (!e) {
+        this.dirty.delete(id);
+        continue;
+      }
+      if (!e.fired && !opts.early) continue;
+      this.build(e, watermark);
+      n++;
+    }
+    return n;
+  }
+
+  get dirtyCount() {
+    return this.dirty.size;
+  }
+
+  /** The watermark passed the window's end: build its final NOW (a snapshot; see emitter.ts). */
+  private fire(e: WindowEntry, nowMs: number, watermark: number) {
+    e.fired = true;
+    this.firedByWindow[e.key.window] = (this.firedByWindow[e.key.window] ?? 0) + 1;
+    this.openByWindow.set(e.key.window, (this.openByWindow.get(e.key.window) ?? 1) - 1);
+    if (!e.dirty) e.dirtySince = nowMs;
+    this.build(e, watermark);
+  }
+
+  private markDirty(e: WindowEntry, nowMs: number) {
+    if (!e.dirty) {
+      e.dirty = true;
+      e.dirtySince = nowMs;
+      this.dirty.add(e.id);
+    }
+  }
+
+  private build(e: WindowEntry, watermark: number) {
+    const r = buildRecord(e, this.partition, watermark);
+    this.pending.put(r);
+    const byWin = this.builtByKind[r.kind];
+    byWin[r.window] = (byWin[r.window] ?? 0) + 1;
+    e.lastBuiltVersion = r.version;
+    if (e.fired) e.finalBuilt = true;
+    e.dirty = false;
+    this.dirty.delete(e.id);
   }
 
   /** Read-only copy of the state (sorted: tenant, type, window, start), optionally filtered. */

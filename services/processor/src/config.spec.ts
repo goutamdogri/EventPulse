@@ -11,6 +11,8 @@ describe('loadConfig', () => {
     expect(c).toMatchObject({ start: 'earliest', debugState: false, port: 8040, maxKeysPerPartition: 1_000_000, valuePath: ['value'] });
     expect(c.watermark).toEqual({ outOfOrdernessMs: 10_000, idleTimeoutMs: 30_000, idleDetection: true, idleAdvance: 'off' });
     expect(c).toMatchObject({ allowedLatenessMs: 120_000, timerTickMs: 1_000, late: { topic: 'events.late', subject: 'events.late-value' } });
+    expect(c.emit).toEqual({ topic: 'aggregates.out', early: true, earlyIntervalMs: 1_000, maxPending: 100_000, batchMax: 5_000, sendTimeoutMs: 30_000 });
+    expect(c.debugFlush).toBe(false);
   });
 
   it('custom windows, value field and key bound', () => {

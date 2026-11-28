@@ -5,11 +5,17 @@
 // Per event:   observe its event time -> recompute the global watermark -> classify and merge it (on time / late
 //              within the allowed lateness / late beyond it). An event some window rejected goes to the side output
 //              (events.late), once, listing those windows.
-// Per batch:   dead letters and side-output records are ACKED before eachBatch returns, i.e. before the batch's
-//              offsets can advance (at least once); then every lane fires (watermark >= end) and evicts
-//              (watermark >= end + lateness).
+// Per batch:   every lane fires (watermark >= end) and evicts (watermark >= end + lateness); fired windows' finals and
+//              late updates are collected; the lane's OUTBOX (dead letters, side output, aggregate records) is flushed.
 // Every tick:  (TIMER_TICK_MS) refresh "caught up" (position vs log end), recompute the watermark (idle partitions
-//              leave the minimum), fire and evict: windows close even when no event arrives.
+//              leave the minimum), fire and evict, collect (early records only every EARLY_EMIT_INTERVAL_MS), flush.
+//
+// The outbox (S4-F4): once a batch is MERGED into state, eachBatch must never throw: the client would seek back and
+// the same events would be merged twice. So everything a batch produces (dead letters, side-output records, aggregate
+// records in the engine's pending map) waits in the lane's outbox and is published by flushLane(); a failure (Kafka
+// down) is counted and retried on the next tick, and a partition whose outbox grows past MAX_PENDING_EMITS is paused
+// until it drains (backpressure). Nothing in the outbox is lost while the process lives; v1 rebuilds it on restart by
+// replaying from the earliest offset, step 7 checkpoints it.
 //
 // v1 keeps state in memory only (step 7 adds checkpoints), so:
 //   - on ASSIGN, a partition starts with an empty engine and is rebuilt from its EARLIEST retained offset, never from
@@ -31,6 +37,7 @@ import { decodeRecord } from './decode.js';
 import type { ProcessorMetrics } from './metrics.js';
 import { buildLateRecord, latenessBucket } from './side-output.js';
 import type { LatePublisher, LateRecord } from './side-output.js';
+import type { AggregatePublisher } from './emit.js';
 
 type TopicPartition = { topic: string; partition: number };
 type Admin = ReturnType<ReturnType<typeof createKafka>['admin']>;
@@ -44,12 +51,25 @@ interface Lane {
   deadLetters: number;
   sideOutput: number;
   rebuiltAt: string;
+  /** Produced by merged batches, not yet acknowledged (aggregate records wait in engine.pending). */
+  outbox: { letters: DeadLetter[]; late: LateRecord[] };
+  flushing: boolean;
+  /** Paused because the outbox is too big (MAX_PENDING_EMITS). */
+  backpressured: boolean;
+  flushErrors: number;
+  lastFlushError?: { at: string; message: string };
+  emitted: number;
+  coalescedSeen: number;
+  /** The engine's monotonic fired / evicted totals already added to the metrics. */
+  firedSeen: Record<string, number>;
+  evictedSeen: Record<string, number>;
 }
 
 export interface ProcessorDeps {
   serde: Pick<EventSerde, 'prefetch' | 'decode'>;
   dlq?: { sink: DlqSink; recorder: DlqRecorder };
   late: Pick<LatePublisher, 'publish'>;
+  agg: Pick<AggregatePublisher, 'publish'>;
   metrics: ProcessorMetrics;
   log: (s: string) => void;
   now?: () => number;
@@ -67,6 +87,7 @@ export class Processor {
   private tickTimer?: NodeJS.Timeout;
   private ticking = false;
   private topicPartitions?: number;
+  private lastEarlyAt = 0;
   private partialWarned = false;
   private running = false;
   private joined = false;
@@ -114,6 +135,10 @@ export class Processor {
     await this.consumer.connect();
     await this.consumer.subscribe({ topics: [this.topic] });
     await this.consumer.run({
+      // Offsets are resolved by hand, right after the merge: a pause during the batch (backpressure) marks it stale,
+      // and the client does NOT auto-resolve a stale batch: it seeks back and delivers it again, which would merge
+      // the same events twice (caught by the emission e2e test: 600 events, 1098 merged).
+      eachBatchAutoResolve: false,
       partitionsConsumedConcurrently: this.cfg.consumer.partitionsConcurrently,
       eachBatch: async (payload) => {
         const { batch } = payload;
@@ -130,15 +155,20 @@ export class Processor {
           }
           throw e;
         }
+        // From here on the batch is MERGED: nothing may throw (see the header).
         const { letters, late } = this.process(lane, messages);
-        // Acknowledged before eachBatch returns, i.e. before these offsets can be resolved and committed.
-        await this.deadLetter(lane, letters);
-        await this.sideOutput(lane, late);
-        lane.batches++;
         const last = messages.at(-1);
+        if (last) payload.resolveOffset(last.offset); // merged: never deliver these again (see above)
+        lane.outbox.letters.push(...letters);
+        lane.outbox.late.push(...late);
+        lane.batches++;
         if (last) lane.position = String(BigInt(last.offset) + 1n);
         this.tracker.setCaughtUp(lane.partition, Number(batch.offsetLag()) === 0);
-        this.advanceAll(this.tracker.compute(this.now()));
+        const wm = this.tracker.compute(this.now());
+        this.advanceAll(wm);
+        this.collectAll(wm, false);
+        await this.flushLane(lane); // this partition's output before its next batch (errors are kept, not thrown)
+        for (const other of this.lanes.values()) if (other !== lane && this.outboxSize(other) > 0) void this.flushLane(other);
         this.d.metrics.batchDuration.observe((performance.now() - t0) / 1000);
         this.updateGauges();
       },
@@ -176,6 +206,14 @@ export class Processor {
         batches: l.batches,
         deadLetters: l.deadLetters,
         sideOutput: l.sideOutput,
+        emitted: l.emitted,
+        built: l.engine.builtByKind,
+        coalesced: l.engine.coalesced,
+        dirty: l.engine.dirtyCount,
+        outbox: { letters: l.outbox.letters.length, late: l.outbox.late.length, aggregates: l.engine.pending.size },
+        backpressured: l.backpressured,
+        flushErrors: l.flushErrors,
+        lastFlushError: l.lastFlushError,
         rebuiltAt: l.rebuiltAt,
       };
     }
@@ -213,7 +251,13 @@ export class Processor {
     this.ticking = true;
     try {
       await this.refreshCaughtUp();
-      this.advanceAll(this.tracker.compute(this.now()));
+      const now = this.now();
+      const wm = this.tracker.compute(now);
+      this.advanceAll(wm);
+      const early = this.cfg.emit.early && now - this.lastEarlyAt >= this.cfg.emit.earlyIntervalMs;
+      if (early) this.lastEarlyAt = now;
+      this.collectAll(wm, early);
+      await Promise.all([...this.lanes.values()].map((l) => this.flushLane(l)));
       this.updateGauges();
     } catch (e) {
       this.log(`[processor] tick failed: ${(e as Error).message}`);
@@ -242,7 +286,7 @@ export class Processor {
       const now = this.now();
       const wasIdle = this.tracker.observe(lane.partition, r.event.occurredAtMs, now);
       const wm = this.tracker.compute(now);
-      const res = lane.engine.onEvent(r.event, wm);
+      const res = lane.engine.onEvent(r.event, wm, now);
       merged++;
       for (const w of res.stateLimitWindows) m.stateLimitRejections.labels(w).inc();
       if (res.lateAcceptedWindows.length > 0 || res.beyondWindows.length > 0) m.lateEvents.labels(latenessBucket(res.latenessMs), res.beyondWindows.length > 0 ? 'side_output' : 'accepted').inc();
@@ -254,31 +298,137 @@ export class Processor {
     return { letters, late };
   }
 
-  private async deadLetter(lane: Lane, letters: DeadLetter[]) {
-    if (letters.length === 0) return;
-    if (!this.d.dlq) {
-      this.log(`[processor] p${lane.partition}: ${letters.length} undecodable record(s) skipped (SINK_DLQ_ENABLED=false), first at offset ${letters[0].raw.offset}: ${letters[0].errorMessage}`);
-      return;
-    }
-    const published = await this.d.dlq.sink.publish(letters);
-    await this.d.dlq.recorder.record(published);
-    lane.deadLetters += letters.length;
-    for (const l of letters) this.d.metrics.dlq.labels(l.errorCode).inc();
+  private outboxSize(l: Lane): number {
+    return l.outbox.letters.length + l.outbox.late.length + l.engine.pending.size;
   }
 
-  private async sideOutput(lane: Lane, records: LateRecord[]) {
-    if (records.length === 0) return;
-    await this.d.late.publish(records);
-    lane.sideOutput += records.length;
-    for (const r of records) this.d.metrics.sideOutput.labels(r.reason).inc();
+  /**
+   * Publish the lane's outbox: dead letters, then side-output records, then aggregate records (in EMIT_BATCH_MAX
+   * chunks, each acked before the next). Never throws: a failure is counted, kept, and retried by the next flush.
+   */
+  private async flushLane(lane: Lane): Promise<void> {
+    if (lane.flushing) return;
+    lane.flushing = true;
+    const m = this.d.metrics;
+    try {
+      if (lane.outbox.letters.length > 0) {
+        const letters = lane.outbox.letters.slice();
+        if (this.d.dlq) {
+          const published = await this.d.dlq.sink.publish(letters);
+          await this.d.dlq.recorder.record(published);
+          for (const l of letters) m.dlq.labels(l.errorCode).inc();
+        } else {
+          this.log(`[processor] p${lane.partition}: ${letters.length} undecodable record(s) skipped (SINK_DLQ_ENABLED=false), first at offset ${letters[0].raw.offset}: ${letters[0].errorMessage}`);
+        }
+        lane.outbox.letters.splice(0, letters.length);
+        lane.deadLetters += letters.length;
+      }
+      if (lane.outbox.late.length > 0) {
+        const late = lane.outbox.late.slice();
+        await this.d.late.publish(late);
+        lane.outbox.late.splice(0, late.length);
+        lane.sideOutput += late.length;
+        for (const r of late) m.sideOutput.labels(r.reason).inc();
+      }
+      for (;;) {
+        const batch = lane.engine.pending.list(this.cfg.emit.batchMax);
+        if (batch.length === 0) break;
+        const now = this.now();
+        await this.d.agg.publish(batch, now);
+        lane.engine.pending.ack(batch);
+        lane.emitted += batch.length;
+        m.emitBatchSize.observe(batch.length);
+        for (const r of batch) {
+          m.emits.labels(r.kind, r.window).inc();
+          if (r.kind === 'late_update') m.reemits.labels(r.window).inc();
+          if (r.dirtySince > 0) m.emitLatency.observe(Math.max(0, (now - r.dirtySince) / 1000));
+        }
+      }
+    } catch (e) {
+      lane.flushErrors++;
+      lane.lastFlushError = { at: new Date().toISOString(), message: (e as Error).message };
+      m.emitErrors.inc();
+      this.log(`[processor] p${lane.partition}: output flush failed, kept for the next tick (${this.outboxSize(lane)} pending): ${(e as Error).message}`);
+    } finally {
+      lane.flushing = false;
+      this.backpressure(lane);
+    }
+  }
+
+  /** Pause a partition whose outbox is over MAX_PENDING_EMITS; resume it once it is back under half of that. */
+  private backpressure(lane: Lane) {
+    const size = this.outboxSize(lane);
+    const max = this.cfg.emit.maxPending;
+    if (!lane.backpressured && size > max) {
+      lane.backpressured = true;
+      this.d.metrics.backpressured.inc();
+      try {
+        this.consumer.pause([{ topic: this.topic, partitions: [lane.partition] }]);
+      } catch {
+        /* revoked */
+      }
+      this.log(`[processor] p${lane.partition}: paused, ${size} records waiting to be published (MAX_PENDING_EMITS ${max})`);
+    } else if (lane.backpressured && size <= max / 2) {
+      lane.backpressured = false;
+      try {
+        this.consumer.resume([{ topic: this.topic, partitions: [lane.partition] }]);
+      } catch {
+        /* revoked */
+      }
+      this.log(`[processor] p${lane.partition}: resumed (${size} waiting)`);
+    }
+  }
+
+  /** Build records: fired windows always, open windows when `early` (the EARLY_EMIT_INTERVAL_MS tick). */
+  private collectAll(wm: number, early: boolean) {
+    for (const lane of this.lanes.values()) {
+      lane.engine.collect(wm, { early });
+      const c = lane.engine.coalesced;
+      if (c > lane.coalescedSeen) this.d.metrics.earlyCoalesced.inc(c - lane.coalescedSeen);
+      lane.coalescedSeen = c;
+    }
+  }
+
+  /** End of input (POST /debug/flush, tests and backfill): advance to `watermark` (+Infinity: everything), emit, publish. */
+  async flushAll(watermark = Number.POSITIVE_INFINITY): Promise<{ fired: number; evicted: number; pending: number }> {
+    let fired = 0;
+    let evicted = 0;
+    for (const lane of this.lanes.values()) {
+      const r = lane.engine.advance(watermark, this.now());
+      fired += r.fired.length;
+      evicted += r.evicted.length;
+      this.syncCounters(lane);
+    }
+    this.collectAll(watermark, true);
+    // A flush already running on a lane (the tick's) makes flushLane return at once: wait until every outbox is empty
+    // (or 30 s: Kafka down), so the caller knows everything was acknowledged.
+    const deadline = this.now() + 30_000;
+    for (;;) {
+      await Promise.all([...this.lanes.values()].map((l) => this.flushLane(l)));
+      const left = [...this.lanes.values()].reduce((s, l) => s + this.outboxSize(l), 0);
+      if (left === 0 || this.now() > deadline) return { fired, evicted, pending: left };
+      await new Promise((r) => setTimeout(r, 50));
+    }
   }
 
   /** Fire and evict in every lane at this watermark. */
   private advanceAll(wm: number) {
+    const now = this.now();
     for (const lane of this.lanes.values()) {
-      const r = lane.engine.advance(wm);
-      for (const f of r.fired) this.d.metrics.fired.labels(f.window).inc();
-      for (const e of r.evicted) this.d.metrics.evicted.labels(e.window).inc();
+      lane.engine.advance(wm, now);
+      this.syncCounters(lane);
+    }
+  }
+
+  /** Windows fire and are evicted inside onEvent too: the metrics follow the engine's own totals. */
+  private syncCounters(lane: Lane) {
+    for (const [w, n] of Object.entries(lane.engine.firedByWindow)) {
+      if (n > (lane.firedSeen[w] ?? 0)) this.d.metrics.fired.labels(w).inc(n - (lane.firedSeen[w] ?? 0));
+      lane.firedSeen[w] = n;
+    }
+    for (const [w, n] of Object.entries(lane.engine.evictedByWindow)) {
+      if (n > (lane.evictedSeen[w] ?? 0)) this.d.metrics.evicted.labels(w).inc(n - (lane.evictedSeen[w] ?? 0));
+      lane.evictedSeen[w] = n;
     }
   }
 
@@ -311,6 +461,7 @@ export class Processor {
       const st = lane.engine.stats();
       for (const w of this.cfg.windows) m.stateEntries.labels(String(lane.partition), w.name).set(st.byWindow[w.name] ?? 0);
       m.stateBytes.labels(String(lane.partition)).set(st.bytesEstimate);
+      m.pendingEmits.labels(String(lane.partition)).set(this.outboxSize(lane));
       for (const [w, n] of Object.entries(st.openByWindow)) open[w] = (open[w] ?? 0) + n;
     }
     for (const w of this.cfg.windows) m.openWindows.labels(w.name).set(open[w.name] ?? 0);
@@ -356,6 +507,14 @@ export class Processor {
           deadLetters: 0,
           sideOutput: 0,
           rebuiltAt: new Date().toISOString(),
+          outbox: { letters: [], late: [] },
+          flushing: false,
+          backpressured: false,
+          flushErrors: 0,
+          emitted: 0,
+          coalescedSeen: 0,
+          firedSeen: {},
+          evictedSeen: {},
         });
         this.tracker.add(p, this.now());
         // v1: rebuild from the earliest retained record (OFFSET_BEGINNING), whatever the committed offset says.
@@ -370,6 +529,7 @@ export class Processor {
         this.tracker.remove(p);
         for (const w of this.cfg.windows) this.d.metrics.stateEntries.labels(String(p), w.name).set(0);
         this.d.metrics.stateBytes.labels(String(p)).set(0);
+        this.d.metrics.pendingEmits.labels(String(p)).set(0);
       }
       // The client rebalances eagerly (every partition revoked, then the new assignment). With no lane left, the next
       // assignment rebuilds everything from the earliest offset: event time starts over, so does the watermark.

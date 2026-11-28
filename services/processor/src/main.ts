@@ -6,6 +6,8 @@
 //   GET /debug/stats   per-partition state size, events, position, dead letters
 //   GET /debug/state   ?tenant=&type=&window=  read-only snapshot of the window state (only with DEBUG_STATE=true:
 //                      it can be large, and it exposes every tenant's numbers)
+//   POST /debug/flush  ?watermark=inf|<ms>  advance every window to the watermark, emit and publish (DEBUG_FLUSH=true;
+//                      end of input in tests and backfills)
 //
 // Shutdown (SIGTERM/SIGINT): leave the group. v1 state is in memory only: the next owner rebuilds it from the
 // earliest offset.
@@ -18,6 +20,7 @@ import { loadConfig } from './config.js';
 import { ProcessorMetrics } from './metrics.js';
 import { Processor } from './processor.js';
 import { LatePublisher } from './side-output.js';
+import { AggregatePublisher } from './emit.js';
 
 const cfg = loadConfig();
 const log = (s: string) => {
@@ -30,7 +33,8 @@ const dlqPublisher = cfg.dlq.enabled ? new DlqPublisher(cfg.kafka, cfg.dlq.topic
 const reader = latestSchema(cfg.schema.subject);
 const serde = new EventSerde(new RegistryClient({ url: cfg.schema.registryUrl, timeoutMs: cfg.schema.registryTimeoutMs }), { subject: cfg.schema.subject, schema: reader.parsed });
 const late = new LatePublisher(cfg.kafka, cfg.late.topic, cfg.late.subject, cfg.schema.registryUrl, cfg.schema.registryTimeoutMs);
-const processor = new Processor(cfg, { serde, dlq: dlqPublisher && pool ? { sink: dlqPublisher, recorder: new DlqMetaStore(pool) } : undefined, late, metrics, log });
+const agg = new AggregatePublisher(cfg.kafka, cfg.emit.topic, cfg.processorId, cfg.emit.sendTimeoutMs);
+const processor = new Processor(cfg, { serde, dlq: dlqPublisher && pool ? { sink: dlqPublisher, recorder: new DlqMetaStore(pool) } : undefined, late, agg, metrics, log });
 
 let lastLag: Record<string, number> = {};
 const lagTimer =
@@ -56,6 +60,14 @@ function json(res: ServerResponse, status: number, body: unknown) {
 
 async function handle(req: IncomingMessage, res: ServerResponse) {
   const url = new URL(req.url ?? '/', 'http://localhost');
+  if (url.pathname === '/debug/flush') {
+    if (!cfg.debugFlush) return json(res, 404, { message: 'flush is disabled (DEBUG_FLUSH is not true)' });
+    if (req.method !== 'POST') return json(res, 405, { message: 'POST /debug/flush?watermark=inf|<epoch ms>' });
+    const w = url.searchParams.get('watermark') ?? 'inf';
+    const wm = w === 'inf' || w === '+inf' ? Number.POSITIVE_INFINITY : Number(w);
+    if (!Number.isFinite(wm) && wm !== Number.POSITIVE_INFINITY) return json(res, 400, { message: 'watermark must be inf or epoch ms' });
+    return json(res, 200, await processor.flushAll(wm));
+  }
   if (req.method !== 'GET') return json(res, 405, { message: 'method not allowed' });
   if (url.pathname === '/healthz') return json(res, 200, { status: 'ok' });
   if (url.pathname === '/readyz') return json(res, processor.ready ? 200 : 503, { status: processor.ready ? 'ready' : 'not_ready', checks: { consumer_joined: processor.ready } });
@@ -67,7 +79,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return json(res, 200, {
       ...processor.stats(),
       lag: lastLag,
-      config: { windows: cfg.windows, value_field: cfg.valueField, max_keys_per_partition: cfg.maxKeysPerPartition, watermark: cfg.watermark, allowed_lateness_ms: cfg.allowedLatenessMs, timer_tick_ms: cfg.timerTickMs, late: cfg.late, start: cfg.start, consumer: cfg.consumer, dlq: cfg.dlq },
+      config: { windows: cfg.windows, value_field: cfg.valueField, max_keys_per_partition: cfg.maxKeysPerPartition, watermark: cfg.watermark, allowed_lateness_ms: cfg.allowedLatenessMs, timer_tick_ms: cfg.timerTickMs, late: cfg.late, emit: cfg.emit, start: cfg.start, consumer: cfg.consumer, dlq: cfg.dlq },
     });
   }
   if (url.pathname === '/debug/state') {
@@ -92,6 +104,7 @@ async function shutdown(signal: string) {
   server.close();
   await processor.stop().catch((e) => console.error(`[processor] stop: ${(e as Error).message}`));
   await late.stop().catch(() => undefined);
+  await agg.stop().catch(() => undefined);
   await dlqPublisher?.disconnect().catch(() => undefined);
   await pool?.end().catch(() => undefined);
   process.exit(0);
@@ -110,6 +123,7 @@ async function main() {
   } catch (e) {
     throw new Error(`side output ${cfg.late.topic}: cannot look up schema ${cfg.late.subject} (run make schemas; is the registry up?): ${(e as Error).message}`);
   }
+  await agg.start();
   await processor.start();
 }
 

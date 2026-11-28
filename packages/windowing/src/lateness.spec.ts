@@ -68,12 +68,13 @@ describe('late classification', () => {
     expect(r.latenessMs).toBe(W - ts);
   });
 
-  it('a window late beyond the policy is NOT updated, even while its state still exists (not advanced yet)', () => {
+  it('a window late beyond the policy is NOT updated: onEvent advances first, so it is evicted with its final built', () => {
     const e = new WindowEngine(0, parseWindowSpecs('1m:60000:60000'), { allowedLatenessMs: L });
     e.onEvent(ev(T + 1_000, 1));
     const r = e.onEvent(ev(T + 2_000, 100), T + MIN + L);
     expect(r).toMatchObject({ assigned: 0, beyondWindows: ['1m'] });
-    expect(e.snapshot()[0]).toMatchObject({ cnt: 1, sum: 1 });
+    expect(e.snapshot()).toEqual([]);
+    expect(e.pending.list().map((x) => [x.kind, x.cnt, x.sum, x.isFinal])).toEqual([['final', 1, 1, true]]);
   });
 
   it('3 min late: merged into the windows that accept it, and only those', () => {

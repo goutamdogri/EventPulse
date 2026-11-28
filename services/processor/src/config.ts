@@ -22,6 +22,16 @@
 //   WATERMARK_SHARE_INTERVAL_MS    2000: reading the other instances' watermarks (used from step 7; until then a
 //                                  group with more than one member gets a startup warning)
 //   LATE_TOPIC                     events.late: the side output (Avro events.late-value)
+//   --- emission (S4-F4) ---
+//   AGG_TOPIC                      aggregates.out: early / final / late-update records, key = the window key
+//   EARLY_EMIT                     true: throttled early updates of open windows. false = finals and late updates only
+//   EARLY_EMIT_INTERVAL_MS         1000: at most one early record per window per interval (coalescing)
+//   MAX_PENDING_EMITS              100000: unacknowledged records (+ side output + dead letters) of a partition above
+//                                  which its fetch is paused (backpressure when Kafka is slow or down)
+//   EMIT_BATCH_MAX                 5000: records per produce call
+//   EMIT_SEND_TIMEOUT_MS           30000: produce timeout (librdkafka message.timeout.ms) of the aggregate and side
+//                                  output producers; a timed-out flush is kept and retried
+//   DEBUG_FLUSH                    false: true enables POST /debug/flush (fire and emit everything: end of input)
 //   DEBUG_STATE                    false: true enables GET /debug/state (a read-only snapshot of the state)
 //   METRICS_PORT                   8040: /healthz /readyz /metrics /debug/stats /debug/state
 //   LOG_ENABLED                    true
@@ -35,7 +45,7 @@
 //   LAG_POLL_MS                    5000
 //   KAFKA_*                        packages/kafka-config
 
-import { GROUP_PROCESSOR, TOPIC_EVENTS_DLQ, TOPIC_EVENTS_LATE, TOPIC_EVENTS_RAW, envBool, envEnum, envInt, loadKafkaClientConfig } from '@eventpulse/kafka-config';
+import { GROUP_PROCESSOR, TOPIC_AGGREGATES_OUT, TOPIC_EVENTS_DLQ, TOPIC_EVENTS_LATE, TOPIC_EVENTS_RAW, envBool, envEnum, envInt, loadKafkaClientConfig } from '@eventpulse/kafka-config';
 import type { KafkaClientConfig } from '@eventpulse/kafka-config';
 import { SUBJECT_EVENTS_LATE, SUBJECT_EVENTS_RAW } from '@eventpulse/schema';
 import { DEFAULT_PROCESSOR_WINDOWS, DEFAULT_VALUE_FIELD, IDLE_ADVANCE_MODES, parseValuePath, parseWindowSpecs } from '@eventpulse/windowing';
@@ -54,6 +64,8 @@ export interface ProcessorConfig {
   timerTickMs: number;
   watermarkShareIntervalMs: number;
   late: { topic: string; subject: string };
+  emit: { topic: string; early: boolean; earlyIntervalMs: number; maxPending: number; batchMax: number; sendTimeoutMs: number };
+  debugFlush: boolean;
   start: (typeof START_MODES)[number];
   debugState: boolean;
   port: number;
@@ -98,6 +110,15 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     timerTickMs: envInt(env, 'TIMER_TICK_MS', 1_000, 10),
     watermarkShareIntervalMs: envInt(env, 'WATERMARK_SHARE_INTERVAL_MS', 2_000, 10),
     late: { topic: env.LATE_TOPIC || TOPIC_EVENTS_LATE, subject: SUBJECT_EVENTS_LATE },
+    emit: {
+      topic: env.AGG_TOPIC || TOPIC_AGGREGATES_OUT,
+      early: envBool(env, 'EARLY_EMIT', true),
+      earlyIntervalMs: envInt(env, 'EARLY_EMIT_INTERVAL_MS', 1_000, 1),
+      maxPending: envInt(env, 'MAX_PENDING_EMITS', 100_000, 1),
+      batchMax: envInt(env, 'EMIT_BATCH_MAX', 5_000, 1),
+      sendTimeoutMs: envInt(env, 'EMIT_SEND_TIMEOUT_MS', 30_000, 100),
+    },
+    debugFlush: envBool(env, 'DEBUG_FLUSH', false),
     start: envEnum(env, 'PROCESSOR_START', START_MODES, 'earliest'),
     debugState: envBool(env, 'DEBUG_STATE', false),
     port: envInt(env, 'METRICS_PORT', 8040, 0),
