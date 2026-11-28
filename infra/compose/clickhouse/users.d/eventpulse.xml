@@ -1,0 +1,32 @@
+<!--
+  Stage 4 (S4-F1) users.
+  - The writer (CLICKHOUSE_USER, default "eventpulse") is created by the image entrypoint from the container env,
+    with SQL access management: tools/ch-migrate and sink-clickhouse use it.
+  - eventpulse_reader: read-only (readonly = 1 profile), for tools, ad-hoc analysis and benchmarks. Its password
+    comes from the container env (CLICKHOUSE_READER_PASSWORD), never from this file.
+  - The query_api user with the tenant row policy comes in Stage 4 step 8 (S4-F8).
+-->
+<clickhouse>
+    <profiles>
+        <eventpulse_readonly>
+            <readonly>1</readonly>
+            <max_execution_time>60</max_execution_time>
+        </eventpulse_readonly>
+    </profiles>
+
+    <users>
+        <eventpulse_reader>
+            <password from_env="CLICKHOUSE_READER_PASSWORD" />
+            <profile>eventpulse_readonly</profile>
+            <quota>default</quota>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <allow_databases>
+                <database>eventpulse</database>
+                <database>eventpulse_test</database>
+                <database>system</database>
+            </allow_databases>
+        </eventpulse_reader>
+    </users>
+</clickhouse>

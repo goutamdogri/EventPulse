@@ -86,6 +86,16 @@ const EXPECT: Record<string, (r: CrashResult) => void> = {
     expect(r.committedAtCrash).toBe(5);
     expect(r.notes).toMatch(/0 published; next PUT got version 6; versions on the topic 1,2,3,4,5,6$/);
   },
+  // Stage 4 raw sink (ClickHouse). Nothing of the crashed batch was inserted: the restart inserts it once.
+  'raw-sink:after-fetch': (r) => expect(r.notes).toMatch(/copies before a merge: 0$/),
+  'raw-sink:before-insert': (r) => expect(r.notes).toMatch(/copies before a merge: 0$/),
+  // Inserted, offset not committed: the re-read backlog is cut into the same 500-row batch, so its re-insert
+  // carries the same token and ClickHouse drops it (a counted dedup hit): no copy even before a merge.
+  'raw-sink:after-insert-before-commit': (r) => {
+    expect(r.notes).toMatch(/dropped by their dedup token: [1-9]/);
+    expect(r.notes).toMatch(/copies before a merge: 0$/);
+  },
+  'raw-sink:after-commit': (r) => expect(r.notes).toMatch(/copies before a merge: 0$/),
   // Key done: the retry gets the original result (replayed 202), nothing new is produced.
   'api:after-complete-before-response': (r) => {
     expect(r.duplicatesProduced).toBe(0);
@@ -124,7 +134,7 @@ describe('crash matrix', () => {
     expect(r.crashed).toBe(true);
     expect(r.lost).toBe(0);
     expect(r.duplicatesStored).toBe(0);
-    if (point.component === 'consumer' || point.component === 'admin') expect(r.duplicatesProduced).toBe(0); // they never touch the log
+    if (point.component === 'consumer' || point.component === 'admin' || point.component === 'raw-sink') expect(r.duplicatesProduced).toBe(0); // they never touch the log
     // retry / dlq / replay rows: duplicatesProduced counts records in the source (retry) or dead letters published twice (dlq)
     EXPECT[point.name]?.(r);
   });

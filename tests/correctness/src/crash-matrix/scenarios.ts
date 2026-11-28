@@ -26,6 +26,8 @@ import { postEvent, spawnApi, waitApiReady } from '../api-process.js';
 import type { ApiProcess } from '../api-process.js';
 import { dlqLane, runReplayCli } from '../dlq-replay.js';
 import { OutboxLane, metricValue, waitHttpReady } from '../outbox.js';
+import { ChProbe, fixedEvents as chFixedEvents, produceFixed as chProduceFixed, spawnChSink } from '../../../../services/sink-clickhouse/test/helpers.js';
+import type { ChSinkProcess } from '../../../../services/sink-clickhouse/test/helpers.js';
 
 export type Scenario = (point: CrashPointInfo, store: StoreProbe) => Promise<CrashResult>;
 
@@ -481,6 +483,68 @@ async function adminScenario(point: CrashPointInfo): Promise<CrashResult> {
   }
 }
 
+
+/**
+ * Stage 4 (S4-F1) raw sink: N events over 3 partitions into ClickHouse events_raw, 500-row batches, SIGKILL at the
+ * point (Nth hit: three partitions flush concurrently), restart, drain. "Stored twice" is what a correct query sees
+ * (FINAL); copies not merged yet (the token should have dropped them) are reported in the notes.
+ */
+export const RAW_SINK_N = 6000;
+export const RAW_SINK_BATCH = 500;
+
+async function rawSinkScenario(point: CrashPointInfo): Promise<CrashResult> {
+  const topic = await createTopic(3);
+  const dlqTopic = await createTopic(1);
+  const group = `crash-matrix-ch-${randomUUID()}`;
+  const tenant = `crash_ch_${randomUUID().slice(0, 8)}`;
+  const probe = new ChProbe();
+  const procs: ChSinkProcess[] = [];
+  try {
+    await chProduceFixed(topic, tenant, chFixedEvents(RAW_SINK_N));
+    const common = { CONSUMER_TOPIC: topic, CONSUMER_GROUP_ID: group, DLQ_TOPIC: dlqTopic, CH_BATCH_MAX_ROWS: String(RAW_SINK_BATCH), CH_FLUSH_INTERVAL_MS: '2000', CONSUMER_SESSION_TIMEOUT_MS: '10000', DEDUP_POLL_MS: '0' };
+    const nth = point.name === 'raw-sink:after-fetch' ? 2 : 4;
+    const crashing = spawnChSink({ ...common, DEBUG_FAULTS: 'true', FAULTS: `${point.name}@${nth}` });
+    procs.push(crashing);
+    const exit = await Promise.race([crashing.exited, sleep(60_000).then(() => null)]);
+    const crashed = exit?.signal === 'SIGKILL' && crashing.log.join('').includes(`CRASH_AT=${point.name}`);
+    if (!crashed) throw new Error(`${point.name}: process did not crash there (exit ${JSON.stringify(exit)})\n${crashing.log.join('').slice(-3000)}`);
+    const storedAtCrash = await probe.countFinal(tenant);
+    const committedAtCrash = await totalCommitted(group, topic);
+
+    const t0 = Date.now();
+    const recovered = spawnChSink(common);
+    procs.push(recovered);
+    await waitFor(async () => (await probe.countFinal(tenant)) >= RAW_SINK_N && (await fullyCommitted(group, topic)), 120_000, `${point.name}: recovery`);
+    const recoveryMs = Date.now() - t0;
+    await sleep(2500); // query_log is flushed every 2 s
+    const dedup = (await (await fetch(`http://localhost:${recovered.port}/debug/stats?fresh=1`)).json()).dedup;
+    const final = await probe.countFinal(tenant);
+    const distinct = await probe.distinctIds(tenant);
+    const unmerged = await probe.count(tenant);
+    return {
+      point: point.name,
+      component: point.component,
+      description: point.description,
+      sent: RAW_SINK_N,
+      duplicatesProduced: 0,
+      storedAtCrash,
+      committedAtCrash,
+      duplicatesProcessed: dedup.rows, // rows the restart inserted again and ClickHouse dropped (same token)
+      duplicatesStored: final - distinct,
+      lost: RAW_SINK_N - distinct,
+      recoveryMs,
+      crashed,
+      notes: `re-inserted batches dropped by their dedup token: ${dedup.blocks} (${dedup.rows} rows); copies before a merge: ${unmerged - distinct}`,
+    };
+  } finally {
+    for (const p of procs) if (p.proc.exitCode === null && p.proc.signalCode === null) p.proc.kill('SIGKILL');
+    await Promise.all(procs.map((p) => p.exited));
+    await probe.close();
+    await deleteTopic(topic);
+    await deleteTopic(dlqTopic);
+  }
+}
+
 export const SCENARIOS: Readonly<Record<string, Scenario>> = {
   consumer: consumerScenario,
   api: apiScenario,
@@ -489,4 +553,5 @@ export const SCENARIOS: Readonly<Record<string, Scenario>> = {
   replay: replayScenario,
   relay: relayScenario,
   admin: adminScenario,
+  'raw-sink': rawSinkScenario,
 };

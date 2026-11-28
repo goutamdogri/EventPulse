@@ -163,6 +163,16 @@ SETTINGS non_replicated_deduplication_window = 1000;
 | E2E | ClickHouse stopped for 30 s via Toxiproxy | Lag grows, ingest unaffected, drain after restart, no loss |
 | E2E | Poison record | Goes to DLQ with `dlq_meta`, partition keeps flowing |
 
+### 1.8 Implementation notes (where the build differs from the plan above)
+
+- **Dedup-hit detection:** ClickHouse 25.8 reports a block dropped by its `insert_deduplication_token` with the same `written_rows` as a stored block, so the insert response cannot show a dedup hit. Every INSERT gets a `query_id` with a per-process prefix. `DedupTracker` reads `ProfileEvents['DuplicatedInsertedBlocks']` for those ids from `system.query_log`, a few seconds behind (`DEDUP_POLL_MS`).
+- **Four crash points, not three:** `raw-sink:before-insert` was added (the batch is cut and its token fixed, nothing sent). It is also where errors are injected before the insert. `raw-sink:after-insert-before-commit` can inject an error too (a lost response after a successful insert). The scenarios use `@N` hit counts instead of `@bN`, because three partitions flush concurrently, so "the Nth batch" is not a stable unit.
+- **Shared code:** the parser and the DLQ publisher moved from consumer-sink to a new `packages/sink-common` (not a `packages/dlq`). consumer-sink, dlq-replay and the correctness tests import it from there.
+- **A failed batch is retried exactly as it was cut** (kept in memory as `pending`), even if more records were buffered in the meantime. Re-cutting it bigger would give it a new token.
+- **Redelivered offsets** (at or below the highest buffered offset of the assignment) are skipped, never buffered twice.
+- **Defaults:** `CH_MEM=6g` (the dev machine has 14 GB), `CONSUMER_FROM_BEGINNING=true` for the new group, so ClickHouse receives the whole retained history of `events.raw`.
+- The SQL guard is a unit test (`packages/clickhouse/src/no-sql-interpolation.spec.ts`). Diagnostics are in `clickhouse/queries/diagnostics/`. `clickhouse/` is now part of the guarantee-check source hash.
+
 ### Done when
 
 - [ ] `make up` starts ClickHouse with limits, runs ClickHouse migrations, and runs `sink-clickhouse` (role raw).

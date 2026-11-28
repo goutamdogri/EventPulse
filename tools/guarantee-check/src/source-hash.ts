@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-export const SOURCE_DIRS = ['packages', 'services', 'tests', 'tools', 'db', 'schemas'];
+export const SOURCE_DIRS = ['packages', 'services', 'tests', 'tools', 'db', 'schemas', 'clickhouse'];
 /** Docs, and this checker itself (changing it does not change any test result). */
 export const SOURCE_EXCLUDE = [/\.md$/i, /^tools\/guarantee-check\//];
 

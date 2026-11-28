@@ -2,7 +2,7 @@
 // crash-matrix runner (tests/correctness/crash-matrix) builds its scenarios from here, so a point added without
 // a matrix scenario fails the build.
 //
-// Name format: <component>:<step>. Later Stage 3 steps add replay:*, relay:*, admin:*.
+// Name format: <component>:<step>. Stage 4 adds raw-sink:* (later processor:*, agg-sink:*).
 
 export interface CrashPointInfo {
   readonly name: string;
@@ -30,6 +30,11 @@ export const CRASH_POINTS = [
   { name: 'relay:before-publish', component: 'relay', description: 'outbox-relay: rows claimed (attempts + 1 committed) and locked, nothing produced' },
   { name: 'relay:after-publish-before-mark', component: 'relay', description: 'outbox-relay: batch acknowledged by Kafka, published_at not set' },
   { name: 'relay:after-mark-before-commit', component: 'relay', description: 'outbox-relay: batch acknowledged, published_at set, transaction not committed' },
+  // Stage 4 (S4-F1): sink-clickhouse, role raw (group sink-clickhouse -> events_raw).
+  { name: 'raw-sink:after-fetch', component: 'raw-sink', description: 'sink-clickhouse: records fetched and buffered (offsets resolved locally), nothing inserted or committed' },
+  { name: 'raw-sink:before-insert', component: 'raw-sink', description: 'sink-clickhouse: batch cut and its dedup token fixed, INSERT not sent' },
+  { name: 'raw-sink:after-insert-before-commit', component: 'raw-sink', description: 'sink-clickhouse: batch inserted into events_raw (acked), Kafka offset not committed' },
+  { name: 'raw-sink:after-commit', component: 'raw-sink', description: 'sink-clickhouse: batch inserted and its Kafka offset committed' },
 ] as const satisfies readonly CrashPointInfo[];
 
 export type CrashPointName = (typeof CRASH_POINTS)[number]['name'];

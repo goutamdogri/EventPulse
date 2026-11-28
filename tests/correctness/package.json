@@ -8,17 +8,19 @@
   "scripts": {
     "pretest": "pnpm --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/outbox build",
     "test": "vitest run",
-    "pretest:e2e": "pnpm --filter @eventpulse/consumer-sink --filter @eventpulse/ingest-api --filter @eventpulse/admin-api --filter @eventpulse/outbox-relay build",
+    "pretest:e2e": "pnpm --filter @eventpulse/consumer-sink --filter @eventpulse/ingest-api --filter @eventpulse/admin-api --filter @eventpulse/outbox-relay --filter @eventpulse/sink-clickhouse build",
     "test:e2e": "vitest run --config ./vitest.config.e2e.ts",
     "crash-matrix": "pnpm test:e2e test/crash-matrix.e2e-spec.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "@eventpulse/clickhouse": "workspace:*",
     "@eventpulse/fault-injector": "workspace:*",
     "@eventpulse/idempotency": "workspace:*",
     "@eventpulse/kafka-config": "workspace:*",
     "@eventpulse/outbox": "workspace:*",
     "@eventpulse/schema": "workspace:*",
+    "@eventpulse/sink-common": "workspace:*",
     "dotenv": "^18.0.10",
     "pg": "^8.23.1"
   },

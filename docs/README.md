@@ -20,14 +20,18 @@
 | [0006](adr/0006-retry-topics-vs-in-process.md) | Retry tiers on Kafka topics, DLQ with an index |
 | [0007](adr/0007-polling-outbox-vs-cdc.md) | Transactional outbox with a polling, single-leader relay |
 | [0008](adr/0008-event-time-and-order-insensitivity.md) | Event time rules, skew bounds at the API, order-insensitive sink |
+| [0009](adr/0009-clickhouse-raw-schema.md) | ClickHouse `events_raw`: ordering key, day partitions, column types (hypotheses for W1/W7/W10) |
+| [0010](adr/0010-clickhouse-dedup.md) | ClickHouse dedup: ReplacingMergeTree + insert dedup token for raw; the processor protects aggregates |
 
 ## Runbooks
 
 - [DLQ triage and replay](runbooks/dlq-triage-and-replay.md)
 - [The outbox is stuck](runbooks/outbox-stuck.md)
 - [Schema change](runbooks/schema-change.md)
+- [The ClickHouse raw sink is lagging](runbooks/clickhouse-sink-lag.md)
 
 ## Plans
 
 - [Stage 2 server build plan](plans/stage-2-server-build-plan.md)
 - [Stage 3 server build plan](plans/stage-3-server-build-plan.md)
+- [Stage 4 server build plan](plans/stage-4-server-build-plan.md)

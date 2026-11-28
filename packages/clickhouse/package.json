@@ -1,0 +1,27 @@
+{
+  "name": "@eventpulse/clickhouse",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 4 (S4-F1): the one ClickHouse client wrapper: connection config, parameterized queries, batch inserts with an insert dedup token, error classification.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": { "@clickhouse/client": "^1.25.0" },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "fast-check": "^4.11.0",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

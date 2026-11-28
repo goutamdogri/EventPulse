@@ -1,5 +1,5 @@
 import { REPLAY_HEADERS } from '@eventpulse/retry';
-import { DLQ_HEADERS, toDlqMessage } from './dlq-publisher.js';
+import { DLQ_HEADERS, toDlqMessage } from './dlq.js';
 
 describe('toDlqMessage', () => {
   const raw = {

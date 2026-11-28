@@ -44,6 +44,20 @@ scrape_configs:
     static_configs:
       - targets: ["host.docker.internal:8021", "host.docker.internal:8022"]
 
+  # Stage 4 (S4-F1): sink-clickhouse instances (8030 = default, 8031/8032 = extra instances or roles).
+  - job_name: eventpulse-sink-clickhouse
+    scrape_interval: 1s
+    scrape_timeout: 1s
+    static_configs:
+      - targets: ["host.docker.internal:8030", "host.docker.internal:8031", "host.docker.internal:8032"]
+
+  # Stage 4: ClickHouse's built-in exporter (same compose network: the service name works).
+  - job_name: clickhouse
+    scrape_interval: 2s
+    scrape_timeout: 2s
+    static_configs:
+      - targets: ["clickhouse:9363"]
+
   # node_exporter runs with network_mode: host, so it is NOT reachable as "node-exporter".
   - job_name: node
     static_configs:

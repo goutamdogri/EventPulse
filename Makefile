@@ -1,4 +1,4 @@
-# EventPulse: one entry point for the current pipeline (Stage 3: Correctness).
+# EventPulse: one entry point for the current pipeline (Stage 4: Stream Processing and Analytics, in progress).
 # `make` or `make help` lists every target.
 
 SHELL := /bin/bash
@@ -10,6 +10,10 @@ SINK          := pnpm --filter @eventpulse/consumer-sink
 API           := pnpm --filter @eventpulse/ingest-api
 ADMIN         := pnpm --filter @eventpulse/admin-api
 RELAY         := pnpm --filter @eventpulse/outbox-relay
+CHSINK        := pnpm --filter @eventpulse/sink-clickhouse
+# Stage 4: ClickHouse tools read infra/compose/.env (passwords); variables already set in the environment win.
+CH_ENV        := node --env-file-if-exists=infra/compose/.env
+CH_EXEC       := docker exec -i ep-clickhouse sh -c
 CORRECTNESS   := pnpm --filter @eventpulse/correctness-tests
 UNIT_PACKAGES := --filter "./packages/*" --filter "./services/*" --filter "./tools/*" --filter "./tests/*"
 TOXI_URL      ?= http://localhost:8474
@@ -26,9 +30,9 @@ help: ## List targets
 
 # --- Pipeline ---
 .PHONY: up down lag audit reset
-up: ## Whole pipeline: containers, topics, migrations, schemas, tenants, build, consumer-sink, ingest-api, admin-api, outbox-relay
+up: ## Whole pipeline: containers (ClickHouse too), topics, migrations, schemas, tenants, build, consumer-sink, ingest-api, admin-api, outbox-relay, sink-clickhouse
 	scripts/up.sh
-down: ## Stop the four services gracefully (containers keep running)
+down: ## Stop the five services gracefully (containers keep running)
 	scripts/down.sh
 lag: ## Consumer group lag per partition
 	scripts/lag.sh
@@ -54,10 +58,31 @@ define toxi_proxy
 	         -d '{"name":"$(1)","listen":"0.0.0.0:$(2)","upstream":"$(3)","enabled":true}' >/dev/null \
 	       && echo 'toxiproxy: proxy "$(1)" created'; }
 endef
-toxiproxy: ## Create the Toxiproxy proxies if missing: "pg" (:15434), "redis" (:16379), "registry" (:18081)
+toxiproxy: ## Create the Toxiproxy proxies if missing: "pg" (:15434), "redis" (:16379), "registry" (:18081), "ch" (:18123)
 	$(call toxi_proxy,pg,15434,postgres:5432)
 	$(call toxi_proxy,redis,16379,redis:6379)
 	$(call toxi_proxy,registry,18081,host.docker.internal:8081)
+	$(call toxi_proxy,ch,18123,clickhouse:8123)
+
+# --- ClickHouse (S4-F1: clickhouse/migrations, tools/ch-migrate, docs/runbooks/clickhouse-sink-lag.md) ---
+.PHONY: ch-up ch-client ch-migrate ch-migrate-test ch-status ch-parts ch-reset
+ch-up: ## ClickHouse container (limits CH_CPUS / CH_MEM in infra/compose/.env), wait until healthy
+	$(COMPOSE_CORE) up -d clickhouse
+	@for i in $$(seq 1 60); do [ "$$(docker inspect -f '{{.State.Health.Status}}' ep-clickhouse)" = healthy ] && exit 0; sleep 1; done; echo "clickhouse not healthy after 60 s"; exit 1
+ch-client: ## clickhouse-client in the container as the writer user (database eventpulse)
+	@docker exec -it ep-clickhouse sh -c 'clickhouse-client --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" -d "$${CLICKHOUSE_DB:-eventpulse}"'
+ch-migrate: ## Apply pending ClickHouse migrations to the dev database (eventpulse)
+	$(CH_ENV) tools/ch-migrate/src/cli.ts up
+ch-migrate-test: ## Apply pending ClickHouse migrations to the test database (eventpulse_test)
+	CLICKHOUSE_DB=eventpulse_test $(CH_ENV) tools/ch-migrate/src/cli.ts up
+ch-status: ## Applied and pending ClickHouse migrations of the dev database
+	$(CH_ENV) tools/ch-migrate/src/cli.ts status
+ch-parts: ## Active parts, rows and size per table and partition (dev database)
+	@$(CH_EXEC) 'clickhouse-client --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" --queries-file /dev/stdin' < clickhouse/queries/diagnostics/parts.sql
+ch-reset: ## DESTRUCTIVE: empty the dev ClickHouse database eventpulse (asks first), then make ch-migrate
+	@read -r -p "Delete ALL data of ClickHouse database eventpulse? Type yes: " a && [ "$$a" = yes ] || { echo aborted; exit 1; }
+	@$(CH_EXEC) 'clickhouse-client --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" --queries-file /dev/stdin' < clickhouse/queries/diagnostics/reset-dev.sql
+	$(MAKE) ch-migrate
 
 # --- Database (db/migrations, run through consumer-sink, which owns the events table) ---
 .PHONY: migrate migrate-down migrate-test migrate-new
@@ -90,20 +115,24 @@ dlq-replay: ## DLQ tool: make dlq-replay ARGS="replay --error-class PERMANENT_DB
 	node tools/dlq-replay/src/cli.ts $(or $(ARGS),--help)
 
 # --- Tenant config and outbox (S3-F4: services/admin-api, services/outbox-relay, docs/runbooks/outbox-stuck.md) ---
-.PHONY: seed-tenants admin-start relay-start outbox
+.PHONY: seed-tenants admin-start relay-start outbox sink-ch-start sink-ch-stats
 seed-tenants: ## Insert the tenants of ingest-api's API_KEYS into `tenants` (idempotent)
 	scripts/seed-tenants.sh
 admin-start: ## admin-api on :8020 (services/admin-api/.env), foreground
 	$(ADMIN) start:prod
 relay-start: ## outbox-relay on :8021 (services/outbox-relay/.env), foreground; a 2nd one: PORT=8022 stands by
 	$(RELAY) start:prod
+sink-ch-start: ## sink-clickhouse on :8030 (services/sink-clickhouse/.env), foreground
+	$(CHSINK) start:prod
+sink-ch-stats: ## sink-clickhouse buffers, last token, errors, dedup hits, lag (from its /debug/stats)
+	@curl -sf 'localhost:8030/debug/stats?fresh=1' | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(JSON.stringify({raw:j.raw,dedup:j.dedup,lag:j.lag,clickhouse_up:j.clickhouse_up},null,2))})' || echo "sink-clickhouse not reachable on :8030"
 outbox: ## Outbox backlog, oldest unpublished age, relay leader (from the relay's /debug/stats)
 	@curl -sf localhost:8021/debug/stats | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(JSON.stringify({leader:j.is_leader,backlog:j.backlog,published:j.relay.published,republished:j.relay.republished,failed_cycles:j.relay.failedCycles,last_error:j.relay.lastError},null,2))})' || echo "outbox-relay not reachable on :8021"
 
 # --- Build and run single services ---
 .PHONY: build api-start api-start-pinned consumer-start consumer-start-pinned
-build: ## Build the shared packages and the four services
-	$(API) build && $(SINK) build && $(ADMIN) build && $(RELAY) build
+build: ## Build the shared packages and the five services
+	$(API) build && $(SINK) build && $(ADMIN) build && $(RELAY) build && $(CHSINK) build
 api-start: ## ingest-api on :8000 (services/ingest-api/.env), foreground
 	$(API) start:prod
 api-start-pinned: ## Same, pinned with taskset to SERVER_CPUS (default 0,6)
@@ -114,18 +143,22 @@ consumer-start-pinned: ## Same, pinned with taskset to CONSUMER_CPUS (default 0,
 	$(SINK) start:pinned
 
 # --- Tests ---
-.PHONY: test test-e2e correctness crash-matrix test-all guarantees
+.PHONY: test test-e2e test-e2e-ch correctness crash-matrix test-all guarantees
 test: ## Unit tests of every package, service, tool and the correctness suite (no infrastructure)
 	pnpm --filter "./packages/*" build >/dev/null
 	pnpm $(UNIT_PACKAGES) --workspace-concurrency=1 test
-test-e2e: toxiproxy migrate-test ## Service e2e suites (Kafka + test database): consumer-sink, then ingest-api; writes their test reports
+test-e2e: toxiproxy migrate-test ch-migrate-test ## Service e2e suites (Kafka + test databases): consumer-sink, ingest-api, sink-clickhouse; writes their test reports
 	@mkdir -p $(REPORT_TMP)
 	$(SINK) test:e2e $(call json_report,consumer-sink-e2e); $(call stamp,consumer-sink-e2e)
 	$(API) test:e2e $(call json_report,ingest-api-e2e); $(call stamp,ingest-api-e2e)
-correctness: toxiproxy migrate-test ## Correctness suite (crash matrix, replay, retry, DLQ replay, outbox, time, G1/G4): regenerates the matrix + report
+	$(CHSINK) test:e2e $(call json_report,sink-clickhouse-e2e); $(call stamp,sink-clickhouse-e2e)
+test-e2e-ch: toxiproxy migrate-test ch-migrate-test ## Only the sink-clickhouse e2e suite (S4-F1); writes its test report
+	@mkdir -p $(REPORT_TMP)
+	$(CHSINK) test:e2e $(call json_report,sink-clickhouse-e2e); $(call stamp,sink-clickhouse-e2e)
+correctness: toxiproxy migrate-test ch-migrate-test ## Correctness suite (crash matrix, replay, retry, DLQ replay, outbox, time, G1/G4): regenerates the matrix + report
 	@mkdir -p $(REPORT_TMP)
 	$(CORRECTNESS) test:e2e $(call json_report,correctness); $(call stamp,correctness)
-crash-matrix: toxiproxy migrate-test ## Only the crash matrix; one point: make crash-matrix ONLY=consumer:after-db-commit
+crash-matrix: toxiproxy migrate-test ch-migrate-test ## Only the crash matrix; one point: make crash-matrix ONLY=consumer:after-db-commit
 	$(if $(ONLY),CRASH_MATRIX_ONLY=$(ONLY)) $(CORRECTNESS) crash-matrix
 test-all: test test-e2e correctness guarantees ## Everything above, in order
 guarantees: ## Every claim of docs/delivery-guarantees.md proved by a passing, current test; crash matrix complete (what CI runs)

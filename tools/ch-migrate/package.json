@@ -1,0 +1,23 @@
+{
+  "name": "@eventpulse/ch-migrate",
+  "version": "0.0.1",
+  "private": true,
+  "description": "S4-F1: applies clickhouse/migrations/NNNN_*.sql in order (idempotent statements, checksummed history in schema_migrations).",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "up": "node src/cli.ts up",
+    "status": "node src/cli.ts status",
+    "pretest": "pnpm --filter @eventpulse/clickhouse build",
+    "test": "vitest run --passWithNoTests",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@eventpulse/clickhouse": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto';
 import fc from 'fast-check';
 import { eventContentHash } from '@eventpulse/idempotency';
 import { BatchWriter } from '../../../services/consumer-sink/src/sink/batch-writer.js';
-import type { EventRow } from '../../../services/consumer-sink/src/sink/parse.js';
+import type { EventRow } from '@eventpulse/sink-common';
 import { StoreProbe, createTopic, deleteTopic, spawnSink, waitFor, waitReady } from '../src/harness.js';
 import type { SinkProcess } from '../src/harness.js';
 import { postEvent, spawnApi, waitApiReady } from '../src/api-process.js';

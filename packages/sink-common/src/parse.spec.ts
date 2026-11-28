@@ -39,6 +39,8 @@ describe('parseMessage', () => {
         payload: '{"a":1}',
         received_at: '2026-11-22T05:00:00.123Z',
         content_hash: eventContentHash(body),
+        source: null,
+        payload_obj: { a: 1 },
         partition: 2,
         offset: '41',
       },
@@ -89,7 +91,7 @@ describe('parseMessage', () => {
 });
 
 describe('S3-F7 Avro values', () => {
-  const V2 = readSchemaFile(resolve(import.meta.dirname, '../../../../schemas'), 'events/v2.avsc').parsed;
+  const V2 = readSchemaFile(resolve(import.meta.dirname, '../../../schemas'), 'events/v2.avsc').parsed;
   const serde = new EventSerde(undefined, { subject: 'events.raw-value', schema: V2 });
   serde.useWriterId(24);
   const avroMessage = (o: Record<string, unknown> = {}) => {

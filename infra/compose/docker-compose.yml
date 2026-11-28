@@ -136,6 +136,7 @@ services:
   #   ingest-api                 -> localhost:16379 (proxy "redis") -> redis:6379      (Stage 3: C5, S3-F1 e2e tests)
   #   ingest-api / consumer-sink -> localhost:18081 (proxy "registry") -> host:8081    (Stage 3: C11, S3-F7 e2e tests;
   #                                 the registry runs in the Kafka compose project, so it is reached through the host)
+  #   sink-clickhouse            -> localhost:18123 (proxy "ch")    -> clickhouse:8123 (Stage 4: W9, S4-F1 e2e tests)
   # The proxies are created through the HTTP API on :8474 by `make toxiproxy` (idempotent; recreating this
   # container loses them). Normal runs connect straight to :5434 / :6379. It shares the monitoring cores.
   toxiproxy:
@@ -147,6 +148,7 @@ services:
       - "15434:15434"     # the proxied Postgres port
       - "16379:16379"     # the proxied Redis port
       - "18081:18081"     # the proxied Schema Registry port
+      - "18123:18123"     # the proxied ClickHouse HTTP port
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -197,7 +199,44 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # Stage 4 (S4-F1): analytics store. Single node (replication and sharding come later), explicit CPU and memory
+  # limits so query and insert numbers are reproducible (CH_CPUS / CH_MEM in .env). The image creates the
+  # writer user (CLICKHOUSE_USER, with SQL access management) and the database; users.d adds the read-only user.
+  #   8123 HTTP (the Node client, clickhouse-benchmark over HTTP)   9000 native (clickhouse-client)   9363 /metrics
+  # The DDL lives in clickhouse/migrations and is applied by tools/ch-migrate (make ch-migrate).
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8
+    container_name: ep-clickhouse
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-eventpulse}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-eventpulse}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in infra/compose/.env}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+      CLICKHOUSE_READER_PASSWORD: ${CLICKHOUSE_READER_PASSWORD:?set CLICKHOUSE_READER_PASSWORD in infra/compose/.env}
+    cpus: ${CH_CPUS:-4}
+    mem_limit: ${CH_MEM:-6g}
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+      - "9363:9363"
+    volumes:
+      - chdata:/var/lib/clickhouse
+      - ./clickhouse/config.d/eventpulse.xml:/etc/clickhouse-server/config.d/eventpulse.xml:ro
+      - ./clickhouse/users.d/eventpulse.xml:/etc/clickhouse-server/users.d/eventpulse.xml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --user \"$$CLICKHOUSE_USER\" --password \"$$CLICKHOUSE_PASSWORD\" -q 'SELECT 1' >/dev/null"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+    restart: unless-stopped
+
 volumes:
+  chdata:
+    name: eventpulse-chdata
   prom-data:
     name: eventpulse-prom-data
   grafana-data:
