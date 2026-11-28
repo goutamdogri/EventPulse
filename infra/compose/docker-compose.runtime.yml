@@ -1,0 +1,113 @@
+# EventPulse runtime dependencies: what the services need to run.
+#   Postgres (metadata, outbox, dlq_meta; the Stage 1-3 events table), Redis (API idempotency keys),
+#   ClickHouse (Stage 4 analytics store).
+# Kafka, its topics and the Schema Registry are in docker-compose.kafka.yml (a separate project).
+# Observability is in docker-compose.monitoring.yml, test tooling (Toxiproxy) in docker-compose.test.yml.
+#
+# Usually run through docker-compose.yml, which includes all three (make infra-up).
+# This file also works alone, without monitoring or test tooling (make runtime-up):
+#   docker compose -f docker-compose.runtime.yml up -d
+# Compose then calls the monitoring / test containers of the same project "orphans". NEVER add --remove-orphans
+# here (it would delete them); make runtime-up sets COMPOSE_IGNORE_ORPHANS=true to silence the warning.
+#
+# CPU layout of the dev machine: see docker-compose.yml.
+
+name: eventpulse
+
+x-postgres-cpus: &postgres-cpus "1,7,2,8"
+
+services:
+  postgres:
+    image: postgres:15
+    container_name: ep-postgres
+    cpuset: *postgres-cpus
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in infra/compose/.env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in infra/compose/.env}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in infra/compose/.env}
+    command: >
+      postgres
+      -c shared_preload_libraries=pg_stat_statements
+      -c max_connections=100
+      -c log_min_duration_statement=200
+    cpus: 2
+    mem_limit: 2g
+    shm_size: 512m
+    ports:
+      - "5434:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    restart: unless-stopped
+
+  # Stage 3 (S3-F1): API idempotency keys. A CACHE by design: no persistence (correctness never depends on it; the
+  # sink's (tenant_id, event_id) key does). noeviction: when full, writes fail (visible, handled by
+  # IDEM_FAILURE_POLICY) instead of keys being silently evicted. Single instance; clustering comes in Stage 5.
+  # Tests use database 15 (redis://localhost:6379/15), never 0.
+  redis:
+    image: redis:7.4.2-alpine
+    container_name: ep-redis
+    cpuset: *postgres-cpus
+    command: >
+      redis-server
+      --appendonly no
+      --save ""
+      --maxmemory 1gb
+      --maxmemory-policy noeviction
+    cpus: 1
+    # maxmemory (1 GB, ~3.9 M idempotency keys = ~1,000 events/s over the 1 h IDEM_TTL_S window, ADR 0004)
+    # plus headroom for buffers and fragmentation, so the container is never OOM-killed before Redis says "full".
+    mem_limit: 1280m
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    restart: unless-stopped
+
+  # Stage 4 (S4-F1): analytics store. Single node (replication and sharding come later), explicit CPU and memory
+  # limits so query and insert numbers are reproducible (CH_CPUS / CH_MEM in .env). The image creates the
+  # writer user (CLICKHOUSE_USER, with SQL access management) and the database; users.d adds the read-only user.
+  #   8123 HTTP (the Node client, clickhouse-benchmark over HTTP)   9000 native (clickhouse-client)   9363 /metrics
+  # The DDL lives in clickhouse/migrations and is applied by tools/ch-migrate (make ch-migrate).
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8
+    container_name: ep-clickhouse
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-eventpulse}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-eventpulse}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in infra/compose/.env}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+      CLICKHOUSE_READER_PASSWORD: ${CLICKHOUSE_READER_PASSWORD:?set CLICKHOUSE_READER_PASSWORD in infra/compose/.env}
+    cpus: ${CH_CPUS:-4}
+    mem_limit: ${CH_MEM:-6g}
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+      - "9363:9363"
+    volumes:
+      - chdata:/var/lib/clickhouse
+      - ./clickhouse/config.d/eventpulse.xml:/etc/clickhouse-server/config.d/eventpulse.xml:ro
+      - ./clickhouse/users.d/eventpulse.xml:/etc/clickhouse-server/users.d/eventpulse.xml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --user \"$$CLICKHOUSE_USER\" --password \"$$CLICKHOUSE_PASSWORD\" -q 'SELECT 1' >/dev/null"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+    name: eventpulse-postgres-data
+  chdata:
+    name: eventpulse-chdata

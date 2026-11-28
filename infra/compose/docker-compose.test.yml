@@ -1,0 +1,37 @@
+# EventPulse test tooling: containers only the e2e / correctness suites and the fault experiments use, never the
+# services themselves. Today that is Toxiproxy.
+# (The test DATABASES are not here: eventpulse_test lives in the same Postgres and ClickHouse containers as the dev
+# databases, created by make migrate-test / make ch-migrate-test.)
+#
+# Not runnable alone: Toxiproxy depends on the runtime services (postgres, redis). Run it through
+# docker-compose.yml (make infra-up), or start/stop just this group with make test-infra-up / test-infra-down.
+
+x-monitoring-cpus: &monitoring-cpus "5,11"
+
+services:
+  # Toxiproxy sits between a service and a dependency so tests and experiments can cut it off or slow it down.
+  #   consumer-sink / ingest-api -> localhost:15434 (proxy "pg")    -> postgres:5432   (B3, S2-F3/F4 e2e tests)
+  #   ingest-api                 -> localhost:16379 (proxy "redis") -> redis:6379      (Stage 3: C5, S3-F1 e2e tests)
+  #   ingest-api / consumer-sink -> localhost:18081 (proxy "registry") -> host:8081    (Stage 3: C11, S3-F7 e2e tests;
+  #                                 the registry runs in the Kafka compose project, so it is reached through the host)
+  #   sink-clickhouse            -> localhost:18123 (proxy "ch")    -> clickhouse:8123 (Stage 4: W9, S4-F1 e2e tests)
+  # The proxies are created through the HTTP API on :8474 by `make toxiproxy` (idempotent; recreating this
+  # container loses them). Normal runs connect straight to :5434 / :6379. It shares the monitoring cores.
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.13.0
+    container_name: ep-toxiproxy
+    cpuset: *monitoring-cpus
+    ports:
+      - "8474:8474"       # control API (curl localhost:8474/proxies)
+      - "15434:15434"     # the proxied Postgres port
+      - "16379:16379"     # the proxied Redis port
+      - "18081:18081"     # the proxied Schema Registry port
+      - "18123:18123"     # the proxied ClickHouse HTTP port
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped

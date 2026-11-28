@@ -5,6 +5,11 @@ SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
 COMPOSE_CORE  := docker compose -f infra/compose/docker-compose.yml
+# The core project is split into groups (infra/compose/docker-compose.yml includes them): runtime, monitoring, test.
+COMPOSE_RUNTIME := docker compose -f infra/compose/docker-compose.runtime.yml
+# Services of one group file (monitoring, test): resolved together with the runtime file they depend on, minus the
+# runtime services. Expanded only when a recipe uses it.
+group_services = $(shell cd infra/compose && comm -23 <(docker compose -f docker-compose.runtime.yml -f docker-compose.$(1).yml config --services | sort) <(docker compose -f docker-compose.runtime.yml config --services | sort))
 COMPOSE_KAFKA := docker compose -f infra/compose/docker-compose.kafka.yml
 SINK          := pnpm --filter @eventpulse/consumer-sink
 API           := pnpm --filter @eventpulse/ingest-api
@@ -42,11 +47,21 @@ reset: ## DESTRUCTIVE clean slate: truncate events, recreate topics, delete the 
 	scripts/reset.sh
 
 # --- Infrastructure ---
-.PHONY: infra-up infra-down kafka-up kafka-down toxiproxy
-infra-up: ## Postgres, Redis, Prometheus, Grafana, exporters, Toxiproxy (then make toxiproxy)
+.PHONY: infra-up infra-down runtime-up monitoring-up monitoring-down test-infra-up test-infra-down kafka-up kafka-down toxiproxy
+infra-up: ## All core containers: runtime (Postgres, Redis, ClickHouse) + monitoring + test tooling (then make toxiproxy)
 	$(COMPOSE_CORE) up -d
-infra-down: ## Stop the core containers (data volumes are kept)
+infra-down: ## Stop and remove the core containers (data volumes are kept)
 	$(COMPOSE_CORE) down
+runtime-up: ## Only the runtime group: Postgres, Redis, ClickHouse (docker-compose.runtime.yml)
+	COMPOSE_IGNORE_ORPHANS=true $(COMPOSE_RUNTIME) up -d
+monitoring-up: ## Start the monitoring group: Prometheus, node_exporter, Grafana, renderer, postgres/redis exporters
+	$(COMPOSE_CORE) up -d $(call group_services,monitoring)
+monitoring-down: ## Stop the monitoring group (e.g. to measure without its overhead); data volumes are kept
+	$(COMPOSE_CORE) stop $(call group_services,monitoring)
+test-infra-up: ## Start the test tooling group: Toxiproxy (then make toxiproxy)
+	$(COMPOSE_CORE) up -d $(call group_services,test)
+test-infra-down: ## Stop the test tooling group
+	$(COMPOSE_CORE) stop $(call group_services,test)
 kafka-up: ## 3 KRaft brokers + topic init + exporter
 	$(COMPOSE_KAFKA) up -d
 kafka-down: ## Stop the brokers

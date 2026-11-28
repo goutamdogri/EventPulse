@@ -14,7 +14,7 @@ running() { [ -f "$RUN/$1.pid" ] && kill -0 "$(cat "$RUN/$1.pid")" 2>/dev/null; 
 if running ingest-api || running consumer-sink || running admin-api || running outbox-relay || running sink-clickhouse; then echo "already running (make down to stop)"; exit 1; fi
 
 echo "[1/6] Postgres + ClickHouse + observability"
-docker compose -f infra/compose/docker-compose.yml up -d >/dev/null
+docker compose -f infra/compose/docker-compose.yml up -d >/dev/null   # runtime + monitoring + test groups (one project)
 echo "[2/6] Kafka (3 brokers) + topics"
 docker compose -f infra/compose/docker-compose.kafka.yml up -d >/dev/null
 for i in $(seq 1 120); do

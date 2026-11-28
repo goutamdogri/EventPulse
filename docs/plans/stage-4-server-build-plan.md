@@ -28,7 +28,7 @@
 ### Target repo layout after Stage 4
 
 ```
-infra/compose/docker-compose.yml               # + clickhouse (CPU/mem limits), toxiproxy proxy "ch" (step 1)
+infra/compose/docker-compose.yml               # entry point: includes .runtime.yml (+ clickhouse, step 1), .monitoring.yml, .test.yml (toxiproxy proxy "ch")
 infra/compose/clickhouse/                      # config.d / users.d overrides, query_api user + row policy (steps 1, 8)
 infra/compose/docker-compose.kafka.yml         # + events.late (step 4), aggregates.out (step 6)
 clickhouse/migrations/0001..00NN_*.sql         # ClickHouse DDL, applied by tools/ch-migrate (steps 1, 2, 4, 6, 8)
@@ -82,7 +82,7 @@ Notes:
 
 ### 1.1 Infrastructure
 
-- `infra/compose/docker-compose.yml`: add a `clickhouse` service (`clickhouse/clickhouse-server`, pinned version) with explicit `cpus` and `mem_limit` from `.env` (`CH_CPUS=4`, `CH_MEM=8g`), `ulimits nofile 262144`, a named volume `chdata`, port 8123 (HTTP) and 9000 (native), and a healthcheck (`clickhouse-client -q 'SELECT 1'`).
+- `infra/compose/docker-compose.runtime.yml` (the core compose file is split into runtime, monitoring and test groups, included by `docker-compose.yml`): add a `clickhouse` service (`clickhouse/clickhouse-server`, pinned version) with explicit `cpus` and `mem_limit` from `.env` (`CH_CPUS=4`, `CH_MEM=8g`), `ulimits nofile 262144`, a named volume `chdata`, port 8123 (HTTP) and 9000 (native), and a healthcheck (`clickhouse-client -q 'SELECT 1'`).
 - `infra/compose/clickhouse/config.d/eventpulse.xml`: turn on `query_log`, `part_log` and `metric_log` so W-experiments can read them. Set `max_server_memory_usage_to_ram_ratio`, and add a `prometheus` endpoint on `:9363` (ClickHouse's built-in exporter) that is scraped by `prometheus-config.yml`.
 - `infra/compose/clickhouse/users.d/eventpulse.xml`: user `eventpulse_writer` (inserts, DDL for the migrator) and user `eventpulse_reader` (read-only, used by tools). The `query_api` user is added in step 8.
 - Toxiproxy: add proxy `ch` (`:18123 -> clickhouse:8123`) to `make toxiproxy`, so W9 can slow ClickHouse down.
@@ -171,6 +171,7 @@ SETTINGS non_replicated_deduplication_window = 1000;
 - **A failed batch is retried exactly as it was cut** (kept in memory as `pending`), even if more records were buffered in the meantime. Re-cutting it bigger would give it a new token.
 - **Redelivered offsets** (at or below the highest buffered offset of the assignment) are skipped, never buffered twice.
 - **Defaults:** `CH_MEM=6g` (the dev machine has 14 GB), `CONSUMER_FROM_BEGINNING=true` for the new group, so ClickHouse receives the whole retained history of `events.raw`.
+- **Compose split (after step 1):** `infra/compose/docker-compose.yml` is now an entry point that includes `docker-compose.runtime.yml` (Postgres, Redis, ClickHouse; also runs alone), `docker-compose.monitoring.yml` (Prometheus, Grafana, exporters) and `docker-compose.test.yml` (Toxiproxy) as one project. `docker-compose.kafka.yml` is unchanged. Targets: `make runtime-up`, `monitoring-up/-down`, `test-infra-up/-down`.
 - The SQL guard is a unit test (`packages/clickhouse/src/no-sql-interpolation.spec.ts`). Diagnostics are in `clickhouse/queries/diagnostics/`. `clickhouse/` is now part of the guarantee-check source hash.
 
 ### Done when
