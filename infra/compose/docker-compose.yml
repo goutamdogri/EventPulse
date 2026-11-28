@@ -19,8 +19,10 @@
 #   ClickHouse     -> CH_CPUS cores, not pinned (cpus limit in docker-compose.runtime.yml)
 # Edit the cpuset values if your pinning changes (each file has its own copy of the anchor it uses).
 #
-# Versions: monitoring images use :latest. Record what you actually ran with `docker compose images`
-# and pin those tags once results matter (methodology: record versions with every result).
+# Versions: every image has a version tag (no :latest), so a re-pull never changes what an experiment ran on.
+# The monitoring images were pinned on 2026-11-28 to the versions that had been running (digests checked).
+# Postgres (15) and ClickHouse (25.8) are pinned to a major/minor line and take patch updates on a pull.
+# (docker compose images).
 
 name: eventpulse
 

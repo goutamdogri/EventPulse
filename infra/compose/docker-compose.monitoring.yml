@@ -12,7 +12,7 @@ x-monitoring-cpus: &monitoring-cpus "5,11"
 
 services:
   prom-server:
-    image: prom/prometheus:latest
+    image: prom/prometheus:v3.15.0
     container_name: ep-prometheus
     cpuset: *monitoring-cpus
     ports:
@@ -32,7 +32,7 @@ services:
     restart: unless-stopped
 
   node-exporter:
-    image: prom/node-exporter:latest
+    image: prom/node-exporter:v1.12.1
     container_name: ep-node-exporter
     cpuset: *monitoring-cpus
     pid: host
@@ -52,7 +52,7 @@ services:
     restart: unless-stopped
 
   renderer:
-    image: grafana/grafana-image-renderer:latest
+    image: grafana/grafana-image-renderer:v5.12.10
     container_name: ep-grafana-renderer
     cpuset: *monitoring-cpus
     environment:
@@ -60,7 +60,7 @@ services:
     restart: unless-stopped
 
   grafana:
-    image: grafana/grafana-oss:latest
+    image: grafana/grafana-oss:13.0.2
     container_name: ep-grafana
     cpuset: *monitoring-cpus
     ports:
