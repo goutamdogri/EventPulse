@@ -8,7 +8,7 @@ import type { RecordSerde } from '@eventpulse/schema';
 import type { RawMessage } from '@eventpulse/sink-common';
 import type { RecordDecoder } from '../raw/writer.js';
 
-/** The events.late-value record (schemas/events-late/v1.avsc). */
+/** The events.late-value record (schemas/events-late/v2.avsc; v1 records read possible_duplicate = false). */
 export interface LateRecord {
   event_id: string;
   tenant_id: string;
@@ -23,6 +23,7 @@ export interface LateRecord {
   lateness_ms: number;
   rejected_windows: string[];
   reason: string;
+  possible_duplicate: boolean;
   processor_id: string;
   src_topic: string;
   src_partition: number;
@@ -44,6 +45,7 @@ export interface LateRow {
   lateness_ms: number;
   rejected_windows: string[];
   reason: string;
+  possible_duplicate: 0 | 1;
   processor_id: string;
   src_topic: string;
   src_partition: number;
@@ -66,6 +68,7 @@ export function toLateRow(r: LateRecord): LateRow {
     lateness_ms: Number(r.lateness_ms),
     rejected_windows: r.rejected_windows,
     reason: r.reason,
+    possible_duplicate: r.possible_duplicate ? 1 : 0,
     processor_id: r.processor_id,
     src_topic: r.src_topic,
     src_partition: r.src_partition,
@@ -74,7 +77,7 @@ export function toLateRow(r: LateRecord): LateRow {
   };
 }
 
-const codeOf = (e: unknown): string =>
+export const avroErrorCode = (e: unknown): string =>
   e instanceof UnknownSchemaIdError ? 'unknown_schema_id' : e instanceof IncompatibleWriterError ? 'incompatible_schema' : e instanceof NotAvroError ? 'not_avro' : e instanceof AvroDecodeError ? 'avro_decode' : 'avro_decode';
 
 export function lateDecoder(serde: Pick<RecordSerde<LateRecord>, 'prefetch' | 'decode'>): RecordDecoder<LateRow> {
@@ -87,7 +90,7 @@ export function lateDecoder(serde: Pick<RecordSerde<LateRecord>, 'prefetch' | 'd
         rec = serde.decode(m.value);
       } catch (e) {
         if (!(e instanceof UnknownSchemaIdError || e instanceof IncompatibleWriterError || e instanceof NotAvroError || e instanceof AvroDecodeError)) throw e; // not prefetched: a bug, never a dead letter
-        const code = codeOf(e);
+        const code = avroErrorCode(e);
         return { ok: false, letter: { raw: m, errorClass: classifyParseCode(code), errorCode: code, errorMessage: (e as Error).message, attempts: 0 } };
       }
       const row = toLateRow(rec);

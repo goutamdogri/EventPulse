@@ -17,10 +17,14 @@
 // (early / final / late_update, with the deterministic version) in `pending`, which the processor publishes and acks.
 // A window evicted with an unbuilt change has its record built first: no final is ever lost to eviction.
 //
-// Step 6 adds the event dedup.
+// Dedup (S4-F6, dedup.ts, opt-in with `dedup: true`): an event whose tenant|event_id was already merged in this
+// partition is skipped entirely (no contribution, so no version change) and reported as `duplicate`. The index forgets
+// an id once every window the event could touch is evicted (occurred_at + max window size + L <= W); a copy after that
+// is beyond the lateness in all its windows anyway, and is reported `beyondDedupHorizon` (possible_duplicate).
 
 import { addEvent, aggOut } from './aggregate.js';
 import type { AggOut } from './aggregate.js';
+import { DedupIndex } from './dedup.js';
 import { PendingEmissions, buildRecord } from './emitter.js';
 import type { EmitKind } from './emitter.js';
 import { PartitionState } from './state.js';
@@ -50,6 +54,10 @@ export interface EventResult {
   stateLimitWindows: string[];
   /** watermark - occurred_at (ms), when the watermark is known: how far behind the watermark the event is. */
   latenessMs: number | null;
+  /** Dedup on: this tenant|event_id was already merged in this partition. Nothing was merged (assigned 0). */
+  duplicate: boolean;
+  /** Dedup on: the event is past the dedup horizon (every window it could touch is evicted): it may be a duplicate. */
+  beyondDedupHorizon: boolean;
 }
 
 export interface SnapshotRow extends AggOut {
@@ -80,6 +88,8 @@ export interface EngineOptions {
   maxKeys?: number;
   /** ALLOWED_LATENESS_MS (default 0: a window is evicted as soon as it fires). */
   allowedLatenessMs?: number;
+  /** PROCESSOR_DEDUP: skip events already merged in this partition (default off; the processor turns it on). */
+  dedup?: boolean;
 }
 
 const toRow = (e: WindowEntry, partition: number): SnapshotRow => ({
@@ -110,6 +120,8 @@ export class WindowEngine {
   coalesced = 0;
   /** Built, not yet acknowledged emissions (survive eviction until acked). */
   readonly pending = new PendingEmissions();
+  /** The event dedup index (undefined when dedup is off). */
+  readonly dedup?: DedupIndex;
   private readonly openByWindow = new Map<string, number>();
   private readonly dirty = new Set<string>();
   /** Every window with end <= firedUpTo has fired: advance() only visits ends after it. */
@@ -124,11 +136,18 @@ export class WindowEngine {
     this.allowedLatenessMs = opts.allowedLatenessMs ?? 0;
     if (this.allowedLatenessMs < 0) throw new Error('allowed lateness must be >= 0');
     this.state = new PartitionState(partition, opts.maxKeys ?? Number.POSITIVE_INFINITY);
+    if (opts.dedup) this.dedup = new DedupIndex(Math.max(...this.specs.map((s) => s.sizeMs)) + this.allowedLatenessMs);
   }
 
   /** Merge one event, given the current (global) watermark (-Infinity before it is known) and the wall clock. */
   onEvent(e: EngineEvent, watermark = Number.NEGATIVE_INFINITY, nowMs = 0): EventResult {
-    this.advance(watermark, nowMs); // fire / evict first: see the header
+    this.advance(watermark, nowMs); // fire / evict (and purge the dedup index) first: see the header
+    const latenessMs = Number.isFinite(watermark) ? watermark - e.occurredAtMs : null;
+    const beyondDedupHorizon = this.dedup !== undefined && this.dedup.beyondHorizon(e.occurredAtMs, watermark);
+    if (this.dedup?.has(e.tenantId, e.eventId)) {
+      this.dedup.duplicates++;
+      return { assigned: 0, beyondWindows: [], lateAcceptedWindows: [], stateLimitWindows: [], latenessMs, duplicate: true, beyondDedupHorizon: false };
+    }
     this.events++;
     let assigned = 0;
     const beyond: string[] = [];
@@ -165,7 +184,10 @@ export class WindowEngine {
     }
     this.assignments += assigned;
     if (beyond.length > 0 || stateLimit.length > 0) this.rejectedEvents++;
-    return { assigned, beyondWindows: beyond, lateAcceptedWindows: lateAccepted, stateLimitWindows: stateLimit, latenessMs: Number.isFinite(watermark) ? watermark - e.occurredAtMs : null };
+    // Remembered when it was handled (merged somewhere, or sent to the side output): a copy is skipped. An event only
+    // refused for the state limit is not: a later copy may still be counted once the state has room.
+    if (this.dedup && (assigned > 0 || beyond.length > 0)) this.dedup.add(e.tenantId, e.eventId, e.occurredAtMs, watermark);
+    return { assigned, beyondWindows: beyond, lateAcceptedWindows: lateAccepted, stateLimitWindows: stateLimit, latenessMs, duplicate: false, beyondDedupHorizon };
   }
 
   /**
@@ -176,6 +198,7 @@ export class WindowEngine {
     const fired: SnapshotRow[] = [];
     const evicted: SnapshotRow[] = [];
     if (watermark === Number.NEGATIVE_INFINITY || watermark <= this.firedUpTo) return { fired, evicted };
+    this.dedup?.purge(watermark);
     for (const e of this.state.endingBetween(this.firedUpTo, watermark)) {
       if (e.fired) continue;
       this.fire(e, nowMs, watermark);
@@ -257,8 +280,15 @@ export class WindowEngine {
     return out.sort(compareRows);
   }
 
-  stats(): StateStats & { events: number; assignments: number; rejectedEvents: number; openByWindow: Record<string, number> } {
-    return { ...this.state.stats(), events: this.events, assignments: this.assignments, rejectedEvents: this.rejectedEvents, openByWindow: Object.fromEntries(this.openByWindow) };
+  stats(): StateStats & { events: number; assignments: number; rejectedEvents: number; openByWindow: Record<string, number>; dedup: { entries: number; duplicates: number; purged: number } | null } {
+    return {
+      ...this.state.stats(),
+      events: this.events,
+      assignments: this.assignments,
+      rejectedEvents: this.rejectedEvents,
+      openByWindow: Object.fromEntries(this.openByWindow),
+      dedup: this.dedup ? { entries: this.dedup.size, duplicates: this.dedup.duplicates, purged: this.dedup.purged } : null,
+    };
   }
 }
 

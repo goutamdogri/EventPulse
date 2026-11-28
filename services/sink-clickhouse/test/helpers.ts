@@ -5,8 +5,10 @@ import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
-import { Ch, loadChConfig } from '@eventpulse/clickhouse';
+import { Ch, assertIdentifier, loadChConfig } from '@eventpulse/clickhouse';
 import { createKafka, encodeEvent, loadKafkaClientConfig } from '@eventpulse/kafka-config';
+import { RecordSerde, RegistryClient, SUBJECT_AGGREGATES_OUT, latestSchema } from '@eventpulse/schema';
+import type { AggregateRecordV1 } from '../src/agg/decoder.js';
 
 export * from '../../consumer-sink/test/process-helpers.js';
 import { sleep, waitFor } from '../../consumer-sink/test/process-helpers.js';
@@ -153,6 +155,68 @@ const TOXI = process.env.TOXI_URL ?? 'http://localhost:8474';
 export async function setChProxy(enabled: boolean) {
   const r = await fetch(`${TOXI}/proxies/ch`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled }) });
   if (!r.ok) throw new Error(`toxiproxy: ${r.status} ${await r.text()} (run make toxiproxy)`);
+}
+
+/** Path B (S4-F6): one aggregate record per (key, version), the processor's field names. */
+export function aggRecord(tenant: string, o: { type?: string; window?: '1m' | '1h' | '5m_s1m'; start: number; partition?: number; cnt: number; isFinal?: boolean; sum?: number }): AggregateRecordV1 {
+  const size = o.window === '1h' ? 3_600_000 : o.window === '5m_s1m' ? 300_000 : 60_000;
+  const isFinal = o.isFinal ?? false;
+  return {
+    tenant_id: tenant, type: o.type ?? 'click', window: o.window ?? '1m', window_start: o.start, window_end: o.start + size, src_partition: o.partition ?? 0,
+    cnt: o.cnt, value_cnt: o.cnt, sum_value: o.sum ?? o.cnt, min_value: 1, max_value: o.cnt, max_received_at: o.start + 1_000, contributions: o.cnt,
+    version: 2 * o.cnt + (isFinal ? 1 : 0), is_final: isFinal, kind: isFinal ? 'final' : 'early', watermark_ms: null, emitted_at: Date.now(), processor_id: 'e2e',
+  };
+}
+
+const aggKey = (r: AggregateRecordV1) => `${r.tenant_id}|${r.type}|${r.window}|${r.window_start}|${r.src_partition}`;
+
+/** Produce aggregate records as the processor does (Avro aggregates.out-value, key = the window key), in this order. */
+export async function produceAggregates(topic: string, records: AggregateRecordV1[], chunk = 500): Promise<void> {
+  const serde = new RecordSerde<AggregateRecordV1>(new RegistryClient({ url: process.env.SCHEMA_REGISTRY_URL || 'http://localhost:8081', timeoutMs: 3_000 }), { subject: SUBJECT_AGGREGATES_OUT, schema: latestSchema(SUBJECT_AGGREGATES_OUT).parsed });
+  await serde.init();
+  const producer = createKafka({ ...loadKafkaClientConfig(process.env, 'ch-sink-e2e-agg'), logLevel: 'error' }).producer({ kafkaJS: { acks: -1, idempotent: true }, 'linger.ms': 0 } as any);
+  await producer.connect();
+  try {
+    for (let i = 0; i < records.length; i += chunk) {
+      await producer.send({ topic, messages: records.slice(i, i + chunk).map((r) => ({ key: aggKey(r), value: serde.encode(r), headers: { version: String(r.version), kind: r.kind } })) as any });
+    }
+  } finally {
+    await producer.disconnect();
+  }
+}
+
+export interface AggWindowRow {
+  type: string;
+  window_start: string;
+  src_partition: number;
+  cnt: number;
+  version: number;
+  is_final: number;
+}
+
+/** Read-side probe of the Path B tables of the TEST database. */
+export class AggProbe {
+  readonly ch = new Ch(loadChConfig(process.env, 'sink-clickhouse-e2e-agg'));
+
+  /** Rows as stored: several versions of a key until a merge. */
+  async count(tenant: string, table = 'agg_1m'): Promise<number> {
+    const r = await this.ch.query<{ n: string }>('SELECT count() AS n FROM {table:Identifier} WHERE tenant_id = {tenant:String}', { table, tenant });
+    return Number(r[0].n);
+  }
+
+  /** One row per key, the highest version (FINAL), or (plain) the rows as stored. */
+  async rows(tenant: string, table = 'agg_1m', final = true): Promise<AggWindowRow[]> {
+    const sql = `SELECT type, window_start, src_partition, cnt, version, is_final FROM {table:Identifier} ${final ? 'FINAL' : ''} WHERE tenant_id = {tenant:String} ORDER BY type, window_start, src_partition, version`;
+    return (await this.ch.query<any>(sql, { table, tenant })).map((r) => ({ ...r, src_partition: Number(r.src_partition), cnt: Number(r.cnt), version: Number(r.version), is_final: Number(r.is_final) }));
+  }
+
+  async optimize(table = 'agg_1m') {
+    await this.ch.command(`OPTIMIZE TABLE ${assertIdentifier(table)} FINAL`);
+  }
+
+  close() {
+    return this.ch.close();
+  }
 }
 
 export { sleep };

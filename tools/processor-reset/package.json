@@ -1,0 +1,21 @@
+{
+  "name": "@eventpulse/processor-reset",
+  "version": "0.0.1",
+  "private": true,
+  "description": "S4-F6: backfill / reprocess a range of Path B with a temporary processor in its own group (replace semantics make the result identical; Path A is never backfilled this way).",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "pretest": "pnpm --filter @eventpulse/kafka-config build"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  },
+  "dependencies": {
+    "@eventpulse/kafka-config": "workspace:*"
+  }
+}

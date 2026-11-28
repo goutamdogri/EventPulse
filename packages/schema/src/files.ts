@@ -9,6 +9,8 @@ export const SUBJECT_EVENTS_RAW = 'events.raw-value';
 export const SUBJECT_CONFIG_CHANGED = 'config.changed-value';
 /** Stage 4 (S4-F3): the processor's side output of late events. */
 export const SUBJECT_EVENTS_LATE = 'events.late-value';
+/** Stage 4 (S4-F6): the processor's aggregate output. */
+export const SUBJECT_AGGREGATES_OUT = 'aggregates.out-value';
 
 /** schemas/ at the repo root (packages/schema/dist -> ../../../schemas), or SCHEMAS_DIR. */
 export function schemasDir(env: Record<string, string | undefined> = process.env): string {

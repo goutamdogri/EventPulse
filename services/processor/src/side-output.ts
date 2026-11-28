@@ -4,6 +4,7 @@
 //   reason   beyond_lateness   a window's state was already evicted (end + allowed lateness <= watermark)
 //            late_after_idle   the same, and the event's partition had been idle (left out of the watermark) until it
 //            state_limit       a NEW window could not be created: PROCESSOR_MAX_KEYS_PER_PARTITION reached
+//   possible_duplicate   the event is past the dedup horizon (S4-F6): it may be a copy of one already counted
 //   key      tenant|event_id ("\" and "|" in the tenant escaped): a replay produces the same key, so downstream (the
 //            late_events table, a ReplacingMergeTree on the event) keeps one row.
 // Delivery: the records of a batch are acknowledged (acks=all) BEFORE the batch's offsets can advance, so the side
@@ -32,6 +33,7 @@ export interface LateRecord {
   lateness_ms: number;
   rejected_windows: string[];
   reason: LateReason;
+  possible_duplicate: boolean;
   processor_id: string;
   src_topic: string;
   src_partition: number;
@@ -49,6 +51,8 @@ export interface LateInput {
   beyondWindows: string[];
   stateLimitWindows: string[];
   partitionWasIdle: boolean;
+  /** Past the dedup horizon (S4-F6): it may be a copy of an event already counted. */
+  possibleDuplicate?: boolean;
   processorId: string;
   srcTopic: string;
   emittedAt: number;
@@ -74,6 +78,7 @@ export function buildLateRecord(i: LateInput): LateRecord | null {
     lateness_ms: Number.isFinite(i.watermark) ? i.watermark - i.event.occurredAtMs : 0,
     rejected_windows: rejected,
     reason,
+    possible_duplicate: i.possibleDuplicate ?? false,
     processor_id: i.processorId,
     src_topic: i.srcTopic,
     src_partition: i.row.partition,

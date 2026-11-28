@@ -1,16 +1,19 @@
 // Argument parsing of agg-compare (pure, unit-tested).
 
-import { SOURCES } from '@eventpulse/agg-queries';
-import type { AggSource } from '@eventpulse/agg-queries';
+import { PATH_B_FORMS, SOURCES } from '@eventpulse/agg-queries';
+import type { AggSource, PathBForm } from '@eventpulse/agg-queries';
 
 export class UsageError extends Error {
   readonly name = 'UsageError';
 }
 
 export interface CompareArgs {
-  cmd: 'compare';
+  cmd: 'compare' | 'compare-all';
   tenant: string;
+  /** compare: one spec; compare-all: every spec in `windows`. */
   window: string;
+  windows: string[];
+  pathBForm: PathBForm;
   from: Date;
   to: Date;
   left: AggSource;
@@ -28,12 +31,17 @@ export interface BackfillArgs {
 
 export type Args = CompareArgs | BackfillArgs | { cmd: 'help' };
 
-export const USAGE = `agg-compare (S4-F7): compare two aggregate sources window by window.
+export const ALL_WINDOWS = ['1m', '1h', '5m_s1m'];
+
+export const USAGE = `agg-compare (S4-F7, S4-F6): compare two aggregate sources window by window.
 
   agg-compare compare --tenant T --from ISO --to ISO [--window 1m|1h|5m] [--left reference] [--right path-a]
-                      [--types a,b] [--tolerance 1e-9] [--limit 50] [--json]
-      Windows whose START is in [from, to). Sources: ${SOURCES.join(', ')} (path-b: not available until S4-F6).
+                      [--types a,b] [--tolerance 1e-9] [--limit 50] [--form final|argmax] [--json]
+      Windows whose START is in [from, to). Sources: ${SOURCES.join(', ')}.
       --tolerance: relative, for sum / min / max (0 = exact). cnt and value_cnt are always exact.
+      --form: how path-b collapses versions (FINAL, default, or argMax(col, version)); same result.
+  agg-compare compare-all --tenant T --from ISO --to ISO [--windows 1m,1h,5m_s1m] [--left reference] [--right path-b] ...
+      compare for every window spec; exit 1 if any differs.
   agg-compare backfill-path-a [--force]
       One-off: copy events_raw rows inserted before the Path A views existed into their targets (refuses twice).
 
@@ -68,9 +76,9 @@ export function parseArgs(argv: string[]): Args {
     i++;
   }
   if (cmd === 'backfill-path-a') return { cmd, force: bools.has('force') };
-  if (cmd !== 'compare') throw new UsageError(`unknown command: ${cmd}`);
+  if (cmd !== 'compare' && cmd !== 'compare-all') throw new UsageError(`unknown command: ${cmd}`);
 
-  const known = new Set(['tenant', 'window', 'from', 'to', 'left', 'right', 'types', 'tolerance', 'limit']);
+  const known = new Set(['tenant', 'window', 'windows', 'from', 'to', 'left', 'right', 'types', 'tolerance', 'limit', 'form']);
   for (const k of flags.keys()) if (!known.has(k)) throw new UsageError(`unknown flag: --${k}`);
   const tenant = flags.get('tenant');
   if (!tenant) throw new UsageError('--tenant is required');
@@ -87,12 +95,20 @@ export function parseArgs(argv: string[]): Args {
   const limit = Number(flags.get('limit') ?? '50');
   if (!Number.isInteger(limit) || limit < 1) throw new UsageError('--limit must be an integer >= 1');
   const left = source('left', 'reference');
-  const right = source('right', 'path-a');
+  const right = source('right', cmd === 'compare-all' ? 'path-b' : 'path-a');
   if (left === right) throw new UsageError('--left and --right are the same source');
+  const form = flags.get('form') ?? 'final';
+  if (!(PATH_B_FORMS as readonly string[]).includes(form)) throw new UsageError(`--form: ${PATH_B_FORMS.join(' | ')}`);
+  if (cmd === 'compare' && flags.has('windows')) throw new UsageError('--windows is for compare-all (compare takes --window)');
+  if (cmd === 'compare-all' && flags.has('window')) throw new UsageError('--window is for compare (compare-all takes --windows)');
+  const windows = (flags.get('windows') ?? ALL_WINDOWS.join(',')).split(',').map((s) => s.trim()).filter(Boolean);
+  if (windows.length === 0) throw new UsageError('--windows: none');
   return {
-    cmd: 'compare',
+    cmd,
     tenant,
     window: flags.get('window') ?? '1m',
+    windows,
+    pathBForm: form as PathBForm,
     from,
     to,
     left,

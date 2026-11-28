@@ -1,4 +1,4 @@
-// services/sink-clickhouse (S4-F1 raw, S4-F3 late). One consumer group per role in SINK_ROLES. Plain node:http:
+// services/sink-clickhouse (S4-F1 raw, S4-F3 late, S4-F6 agg). One consumer group per role in SINK_ROLES. Plain node:http:
 //
 //   GET  /healthz        process alive
 //   GET  /readyz         joined the group, ClickHouse answers, no partition failing for > CH_UNHEALTHY_AFTER_MS
@@ -17,10 +17,12 @@ import { EventSerde, RecordSerde, RegistryClient, latestSchema } from '@eventpul
 import { loadConfig } from './config.js';
 import type { Role } from './config.js';
 import { DedupTracker } from './dedup-tracker.js';
+import { aggDecoder } from './agg/decoder.js';
+import type { AggRow, AggregateRecordV1 } from './agg/decoder.js';
 import { lateDecoder } from './late/decoder.js';
 import type { LateRecord } from './late/decoder.js';
 import { SinkMetrics } from './metrics.js';
-import { RawSink } from './raw/raw-sink.js';
+import { AGG_POINTS, RAW_POINTS, RawSink } from './raw/raw-sink.js';
 import type { SinkBinding, Writer } from './raw/raw-sink.js';
 import { BatchWriter, RawBatchWriter } from './raw/writer.js';
 
@@ -48,8 +50,10 @@ interface RoleRuntime {
 function buildRole(role: Role): RoleRuntime {
   const binding: SinkBinding =
     role === 'raw'
-      ? { role, topic: cfg.consumer.topic, groupId: cfg.consumer.groupId, table: cfg.batch.table }
-      : { role, topic: cfg.late.topic, groupId: cfg.late.groupId, table: cfg.late.table };
+      ? { role, topic: cfg.consumer.topic, groupId: cfg.consumer.groupId, table: cfg.batch.table, points: RAW_POINTS }
+      : role === 'late'
+        ? { role, topic: cfg.late.topic, groupId: cfg.late.groupId, table: cfg.late.table }
+        : { role, topic: cfg.agg.topic, groupId: cfg.agg.groupId, table: Object.values(cfg.agg.tables).join('+'), points: AGG_POINTS };
   const dlq = cfg.dlq.enabled ? new DlqPublisher(cfg.kafka, cfg.dlq.topic, { sourceTopic: binding.topic, groupId: binding.groupId }) : undefined;
   const dlqDeps = dlq && pool ? { sink: dlq, recorder: new DlqMetaStore(pool) } : undefined;
   const dedup = new DedupTracker(ch, metrics, role, cfg.dedupPollMs);
@@ -57,12 +61,23 @@ function buildRole(role: Role): RoleRuntime {
   if (role === 'raw') {
     const serde = new EventSerde(registry, { subject: cfg.schema.subject, schema: latestSchema(cfg.schema.subject).parsed });
     writer = new RawBatchWriter({ ch, table: binding.table, serde, acceptJson: cfg.schema.acceptJson, valuePath: cfg.valuePath, dlq: dlqDeps, faults, insertSettings, insertDelayMs: cfg.batch.insertDelayMs, queryId: dedup.nextQueryId });
-  } else {
+  } else if (role === 'late') {
     const serde = new RecordSerde<LateRecord>(registry, { subject: cfg.late.subject, schema: latestSchema(cfg.late.subject).parsed });
     writer = new BatchWriter({ ch, table: binding.table, decoder: lateDecoder(serde), dlq: dlqDeps, insertSettings, insertDelayMs: cfg.batch.insertDelayMs, queryId: dedup.nextQueryId });
+  } else {
+    const serde = new RecordSerde<AggregateRecordV1>(registry, { subject: cfg.agg.subject, schema: latestSchema(cfg.agg.subject).parsed });
+    const onInserted = (table: string, rows: readonly AggRow[]) => {
+      const now = Date.now();
+      for (const r of rows) {
+        metrics.aggRowsByKind.labels(r.kind, table).inc();
+        metrics.aggVisibilityLag.labels(table).observe(Math.max(0, (now - Date.parse(`${r.max_received_at.replace(' ', 'T')}Z`)) / 1000));
+      }
+    };
+    // `table` is only the fallback: every agg row names its own (routed per record).
+    writer = new BatchWriter({ ch, table: Object.values(cfg.agg.tables)[0], decoder: aggDecoder(serde, cfg.agg.tables), dlq: dlqDeps, insertSettings, insertDelayMs: cfg.batch.insertDelayMs, queryId: dedup.nextQueryId, onInserted });
   }
-  // The raw-sink:* crash points belong to the raw role: the other roles get an injector with nothing armed.
-  const sink = new RawSink(cfg, binding, writer, metrics, role === 'raw' ? faults : new FaultInjector(), log);
+  // Crash points belong to the raw (raw-sink:*) and agg (agg-sink:*) roles; the late role hits none.
+  const sink = new RawSink(cfg, binding, writer, metrics, faults, log);
   return { sink, dedup, dlq, lag: {} };
 }
 
@@ -136,7 +151,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       dedup: raw ? { query_id_prefix: raw.dedup.prefix, ...raw.dedup.totals } : null,
       lag: raw?.lag ?? {},
       clickhouse_up: chUp,
-      config: { consumer: cfg.consumer, batch: cfg.batch, late: cfg.late, dlq: cfg.dlq, value_field: cfg.valueField, clickhouse: { url: cfg.clickhouse.url, database: cfg.clickhouse.database, user: cfg.clickhouse.username } },
+      config: { consumer: cfg.consumer, batch: cfg.batch, late: cfg.late, agg: cfg.agg, dlq: cfg.dlq, value_field: cfg.valueField, clickhouse: { url: cfg.clickhouse.url, database: cfg.clickhouse.database, user: cfg.clickhouse.username } },
       faults: faults.describe(),
     });
   }

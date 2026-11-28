@@ -1,10 +1,13 @@
 // sink-clickhouse env. One process, roles chosen by SINK_ROLES (each role = its own consumer group):
 //   raw   (S4-F1)  group sink-clickhouse       events.raw   -> events_raw
 //   late  (S4-F3)  group sink-clickhouse-late  events.late  -> late_events   (the processor's side output)
-// Role "agg" comes in step 6.
+//   agg   (S4-F6)  group sink-clickhouse-agg   aggregates.out -> agg_1m / agg_1h / agg_5m_s1m (Path B, replacing)
 //
-//   SINK_ROLES                     raw,late (default)
+//   SINK_ROLES                     raw,late,agg (default)
 //   LATE_TOPIC / LATE_GROUP_ID / LATE_TABLE   events.late / sink-clickhouse-late / late_events
+//   AGG_TOPIC / AGG_GROUP_ID       aggregates.out / sink-clickhouse-agg
+//   AGG_TABLES                     1m=agg_1m,1h=agg_1h,5m_s1m=agg_5m_s1m: window spec -> Path B table; a record of
+//                                  another window is dead-lettered (unknown_window)
 //   METRICS_PORT                   HTTP: /healthz /readyz /metrics /debug/stats /debug/faults (default 8030)
 //   LOG_ENABLED                    assignment / flush logs (default true)
 //
@@ -42,19 +45,20 @@
 //
 //   CLICKHOUSE_*                   packages/clickhouse (URL, user, password, database, timeouts)
 //   KAFKA_*                        packages/kafka-config
-//   DEBUG_FAULTS, FAULTS, FAULT_ERRORS    crash points raw-sink:* (tests)
+//   DEBUG_FAULTS, FAULTS, FAULT_ERRORS    crash points raw-sink:*, agg-sink:* (tests)
 //   DEBUG_INSERT_DELAY_MS          sleep before every INSERT (debug only, W6/W9)
 
-import { envBool, envInt, envList, GROUP_SINK_CLICKHOUSE, GROUP_SINK_CLICKHOUSE_LATE, loadKafkaClientConfig, TOPIC_EVENTS_DLQ, TOPIC_EVENTS_LATE, TOPIC_EVENTS_RAW } from '@eventpulse/kafka-config';
+import { envBool, envInt, envList, GROUP_SINK_CLICKHOUSE, GROUP_SINK_CLICKHOUSE_AGG, GROUP_SINK_CLICKHOUSE_LATE, loadKafkaClientConfig, TOPIC_AGGREGATES_OUT, TOPIC_EVENTS_DLQ, TOPIC_EVENTS_LATE, TOPIC_EVENTS_RAW } from '@eventpulse/kafka-config';
 import type { KafkaClientConfig } from '@eventpulse/kafka-config';
 import { loadChConfig } from '@eventpulse/clickhouse';
 import type { ChConfig } from '@eventpulse/clickhouse';
 import { loadFaultConfig } from '@eventpulse/fault-injector';
 import type { FaultConfig } from '@eventpulse/fault-injector';
-import { SUBJECT_EVENTS_LATE, SUBJECT_EVENTS_RAW } from '@eventpulse/schema';
+import { SUBJECT_AGGREGATES_OUT, SUBJECT_EVENTS_LATE, SUBJECT_EVENTS_RAW } from '@eventpulse/schema';
+import { parseAggTables } from './agg/decoder.js';
 import { DEFAULT_VALUE_FIELD, parseValuePath } from '@eventpulse/windowing';
 
-export const ROLES = ['raw', 'late'] as const;
+export const ROLES = ['raw', 'late', 'agg'] as const;
 export type Role = (typeof ROLES)[number];
 
 export interface ConsumerConfig {
@@ -91,6 +95,7 @@ export interface SinkConfig {
   consumer: ConsumerConfig;
   batch: BatchConfig;
   late: { topic: string; groupId: string; table: string; subject: string };
+  agg: { topic: string; groupId: string; tables: Record<string, string>; subject: string };
   dlq: { enabled: boolean; topic: string };
   databaseUrl?: string;
   schema: { registryUrl: string; registryTimeoutMs: number; subject: string; acceptJson: boolean };
@@ -104,7 +109,7 @@ export interface SinkConfig {
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): SinkConfig {
-  const roles = envList(env, 'SINK_ROLES', ['raw', 'late']);
+  const roles = envList(env, 'SINK_ROLES', ['raw', 'late', 'agg']);
   if (roles.length === 0) throw new Error('SINK_ROLES: no role');
   for (const r of roles) if (!(ROLES as readonly string[]).includes(r)) throw new Error(`SINK_ROLES: unknown role "${r}" (known: ${ROLES.join(', ')})`);
 
@@ -148,6 +153,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     },
     batch,
     late: { topic: env.LATE_TOPIC || TOPIC_EVENTS_LATE, groupId: env.LATE_GROUP_ID || GROUP_SINK_CLICKHOUSE_LATE, table: env.LATE_TABLE || 'late_events', subject: SUBJECT_EVENTS_LATE },
+    agg: { topic: env.AGG_TOPIC || TOPIC_AGGREGATES_OUT, groupId: env.AGG_GROUP_ID || GROUP_SINK_CLICKHOUSE_AGG, tables: parseAggTables(env.AGG_TABLES), subject: SUBJECT_AGGREGATES_OUT },
     dlq: { enabled: dlqEnabled, topic: env.DLQ_TOPIC || TOPIC_EVENTS_DLQ },
     databaseUrl: env.DATABASE_URL || undefined,
     schema: {

@@ -10,7 +10,7 @@ This document is written step by step, with one section per requirement:
 | State model | S4-F2 | done |
 | Watermark and lateness policy | S4-F3 | done |
 | Emission | S4-F4 | done |
-| Idempotent emission | S4-F6 | step 6 |
+| Idempotent emission | S4-F6 | done |
 | Checkpoint protocol | S4-F5 | step 7 |
 
 The code is the pure engine in `packages/windowing` (`windows.ts`, `aggregate.ts`, `key.ts`, `state.ts`, `engine.ts`) and the Kafka process in `services/processor`.
@@ -106,7 +106,7 @@ Final aggregates **are** deterministic for every event whose disorder is within 
 
 ## Emission
 
-The processor publishes what it knows about a window to `aggregates.out` (key = the window key `tenant|type|window|start|src_partition`, so all versions of a window go to one output partition, in order). The value is JSON in step 5, and step 6 replaces it with the Avro contract and adds the sink.
+The processor publishes what it knows about a window to `aggregates.out` (key = the window key `tenant|type|window|start|src_partition`, so all versions of a window go to one output partition, in order). The value is Avro, subject `aggregates.out-value` ([schemas/aggregates/v1.avsc](../../schemas/aggregates/v1.avsc), `FULL_TRANSITIVE`); see "Idempotent emission" for how it is stored.
 
 ### Kinds and triggers
 
@@ -153,6 +153,70 @@ version = 2 × contributions + (fired ? 1 : 0)        (contributions = accepted 
 
 Metrics: `ep_processor_emits_total{kind,window}`, `ep_processor_reemits_total{window}`, `ep_processor_emit_batch_size`, `ep_processor_emit_latency_seconds` (dirty until acked), `ep_processor_pending_emits{partition}`, `ep_processor_early_emit_coalesced_total`, `ep_processor_emit_errors_total`, `ep_processor_backpressure_pauses_total`.
 
+## Idempotent emission
+
+**Requirement (S4-F6):** each result has a deterministic key and version, and replays do not double count.
+
+### The contract
+
+| Part | Value |
+| --- | --- |
+| Topic | `aggregates.out`: partitions = `events.raw`, `cleanup.policy=compact,delete`, 7 days. Compaction may drop all but the newest record of a key, because only the newest matters. |
+| Key | `tenant\|type\|window\|window_start\|src_partition` (`keyString`, `\` and `\|` escaped). It is a pure function of the window, so a replay produces the same key. |
+| Value | Avro `aggregates.out-value`. The processor only **looks up** its writer schema id at start (`make schemas` registers it). |
+| Version | `2 × contributions + is_final`. It depends only on the events counted (see "The version"). |
+| Not identity | `emitted_at`, `watermark_ms`, `processor_id`: they may differ between a run and its replay. |
+
+### Replace, never add
+
+The sink (`sink-clickhouse` role `agg`, group `sink-clickhouse-agg`) writes each record as **one row** of the table of its window spec. Rows **replace** by version. Nothing is ever summed at write time.
+
+| Table | Engine | Sorting key (= the record key minus the window name) |
+| --- | --- | --- |
+| `agg_1m`, `agg_1h`, `agg_5m_s1m` | `ReplacingMergeTree(version)` | `(tenant_id, type, window_start, src_partition)` |
+
+| What happens | Why it is harmless |
+| --- | --- |
+| The sink retries a batch (crash after the insert, lost response) | The batch token `aggregates.out@<topicId>:<p>:<first>-<last>#<table>` drops the block at once (one insert per table, so one token per table). |
+| The processor re-emits a window (outbox retry, replay, backfill) | Same key, same version, same content. The row replaces itself. |
+| An older version arrives after a newer one (two producers, a replay running behind) | The table keeps the highest version, whatever the insert order. |
+| A record has no table (unknown window) | It is dead-lettered (`unknown_window`). Nothing is guessed. |
+
+**Every read collapses versions** with `FINAL` or `argMax(col, version)` per key, then combines the source partitions (sum of counts and sums, min of mins, max of maxes). Both forms are in [clickhouse/queries/path_b/](../../clickhouse/queries/path_b/) and are tested equal. A static test fails if a `path_b` query has neither. Reading these tables without them **double counts** until a background merge, and never becomes exact while new versions keep arriving.
+
+### Event dedup in the processor (dedup option 4)
+
+Replace semantics protect against duplicate **records**. A duplicate **event** in `events.raw` is a different problem: it would be merged twice, giving a higher version with a wrong count, and that row would win. Such duplicates come from a DLQ replay, a producer retry before idempotence, or a client re-send that got a new offset. So the engine keeps, per source partition, the `tenant|event_id` of every event it merged (`DedupIndex`, `packages/windowing/src/dedup.ts`).
+
+- **A duplicate is skipped entirely.** It makes no contribution, so the version does not change and no record is built. It is counted in `ep_processor_duplicates_total{partition}`.
+- **Per partition is complete.** In both key modes (tenant key or event-id key), every copy of an event lands on its original's partition.
+- **The bounded horizon.** An event at event time `t` touches only windows with `start <= t < end`, so `end <= t + maxSize`. Once the watermark `W` satisfies
+
+  ```
+  t + maxWindowSize + ALLOWED_LATENESS_MS <= W
+  ```
+
+  every window the event could touch has been **evicted**. A copy arriving after that is late beyond the policy in all of its windows, and goes to the side output whatever the index says. The id can therefore be forgotten exactly then. The index is bounded by the same horizon as the window state: 1 h + 2 min of event time with the defaults. The purge runs on the watermark, so it is deterministic.
+- **After the horizon, nobody can tell.** A copy past the horizon goes to `events.late` with `reason = beyond_lateness` and `possible_duplicate = true` (`events.late-value` v2, column `late_events.possible_duplicate`). It is counted nowhere, so it cannot double count.
+- An event refused **only** by the key bound (`state_limit`) is not remembered: a later copy may still be counted once the state has room.
+- `PROCESSOR_DEDUP=false` turns the index off, so W8 and W12 can show double counting.
+- Memory: about one map entry plus one heap entry per event inside the horizon (`ep_processor_dedup_entries{partition}`). At 1,000 events/s, that is about 3.7 M ids over all partitions, roughly 0.5 GB. That is the price of exact aggregates under re-sent events; a smaller lateness shrinks it linearly. Step 7 checkpoints the index with the window state.
+
+The e2e test `tests/stream/test/duplicates.e2e-spec.ts` re-produces 10 % of a 3,000-event stream. Path B equals the SQL reference, Path A over-counts by exactly the number of duplicates (its views add every inserted row), and `events_raw FINAL` is unchanged. With `PROCESSOR_DEDUP=false`, Path B over-counts by exactly the duplicates too.
+
+### Why exactly-once state alone is not exactly-once output
+
+Checkpointing state and offsets together (step 7) makes the **state** exactly-once: after a crash, every event is counted once in memory. The **output** still repeats. Records published after the last checkpoint are published again on recovery, and a replay or backfill republishes whole ranges. Kafka transactions could fence the repeats inside Kafka, but the ClickHouse sink is outside that transaction anyway. So the output is **at least once by design**, and it is made **effectively once** by its shape: a deterministic key, a monotonic deterministic version, and a store that replaces by version. Duplicates in the *input* are the remaining hole, and the event dedup closes it within the horizon.
+
+### Replay and backfill
+
+| Operation | How (v1) | Result |
+| --- | --- | --- |
+| Full reprocess | Restart the processor. v1 rebuilds every partition from the earliest offset. | Every window re-emitted with the same key and version: Path B is unchanged (`replay.e2e-spec.ts`). |
+| One range | `make processor-backfill FROM=.. TO=..` ([runbook](../runbooks/backfill.md)) | A temporary processor in its own group starts at `FROM − (maxWindow + lateness + out-of-orderness)`, publishes only windows starting in `[FROM, TO)`, and exits once its watermark passes `TO + maxWindow + lateness`. The live processor is not touched (`backfill.e2e-spec.ts`: lost rows restored while live traffic flows). |
+
+Path A is **never** backfilled by re-inserting into `events_raw`: its views add, so the re-inserted rows count twice.
+
 ## State model
 
 ### What is kept
@@ -192,6 +256,7 @@ These use the defaults: out-of-orderness 10 s, allowed lateness 2 min.
 - **In memory only.** On every **assignment**, a partition starts empty and is **rebuilt from its earliest retained offset** (a seek to the beginning), whatever offset the group committed. Resuming from the committed offset would come back without the earlier records, an undercount. Kafka commits are kept for the lag metric only. The golden e2e test kills the processor after its offsets were committed and shows that the restart rebuilds the full, equal state.
 - On **revoke**, the partition's state is dropped. The next owner rebuilds it the same way.
 - Step 7 replaces the rebuild: state and offsets are checkpointed together in one Postgres transaction and restored on assignment.
+- The event dedup index ("Idempotent emission") lives next to the window state, bounded by the same horizon.
 
 ## Operations (v1)
 

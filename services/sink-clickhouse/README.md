@@ -1,14 +1,16 @@
 # sink-clickhouse
 
-Stage 4. One process, with roles chosen by `SINK_ROLES` (default `raw,late`). Each role is its own consumer group, and they share the batching, dedup tokens, retries, bisect and DLQ described below:
+Stage 4. One process, with roles chosen by `SINK_ROLES` (default `raw,late,agg`). Each role is its own consumer group, and they share the batching, dedup tokens, retries, bisect and DLQ described below:
 
 | Role | Requirement | Group | Topic | Table |
 | --- | --- | --- | --- | --- |
 | `raw` | S4-F1 | `sink-clickhouse` | `events.raw` | `events_raw` |
 | `late` | S4-F3 | `sink-clickhouse-late` | `events.late` (the processor's side output, Avro `events.late-value`) | `late_events` |
-| `agg` | S4-F6 (step 6) | | `aggregates.out` | `agg_*` |
+| `agg` | S4-F6 | `sink-clickhouse-agg` | `aggregates.out` (the processor's output, Avro `aggregates.out-value`) | `agg_1m`, `agg_1h`, `agg_5m_s1m` by the record's window (`AGG_TABLES`) |
 
-The `raw-sink:*` crash points belong to the raw role.
+The `raw-sink:*` crash points belong to the raw role, `agg-sink:after-insert-before-commit` and `agg-sink:after-commit` to the agg role.
+
+**Role `agg` replaces, never adds.** Each record is one row of a `ReplacingMergeTree(version)` table, keyed like the record. A batch is split per table, one insert each, with the batch token suffixed by the table (`<token>#agg_1m`). Retried batches, re-emitted windows (replay, backfill) and stale versions all end with the highest version per key. Reads must use `FINAL` or `argMax` (`clickhouse/queries/path_b/`). Extra metrics: `ep_ch_sink_agg_rows_by_kind_total{kind,table}` and `ep_ch_sink_agg_visibility_lag_seconds{table}` (insert acked minus the row's `max_received_at`). See [docs/runbooks/backfill.md](../../docs/runbooks/backfill.md).
 
 ```
 events.raw --(group sink-clickhouse)--> per-partition buffer --(rows | bytes | time)--> INSERT events_raw (dedup token) --> commit offset

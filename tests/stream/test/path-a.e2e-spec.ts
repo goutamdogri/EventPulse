@@ -172,7 +172,7 @@ describe('tools/agg-compare', () => {
       (e: any) => ({ code: e.code as number, out: `${e.stdout}${e.stderr}` }),
     );
 
-  it('exit 0 on equal sources, 1 when a window differs, 2 for path-b (not available yet)', async () => {
+  it('exit 0 on equal sources, 1 when a window differs (also path-b: these rows never went through the processor), 64 on usage', async () => {
     const tenant = tenantId('cli');
     await insert(generateEvents({ tenant, n: 200, seed: 21 }));
     const base = ['compare', '--tenant', tenant, '--from', range.from, '--to', range.to];
@@ -187,7 +187,10 @@ describe('tools/agg-compare', () => {
     expect(diff.code).toBe(1);
     expect(diff.out).toMatch(/click @ 2026-11-28T00:42:00.000Z/);
     expect(diff.out).toContain('DIFFERENT');
-    expect((await run([...base, '--right', 'path-b'])).code).toBe(2);
+    const b = await run([...base, '--right', 'path-b']);
+    expect(b.code).toBe(1);
+    expect(b.out).toMatch(/missing in path-b/);
+    expect((await run(['compare-all', '--tenant', tenant, '--from', range.from, '--to', range.to])).code).toBe(1);
     expect((await run(['compare', '--tenant', tenant])).code).toBe(64);
   });
 });

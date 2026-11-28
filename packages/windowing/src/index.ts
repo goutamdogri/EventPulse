@@ -7,6 +7,7 @@
 //   engine    assign + classify + merge, fire / evict, for one partition                       S4-F2 / S4-F3
 //   watermark per-partition and global watermarks, idleness                                    S4-F3
 //   emitter   versions, emission kinds, pending (unacked) records                              S4-F4
+//   dedup     per-partition event dedup bounded by the lateness horizon                       S4-F6
 export { DEFAULT_VALUE_FIELD, extractValue, parseValuePath } from './value.js';
 export type { ExtractedValue } from './value.js';
 export {
@@ -35,3 +36,4 @@ export { DEFAULT_WATERMARK_OPTIONS, IDLE_ADVANCE_MODES, WatermarkTracker } from 
 export { EMIT_KINDS, PendingEmissions, buildRecord, versionOf } from './emitter.js';
 export type { AggregateRecord, EmitKind } from './emitter.js';
 export type { IdleAdvance, PartitionClock, WatermarkOptions, WatermarkSnapshot } from './watermark.js';
+export { DedupIndex } from './dedup.js';

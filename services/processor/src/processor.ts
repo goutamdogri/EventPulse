@@ -73,6 +73,8 @@ export interface ProcessorDeps {
   metrics: ProcessorMetrics;
   log: (s: string) => void;
   now?: () => number;
+  /** Backfill mode: the watermark passed BACKFILL_EXIT_AFTER and everything was published. */
+  onBackfillDone?: (summary: { emitted: number; filtered: number; watermark: number }) => void;
 }
 
 export class Processor {
@@ -129,9 +131,30 @@ export class Processor {
     return this.tracker.global;
   }
 
+  /** PROCESSOR_START=timestamp: the offset of every partition at PROCESSOR_START_AT (seeked on assignment). */
+  private startOffsets = new Map<number, string>();
+  /** Backfill: records built outside the range and dropped, and whether onBackfillDone fired. */
+  filtered = 0;
+  private backfillDone = false;
+
+  /** Backfill: windows whose start is in [BACKFILL_FROM, BACKFILL_TO) are published; no range = everything. */
+  private inRange(ms: number) {
+    const b = this.cfg.backfill;
+    return !b || (ms >= b.fromMs && ms < b.toMs);
+  }
+
   async start() {
     this.admin = createKafka(this.cfg.kafka).admin();
     await this.admin.connect();
+    if (this.cfg.start === 'timestamp') {
+      const at = this.cfg.startAtMs!;
+      for (const o of await this.admin.fetchTopicOffsetsByTimestamp(this.topic, at)) this.startOffsets.set(o.partition, String(o.offset));
+      this.log(`[processor] PROCESSOR_START=timestamp ${new Date(at).toISOString()}: offsets ${[...this.startOffsets].map(([p, o]) => `${p}:${o}`).join(' ')}`);
+    }
+    if (this.cfg.backfill) {
+      const b = this.cfg.backfill;
+      this.log(`[processor] BACKFILL: publishing windows starting in [${new Date(b.fromMs).toISOString()}, ${new Date(b.toMs).toISOString()}), exit once the watermark reaches ${new Date(b.exitAfterMs).toISOString()}`);
+    }
     await this.consumer.connect();
     await this.consumer.subscribe({ topics: [this.topic] });
     await this.consumer.run({
@@ -259,6 +282,7 @@ export class Processor {
       this.collectAll(wm, early);
       await Promise.all([...this.lanes.values()].map((l) => this.flushLane(l)));
       this.updateGauges();
+      this.checkBackfillDone(wm);
     } catch (e) {
       this.log(`[processor] tick failed: ${(e as Error).message}`);
     } finally {
@@ -275,6 +299,7 @@ export class Processor {
     const late: LateRecord[] = [];
     const m = this.d.metrics;
     let merged = 0;
+    let dups = 0;
     const before = { ...lane.engine.assignmentsByWindow };
     for (const msg of messages) {
       const r = decodeRecord(msg, opts, this.cfg.valuePath);
@@ -287,13 +312,18 @@ export class Processor {
       const wasIdle = this.tracker.observe(lane.partition, r.event.occurredAtMs, now);
       const wm = this.tracker.compute(now);
       const res = lane.engine.onEvent(r.event, wm, now);
+      if (res.duplicate) {
+        dups++;
+        continue; // already merged: no contribution, no side output
+      }
       merged++;
       for (const w of res.stateLimitWindows) m.stateLimitRejections.labels(w).inc();
       if (res.lateAcceptedWindows.length > 0 || res.beyondWindows.length > 0) m.lateEvents.labels(latenessBucket(res.latenessMs), res.beyondWindows.length > 0 ? 'side_output' : 'accepted').inc();
-      const rec = buildLateRecord({ event: r.event, row: r.row, watermark: wm, beyondWindows: res.beyondWindows, stateLimitWindows: res.stateLimitWindows, partitionWasIdle: wasIdle, processorId: this.cfg.processorId, srcTopic: this.topic, emittedAt: now });
-      if (rec) late.push(rec);
+      const rec = buildLateRecord({ event: r.event, row: r.row, watermark: wm, beyondWindows: res.beyondWindows, stateLimitWindows: res.stateLimitWindows, partitionWasIdle: wasIdle, possibleDuplicate: res.beyondDedupHorizon, processorId: this.cfg.processorId, srcTopic: this.topic, emittedAt: now });
+      if (rec && this.inRange(rec.occurred_at)) late.push(rec);
     }
     if (merged > 0) m.events.labels(String(lane.partition)).inc(merged);
+    if (dups > 0) m.duplicates.labels(String(lane.partition)).inc(dups);
     for (const [w, n] of Object.entries(lane.engine.assignmentsByWindow)) if (n > (before[w] ?? 0)) m.assignments.labels(w).inc(n - (before[w] ?? 0));
     return { letters, late };
   }
@@ -334,11 +364,14 @@ export class Processor {
         const batch = lane.engine.pending.list(this.cfg.emit.batchMax);
         if (batch.length === 0) break;
         const now = this.now();
-        await this.d.agg.publish(batch, now);
+        const send = this.cfg.backfill ? batch.filter((r) => this.inRange(r.windowStart)) : batch;
+        if (send.length > 0) await this.d.agg.publish(send, now);
         lane.engine.pending.ack(batch);
-        lane.emitted += batch.length;
-        m.emitBatchSize.observe(batch.length);
-        for (const r of batch) {
+        this.filtered += batch.length - send.length;
+        lane.emitted += send.length;
+        if (send.length === 0) continue;
+        m.emitBatchSize.observe(send.length);
+        for (const r of send) {
           m.emits.labels(r.kind, r.window).inc();
           if (r.kind === 'late_update') m.reemits.labels(r.window).inc();
           if (r.dirtySince > 0) m.emitLatency.observe(Math.max(0, (now - r.dirtySince) / 1000));
@@ -411,6 +444,17 @@ export class Processor {
     }
   }
 
+  /** Backfill: done once the watermark reached BACKFILL_EXIT_AFTER and every outbox is empty. */
+  checkBackfillDone(wm = this.tracker.global) {
+    const b = this.cfg.backfill;
+    if (!b || this.backfillDone || !(wm >= b.exitAfterMs) || this.lanes.size === 0) return;
+    if ([...this.lanes.values()].some((l) => this.outboxSize(l) > 0)) return;
+    this.backfillDone = true;
+    const emitted = [...this.lanes.values()].reduce((s, l) => s + l.emitted, 0);
+    this.log(`[processor] BACKFILL done: watermark ${new Date(wm).toISOString()}, ${emitted} records published, ${this.filtered} outside the range dropped`);
+    this.d.onBackfillDone?.({ emitted, filtered: this.filtered, watermark: wm });
+  }
+
   /** Fire and evict in every lane at this watermark. */
   private advanceAll(wm: number) {
     const now = this.now();
@@ -462,6 +506,7 @@ export class Processor {
       for (const w of this.cfg.windows) m.stateEntries.labels(String(lane.partition), w.name).set(st.byWindow[w.name] ?? 0);
       m.stateBytes.labels(String(lane.partition)).set(st.bytesEstimate);
       m.pendingEmits.labels(String(lane.partition)).set(this.outboxSize(lane));
+      m.dedupEntries.labels(String(lane.partition)).set(st.dedup?.entries ?? 0);
       for (const [w, n] of Object.entries(st.openByWindow)) open[w] = (open[w] ?? 0) + n;
     }
     for (const w of this.cfg.windows) m.openWindows.labels(w.name).set(open[w.name] ?? 0);
@@ -502,7 +547,7 @@ export class Processor {
       for (const p of parts) {
         this.lanes.set(p, {
           partition: p,
-          engine: new WindowEngine(p, this.cfg.windows, { maxKeys: this.cfg.maxKeysPerPartition, allowedLatenessMs: this.cfg.allowedLatenessMs }),
+          engine: new WindowEngine(p, this.cfg.windows, { maxKeys: this.cfg.maxKeysPerPartition, allowedLatenessMs: this.cfg.allowedLatenessMs, dedup: this.cfg.dedup }),
           batches: 0,
           deadLetters: 0,
           sideOutput: 0,
@@ -517,12 +562,13 @@ export class Processor {
           evictedSeen: {},
         });
         this.tracker.add(p, this.now());
-        // v1: rebuild from the earliest retained record (OFFSET_BEGINNING), whatever the committed offset says.
-        this.consumer.seek({ topic: this.topic, partition: p, offset: '-2' });
+        // v1: rebuild from the earliest retained record (OFFSET_BEGINNING), whatever the committed offset says; a
+        // backfill starts at PROCESSOR_START_AT instead.
+        this.consumer.seek({ topic: this.topic, partition: p, offset: this.startOffsets.get(p) ?? '-2' });
         this.d.metrics.rebuilds.inc();
       }
       this.d.metrics.assignedPartitions.set(this.lanes.size);
-      this.log(`[processor] assigned ${parts.join(', ') || '(none)'}: rebuilding from the earliest offset`);
+      this.log(`[processor] assigned ${parts.join(', ') || '(none)'}: rebuilding from ${this.cfg.start === 'timestamp' ? `PROCESSOR_START_AT` : 'the earliest offset'}`);
     } else if (err.code === RdKafkaErrors.ERR__REVOKE_PARTITIONS) {
       for (const p of parts) {
         this.lanes.delete(p);

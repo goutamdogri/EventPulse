@@ -29,6 +29,8 @@ export class ProcessorMetrics {
   readonly emitBatchSize: Histogram;
   readonly emitLatency: Histogram;
   readonly pendingEmits: Gauge;
+  readonly dedupEntries: Gauge;
+  readonly duplicates: Counter;
   readonly earlyCoalesced: Counter;
   readonly emitErrors: Counter;
   readonly backpressured: Counter;
@@ -88,6 +90,8 @@ export class ProcessorMetrics {
     this.earlyCoalesced = new Counter({ name: 'ep_processor_early_emit_coalesced_total', help: 'Events merged into an open window that was already waiting for its early record (no record of their own).', registers });
     this.emitErrors = new Counter({ name: 'ep_processor_emit_errors_total', help: 'Output flushes that failed (kept and retried on the next tick).', registers });
     this.backpressured = new Counter({ name: 'ep_processor_backpressure_pauses_total', help: 'Times a partition was paused because its outbox exceeded MAX_PENDING_EMITS.', registers });
+    this.dedupEntries = new Gauge({ name: 'ep_processor_dedup_entries', help: 'Event ids held by the dedup index, per partition (bounded by largest window + ALLOWED_LATENESS_MS of event time).', labelNames: ['partition'], registers });
+    this.duplicates = new Counter({ name: 'ep_processor_duplicates_total', help: 'Events skipped because their tenant|event_id was already merged in the partition (PROCESSOR_DEDUP).', labelNames: ['partition'], registers });
     this.watermarkPartial = new Gauge({
       name: 'ep_processor_watermark_partial',
       help: '1 if this instance owns only some partitions of the topic: its watermark ignores the others (until step 7 shares watermarks).',

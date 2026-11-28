@@ -11,6 +11,9 @@
 //      - permanent error (ClickHouse rejects the DATA) -> bisect: insert each half with its own deterministic
 //        sub-token ("<token>/a", "<token>/b"), recursively, until the rows ClickHouse rejects are found one by one;
 //        those go to the DLQ (PERMANENT_DB), the rest is stored.
+//   ROUTED roles (agg, S4-F6): a decoder may name each row's table. The batch is then split per table (sorted by
+//   name) and each part is ONE insert with the token "<token>#<table>": a retried batch splits the same way, so each
+//   part is dropped by its own token.
 //   The caller commits the Kafka offset only after write() resolved.
 //
 // With SINK_DLQ_ENABLED=false there is no DLQ: a poison record throws a PoisonBlockedError and blocks its partition
@@ -59,7 +62,18 @@ export interface WriteResult {
 
 /** One record decoded for a table: the row to insert, or a dead letter. */
 export type Decoded<Row> =
-  | { ok: true; row: Row; raw: RawMessage; tenantId: string; eventId: string; receivedAt: string; /** for injected-error markers */ marker: string }
+  | {
+      ok: true;
+      row: Row;
+      /** Routed roles: the table of this row (default: the writer's table). */
+      table?: string;
+      raw: RawMessage;
+      tenantId: string;
+      eventId: string;
+      receivedAt: string;
+      /** for injected-error markers */
+      marker: string;
+    }
   | { ok: false; letter: DeadLetter };
 
 /** How a role turns records into rows (raw: events.raw -> events_raw; late: events.late -> late_events). */
@@ -81,6 +95,8 @@ export interface BatchWriterDeps<Row> {
   insertDelayMs?: number;
   /** query_id for each INSERT of n rows (DedupTracker finds this process's inserts by its prefix). */
   queryId?: (rows: number) => string;
+  /** Called with the rows of every acknowledged INSERT (role-specific metrics). */
+  onInserted?: (table: string, rows: readonly Row[]) => void;
 }
 
 export interface WriterDeps {
@@ -120,20 +136,31 @@ export class BatchWriter<Row extends object> {
     await this.deadLetter(poison, res);
 
     if (this.d.faultPoint) this.d.faults?.hit(this.d.faultPoint, { rows: good.length });
-    await this.insert(good, token, res);
+    if (!good.some((g) => g.table !== undefined)) {
+      await this.insert(this.d.table, good, token, res);
+      return res;
+    }
+    const byTable = new Map<string, Good<Row>[]>();
+    for (const g of good) {
+      const t = g.table ?? this.d.table;
+      byTable.set(t, [...(byTable.get(t) ?? []), g]);
+    }
+    for (const t of [...byTable.keys()].sort()) await this.insert(t, byTable.get(t)!, token && `${token}#${t}`, res);
     return res;
   }
 
-  private async insert(items: Good<Row>[], token: string | undefined, res: WriteResult): Promise<void> {
+  private async insert(table: string, items: Good<Row>[], token: string | undefined, res: WriteResult): Promise<void> {
     if (items.length === 0) return;
     try {
       if (this.d.faultPoint) this.d.faults?.maybeFail(this.d.faultPoint, () => items.map((i) => i.marker));
       if (this.d.insertDelayMs) await sleep(this.d.insertDelayMs);
       const t0 = performance.now();
       res.inserts++;
-      await this.d.ch.insertBatch(this.d.table, items.map((i) => i.row), { dedupToken: token, queryId: this.d.queryId?.(items.length), settings: this.d.insertSettings });
+      const rows = items.map((i) => i.row);
+      await this.d.ch.insertBatch(table, rows, { dedupToken: token, queryId: this.d.queryId?.(items.length), settings: this.d.insertSettings });
       res.insertMs += performance.now() - t0;
       res.rows += items.length;
+      this.d.onInserted?.(table, rows);
       for (const i of items) res.receivedAt.push(i.receivedAt);
     } catch (e) {
       if (classifyChError(e) !== 'permanent') throw e; // retryable or config: the caller retries the same batch
@@ -144,8 +171,8 @@ export class BatchWriter<Row extends object> {
       }
       // Bisect. Deterministic sub-tokens: a retry of the same batch splits the same way, so dedup still holds.
       const mid = Math.ceil(items.length / 2);
-      await this.insert(items.slice(0, mid), token && `${token}/a`, res);
-      await this.insert(items.slice(mid), token && `${token}/b`, res);
+      await this.insert(table, items.slice(0, mid), token && `${token}/a`, res);
+      await this.insert(table, items.slice(mid), token && `${token}/b`, res);
     }
   }
 

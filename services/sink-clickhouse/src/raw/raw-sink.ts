@@ -1,6 +1,7 @@
 // One sink role: a consumer group reading one topic and batch-inserting into one ClickHouse table.
 //   raw  (S4-F1)  group sink-clickhouse       events.raw   -> events_raw
 //   late (S4-F3)  group sink-clickhouse-late  events.late  -> late_events
+//   agg  (S4-F6)  group sink-clickhouse-agg   aggregates.out -> agg_1m / agg_1h / agg_5m_s1m (routed per record)
 // The role decides the decoder (the writer); everything below is shared.
 //
 // Per partition, one LANE: a PartitionBuffer plus a serial flush queue (a flush of a partition never overlaps
@@ -28,7 +29,7 @@ import {
 } from '@eventpulse/kafka-config';
 import type { Consumer } from '@eventpulse/kafka-config';
 import { chErrorName, classifyChError } from '@eventpulse/clickhouse';
-import type { FaultInjector } from '@eventpulse/fault-injector';
+import type { CrashPointName, FaultInjector } from '@eventpulse/fault-injector';
 import { backoffMs } from '@eventpulse/retry';
 import type { RawMessage } from '@eventpulse/sink-common';
 import type { SinkConfig } from '../config.js';
@@ -44,7 +45,12 @@ export interface SinkBinding {
   topic: string;
   groupId: string;
   table: string;
+  /** The role's crash points (raw: raw-sink:*, agg: agg-sink:*; none: no point is hit). */
+  points?: { afterFetch?: CrashPointName; afterInsertBeforeCommit?: CrashPointName; afterCommit?: CrashPointName };
 }
+
+export const RAW_POINTS: SinkBinding['points'] = { afterFetch: 'raw-sink:after-fetch', afterInsertBeforeCommit: 'raw-sink:after-insert-before-commit', afterCommit: 'raw-sink:after-commit' };
+export const AGG_POINTS: SinkBinding['points'] = { afterInsertBeforeCommit: 'agg-sink:after-insert-before-commit', afterCommit: 'agg-sink:after-commit' };
 
 /** What a role's writer does with one batch (raw/writer.ts BatchWriter). */
 export interface Writer {
@@ -195,7 +201,8 @@ export class RawSink {
           payload.resolveOffset(m.offset);
           appended++;
         }
-        if (appended > 0) this.faults.hit('raw-sink:after-fetch', { rows: appended });
+        const pAfterFetch = this.binding.points?.afterFetch;
+        if (appended > 0 && pAfterFetch) this.faults.hit(pAfterFetch, { rows: appended });
         this.metrics.bufferedRows.labels(this.role, String(lane.partition)).set(lane.buf.size);
 
         // Size-triggered flushes happen here, so a busy partition is only fetched as fast as it is stored.
@@ -324,12 +331,15 @@ export class RawSink {
         this.log(`[raw] p${lane.partition}: batch ${b.firstOffset}-${b.lastOffset} stored after the partition was revoked: not committed (the next owner's copy is deduplicated)`);
         return;
       }
-      this.faults.hit('raw-sink:after-insert-before-commit', { rows: res.rows });
-      // Test seam: an error AFTER ClickHouse acked the insert (a lost response): the batch is retried with the same
-      // token and must be dropped by ClickHouse, not stored twice.
-      this.faults.maybeFail('raw-sink:after-insert-before-commit');
+      const pts = this.binding.points ?? {};
+      if (pts.afterInsertBeforeCommit) {
+        this.faults.hit(pts.afterInsertBeforeCommit, { rows: res.rows });
+        // Test seam: an error AFTER ClickHouse acked the insert (a lost response): the batch is retried with the same
+        // token and must be dropped by ClickHouse, not stored twice.
+        this.faults.maybeFail(pts.afterInsertBeforeCommit);
+      }
       await this.commit(lane, b.nextOffset);
-      this.faults.hit('raw-sink:after-commit', { rows: res.rows });
+      if (pts.afterCommit) this.faults.hit(pts.afterCommit, { rows: res.rows });
 
       lane.buf.take(b);
       lane.pending = undefined;

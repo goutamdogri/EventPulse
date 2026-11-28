@@ -15,3 +15,5 @@ export const TOPIC_EVENTS_LATE = 'events.late';
 export const GROUP_SINK_CLICKHOUSE_LATE = 'sink-clickhouse-late';
 /** Stage 4 (S4-F4): the processor's aggregate output (early, final and late-update records; key = window key). */
 export const TOPIC_AGGREGATES_OUT = 'aggregates.out';
+/** Stage 4 (S4-F6): sink-clickhouse, role agg (aggregates.out -> the Path B tables). */
+export const GROUP_SINK_CLICKHOUSE_AGG = 'sink-clickhouse-agg';

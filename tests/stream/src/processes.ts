@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { createKafka, encodeEvent, loadKafkaClientConfig } from '@eventpulse/kafka-config';
 import type { KeyMode } from '@eventpulse/kafka-config';
+import { RecordSerde, RegistryClient, SUBJECT_AGGREGATES_OUT, latestSchema } from '@eventpulse/schema';
 import type { SnapshotRow } from '@eventpulse/windowing';
 import { waitFor } from '../../../services/sink-clickhouse/test/helpers.js';
 import type { GoldenEvent } from './golden.js';
@@ -132,4 +133,17 @@ export function timeline(tenant: string, fromIso: string, n: number, sec: number
     const t = t0 + i * sec * 1000;
     return { event_id: randomUUID(), tenant_id: tenant, type, occurred_at: new Date(t).toISOString(), received_at: new Date(t + 500).toISOString(), payload: { value: i % 10 } };
   });
+}
+
+/**
+ * A reader of the processor's aggregate records (Avro aggregates.out-value). init() looks the writer schema up in the
+ * registry once; decode() is synchronous afterwards.
+ */
+export async function aggregateReader() {
+  const serde = new RecordSerde<Record<string, any>>(new RegistryClient({ url: process.env.SCHEMA_REGISTRY_URL || 'http://localhost:8081', timeoutMs: 3_000 }), {
+    subject: SUBJECT_AGGREGATES_OUT,
+    schema: latestSchema(SUBJECT_AGGREGATES_OUT).parsed,
+  });
+  await serde.init();
+  return (value: Buffer) => serde.decode(value);
 }

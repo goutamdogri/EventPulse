@@ -17,6 +17,7 @@
     "@eventpulse/agg-queries": "workspace:*",
     "@eventpulse/clickhouse": "workspace:*",
     "@eventpulse/kafka-config": "workspace:*",
+    "@eventpulse/schema": "workspace:*",
     "@eventpulse/windowing": "workspace:*",
     "dotenv": "^18.0.10"
   },

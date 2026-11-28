@@ -26,7 +26,7 @@ import { postEvent, spawnApi, waitApiReady } from '../api-process.js';
 import type { ApiProcess } from '../api-process.js';
 import { dlqLane, runReplayCli } from '../dlq-replay.js';
 import { OutboxLane, metricValue, waitHttpReady } from '../outbox.js';
-import { ChProbe, fixedEvents as chFixedEvents, produceFixed as chProduceFixed, spawnChSink } from '../../../../services/sink-clickhouse/test/helpers.js';
+import { AggProbe, ChProbe, aggRecord, fixedEvents as chFixedEvents, produceAggregates, produceFixed as chProduceFixed, spawnChSink } from '../../../../services/sink-clickhouse/test/helpers.js';
 import type { ChSinkProcess } from '../../../../services/sink-clickhouse/test/helpers.js';
 
 export type Scenario = (point: CrashPointInfo, store: StoreProbe) => Promise<CrashResult>;
@@ -545,6 +545,66 @@ async function rawSinkScenario(point: CrashPointInfo): Promise<CrashResult> {
   }
 }
 
+/**
+ * Stage 4 (S4-F6) agg sink: AGG_SINK_KEYS windows of agg_1m, each with three versions (early cnt 1 v2, early cnt 3 v6,
+ * final cnt 3 v7) interleaved over 3 partitions, 200-row batches, SIGKILL at the point (4th hit), restart, drain.
+ * "Stored twice" = a key whose FINAL row is not its highest version (a replace failed); "lost" = a key missing.
+ */
+export const AGG_SINK_KEYS = 1500;
+
+async function aggSinkScenario(point: CrashPointInfo): Promise<CrashResult> {
+  const topic = await createTopic(3);
+  const dlqTopic = await createTopic(1);
+  const group = `crash-matrix-agg-${randomUUID()}`;
+  const tenant = `crash_agg_${randomUUID().slice(0, 8)}`;
+  const probe = new AggProbe();
+  const procs: ChSinkProcess[] = [];
+  const T = Date.parse('2026-11-28T00:00:00Z');
+  try {
+    const records = [1, 3, 'final' as const].flatMap((v) =>
+      Array.from({ length: AGG_SINK_KEYS }, (_, k) => aggRecord(tenant, { start: T + k * 60_000, partition: k % 3, cnt: v === 'final' ? 3 : v, isFinal: v === 'final' })),
+    );
+    await produceAggregates(topic, records);
+    const common = { SINK_ROLES: 'agg', AGG_TOPIC: topic, AGG_GROUP_ID: group, DLQ_TOPIC: dlqTopic, CH_BATCH_MAX_ROWS: '200', CH_FLUSH_INTERVAL_MS: '2000', CONSUMER_SESSION_TIMEOUT_MS: '10000', DEDUP_POLL_MS: '0' };
+    const crashing = spawnChSink({ ...common, DEBUG_FAULTS: 'true', FAULTS: `${point.name}@4` });
+    procs.push(crashing);
+    const exit = await Promise.race([crashing.exited, sleep(60_000).then(() => null)]);
+    const crashed = exit?.signal === 'SIGKILL' && crashing.log.join('').includes(`CRASH_AT=${point.name}`);
+    if (!crashed) throw new Error(`${point.name}: process did not crash there (exit ${JSON.stringify(exit)})\n${crashing.log.join('').slice(-3000)}`);
+    const storedAtCrash = (await probe.rows(tenant)).length;
+    const committedAtCrash = await totalCommitted(group, topic);
+
+    const t0 = Date.now();
+    const recovered = spawnChSink(common);
+    procs.push(recovered);
+    await waitFor(async () => (await fullyCommitted(group, topic)) && (await probe.rows(tenant)).filter((r) => r.version === 7).length >= AGG_SINK_KEYS, 120_000, `${point.name}: recovery`);
+    const recoveryMs = Date.now() - t0;
+    const rows = await probe.rows(tenant);
+    const stored = await probe.count(tenant);
+    return {
+      point: point.name,
+      component: point.component,
+      description: point.description,
+      sent: AGG_SINK_KEYS,
+      duplicatesProduced: 0,
+      storedAtCrash,
+      committedAtCrash,
+      duplicatesProcessed: stored - records.length, // rows written again by the restart (replaced by version)
+      duplicatesStored: rows.filter((r) => r.version !== 7 || r.cnt !== 3).length + (rows.length - new Set(rows.map((r) => r.window_start)).size),
+      lost: AGG_SINK_KEYS - rows.length,
+      recoveryMs,
+      crashed,
+      notes: `${records.length} records (3 versions x ${AGG_SINK_KEYS} keys); rows stored before a merge: ${stored}; FINAL: ${rows.length} keys, all at the highest version`,
+    };
+  } finally {
+    for (const p of procs) if (p.proc.exitCode === null && p.proc.signalCode === null) p.proc.kill('SIGKILL');
+    await Promise.all(procs.map((p) => p.exited));
+    await probe.close();
+    await deleteTopic(topic);
+    await deleteTopic(dlqTopic);
+  }
+}
+
 export const SCENARIOS: Readonly<Record<string, Scenario>> = {
   consumer: consumerScenario,
   api: apiScenario,
@@ -554,4 +614,5 @@ export const SCENARIOS: Readonly<Record<string, Scenario>> = {
   relay: relayScenario,
   admin: adminScenario,
   'raw-sink': rawSinkScenario,
+  'agg-sink': aggSinkScenario,
 };

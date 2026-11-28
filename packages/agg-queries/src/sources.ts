@@ -2,7 +2,8 @@
 //
 //   reference  events_raw FINAL, computed directly (clickhouse/queries/reference/windows.sql): the oracle
 //   path-a     ClickHouse materialized views (clickhouse/queries/path_a/*.sql)
-//   path-b     the processor's ReplacingMergeTree tables (step 6, S4-F6): not available yet
+//   path-b     the processor's ReplacingMergeTree(version) tables (S4-F6, clickhouse/queries/path_b/*.sql): FINAL
+//              (default) or argMax per key, then summed over src_partition
 //
 // The SQL lives in committed files (so the query API, the compare tool and the tests run the SAME text), with
 // ClickHouse query parameters only. This module picks the file and the parameters, and normalizes the rows.
@@ -42,7 +43,15 @@ export interface AggQuery {
   to: Date | string | number;
   /** Empty or undefined = every type. */
   types?: string[];
+  /** path-b only: collapse versions with FINAL (default) or argMax(col, version). Same result. */
+  pathBForm?: PathBForm;
 }
+
+export const PATH_B_FORMS = ['final', 'argmax'] as const;
+export type PathBForm = (typeof PATH_B_FORMS)[number];
+
+/** Path B's tables (clickhouse/migrations/0004_path_b.sql), by window spec name. */
+export const PATH_B_TABLES: Readonly<Record<string, string>> = { '1m': 'agg_1m', '1h': 'agg_1h', '5m_s1m': 'agg_5m_s1m' };
 
 export interface TopType {
   type: string;
@@ -121,15 +130,16 @@ export async function fetchAggregates(ch: Ch, source: AggSource, q: AggQuery): P
       rows = await ch.query<RawAggRow>(loadSql('path_a/sliding.sql'), { ...params, size_s: spec.sizeMs / 1000 });
     }
   } else {
-    throw new SourceNotAvailableError('path-b (the processor\'s tables) is not available yet: it comes with S4-F6');
+    const table = PATH_B_TABLES[spec.name];
+    if (!table) throw new SourceNotAvailableError(`path-b stores the processor's window specs (${Object.keys(PATH_B_TABLES).join(', ')}), not ${spec.name}`);
+    rows = await ch.query<RawAggRow>(loadSql(q.pathBForm === 'argmax' ? 'path_b/windows_argmax.sql' : 'path_b/windows.sql'), { ...params, table });
   }
   return rows.map(normalize);
 }
 
-/** Top types by event count of one tenant in [from, to). reference: events_raw FINAL; path-a: the 1m states. */
+/** Top types by event count of one tenant in [from, to). reference: events_raw FINAL; path-a: the 1m states; path-b: agg_1m FINAL. */
 export async function fetchTopTypes(ch: Ch, source: AggSource, q: { tenant: string; from: AggQuery['from']; to: AggQuery['to']; limit: number }): Promise<TopType[]> {
-  if (source === 'path-b') throw new SourceNotAvailableError('path-b is not available yet: it comes with S4-F6');
-  const file = source === 'reference' ? 'reference/top_types.sql' : 'path_a/top_types.sql';
+  const file = source === 'reference' ? 'reference/top_types.sql' : source === 'path-a' ? 'path_a/top_types.sql' : 'path_b/top_types.sql';
   const rows = await ch.query<{ type: string; cnt: string | number }>(loadSql(file), { tenant: q.tenant, from: chDateTime64(q.from), to: chDateTime64(q.to), limit: q.limit });
   return rows.map((r) => ({ type: r.type, cnt: Number(r.cnt) }));
 }

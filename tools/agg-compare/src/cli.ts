@@ -1,5 +1,6 @@
 // agg-compare (S4-F7). See args.ts for the commands and exit codes.
 //   make agg-compare ARGS="compare --tenant acme --from 2026-11-28T10:00 --to 2026-11-28T11:00 --window 5m"
+//   make agg-compare-all TENANT=acme FROM=2026-11-28T10:00 TO=2026-11-28T11:00     (reference vs path-b, every spec)
 //   make path-a-backfill
 
 import { SourceNotAvailableError, backfillPathA, compareAggs, fetchAggregates, formatDiffs } from '@eventpulse/agg-queries';
@@ -29,16 +30,23 @@ async function main(): Promise<number> {
       const res = await backfillPathA(ch, { force: args.force, log: (l) => console.log(`[path-a-backfill] ${ch.cfg.database}: ${l}`) });
       return res.length > 0 ? 0 : 1;
     }
-    const q = { tenant: args.tenant, window: args.window, from: args.from, to: args.to, types: args.types };
-    const [left, right] = await Promise.all([fetchAggregates(ch, args.left, q), fetchAggregates(ch, args.right, q)]);
-    const res = compareAggs(left, right, { tolerance: args.tolerance });
-    if (args.json) console.log(JSON.stringify({ query: { ...q, left: args.left, right: args.right, database: ch.cfg.database }, ...res }, null, 2));
-    else {
-      console.log(`${ch.cfg.database} tenant ${args.tenant}, window ${args.window}, [${args.from.toISOString()}, ${args.to.toISOString()})${args.types.length ? `, types ${args.types.join(',')}` : ''}`);
-      console.log(formatDiffs(res, { left: args.left, right: args.right }, args.limit));
-      console.log(res.equal ? 'EQUAL' : 'DIFFERENT');
+    let allEqual = true;
+    const results = [];
+    for (const window of args.cmd === 'compare-all' ? args.windows : [args.window]) {
+      const q = { tenant: args.tenant, window, from: args.from, to: args.to, types: args.types, pathBForm: args.pathBForm };
+      const [left, right] = await Promise.all([fetchAggregates(ch, args.left, q), fetchAggregates(ch, args.right, q)]);
+      const res = compareAggs(left, right, { tolerance: args.tolerance });
+      allEqual &&= res.equal;
+      if (args.json) results.push({ query: { ...q, left: args.left, right: args.right, database: ch.cfg.database }, ...res });
+      else {
+        console.log(`${ch.cfg.database} tenant ${args.tenant}, window ${window}, [${args.from.toISOString()}, ${args.to.toISOString()})${args.types.length ? `, types ${args.types.join(',')}` : ''}`);
+        console.log(formatDiffs(res, { left: args.left, right: args.right }, args.limit));
+        console.log(res.equal ? 'EQUAL' : 'DIFFERENT');
+      }
     }
-    return res.equal ? 0 : 1;
+    if (args.json) console.log(JSON.stringify(args.cmd === 'compare' ? results[0] : { equal: allEqual, results }, null, 2));
+    else if (args.cmd === 'compare-all') console.log(allEqual ? 'ALL EQUAL' : 'SOME DIFFERENT');
+    return allEqual ? 0 : 1;
   } catch (e) {
     console.error(`[agg-compare] ${e instanceof SourceNotAvailableError ? '' : 'FAILED: '}${(e as Error).message}`);
     return 2;

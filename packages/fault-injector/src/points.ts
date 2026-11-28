@@ -2,7 +2,7 @@
 // crash-matrix runner (tests/correctness/crash-matrix) builds its scenarios from here, so a point added without
 // a matrix scenario fails the build.
 //
-// Name format: <component>:<step>. Stage 4 adds raw-sink:* (later processor:*, agg-sink:*).
+// Name format: <component>:<step>. Stage 4 adds raw-sink:*, agg-sink:* (later processor:*).
 
 export interface CrashPointInfo {
   readonly name: string;
@@ -35,6 +35,9 @@ export const CRASH_POINTS = [
   { name: 'raw-sink:before-insert', component: 'raw-sink', description: 'sink-clickhouse: batch cut and its dedup token fixed, INSERT not sent' },
   { name: 'raw-sink:after-insert-before-commit', component: 'raw-sink', description: 'sink-clickhouse: batch inserted into events_raw (acked), Kafka offset not committed' },
   { name: 'raw-sink:after-commit', component: 'raw-sink', description: 'sink-clickhouse: batch inserted and its Kafka offset committed' },
+  // Stage 4 (S4-F6): sink-clickhouse, role agg (group sink-clickhouse-agg, aggregates.out -> agg_1m / agg_1h / agg_5m_s1m).
+  { name: 'agg-sink:after-insert-before-commit', component: 'agg-sink', description: 'sink-clickhouse agg role: batch inserted into the Path B tables (acked), Kafka offset not committed' },
+  { name: 'agg-sink:after-commit', component: 'agg-sink', description: 'sink-clickhouse agg role: batch inserted and its Kafka offset committed' },
 ] as const satisfies readonly CrashPointInfo[];
 
 export type CrashPointName = (typeof CRASH_POINTS)[number]['name'];

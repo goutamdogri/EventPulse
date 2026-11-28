@@ -12,7 +12,7 @@ describe('buildLateRecord', () => {
   it('beyond the lateness: the record lists the rejecting specs, the lateness and where it came from', () => {
     expect(buildLateRecord({ ...base, beyondWindows: ['1m', '5m_s1m'] })).toEqual({
       event_id: event.eventId, tenant_id: 'acme', type: 'click', occurred_at: 1_000, received_at: 2_000, schema_version: 1, payload_json: '{"value":3}',
-      value: 3, has_value: true, watermark_ms: 181_000, lateness_ms: 180_000, rejected_windows: ['1m', '5m_s1m'], reason: 'beyond_lateness',
+      value: 3, has_value: true, watermark_ms: 181_000, lateness_ms: 180_000, rejected_windows: ['1m', '5m_s1m'], reason: 'beyond_lateness', possible_duplicate: false,
       processor_id: 'p1', src_topic: 'events.raw', src_partition: 4, src_offset: 77, emitted_at: 5_000,
     });
   });
@@ -21,6 +21,11 @@ describe('buildLateRecord', () => {
     expect(buildLateRecord({ ...base, beyondWindows: ['1m'], partitionWasIdle: true })!.reason).toBe('late_after_idle');
     expect(buildLateRecord({ ...base, stateLimitWindows: ['1h'] })!.reason).toBe('state_limit');
     expect(buildLateRecord({ ...base, beyondWindows: ['1m'], stateLimitWindows: ['1m', '1h'] })).toMatchObject({ reason: 'beyond_lateness', rejected_windows: ['1m', '1h'] });
+  });
+
+  it('possible_duplicate (S4-F6): set when the event is past the dedup horizon, false otherwise', () => {
+    expect(buildLateRecord({ ...base, beyondWindows: ['1m', '1h', '5m_s1m'], possibleDuplicate: true })!.possible_duplicate).toBe(true);
+    expect(buildLateRecord({ ...base, beyondWindows: ['1m'] })!.possible_duplicate).toBe(false);
   });
 
   it('keys: tenant|event_id, stable, with | escaped in the tenant', () => {

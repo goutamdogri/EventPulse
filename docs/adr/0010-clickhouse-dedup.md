@@ -1,10 +1,10 @@
 # ADR 0010: Deduplication at the ClickHouse boundary
 
-- **Status:** Accepted for raw (S4-F1). The aggregate half is decided here and implemented in S4-F6. Measured costs are filled in by W8.
+- **Status:** Accepted. Raw implemented in S4-F1, aggregates in S4-F6. Measured costs are filled in by W8.
 - **Date:** 2026-11-28
 - **Author:** Goutam Dogri
 - **Stage:** 4 (Stream Processing and Analytics), requirements S4-F1 and S4-F6
-- **Affects:** `clickhouse/migrations/0001_events_raw.sql`, `services/sink-clickhouse/src/raw/*`, `packages/clickhouse`, later `services/processor`
+- **Affects:** `clickhouse/migrations/0001_events_raw.sql`, `0004_path_b.sql`, `services/sink-clickhouse/src/raw/*`, `src/agg/*`, `packages/clickhouse`, `packages/windowing/src/dedup.ts`, `services/processor`
 
 ## Context
 
@@ -41,10 +41,25 @@ The PRD lists four options.
 2. **Option 2, `ReplacingMergeTree(inserted_at)` ordered by `(tenant_id, type, occurred_at, event_id)`.** Copies of an event have the same sorting key, and merges collapse them eventually. Until then, a correct query must use `FINAL` (or `argMax` / `GROUP BY event_id`). A plain `count()` may over-count. This is documented, and asserted by `services/sink-clickhouse/test/raw-sink.e2e-spec.ts`.
 3. **Option 4 for aggregates (S4-F6).** The processor deduplicates by `(tenant_id, event_id)` in its checkpointed state, bounded by the lateness horizon. Path B aggregates are therefore exact. Path A (materialized views over raw inserts) sees every inserted block before any merge, so it **double counts** re-sent events. That is an accepted, documented weakness of Path A (S4-F7).
 
+### The aggregate half, as implemented (S4-F6)
+
+Two layers, one per kind of duplicate:
+
+| Duplicate | Layer | Mechanism |
+| --- | --- | --- |
+| The same **event** twice in `events.raw` (new offset) | processor | `DedupIndex` per source partition, keyed by `tenant\|event_id`. A copy is skipped (no contribution, no version change). The id is forgotten once `occurred_at + largest window + ALLOWED_LATENESS_MS <= watermark`: all windows it could touch are evicted, so a later copy is beyond the lateness everywhere and goes to `events.late` with `possible_duplicate = true`. The index is bounded by the state's horizon. `PROCESSOR_DEDUP=false` turns it off (W8, W12). |
+| The same **record** twice (outbox retry, replay, backfill, sink retry) | agg sink + tables | Deterministic key and version (`2 × contributions + is_final`). `agg_1m` / `agg_1h` / `agg_5m_s1m` are `ReplacingMergeTree(version)` on `(tenant_id, type, window_start, src_partition)`. Rows replace, never add. Sink batches carry the option 3 token suffixed by the table (`...#agg_1m`), so a retried batch is dropped at once. |
+| An **older version** after a newer one | tables | The highest version wins, whatever the insert order. |
+
+- **Reads:** every Path B query uses `FINAL` or `argMax(col, version)` per key, then sums over `src_partition` (`clickhouse/queries/path_b/`). A static test rejects a `path_b` query without either. Without them, a plain read over-counts by the versions not merged yet.
+- **Exactly-once state is not exactly-once output.** Checkpoints (S4-F5) make the state exact after a crash, but records after the last checkpoint are published again, and the ClickHouse sink is outside any Kafka transaction. So the output is at least once by design and effectively once by shape (key + version + replace).
+- **Evidence:** `services/sink-clickhouse/test/agg-sink.e2e-spec.ts` (retried batches write 0 rows; interleaved and stale versions; crashes at `agg-sink:*`), `tests/stream/test/duplicates.e2e-spec.ts` (10 % re-sent: Path B exact, Path A over by exactly the copies, raw FINAL unchanged), `replay.e2e-spec.ts`, `backfill.e2e-spec.ts`, and the crash matrix rows `agg-sink:*`.
+
 Option 1 was rejected for raw: it adds a stateful hop with its own crash story to protect a table whose readers can already use `FINAL`. For aggregates it is what option 4 does inside the processor anyway.
 
 ## Consequences
 
+- Path B is exact under `FINAL` / `argMax` against duplicates, replays, backfills and sink crashes. The dedup index costs memory proportional to events within the lateness horizon (see docs/design/processor.md, "Idempotent emission").
 - Raw is exact under `FINAL`, and stays exact without `FINAL` for the common crash cases. The crash matrix shows "copies before a merge: 0" at every `raw-sink:*` point, because the re-inserted batch's token is dropped.
 - A re-sent event in another batch is a visible copy until a merge, which W8 measures. `OPTIMIZE TABLE events_raw FINAL` forces the merge (tests only; expensive on big tables).
 - **Detecting a dedup hit:** ClickHouse 25.8 answers a deduplicated insert like a stored one (the same `written_rows` in the response summary). The sink therefore reads `ProfileEvents['DuplicatedInsertedBlocks']` of its own `query_id`s from `system.query_log` (`DedupTracker`, metrics `ep_ch_sink_dedup_token_hits_total` and `ep_ch_sink_rows_deduplicated_total`), a few seconds behind.

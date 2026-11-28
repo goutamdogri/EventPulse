@@ -21,6 +21,8 @@ export class SinkMetrics {
   readonly clickhouseUp: Gauge;
   readonly ingestToStored: Histogram;
   readonly rebalances: Counter;
+  readonly aggRowsByKind: Counter;
+  readonly aggVisibilityLag: Histogram;
 
   constructor() {
     collectDefaultMetrics({ register: this.registry });
@@ -65,6 +67,14 @@ export class SinkMetrics {
       registers,
     });
     this.rebalances = new Counter({ name: 'ep_ch_sink_rebalances_total', help: 'Partition assignments and revocations.', labelNames: ['role', 'kind'], registers });
+    this.aggRowsByKind = new Counter({ name: 'ep_ch_sink_agg_rows_by_kind_total', help: 'Path B rows inserted by the agg role, by emission kind (early, final, late_update) and table.', labelNames: ['kind', 'table'], registers });
+    this.aggVisibilityLag = new Histogram({
+      name: 'ep_ch_sink_agg_visibility_lag_seconds',
+      help: 'Path B insert acked minus max_received_at of the row: how long after the newest counted event its aggregate became queryable (passive freshness, S4-F8).',
+      labelNames: ['table'],
+      buckets: [0.25, 0.5, 1, 2, 3, 5, 10, 15, 30, 60, 120, 300, 900, 3600],
+      registers,
+    });
   }
 
   flushed(role: string, reason: FlushReason) {

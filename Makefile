@@ -102,10 +102,14 @@ ch-reset: ## DESTRUCTIVE: empty the dev ClickHouse database eventpulse (asks fir
 	$(MAKE) ch-migrate
 
 # --- Path A and aggregate comparison (S4-F7: clickhouse/queries, tools/agg-compare, docs/design/path-a.md) ---
-.PHONY: agg-compare path-a-backfill
+.PHONY: agg-compare agg-compare-all path-a-backfill
 agg-compare: ## Compare two aggregate sources: make agg-compare ARGS="compare --tenant T --from 2026-11-28T10:00 --to 2026-11-28T11:00 --window 5m"
 	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null
 	$(CH_ENV) tools/agg-compare/src/cli.ts $(or $(ARGS),help)
+agg-compare-all: ## reference vs path-b for every window spec: make agg-compare-all TENANT=acme FROM=2026-11-28T10:00 TO=2026-11-28T11:00 [ARGS="--form argmax"]
+	@test -n "$(TENANT)" -a -n "$(FROM)" -a -n "$(TO)" || { echo 'usage: make agg-compare-all TENANT=t FROM=iso TO=iso'; exit 64; }
+	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null
+	$(CH_ENV) tools/agg-compare/src/cli.ts compare-all --tenant '$(TENANT)' --from '$(FROM)' --to '$(TO)' $(ARGS)
 path-a-backfill: ## One-off: copy events_raw rows older than the Path A views into their targets (refuses a 2nd run)
 	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null
 	$(CH_ENV) tools/agg-compare/src/cli.ts backfill-path-a
@@ -141,7 +145,7 @@ dlq-replay: ## DLQ tool: make dlq-replay ARGS="replay --error-class PERMANENT_DB
 	node tools/dlq-replay/src/cli.ts $(or $(ARGS),--help)
 
 # --- Tenant config and outbox (S3-F4: services/admin-api, services/outbox-relay, docs/runbooks/outbox-stuck.md) ---
-.PHONY: seed-tenants admin-start relay-start outbox sink-ch-start sink-ch-stats proc-start proc-stats
+.PHONY: seed-tenants admin-start relay-start outbox sink-ch-start sink-ch-stats proc-start proc-stats processor-backfill
 seed-tenants: ## Insert the tenants of ingest-api's API_KEYS into `tenants` (idempotent)
 	scripts/seed-tenants.sh
 admin-start: ## admin-api on :8020 (services/admin-api/.env), foreground
@@ -152,6 +156,10 @@ proc-start: ## processor (Path B) on :8040 (services/processor/.env), foreground
 	$(PROC) start:prod
 proc-stats: ## processor state per partition: entries, bytes estimate, events, position, dead letters, lag
 	@curl -sf localhost:8040/debug/stats | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(JSON.stringify({id:j.processorId,assigned:j.assigned,partitions:j.partitions,lag:j.lag},null,2))})' || echo "processor not reachable on :8040"
+processor-backfill: ## Reprocess Path B windows starting in [FROM, TO) next to the live processor (docs/runbooks/backfill.md): make processor-backfill FROM=2026-11-28T10:00 TO=2026-11-28T11:00 [ARGS=--dry-run]
+	@test -n "$(FROM)" -a -n "$(TO)" || { echo 'usage: make processor-backfill FROM=iso TO=iso [ARGS="--force|--dry-run"]'; exit 64; }
+	@pnpm --filter @eventpulse/processor --filter @eventpulse/kafka-config build >/dev/null
+	node tools/processor-reset/src/cli.ts backfill --from '$(FROM)' --to '$(TO)' $(ARGS)
 sink-ch-start: ## sink-clickhouse on :8030 (services/sink-clickhouse/.env), foreground
 	$(CHSINK) start:prod
 sink-ch-stats: ## sink-clickhouse buffers, last token, errors, dedup hits, lag (from its /debug/stats)

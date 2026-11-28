@@ -33,8 +33,16 @@ const dlqPublisher = cfg.dlq.enabled ? new DlqPublisher(cfg.kafka, cfg.dlq.topic
 const reader = latestSchema(cfg.schema.subject);
 const serde = new EventSerde(new RegistryClient({ url: cfg.schema.registryUrl, timeoutMs: cfg.schema.registryTimeoutMs }), { subject: cfg.schema.subject, schema: reader.parsed });
 const late = new LatePublisher(cfg.kafka, cfg.late.topic, cfg.late.subject, cfg.schema.registryUrl, cfg.schema.registryTimeoutMs);
-const agg = new AggregatePublisher(cfg.kafka, cfg.emit.topic, cfg.processorId, cfg.emit.sendTimeoutMs);
-const processor = new Processor(cfg, { serde, dlq: dlqPublisher && pool ? { sink: dlqPublisher, recorder: new DlqMetaStore(pool) } : undefined, late, agg, metrics, log });
+const agg = new AggregatePublisher(cfg.kafka, cfg.emit.topic, cfg.emit.subject, cfg.schema.registryUrl, cfg.schema.registryTimeoutMs, cfg.processorId, cfg.emit.sendTimeoutMs);
+const processor = new Processor(cfg, {
+  serde,
+  dlq: dlqPublisher && pool ? { sink: dlqPublisher, recorder: new DlqMetaStore(pool) } : undefined,
+  late,
+  agg,
+  metrics,
+  log,
+  onBackfillDone: () => void shutdown('backfill done'),
+});
 
 let lastLag: Record<string, number> = {};
 const lagTimer =
@@ -66,7 +74,10 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     const w = url.searchParams.get('watermark') ?? 'inf';
     const wm = w === 'inf' || w === '+inf' ? Number.POSITIVE_INFINITY : Number(w);
     if (!Number.isFinite(wm) && wm !== Number.POSITIVE_INFINITY) return json(res, 400, { message: 'watermark must be inf or epoch ms' });
-    return json(res, 200, await processor.flushAll(wm));
+    const r = await processor.flushAll(wm);
+    json(res, 200, r);
+    processor.checkBackfillDone(wm); // a backfill over an idle stream ends with a flush to its exit watermark
+    return;
   }
   if (req.method !== 'GET') return json(res, 405, { message: 'method not allowed' });
   if (url.pathname === '/healthz') return json(res, 200, { status: 'ok' });
@@ -79,7 +90,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return json(res, 200, {
       ...processor.stats(),
       lag: lastLag,
-      config: { windows: cfg.windows, value_field: cfg.valueField, max_keys_per_partition: cfg.maxKeysPerPartition, watermark: cfg.watermark, allowed_lateness_ms: cfg.allowedLatenessMs, timer_tick_ms: cfg.timerTickMs, late: cfg.late, emit: cfg.emit, start: cfg.start, consumer: cfg.consumer, dlq: cfg.dlq },
+      config: { windows: cfg.windows, value_field: cfg.valueField, max_keys_per_partition: cfg.maxKeysPerPartition, watermark: cfg.watermark, allowed_lateness_ms: cfg.allowedLatenessMs, timer_tick_ms: cfg.timerTickMs, late: cfg.late, emit: cfg.emit, start: cfg.start, start_at_ms: cfg.startAtMs, backfill: cfg.backfill, dedup: cfg.dedup, consumer: cfg.consumer, dlq: cfg.dlq },
     });
   }
   if (url.pathname === '/debug/state') {
@@ -123,7 +134,11 @@ async function main() {
   } catch (e) {
     throw new Error(`side output ${cfg.late.topic}: cannot look up schema ${cfg.late.subject} (run make schemas; is the registry up?): ${(e as Error).message}`);
   }
-  await agg.start();
+  try {
+    await agg.start();
+  } catch (e) {
+    throw new Error(`aggregate output ${cfg.emit.topic}: cannot look up schema ${cfg.emit.subject} (run make schemas; is the registry up?): ${(e as Error).message}`);
+  }
   await processor.start();
 }
 

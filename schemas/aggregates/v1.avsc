@@ -1,0 +1,27 @@
+{
+  "type": "record",
+  "name": "Aggregate",
+  "namespace": "com.eventpulse",
+  "doc": "aggregates.out (S4-F4, S4-F6): one window's sub-aggregate from one source partition at one version. Key: tenant|type|window|window_start|src_partition (keyString, deterministic). Idempotent by construction: the same events give the same key, version and content, so consumers REPLACE by (key, version), never add. version = 2*contributions + (is_final ? 1 : 0).",
+  "fields": [
+    { "name": "tenant_id", "type": "string" },
+    { "name": "type", "type": "string" },
+    { "name": "window", "type": "string", "doc": "Window spec name: 1m, 1h, 5m_s1m." },
+    { "name": "window_start", "type": { "type": "long", "logicalType": "timestamp-millis" }, "doc": "Inclusive, UTC epoch ms." },
+    { "name": "window_end", "type": { "type": "long", "logicalType": "timestamp-millis" }, "doc": "Exclusive, UTC epoch ms." },
+    { "name": "src_partition", "type": "int", "doc": "The events.raw partition this sub-aggregate covers; readers sum over it." },
+    { "name": "cnt", "type": "long" },
+    { "name": "value_cnt", "type": "long", "doc": "Events with a numeric value." },
+    { "name": "sum_value", "type": "double" },
+    { "name": "min_value", "type": ["null", "double"], "default": null },
+    { "name": "max_value", "type": ["null", "double"], "default": null },
+    { "name": "max_received_at", "type": ["null", { "type": "long", "logicalType": "timestamp-millis" }], "default": null, "doc": "Latest API receipt time among the counted events (freshness input)." },
+    { "name": "contributions", "type": "long", "doc": "Events merged into this sub-aggregate (duplicates excluded)." },
+    { "name": "version", "type": "long" },
+    { "name": "is_final", "type": "boolean", "doc": "The window has fired (the watermark passed its end); late updates keep it true." },
+    { "name": "kind", "type": "string", "doc": "early | final | late_update." },
+    { "name": "watermark_ms", "type": ["null", "long"], "default": null, "doc": "The watermark when the record was built." },
+    { "name": "emitted_at", "type": { "type": "long", "logicalType": "timestamp-millis" }, "doc": "Wall clock when published; NOT part of the identity (replays differ here only)." },
+    { "name": "processor_id", "type": "string" }
+  ]
+}

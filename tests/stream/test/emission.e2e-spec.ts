@@ -4,6 +4,7 @@ import { parseWindowSpecs } from '@eventpulse/windowing';
 import { loadGolden, naiveAggregate } from '../src/golden.js';
 import type { GoldenEvent } from '../src/golden.js';
 import {
+  aggregateReader,
   createTopic,
   createTopicNamed,
   deleteTopic,
@@ -68,7 +69,11 @@ async function readAggregates(topic: string, until: (r: Emitted[]) => boolean, t
   const recs = await readTopic(topic, timeoutMs, (rs) => until(rs.map(parse)));
   return recs.map(parse).sort((a, b) => a.partition - b.partition || a.offset - b.offset);
 }
-const parse = (r: { key: string | null; partition: number; offset: string; value: Buffer | null }): Emitted => ({ key: r.key!, partition: r.partition, offset: Number(r.offset), v: JSON.parse(r.value!.toString()) });
+let decode: (b: Buffer) => any;
+beforeAll(async () => {
+  decode = await aggregateReader(); // the processor writes Avro aggregates.out-value (S4-F6)
+});
+const parse = (r: { key: string | null; partition: number; offset: string; value: Buffer | null }): Emitted => ({ key: r.key!, partition: r.partition, offset: Number(r.offset), v: decode(r.value!) });
 
 const byKey = (rs: Emitted[]) => {
   const m = new Map<string, Emitted[]>();

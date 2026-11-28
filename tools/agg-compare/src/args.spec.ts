@@ -3,7 +3,7 @@ import { UsageError, parseArgs } from './args.ts';
 describe('parseArgs', () => {
   it('compare with defaults: window 1m, reference vs path-a, tolerance 1e-9', () => {
     expect(parseArgs(['compare', '--tenant', 'acme', '--from', '2026-11-28T10:00:00Z', '--to', '2026-11-28T11:00:00Z'])).toEqual({
-      cmd: 'compare', tenant: 'acme', window: '1m', from: new Date('2026-11-28T10:00:00Z'), to: new Date('2026-11-28T11:00:00Z'),
+      cmd: 'compare', tenant: 'acme', window: '1m', windows: ['1m', '1h', '5m_s1m'], pathBForm: 'final', from: new Date('2026-11-28T10:00:00Z'), to: new Date('2026-11-28T11:00:00Z'),
       left: 'reference', right: 'path-a', types: [], tolerance: 1e-9, limit: 50, json: false,
     });
   });
@@ -30,6 +30,15 @@ describe('parseArgs', () => {
   ])('rejects %j', (argv, msg) => {
     expect(() => parseArgs(argv as string[])).toThrow(UsageError);
     expect(() => parseArgs(argv as string[])).toThrow(msg);
+  });
+
+  it('compare-all: every spec, reference vs path-b by default; --windows and --form', () => {
+    const a = parseArgs(['compare-all', '--tenant', 't', '--from', '2026-11-28T10:00Z', '--to', '2026-11-28T11:00Z']);
+    expect(a).toMatchObject({ cmd: 'compare-all', windows: ['1m', '1h', '5m_s1m'], left: 'reference', right: 'path-b', pathBForm: 'final' });
+    const b = parseArgs(['compare-all', '--tenant', 't', '--from', '2026-11-28T10:00Z', '--to', '2026-11-28T11:00Z', '--windows', '1m,5m', '--form', 'argmax']);
+    expect(b).toMatchObject({ windows: ['1m', '5m'], pathBForm: 'argmax' });
+    expect(() => parseArgs(['compare-all', '--tenant', 't', '--from', '2026-11-28T10:00Z', '--to', '2026-11-28T11:00Z', '--window', '1m'])).toThrow(/--windows/);
+    expect(() => parseArgs(['compare', '--tenant', 't', '--from', '2026-11-28T10:00Z', '--to', '2026-11-28T11:00Z', '--form', 'x'])).toThrow(/--form/);
   });
 
   it('backfill-path-a and help', () => {

@@ -566,6 +566,19 @@ Wire `path-b` (Path B queries with `FINAL`). `make agg-compare-all` compares ref
 | Backfill e2e | Backfill one window range while live traffic continues | Equal, and live lag recovers |
 | Static | Every `clickhouse/queries/path_b/*.sql` contains `FINAL` or `argMax` | Pass |
 
+### 6.9 Implementation notes (where the build differs from the plan above)
+
+- **Dedup is an engine option** (`WindowEngine({ dedup: true })`, `packages/windowing/src/dedup.ts`: a map plus a min-heap on event time). The processor turns it on (`PROCESSOR_DEDUP`, default true); the engine default is off, so the pure tests keep their synthetic ids. The purge runs inside `advance()` on the watermark, so decisions are deterministic.
+- **Which events are remembered:** merged somewhere, or sent to the side output. An event refused *only* by the key bound is not, so a later copy can still be counted.
+- **`possible_duplicate`** needed a contract change: `events.late-value` v2 adds `possible_duplicate` (boolean, default false; FULL_TRANSITIVE), and `0004_path_b.sql` adds the `late_events` column. It is set for every event past the dedup horizon, since such an event cannot be checked.
+- **Tables carry more than 6.3 listed:** `contributions`, `kind`, `processor_id`; `watermark_ms` is `Nullable(Int64)` (null before the watermark is known). `agg_1h` and `agg_5m_s1m` are `AS agg_1m`. Each table also sets `non_replicated_deduplication_window` so the batch token works.
+- **Routing in the shared writer:** `BatchWriter` splits a batch by the table a decoder names (`AGG_TABLES`, default `1m=agg_1m,1h=agg_1h,5m_s1m=agg_5m_s1m`). One insert per table, sorted by table, with token `<token>#<table>`. An unknown window is dead-lettered (`unknown_window`). Crash points are per role now (`SinkBinding.points`).
+- **Path B queries:** `path_b/windows.sql` (FINAL), `path_b/windows_argmax.sql` (same result, tested equal), `path_b/top_types.sql`. They also return `is_final` and `partitions` for step 8. `fetchAggregates(..., { pathBForm })` picks the form. The static test also checks that no query outside `path_b/` reads a Path B table.
+- **`agg-compare compare-all`** (and `make agg-compare-all TENANT= FROM= TO=`) defaults to reference vs path-b over every spec; `--form argmax`.
+- **Backfill without checkpoints (v1):** instead of rewriting the live group's position, `tools/processor-reset backfill` runs a **temporary processor in its own group** next to the live one. New processor settings for it: `PROCESSOR_START=timestamp` + `PROCESSOR_START_AT` (Kafka `offsetsForTimes`), `BACKFILL_FROM` / `BACKFILL_TO` (only windows starting in the range are published), and `BACKFILL_EXIT_AFTER` (exit 0 once the watermark passes the range's horizon and the outbox is empty). A quiet stream ends with a flush to exactly that watermark. The tool refuses unsettled ranges (`--force`) and deletes its group afterwards. A full reprocess is a restart in v1 (it always rebuilds from the earliest offset). Step 7 adds `processor-reset reset` for checkpoints.
+- **The processor writes Avro** (`AggregatePublisher` looks the writer id up at start, like the side output). Headers `version` and `kind` stay; the JSON content-type header is gone. The stream tests decode with `aggregateReader()`.
+- **The crash matrix has an `agg-sink` scenario** (1,500 keys × 3 versions). Only its two points were run here; the full matrix (and `make guarantees`) is regenerated at the end of Stage 4.
+
 ### Done when
 
 - [ ] `aggregates.out` has a registered Avro contract and a deterministic key.

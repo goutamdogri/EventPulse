@@ -1,17 +1,18 @@
-// The aggregate output (S4-F4): records built by the engines (packages/windowing emitter.ts) published to
+// The aggregate output (S4-F4, S4-F6): records built by the engines (packages/windowing emitter.ts) published to
 // aggregates.out.
 //
-//   key     the window key "tenant|type|window|start|src_partition" (keyString): every version of one window lands
-//           on one output partition, in order (idempotent producer, acks=all)
-//   value   JSON (content-type application/vnd.eventpulse.aggregate+json). Step 6 (S4-F6) replaces it with the Avro
-//           contract aggregates.out-value and adds the sink; the field names below are that contract's.
+//   key     the window key "tenant|type|window|start|src_partition" (keyString): deterministic, so every version of
+//           one window lands on one output partition, in order (idempotent producer, acks=all), and compaction keeps
+//           the newest
+//   value   Avro, subject aggregates.out-value (schemas/aggregates/v1.avsc, FULL_TRANSITIVE). Same events -> same key,
+//           version and content: a consumer REPLACES by (key, version) and never adds (docs/design/processor.md,
+//           "Idempotent emission")
 //   header  version, kind: what a consumer needs to keep only the newest record of a window without decoding
 
 import { createKafka } from '@eventpulse/kafka-config';
 import type { KafkaClientConfig, Producer } from '@eventpulse/kafka-config';
+import { RecordSerde, RegistryClient, latestSchema } from '@eventpulse/schema';
 import type { AggregateRecord } from '@eventpulse/windowing';
-
-export const CONTENT_TYPE_AGGREGATE_JSON = 'application/vnd.eventpulse.aggregate+json';
 
 export interface AggregateMessage {
   tenant_id: string;
@@ -59,12 +60,19 @@ export function toMessage(r: AggregateRecord, processorId: string, emittedAt: nu
   };
 }
 
+export const aggregateSerde = (registry: RegistryClient | undefined, subject: string) =>
+  new RecordSerde<AggregateMessage>(registry, { subject, schema: latestSchema(subject).parsed });
+
 export class AggregatePublisher {
   private readonly producer: Producer;
+  readonly serde: RecordSerde<AggregateMessage>;
 
   constructor(
     kafka: KafkaClientConfig,
     readonly topic: string,
+    subject: string,
+    registryUrl: string,
+    registryTimeoutMs: number,
     private readonly processorId: string,
     sendTimeoutMs = 30_000,
   ) {
@@ -73,10 +81,13 @@ export class AggregatePublisher {
       'linger.ms': 20,
       'message.timeout.ms': sendTimeoutMs,
     } as any);
+    this.serde = aggregateSerde(new RegistryClient({ url: registryUrl, timeoutMs: registryTimeoutMs }), subject);
   }
 
-  start() {
-    return this.producer.connect();
+  /** Looks up the writer schema id (never registers: make schemas does) and connects. */
+  async start() {
+    await this.serde.init();
+    await this.producer.connect();
   }
 
   stop() {
@@ -90,8 +101,8 @@ export class AggregatePublisher {
       topic: this.topic,
       messages: records.map((r) => ({
         key: r.id,
-        value: JSON.stringify(toMessage(r, this.processorId, now)),
-        headers: { 'content-type': CONTENT_TYPE_AGGREGATE_JSON, version: String(r.version), kind: r.kind },
+        value: this.serde.encode(toMessage(r, this.processorId, now)),
+        headers: { version: String(r.version), kind: r.kind },
       })) as any,
     });
   }

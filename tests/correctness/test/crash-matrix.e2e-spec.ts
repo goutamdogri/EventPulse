@@ -96,6 +96,9 @@ const EXPECT: Record<string, (r: CrashResult) => void> = {
     expect(r.notes).toMatch(/copies before a merge: 0$/);
   },
   'raw-sink:after-commit': (r) => expect(r.notes).toMatch(/copies before a merge: 0$/),
+  // Stage 4 agg sink (Path B). Replace, not add: whatever was re-inserted, every key ends at its highest version.
+  'agg-sink:after-insert-before-commit': (r) => expect(r.notes).toMatch(/all at the highest version$/),
+  'agg-sink:after-commit': (r) => expect(r.notes).toMatch(/all at the highest version$/),
   // Key done: the retry gets the original result (replayed 202), nothing new is produced.
   'api:after-complete-before-response': (r) => {
     expect(r.duplicatesProduced).toBe(0);
@@ -134,7 +137,7 @@ describe('crash matrix', () => {
     expect(r.crashed).toBe(true);
     expect(r.lost).toBe(0);
     expect(r.duplicatesStored).toBe(0);
-    if (point.component === 'consumer' || point.component === 'admin' || point.component === 'raw-sink') expect(r.duplicatesProduced).toBe(0); // they never touch the log
+    if (point.component === 'consumer' || point.component === 'admin' || point.component === 'raw-sink' || point.component === 'agg-sink') expect(r.duplicatesProduced).toBe(0); // they never touch the log
     // retry / dlq / replay rows: duplicatesProduced counts records in the source (retry) or dead letters published twice (dlq)
     EXPECT[point.name]?.(r);
   });

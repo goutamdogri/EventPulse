@@ -26,7 +26,7 @@
 
 ## Design
 
-- [The event-time processor (Path B)](design/processor.md) (S4-F2 onwards): window semantics, state model, later watermarks, emission, checkpoints
+- [The event-time processor (Path B)](design/processor.md) (S4-F2 onwards): window semantics, watermarks and lateness, emission, idempotent emission and dedup, state model; later checkpoints
 - [Path A: aggregates from ClickHouse materialized views](design/path-a.md) (S4-F7): what it does, what it double counts, how to check it
 
 ## Runbooks
@@ -35,6 +35,7 @@
 - [The outbox is stuck](runbooks/outbox-stuck.md)
 - [Schema change](runbooks/schema-change.md)
 - [The ClickHouse raw sink is lagging](runbooks/clickhouse-sink-lag.md)
+- [Backfill / reprocess Path B](runbooks/backfill.md)
 
 ## Plans
 
