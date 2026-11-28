@@ -61,12 +61,15 @@ export class PartitionState {
     return this.entries.get(id);
   }
 
-  /** The entry of this window, created if missing. null when it is new and the state is full (maxKeys). */
-  upsert(key: WindowKey, end: number): WindowEntry | null {
+  /**
+   * The entry of this window, created if missing. null when it is new and the state is full (maxKeys), unless `force`
+   * (a checkpoint restore: the bound applies to new keys, not to state that already existed).
+   */
+  upsert(key: WindowKey, end: number, force = false): WindowEntry | null {
     const id = keyString(key, this.partition);
     const found = this.entries.get(id);
     if (found) return found;
-    if (this.entries.size >= this.maxKeys) return null;
+    if (!force && this.entries.size >= this.maxKeys) return null;
     const e: WindowEntry = { key, id, end, agg: emptyAgg(), fired: false, dirty: false, dirtySince: 0, lastBuiltVersion: -1, finalBuilt: false };
     this.entries.set(id, e);
     let set = this.byEnd.get(end);
@@ -128,7 +131,7 @@ export class PartitionState {
   }
 
   stats(): StateStats {
-    return { entries: this.entries.size, byWindow: Object.fromEntries(this.perWindow), bytesEstimate: this.keyBytes + this.entries.size * ENTRY_OVERHEAD_BYTES };
+    return { entries: this.entries.size, byWindow: Object.fromEntries([...this.perWindow].filter(([, n]) => n > 0)), bytesEstimate: this.keyBytes + this.entries.size * ENTRY_OVERHEAD_BYTES };
   }
 
   clear() {

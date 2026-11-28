@@ -695,6 +695,30 @@ The side output (step 4) follows the same rule. Side records are put into `pendi
 | Rebalance e2e | Start a second processor instance mid-stream, then stop it | Final aggregates equal the reference. The watermark keeps advancing across instances |
 | Crash-matrix runner | `tests/correctness` matrix includes every new point | `docs/generated/crash-matrix.md` regenerated with processor rows |
 
+### 7.9 Implementation notes (where the build differs from the plan above)
+
+- **Restore inside the rebalance callback.** The Confluent client awaits a user `rebalance_cb` and accepts a returned assignment with explicit offsets. So the processor loads, claims and decodes there, and returns the partitions at their checkpoint offsets. No seek races with already fetched batches.
+- **Claim on assignment (added).** Fencing on `$prev` alone would fence the *new* owner if a zombie wrote first. The new owner therefore bumps `checkpoint_id` on both rows as soon as it is assigned, and the zombie holding the old id is the one fenced.
+- **Columns:** `watermark_ms` is nullable (NULL before a partition's first event), and an `idle` column was added, so the watermark exchange can leave idle remote partitions out of the minimum.
+- **Watermark sharing:** partitions owned elsewhere are *remote clocks* in `WatermarkTracker` (`setRemote`). A partition nobody has checkpointed yet holds the minimum at −∞. They are read every `WATERMARK_SHARE_INTERVAL_MS` and once inside every assignment. The single-instance warning remains only for `CHECKPOINT_ENABLED=false`.
+- **Engine floor (added):** after a restore the global watermark can start lower than before the crash. The engine never classifies against a watermark below what it has already fired up to (finite only), so an evicted window is never recreated by a replayed late event.
+- **Side output:** the unacknowledged side-output records and dead letters are checkpointed as the lane's outbox, instead of becoming a `late` kind in `pending`. The effect is the same: produced at least once, with the same key.
+- **Quiescing is free:** merging a batch is synchronous, so the snapshot is taken synchronously between batches. A lane that has not changed since its last checkpoint is not written again.
+- **`CHECKPOINT_ENABLED=false` keeps the v1 behavior.** The backfill tool's temporary processor uses it. `PROCESSOR_START` gained `latest`, and is resolved to a concrete offset. The test helper derives `PROCESSOR_ID` from the group, so tests never share checkpoints.
+- **Snapshot fidelity** found by the restore-equivalence property test: the dirty-set order and `openByWindow` are carried, and `PartitionState.stats().byWindow` omits zero counts. The codec keeps ±∞, NaN, −0 and bytes.
+- **Recovery equivalence is split:**
+  - The crash points run on one source partition with late events, and must equal the no-crash run exactly.
+  - The random kills run on three partitions without late events, and must equal the reference.
+
+  With several partitions, a catch-up after a restart interleaves them differently from a live run, so the classification of borderline-late events can differ (the cross-partition caveat). That holds for any backlog, and is documented.
+- **Tools:**
+  - `processor-reset inspect` (`make processor-checkpoints`) and `processor-reset reset` (`make processor-reset`, which refuses if a checkpoint is recent unless `--force`).
+  - The replay e2e now uses reset + restart for a full reprocess.
+- **Found and fixed on the way:**
+  - A Postgres connection killed while checked out emits `error` on the client, and nothing listened for it, which would crash the process. The store now listens and destroys the client.
+  - `system.metric_log`, about 1,000 columns, used ~5 GiB per horizontal merge and failed unrelated test queries on the server memory limit. Its merges are now vertical (`infra/compose/clickhouse/config.d/eventpulse.xml`).
+- **Measurements:** `docs/generated/recovery-measurements.json`. Only the six `processor:*` points of the crash matrix were run here; the full matrix is regenerated at the end of Stage 4.
+
 ### Done when
 
 - [ ] State, offset and watermark are written in one fenced transaction. Restore and seek work on assignment.

@@ -15,7 +15,7 @@ describe('processor-reset backfill', () => {
     [['backfill', '--to', '2026-11-28T11:00Z'], /--from/],
     [['backfill', '--from', '2026-11-28T11:00Z', '--to', '2026-11-28T10:00Z'], /before/],
     [['backfill', '--from', '2026-11-28T10:00Z', '--to', '2026-11-28T11:00Z', '--x', '1'], /unknown flag/],
-    [['reset'], /unknown command/],
+    [['frob'], /unknown command/],
   ])('rejects %j', (argv, msg) => {
     expect(() => parseArgs(argv as string[])).toThrow(UsageError);
     expect(() => parseArgs(argv as string[])).toThrow(msg);
@@ -36,6 +36,13 @@ describe('processor-reset backfill', () => {
     const tooSoon = a.to + H; // the 1h window ending at 12:00 is still within its lateness
     expect(() => planBackfill(a, s, tooSoon)).toThrow(/not settled/);
     expect(planBackfill({ ...a, force: true }, s, tooSoon).exitAfter).toBe(a.to + H + 120_000);
+  });
+
+  it('inspect / reset: processor id, --force, --recent-ms', () => {
+    expect(parseArgs(['reset', '--processor-id', 'p-1', '--force'])).toEqual({ cmd: 'reset', processorId: 'p-1', force: true, recentMs: 15_000, json: false });
+    expect(parseArgs(['inspect', '--json'])).toMatchObject({ cmd: 'inspect', json: true, force: false });
+    expect(() => parseArgs(['reset', '--processor-id', 'bad id'])).toThrow(/processor-id/);
+    expect(() => parseArgs(['reset', '--from', 'x'])).toThrow(/unknown flag/);
   });
 
   it('settings from the processor env', () => {

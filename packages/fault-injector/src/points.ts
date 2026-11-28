@@ -2,7 +2,7 @@
 // crash-matrix runner (tests/correctness/crash-matrix) builds its scenarios from here, so a point added without
 // a matrix scenario fails the build.
 //
-// Name format: <component>:<step>. Stage 4 adds raw-sink:*, agg-sink:* (later processor:*).
+// Name format: <component>:<step>. Stage 4 adds raw-sink:*, agg-sink:*, processor:*.
 
 export interface CrashPointInfo {
   readonly name: string;
@@ -38,6 +38,13 @@ export const CRASH_POINTS = [
   // Stage 4 (S4-F6): sink-clickhouse, role agg (group sink-clickhouse-agg, aggregates.out -> agg_1m / agg_1h / agg_5m_s1m).
   { name: 'agg-sink:after-insert-before-commit', component: 'agg-sink', description: 'sink-clickhouse agg role: batch inserted into the Path B tables (acked), Kafka offset not committed' },
   { name: 'agg-sink:after-commit', component: 'agg-sink', description: 'sink-clickhouse agg role: batch inserted and its Kafka offset committed' },
+  // Stage 4 (S4-F5): the processor's checkpoint protocol (state + offset in one fenced Postgres transaction).
+  { name: 'processor:after-update', component: 'processor', description: 'processor: batch merged into memory, nothing emitted, nothing checkpointed' },
+  { name: 'processor:before-checkpoint', component: 'processor', description: 'processor: state serialized at a batch boundary, checkpoint transaction not started' },
+  { name: 'processor:during-checkpoint', component: 'processor', description: 'processor: state row updated inside the open transaction, checkpoint row not' },
+  { name: 'processor:after-checkpoint-before-emit', component: 'processor', description: 'processor: checkpoint committed with pending emissions in it, those emissions not produced' },
+  { name: 'processor:after-emit-before-checkpoint', component: 'processor', description: 'processor: aggregate records acked by aggregates.out, the newer state not checkpointed' },
+  { name: 'processor:after-side-output-before-checkpoint', component: 'processor', description: 'processor: late records acked by events.late, the newer state not checkpointed' },
 ] as const satisfies readonly CrashPointInfo[];
 
 export type CrashPointName = (typeof CRASH_POINTS)[number]['name'];

@@ -28,9 +28,28 @@ export interface BackfillArgs {
   envFile?: string;
 }
 
-export type Args = BackfillArgs | { cmd: 'help' };
+/** S4-F5: list or delete the checkpoints of one processor id. */
+export interface CheckpointArgs {
+  cmd: 'inspect' | 'reset';
+  /** Default: PROCESSOR_ID of the processor env (processor-1). */
+  processorId?: string;
+  /** reset: even if a checkpoint was written in the last `recentMs` (the processor may still be running). */
+  force: boolean;
+  recentMs: number;
+  envFile?: string;
+  json: boolean;
+}
 
-export const USAGE = `processor-reset (S4-F6): reprocess a range of Path B.
+export type Args = BackfillArgs | CheckpointArgs | { cmd: 'help' };
+
+export const USAGE = `processor-reset (S4-F5, S4-F6): the processor's checkpoints, and reprocessing Path B.
+
+  processor-reset inspect [--processor-id processor-1] [--json]
+      Checkpoint rows per partition: checkpoint id, offset, watermark, idle, owner, age, state size.
+  processor-reset reset [--processor-id processor-1] [--recent-ms 15000] [--force]
+      Delete every checkpoint of the processor id: its next start rebuilds each partition from PROCESSOR_START
+      (a full reprocess; the output replaces itself). STOP THE PROCESSOR FIRST: a checkpoint written in the last
+      --recent-ms means it may still run (refused unless --force).
 
   processor-reset backfill --from ISO --to ISO [--margin-ms 0] [--quiet-ms 15000] [--timeout-ms 1800000]
                            [--port 8049] [--processor-env services/processor/.env|none] [--force] [--dry-run]
@@ -61,14 +80,14 @@ const int = (name: string, v: string | undefined, def: number, min = 0) => {
 export function parseArgs(argv: string[]): Args {
   const [cmd = 'help', ...rest] = argv;
   if (cmd === 'help' || cmd === '--help' || cmd === '-h') return { cmd: 'help' };
-  if (cmd !== 'backfill') throw new UsageError(`unknown command: ${cmd} (step 7 adds "reset" for checkpoints)`);
+  if (cmd !== 'backfill' && cmd !== 'inspect' && cmd !== 'reset') throw new UsageError(`unknown command: ${cmd}`);
   const flags = new Map<string, string>();
   const bools = new Set<string>();
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (!a.startsWith('--')) throw new UsageError(`unexpected argument: ${a}`);
     const name = a.slice(2);
-    if (name === 'force' || name === 'dry-run') {
+    if (name === 'force' || name === 'dry-run' || name === 'json') {
       bools.add(name);
       continue;
     }
@@ -76,6 +95,19 @@ export function parseArgs(argv: string[]): Args {
     if (v === undefined || v.startsWith('--')) throw new UsageError(`--${name} needs a value`);
     flags.set(name, v);
     i++;
+  }
+  if (cmd === 'inspect' || cmd === 'reset') {
+    for (const k of flags.keys()) if (!['processor-id', 'recent-ms', 'processor-env'].includes(k)) throw new UsageError(`unknown flag: --${k}`);
+    const id = flags.get('processor-id');
+    if (id !== undefined && !/^[A-Za-z0-9_.-]{1,64}$/.test(id)) throw new UsageError('--processor-id: letters, digits, . _ - only (1-64)');
+    return {
+      cmd,
+      ...(id !== undefined ? { processorId: id } : {}),
+      force: bools.has('force'),
+      recentMs: int('recent-ms', flags.get('recent-ms'), 15_000),
+      ...(flags.has('processor-env') ? { envFile: flags.get('processor-env')! } : {}),
+      json: bools.has('json'),
+    };
   }
   const known = new Set(['from', 'to', 'margin-ms', 'quiet-ms', 'timeout-ms', 'port', 'processor-env']);
   for (const k of flags.keys()) if (!known.has(k)) throw new UsageError(`unknown flag: --${k}`);
@@ -146,6 +178,8 @@ export function planBackfill(a: BackfillArgs, s: ProcessorSettings, now: number)
       BACKFILL_EXIT_AFTER: new Date(exitAfter).toISOString(),
       // Only finals and late updates: the highest versions; open windows' early records are not needed.
       EARLY_EMIT: 'false',
+      // A temporary instance: never checkpoints (it would leave rows under its id), state in memory only.
+      CHECKPOINT_ENABLED: 'false',
       DEBUG_FLUSH: 'true',
       DEBUG_STATE: 'false',
       METRICS_PORT: String(a.port),

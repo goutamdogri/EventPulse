@@ -145,7 +145,7 @@ dlq-replay: ## DLQ tool: make dlq-replay ARGS="replay --error-class PERMANENT_DB
 	node tools/dlq-replay/src/cli.ts $(or $(ARGS),--help)
 
 # --- Tenant config and outbox (S3-F4: services/admin-api, services/outbox-relay, docs/runbooks/outbox-stuck.md) ---
-.PHONY: seed-tenants admin-start relay-start outbox sink-ch-start sink-ch-stats proc-start proc-stats processor-backfill
+.PHONY: seed-tenants admin-start relay-start outbox sink-ch-start sink-ch-stats proc-start proc-stats processor-backfill processor-checkpoints processor-reset
 seed-tenants: ## Insert the tenants of ingest-api's API_KEYS into `tenants` (idempotent)
 	scripts/seed-tenants.sh
 admin-start: ## admin-api on :8020 (services/admin-api/.env), foreground
@@ -156,6 +156,10 @@ proc-start: ## processor (Path B) on :8040 (services/processor/.env), foreground
 	$(PROC) start:prod
 proc-stats: ## processor state per partition: entries, bytes estimate, events, position, dead letters, lag
 	@curl -sf localhost:8040/debug/stats | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(JSON.stringify({id:j.processorId,assigned:j.assigned,partitions:j.partitions,lag:j.lag},null,2))})' || echo "processor not reachable on :8040"
+processor-checkpoints: ## The processor's checkpoints per partition (id, offset, watermark, owner, age, size) [ARGS="--processor-id X --json"]
+	node tools/processor-reset/src/cli.ts inspect $(ARGS)
+processor-reset: ## Delete the processor's checkpoints (STOP IT FIRST): the next start rebuilds from PROCESSOR_START [ARGS=--force]
+	node tools/processor-reset/src/cli.ts reset $(ARGS)
 processor-backfill: ## Reprocess Path B windows starting in [FROM, TO) next to the live processor (docs/runbooks/backfill.md): make processor-backfill FROM=2026-11-28T10:00 TO=2026-11-28T11:00 [ARGS=--dry-run]
 	@test -n "$(FROM)" -a -n "$(TO)" || { echo 'usage: make processor-backfill FROM=iso TO=iso [ARGS="--force|--dry-run"]'; exit 64; }
 	@pnpm --filter @eventpulse/processor --filter @eventpulse/kafka-config build >/dev/null
@@ -193,7 +197,7 @@ test-e2e: toxiproxy migrate-test ch-migrate-test ## Service e2e suites (Kafka + 
 test-e2e-ch: toxiproxy migrate-test ch-migrate-test ## Only the sink-clickhouse e2e suite (S4-F1); writes its test report
 	@mkdir -p $(REPORT_TMP)
 	$(CHSINK) test:e2e $(call json_report,sink-clickhouse-e2e); $(call stamp,sink-clickhouse-e2e)
-stream: ch-migrate-test ## Stage 4 stream suite (tests/stream: Path A vs the SQL reference, later the processor); writes its report
+stream: migrate-test ch-migrate-test ## Stage 4 stream suite (tests/stream: Path A vs the SQL reference, later the processor); writes its report
 	@mkdir -p $(REPORT_TMP)
 	$(STREAM) test:e2e $(call json_report,stream); $(call stamp,stream)
 correctness: toxiproxy migrate-test ch-migrate-test ## Correctness suite (crash matrix, replay, retry, DLQ replay, outbox, time, G1/G4): regenerates the matrix + report

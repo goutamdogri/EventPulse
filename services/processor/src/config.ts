@@ -1,19 +1,31 @@
-// processor env (S4-F2, v1). Later steps add the watermark (4), emission (5), dedup (6) and checkpoint (7) settings.
+// processor env (S4-F2 windows, S4-F3 event time, S4-F4 emission, S4-F6 dedup, S4-F5 checkpoints).
 //
-//   PROCESSOR_ID                   processor-1: the namespace of this processor's checkpoints (step 7)
+//   PROCESSOR_ID                   processor-1: the namespace of this processor's checkpoints (unique per logical
+//                                  processor: two deployments with one id fence each other)
 //   PROCESSOR_WINDOWS              1m:60000:60000,1h:3600000:3600000,5m_s1m:300000:60000   name:sizeMs:slideMs,...
 //   AGG_VALUE_FIELD                value: dotted path of the numeric payload field (packages/windowing)
 //   PROCESSOR_MAX_KEYS_PER_PARTITION   1000000: window entries per partition; an event needing a NEW key beyond it is
 //                                  rejected and counted (state_limit; the side output comes with step 4)
-//   PROCESSOR_START                earliest (v1 default): every assigned partition is rebuilt from its earliest
-//                                  retained offset, because v1 keeps state only in memory. Resuming from the committed
-//                                  offset would come back with an EMPTY state for the earlier records, an undercount.
-//                                  Kafka commits are kept for lag monitoring only. Step 7 replaces this with
-//                                  checkpointed state + offsets.
-//                                  timestamp: start every partition at the first record produced at or after
-//                                  PROCESSOR_START_AT (ISO or epoch ms; Kafka offsetsForTimes). For BACKFILLS only
-//                                  (tools/processor-reset): windows before the start are incomplete, so it goes with
-//                                  BACKFILL_FROM / BACKFILL_TO
+//   PROCESSOR_START                where a partition WITHOUT a checkpoint begins: earliest (default) | latest |
+//                                  timestamp (PROCESSOR_START_AT, ISO or epoch ms; Kafka offsetsForTimes). With a
+//                                  checkpoint the partition resumes at its checkpoint offset; without checkpoints
+//                                  (CHECKPOINT_ENABLED=false, v1) EVERY assignment rebuilds from here, since the state
+//                                  lives in memory only. Kafka group commits are for the lag metric only.
+//                                  timestamp is for BACKFILLS (tools/processor-reset): windows before the start are
+//                                  incomplete, so it goes with BACKFILL_FROM / BACKFILL_TO
+//   --- checkpoints (S4-F5) ---
+//   CHECKPOINT_ENABLED             true: state + offset + watermark checkpointed to Postgres (DATABASE_URL,
+//                                  processor_checkpoint / processor_state) in one fenced transaction, restored on
+//                                  assignment. false = v1 (rebuild every assigned partition from PROCESSOR_START)
+//   CHECKPOINT_INTERVAL_MS         5000: per partition, at most this long between checkpoints (replay work after a crash)
+//   CHECKPOINT_EVERY_EVENTS        50000: or after this many events merged since the last one
+//   REVOKE_CHECKPOINT_TIMEOUT_MS   5000: a final checkpoint on revoke / shutdown, bounded by this
+//   ON_CONFIG_CHANGE               refuse | reset: a checkpoint written under other windows / lateness / value field
+//                                  (windowsConfigHash): refuse to start (default), or ignore it and rebuild
+//   RECOVERY_SLO_MS                60000: restore + catch-up longer than this is logged as a breach
+//   DEBUG_FAULTS / FAULTS          crash points processor:* (tests)
+//   DEBUG_CHECKPOINT_TX_DELAY_MS   0: sleep inside the checkpoint transaction, between the two updates (tests: kill the
+//                                  backend mid-transaction with pg_terminate_backend)
 //   --- backfill (S4-F6, tools/processor-reset; never set on the live processor) ---
 //   BACKFILL_FROM / BACKFILL_TO    ISO: publish only records of windows whose START is in [from, to) and side output
 //                                  of events with occurred_at in it; everything else is built and dropped
@@ -29,8 +41,8 @@
 //   IDLE_ADVANCE                   off | processing-time: when EVERY partition is idle, hold the watermark (off) or
 //                                  move it on wall clock - OUT_OF_ORDERNESS_MS
 //   TIMER_TICK_MS                  1000: recompute the watermark and fire / evict even without new events
-//   WATERMARK_SHARE_INTERVAL_MS    2000: reading the other instances' watermarks (used from step 7; until then a
-//                                  group with more than one member gets a startup warning)
+//   WATERMARK_SHARE_INTERVAL_MS    2000: how often the other instances' partition watermarks are read from
+//                                  processor_checkpoint (checkpoints on; without them a multi-member group warns)
 //   LATE_TOPIC                     events.late: the side output (Avro events.late-value)
 //   --- emission (S4-F4) ---
 //   AGG_TOPIC                      aggregates.out: early / final / late-update records, key = the window key
@@ -63,11 +75,14 @@
 
 import { GROUP_PROCESSOR, TOPIC_AGGREGATES_OUT, TOPIC_EVENTS_DLQ, TOPIC_EVENTS_LATE, TOPIC_EVENTS_RAW, envBool, envEnum, envInt, loadKafkaClientConfig } from '@eventpulse/kafka-config';
 import type { KafkaClientConfig } from '@eventpulse/kafka-config';
+import { loadFaultConfig } from '@eventpulse/fault-injector';
+import type { FaultConfig } from '@eventpulse/fault-injector';
 import { SUBJECT_AGGREGATES_OUT, SUBJECT_EVENTS_LATE, SUBJECT_EVENTS_RAW } from '@eventpulse/schema';
 import { DEFAULT_PROCESSOR_WINDOWS, DEFAULT_VALUE_FIELD, IDLE_ADVANCE_MODES, parseValuePath, parseWindowSpecs } from '@eventpulse/windowing';
 import type { WatermarkOptions, WindowSpec } from '@eventpulse/windowing';
 
-export const START_MODES = ['earliest', 'timestamp'] as const;
+export const START_MODES = ['earliest', 'latest', 'timestamp'] as const;
+export const CONFIG_CHANGE_MODES = ['refuse', 'reset'] as const;
 
 export interface BackfillConfig {
   fromMs: number;
@@ -101,6 +116,8 @@ export interface ProcessorConfig {
   /** PROCESSOR_START=timestamp: epoch ms to start every partition at. */
   startAtMs?: number;
   backfill?: BackfillConfig;
+  checkpoint: { enabled: boolean; txDelayMs: number; intervalMs: number; everyEvents: number; revokeTimeoutMs: number; onConfigChange: (typeof CONFIG_CHANGE_MODES)[number]; recoverySloMs: number };
+  faults: FaultConfig;
   debugState: boolean;
   port: number;
   logEnabled: boolean;
@@ -132,6 +149,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const start = envEnum(env, 'PROCESSOR_START', START_MODES, 'earliest');
   if (start === 'timestamp' && !env.PROCESSOR_START_AT) throw new Error('PROCESSOR_START=timestamp needs PROCESSOR_START_AT');
   const startAtMs = start === 'timestamp' ? parseTime('PROCESSOR_START_AT', env.PROCESSOR_START_AT!) : undefined;
+  const checkpointEnabled = envBool(env, 'CHECKPOINT_ENABLED', true);
+  if (checkpointEnabled && !env.DATABASE_URL) throw new Error('DATABASE_URL is required for checkpoints unless CHECKPOINT_ENABLED=false');
   let backfill: BackfillConfig | undefined;
   if (env.BACKFILL_FROM || env.BACKFILL_TO) {
     if (!env.BACKFILL_FROM || !env.BACKFILL_TO) throw new Error('BACKFILL_FROM and BACKFILL_TO go together');
@@ -172,6 +191,16 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     start,
     ...(startAtMs !== undefined ? { startAtMs } : {}),
     ...(backfill ? { backfill } : {}),
+    checkpoint: {
+      enabled: checkpointEnabled,
+      txDelayMs: envInt(env, 'DEBUG_CHECKPOINT_TX_DELAY_MS', 0, 0),
+      intervalMs: envInt(env, 'CHECKPOINT_INTERVAL_MS', 5_000, 10),
+      everyEvents: envInt(env, 'CHECKPOINT_EVERY_EVENTS', 50_000, 1),
+      revokeTimeoutMs: envInt(env, 'REVOKE_CHECKPOINT_TIMEOUT_MS', 5_000, 0),
+      onConfigChange: envEnum(env, 'ON_CONFIG_CHANGE', CONFIG_CHANGE_MODES, 'refuse'),
+      recoverySloMs: envInt(env, 'RECOVERY_SLO_MS', 60_000, 1),
+    },
+    faults: loadFaultConfig(env),
     debugState: envBool(env, 'DEBUG_STATE', false),
     port: envInt(env, 'METRICS_PORT', 8040, 0),
     logEnabled: env.LOG_ENABLED !== 'false',

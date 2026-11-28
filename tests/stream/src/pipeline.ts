@@ -4,7 +4,10 @@
 //                --processor (dedup)----> aggregate topic --sink-clickhouse agg--> agg_1m / agg_1h / agg_5m_s1m
 //
 // One sink process runs both roles. Each test has its own tenant in the shared ClickHouse test database.
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { compareAggs, fetchAggregates } from '@eventpulse/agg-queries';
 import type { AggRow, AggSource } from '@eventpulse/agg-queries';
 import { Ch, loadChConfig } from '@eventpulse/clickhouse';
@@ -64,6 +67,12 @@ export interface Pipeline {
   ch: Ch;
   /** Start a (new) processor on the pipeline's topics; the old one must be stopped first. */
   startProcessor(env?: Record<string, string>): Promise<ProcessorProcess>;
+  /** Another member of the processor group (rebalance tests); the caller stops it. */
+  spawnMember(env?: Record<string, string>): Promise<ProcessorProcess>;
+  /** The processor's checkpoint namespace (spawnProcessor derives it from the group). */
+  processorId: string;
+  /** tools/processor-reset reset: delete the processor's checkpoints (the processor must be stopped). */
+  resetCheckpoints(): Promise<string>;
   /** Wait until the processor merged `merged` events, fire everything, and both sink roles have stored everything. */
   settle(merged: number): Promise<void>;
   /** reference vs another source, every window spec, over the tenant's range. */
@@ -108,6 +117,17 @@ export async function pipeline(opts: { tag: string; partitions?: number; process
     sink,
     proc: spawnProcessor(procEnv()),
     ch,
+    processorId: `t-${groups.processor}`,
+    async spawnMember(env) {
+      const m = spawnProcessor(procEnv(env));
+      await waitProcessorReady(m);
+      return m;
+    },
+    async resetCheckpoints() {
+      const run = promisify(execFile);
+      const out = await run(process.execPath, ['tools/processor-reset/src/cli.ts', 'reset', '--processor-id', p.processorId, '--force', '--processor-env', 'none'], { cwd: resolve(import.meta.dirname, '../../..'), env: process.env });
+      return out.stdout;
+    },
     async startProcessor(env) {
       p.proc = spawnProcessor(procEnv(env));
       await waitProcessorReady(p.proc);

@@ -23,10 +23,11 @@
 | [0009](adr/0009-clickhouse-raw-schema.md) | ClickHouse `events_raw`: ordering key, day partitions, column types (hypotheses for W1/W7/W10) |
 | [0010](adr/0010-clickhouse-dedup.md) | ClickHouse dedup: ReplacingMergeTree + insert dedup token for raw; the processor protects aggregates |
 | [0011](adr/0011-watermark-and-lateness-defaults.md) | Watermark defaults: 10 s out-of-orderness, 2 min lateness, 30 s idle timeout (only when caught up) |
+| [0012](adr/0012-checkpoint-store-postgres.md) | Processor checkpoints in Postgres: state blob + offset in one fenced transaction; also the watermark exchange |
 
 ## Design
 
-- [The event-time processor (Path B)](design/processor.md) (S4-F2 onwards): window semantics, watermarks and lateness, emission, idempotent emission and dedup, state model; later checkpoints
+- [The event-time processor (Path B)](design/processor.md) (S4-F2 onwards): window semantics, watermarks and lateness, emission, idempotent emission and dedup, checkpoint protocol, state model
 - [Path A: aggregates from ClickHouse materialized views](design/path-a.md) (S4-F7): what it does, what it double counts, how to check it
 
 ## Runbooks
@@ -36,6 +37,7 @@
 - [Schema change](runbooks/schema-change.md)
 - [The ClickHouse raw sink is lagging](runbooks/clickhouse-sink-lag.md)
 - [Backfill / reprocess Path B](runbooks/backfill.md)
+- [Processor recovery and checkpoints](runbooks/processor-recovery.md)
 
 ## Plans
 

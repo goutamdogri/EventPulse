@@ -28,6 +28,8 @@ import { dlqLane, runReplayCli } from '../dlq-replay.js';
 import { OutboxLane, metricValue, waitHttpReady } from '../outbox.js';
 import { AggProbe, ChProbe, aggRecord, fixedEvents as chFixedEvents, produceAggregates, produceFixed as chProduceFixed, spawnChSink } from '../../../../services/sink-clickhouse/test/helpers.js';
 import type { ChSinkProcess } from '../../../../services/sink-clickhouse/test/helpers.js';
+import { pipeline as streamPipeline, streamEvents } from '../../../stream/src/pipeline.js';
+import { metricValue as promValue, produceGolden, readTopic as readStreamTopic, groupOffsets as streamGroupOffsets } from '../../../stream/src/processes.js';
 
 export type Scenario = (point: CrashPointInfo, store: StoreProbe) => Promise<CrashResult>;
 
@@ -605,6 +607,96 @@ async function aggSinkScenario(point: CrashPointInfo): Promise<CrashResult> {
   }
 }
 
+/**
+ * Stage 4 (S4-F5) processor: PROCESSOR_N events (one source partition, so the replay is deterministic) produced in
+ * paced chunks while the processor runs with 300 ms checkpoints; SIGKILL at the point; restart (restore + replay);
+ * flush. "Lost" / "stored twice" compare Path B (agg_1m FINAL, summed) with the SQL reference: events missing /
+ * counted twice. Re-emitted records (same key and version, replaced by the sink) are reported as processed twice.
+ */
+export const PROCESSOR_N = 1800;
+const PROCESSOR_NTH: Record<string, number> = {
+  'processor:after-update': 6,
+  'processor:before-checkpoint': 4,
+  'processor:during-checkpoint': 4,
+  'processor:after-checkpoint-before-emit': 2,
+  'processor:after-emit-before-checkpoint': 6,
+  'processor:after-side-output-before-checkpoint': 1,
+};
+
+async function processorScenario(point: CrashPointInfo): Promise<CrashResult> {
+  const p = await streamPipeline({
+    tag: 'crash_proc',
+    partitions: 1,
+    processorEnv: { DEBUG_FAULTS: 'true', FAULTS: `${point.name}@${PROCESSOR_NTH[point.name]}`, EARLY_EMIT: 'true', EARLY_EMIT_INTERVAL_MS: '100', CHECKPOINT_INTERVAL_MS: '300', CONSUMER_MAX_BATCH_SIZE: '60', CONSUMER_SESSION_TIMEOUT_MS: '10000' },
+  });
+  try {
+    const events = streamEvents(p.tenant, PROCESSOR_N, '2026-11-28T00:00:00Z', 900, 7);
+    // One event 14 min late at the 2/3 mark, so the side-output point has something to publish (it counts nowhere
+    // in Path B's 1m windows: compared with the reference minus that event).
+    const late = { ...events[0], event_id: randomUUID(), occurred_at: '2026-11-28T00:00:30.000Z' };
+    const producing = (async () => {
+      for (let i = 0; i < 18; i++) {
+        await produceGolden(p.topics.src, events.slice(i * 100, (i + 1) * 100));
+        if (i === 12) await produceGolden(p.topics.src, [late]);
+        await sleep(150);
+      }
+    })();
+    const exit = await Promise.race([p.proc.exited, sleep(60_000).then(() => null)]);
+    const crashed = exit?.signal === 'SIGKILL' && p.proc.log.join('').includes(`CRASH_AT=${point.name}`);
+    if (!crashed) throw new Error(`${point.name}: process did not crash there (exit ${JSON.stringify(exit)})\n${p.proc.log.join('').slice(-3000)}`);
+    await sleep(500); // Postgres rolls back the dead connection's open transaction
+    const atCrash = await readCheckpoint(p.processorId);
+
+    const t0 = Date.now();
+    const second = await p.startProcessor({ DEBUG_FAULTS: 'false', FAULTS: '' });
+    await producing;
+    await p.settle(PROCESSOR_N + 1);
+    const recoveryMs = Date.now() - t0;
+    const m = await second.metrics();
+    const refTotal = await p.totals('reference', '1m');
+    const bTotal = await p.totals('path-b', '1m');
+    const expectedB = refTotal - 1; // the late event is in events_raw, not in Path B's 1m windows
+    const total = (await streamGroupOffsets(p.groups.agg, p.topics.agg)).reduce((s, x) => s + Number(x.end), 0);
+    const recs = await readStreamTopic(p.topics.agg, 30_000, (r) => r.length >= total);
+    const seen = new Set<string>();
+    let reEmitted = 0;
+    for (const r of recs) {
+      const k = `${r.key}@${r.headers.version}`;
+      if (seen.has(k)) reEmitted++;
+      else seen.add(k);
+    }
+    const restored = promValue(m, 'ep_processor_restore_total', { outcome: 'restored' });
+    return {
+      point: point.name,
+      component: point.component,
+      description: point.description,
+      sent: PROCESSOR_N,
+      duplicatesProduced: reEmitted, // aggregate records published again after the restore (same key + version)
+      storedAtCrash: atCrash?.checkpointId ?? 0, // processor: the checkpoint id the crash left
+      committedAtCrash: atCrash ? Number(atCrash.offset) : 0, // processor: its offset
+      duplicatesProcessed: promValue(m, 'ep_processor_replayed_events_total'),
+      duplicatesStored: Math.max(0, bTotal - expectedB),
+      lost: Math.max(0, expectedB - bTotal),
+      recoveryMs,
+      crashed,
+      notes: `${restored ? `restored checkpoint ${atCrash?.checkpointId} at offset ${atCrash?.offset}` : 'no checkpoint yet: rebuilt from the start'}; ${reEmitted} record(s) re-emitted and replaced; side output ${promValue(m, 'ep_processor_side_output_total')}; Path B 1m total ${bTotal} = reference ${refTotal} - 1 late`,
+    };
+  } finally {
+    await p.close();
+  }
+}
+
+async function readCheckpoint(processorId: string): Promise<{ checkpointId: number; offset: string } | null> {
+  const { Pool } = await import('pg');
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 1 });
+  try {
+    const r = await pool.query('SELECT checkpoint_id, kafka_offset FROM processor_checkpoint WHERE processor_id = $1 AND partition = 0', [processorId]);
+    return r.rowCount ? { checkpointId: Number(r.rows[0].checkpoint_id), offset: String(r.rows[0].kafka_offset) } : null;
+  } finally {
+    await pool.end();
+  }
+}
+
 export const SCENARIOS: Readonly<Record<string, Scenario>> = {
   consumer: consumerScenario,
   api: apiScenario,
@@ -615,4 +707,5 @@ export const SCENARIOS: Readonly<Record<string, Scenario>> = {
   admin: adminScenario,
   'raw-sink': rawSinkScenario,
   'agg-sink': aggSinkScenario,
+  processor: processorScenario,
 };

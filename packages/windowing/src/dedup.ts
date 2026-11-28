@@ -110,4 +110,25 @@ export class DedupIndex {
     this.seen.clear();
     this.heap.clear();
   }
+
+  /** Checkpoint form (S4-F5): [tenant\0event_id, occurred_at] of every remembered id, plus the counters. */
+  toSnapshot(): DedupSnapshot {
+    return { ids: [...this.seen], duplicates: this.duplicates, purged: this.purged };
+  }
+
+  load(s: DedupSnapshot) {
+    this.clear();
+    for (const [k, t] of s.ids) {
+      this.seen.set(k, t);
+      this.heap.push([t, k]);
+    }
+    this.duplicates = s.duplicates;
+    this.purged = s.purged;
+  }
+}
+
+export interface DedupSnapshot {
+  ids: [string, number][];
+  duplicates: number;
+  purged: number;
 }

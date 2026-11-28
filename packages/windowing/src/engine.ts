@@ -25,8 +25,9 @@
 import { addEvent, aggOut } from './aggregate.js';
 import type { AggOut } from './aggregate.js';
 import { DedupIndex } from './dedup.js';
+import type { DedupSnapshot } from './dedup.js';
 import { PendingEmissions, buildRecord } from './emitter.js';
-import type { EmitKind } from './emitter.js';
+import type { EmitKind, PendingSnapshot } from './emitter.js';
 import { PartitionState } from './state.js';
 import type { StateStats, WindowEntry } from './state.js';
 import { assignWindows, validateSpec } from './windows.js';
@@ -81,6 +82,34 @@ export interface AdvanceResult {
   fired: SnapshotRow[];
   /** Windows evicted now (end + lateness <= watermark), with their FINAL aggregate. */
   evicted: SnapshotRow[];
+}
+
+/**
+ * Everything the engine needs to continue exactly where it was (S4-F5 checkpoints): the windows (compact rows), the
+ * fired-up-to cursor, the pending emissions, the dedup index and the monotonic counters. The dirty set keeps its
+ * order (records are built in it). Numbers may be +-Infinity (the codec keeps them).
+ */
+export interface EngineSnapshot {
+  v: 1;
+  partition: number;
+  firedUpTo: number;
+  /** [tenantId, type, window, windowStart, end, cnt, valueCnt, sum, min, max, maxReceivedAt, contributions, flags, dirtySince, lastBuiltVersion]; flags: 1 fired, 2 dirty, 4 finalBuilt. */
+  entries: [string, string, string, number, number, number, number, number, number, number, number, number, number, number, number][];
+  /** Ids of the dirty windows in the order they became dirty (collect() builds records in this order). */
+  dirty: string[];
+  pending: PendingSnapshot;
+  dedup: DedupSnapshot | null;
+  counters: {
+    events: number;
+    assignments: number;
+    rejectedEvents: number;
+    coalesced: number;
+    assignmentsByWindow: Record<string, number>;
+    firedByWindow: Record<string, number>;
+    evictedByWindow: Record<string, number>;
+    builtByKind: Record<EmitKind, Record<string, number>>;
+    openByWindow: Record<string, number>;
+  };
 }
 
 export interface EngineOptions {
@@ -141,6 +170,10 @@ export class WindowEngine {
 
   /** Merge one event, given the current (global) watermark (-Infinity before it is known) and the wall clock. */
   onEvent(e: EngineEvent, watermark = Number.NEGATIVE_INFINITY, nowMs = 0): EventResult {
+    // Never classify against a watermark below what this engine already fired / evicted up to (finite only: a debug
+    // flush to +Infinity must not make every later event late). After a restore (S4-F5) the global watermark can
+    // start lower than before the crash; without this floor an event of an EVICTED window would recreate it.
+    if (Number.isFinite(this.firedUpTo) && this.firedUpTo > watermark) watermark = this.firedUpTo;
     this.advance(watermark, nowMs); // fire / evict (and purge the dedup index) first: see the header
     const latenessMs = Number.isFinite(watermark) ? watermark - e.occurredAtMs : null;
     const beyondDedupHorizon = this.dedup !== undefined && this.dedup.beyondHorizon(e.occurredAtMs, watermark);
@@ -266,6 +299,73 @@ export class WindowEngine {
     if (e.fired) e.finalBuilt = true;
     e.dirty = false;
     this.dirty.delete(e.id);
+  }
+
+  /** The checkpoint form of this engine (S4-F5). A deep copy: later events do not change it. */
+  toSnapshot(): EngineSnapshot {
+    const entries: EngineSnapshot['entries'] = [];
+    for (const e of this.state.values()) {
+      const a = e.agg;
+      entries.push([e.key.tenantId, e.key.type, e.key.window, e.key.windowStart, e.end, a.cnt, a.valueCnt, a.sum, a.min, a.max, a.maxReceivedAt, a.contributions, (e.fired ? 1 : 0) | (e.dirty ? 2 : 0) | (e.finalBuilt ? 4 : 0), e.dirtySince, e.lastBuiltVersion]);
+    }
+    const clone = <T>(x: T): T => structuredClone(x);
+    return {
+      v: 1,
+      partition: this.partition,
+      firedUpTo: this.firedUpTo,
+      entries,
+      dirty: [...this.dirty],
+      pending: clone(this.pending.toSnapshot()),
+      dedup: this.dedup ? this.dedup.toSnapshot() : null,
+      counters: clone({
+        events: this.events,
+        assignments: this.assignments,
+        rejectedEvents: this.rejectedEvents,
+        coalesced: this.coalesced,
+        assignmentsByWindow: this.assignmentsByWindow,
+        firedByWindow: this.firedByWindow,
+        evictedByWindow: this.evictedByWindow,
+        builtByKind: this.builtByKind,
+        openByWindow: Object.fromEntries(this.openByWindow),
+      }),
+    };
+  }
+
+  /** A new engine continuing from a snapshot (same specs and options as the one that took it: the caller checks). */
+  static fromSnapshot(s: EngineSnapshot, specs: readonly WindowSpec[], opts: EngineOptions = {}): WindowEngine {
+    if (s.v !== 1) throw new Error(`engine snapshot version ${s.v} is not supported`);
+    const eng = new WindowEngine(s.partition, specs, opts);
+    // The key bound applies to NEW keys: a snapshot is restored whole even if the bound was lowered meanwhile.
+    const st = eng.state;
+    for (const [tenantId, type, window, windowStart, end, cnt, valueCnt, sum, min, max, maxReceivedAt, contributions, flags, dirtySince, lastBuiltVersion] of s.entries) {
+      const e = st.upsert({ tenantId, type, window, windowStart }, end, true)!;
+      Object.assign(e.agg, { cnt, valueCnt, sum, min, max, maxReceivedAt, contributions });
+      e.fired = (flags & 1) !== 0;
+      e.dirty = (flags & 2) !== 0;
+      e.finalBuilt = (flags & 4) !== 0;
+      e.dirtySince = dirtySince;
+      e.lastBuiltVersion = lastBuiltVersion;
+    }
+    for (const id of s.dirty) eng.dirty.add(id);
+    eng.firedUpTo = s.firedUpTo;
+    eng.pending.load(structuredClone(s.pending));
+    if (eng.dedup && s.dedup) eng.dedup.load(s.dedup);
+    const c = s.counters;
+    eng.events = c.events;
+    eng.assignments = c.assignments;
+    eng.rejectedEvents = c.rejectedEvents;
+    eng.coalesced = c.coalesced;
+    Object.assign(eng.assignmentsByWindow, c.assignmentsByWindow);
+    Object.assign(eng.firedByWindow, c.firedByWindow);
+    Object.assign(eng.evictedByWindow, c.evictedByWindow);
+    for (const k of Object.keys(c.builtByKind) as EmitKind[]) Object.assign(eng.builtByKind[k], c.builtByKind[k]);
+    for (const [w, n] of Object.entries(c.openByWindow)) eng.openByWindow.set(w, n);
+    return eng;
+  }
+
+  /** Every window with end <= this has fired (the engine's own watermark floor). */
+  get firedUpToMs() {
+    return this.firedUpTo;
   }
 
   /** Read-only copy of the state (sorted: tenant, type, window, start), optionally filtered. */

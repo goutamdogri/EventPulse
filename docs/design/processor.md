@@ -11,7 +11,7 @@ This document is written step by step, with one section per requirement:
 | Watermark and lateness policy | S4-F3 | done |
 | Emission | S4-F4 | done |
 | Idempotent emission | S4-F6 | done |
-| Checkpoint protocol | S4-F5 | step 7 |
+| Checkpoint protocol | S4-F5 | done |
 
 The code is the pure engine in `packages/windowing` (`windows.ts`, `aggregate.ts`, `key.ts`, `state.ts`, `engine.ts`) and the Kafka process in `services/processor`.
 
@@ -85,10 +85,12 @@ Final aggregates **are** deterministic for every event whose disorder is within 
 - the same holds up to out-of-orderness + lateness;
 - beyond that, every event is counted or side-output, never lost.
 
-### Watermark across instances, and on rebuild
+### Watermark across instances, and on restore
 
-- The tracker covers the partitions **this** instance owns. If the group has more members, their partitions are not in the minimum: a warning is logged and `ep_processor_watermark_partial` is 1. Until step 7 shares watermarks through `processor_checkpoint`, run one processor per group.
-- **Rebuild resets event time:** v1 rebuilds from the earliest offset on every assignment, so when the last partition is revoked (the client rebalances eagerly), the tracker starts over at −∞. Otherwise the replayed history would meet a watermark that had already moved on, and be side-output as "late".
+- **Shared through the checkpoints (S4-F5).** Every checkpoint row carries its partition's watermark and idle flag (`processor_checkpoint.watermark_ms`, `idle`). Every `WATERMARK_SHARE_INTERVAL_MS`, and once inside every assignment before any batch, an instance reads the rows of the partitions it does **not** own and puts them in the minimum as *remote* clocks. A partition nobody has checkpointed yet holds the minimum at −∞, so no window closes before every partition of the topic is accounted for. `ep_processor_watermark_partial` is 1 while an instance owns only some partitions; that is now normal, not a warning.
+- A remote watermark is as fresh as its owner's last checkpoint (`CHECKPOINT_INTERVAL_MS`): the global watermark lags by up to that much in a multi-instance group. A dead owner's stale row holds the watermark until its partitions are reassigned, which is correct: nobody processes them meanwhile.
+- **On restore** a partition's clock starts at its checkpointed max event time, and the engine never classifies against a watermark below what it already fired up to (its own floor), so an evicted window stays evicted even while the restored global watermark catches up.
+- **Without checkpoints** (`CHECKPOINT_ENABLED=false`, v1): no sharing, a warning in a multi-member group, and the tracker restarts at −∞ when the last partition is revoked, because the next assignment replays event time from the start.
 
 ### Side output
 
@@ -217,6 +219,113 @@ Checkpointing state and offsets together (step 7) makes the **state** exactly-on
 
 Path A is **never** backfilled by re-inserting into `events_raw`: its views add, so the re-inserted rows count twice.
 
+## Checkpoint protocol
+
+**Requirement (S4-F5):** processor state is checkpointed with source offsets atomically and restored on restart.
+
+### Tables (`db/migrations/0009_processor_checkpoint.sql`)
+
+| Table | Per `(processor_id, partition)` | Read by |
+| --- | --- | --- |
+| `processor_checkpoint` | `checkpoint_id`, `kafka_offset` (the next offset to read), `watermark_ms`, `max_event_ts`, `idle`, `owner`, `updated_at` | the restore, and every other instance (watermark sharing) |
+| `processor_state` | `checkpoint_id`, `format`, `state` (bytea), `size_bytes` | the restore only |
+
+`PROCESSOR_ID` namespaces the rows: two processors (a test, a temporary backfill) never share checkpoints.
+
+### The blob (format 1, `services/processor/src/checkpoint/codec.ts`)
+
+`"EPCK" | format | header length | header JSON | gzip(body JSON)`.
+- The **header** holds `processorId`, `partition`, `checkpointId`, `offset`, `windowsConfigHash` and `createdAt`. It is readable without inflating the body.
+- The **body** holds the engine snapshot (window entries as compact rows, the dirty order, pending finals and updates, the dedup ids, the fired-up-to cursor, the counters), the partition clock, and the outbox (side-output records and dead letters not acknowledged yet).
+- ±∞, NaN, −0 and bytes are encoded as explicit markers, because JSON has none of them.
+- `windowsConfigHash` covers the window specs, the lateness and the value field. Restoring under another hash is **refused** (`ON_CONFIG_CHANGE=refuse`, the default): the process exits 1. A config change is a backfill, not a silent restart. `reset` ignores the old state and rebuilds from `PROCESSOR_START` instead.
+- Two properties are tested: `decode(encode(s)) = s` over generated states, and "restore at any point, then continue = never stopped" in `packages/windowing/src/snapshot.spec.ts`.
+
+### The protocol, per partition
+
+Every `CHECKPOINT_INTERVAL_MS` (default 5 s) or `CHECKPOINT_EVERY_EVENTS` (50,000) events, on the timer tick:
+
+1. **Quiesce at a batch boundary.** Nothing to wait for: merging a batch (`process()`) is synchronous, so outside it the state reflects exactly the offsets below `position`. The snapshot is taken synchronously, and later batches do not change it.
+2. **Serialize** the engine (with `pending` and the dedup index), the clock and the outbox. A lane that has not changed since its last checkpoint is skipped.
+3. **One Postgres transaction**, fenced on the previous id:
+   ```sql
+   BEGIN;
+   UPDATE processor_state SET state=$s, checkpoint_id=$new, format=1, size_bytes=$n
+     WHERE processor_id=$id AND partition=$p AND checkpoint_id=$prev;       -- INSERT ... ON CONFLICT DO NOTHING the first time
+   -- crash point processor:during-checkpoint (state row written, checkpoint row not, transaction open)
+   UPDATE processor_checkpoint SET checkpoint_id=$new, kafka_offset=$next, watermark_ms=$wm, max_event_ts=$max,
+     idle=$idle, owner=$me, updated_at=now()
+     WHERE processor_id=$id AND partition=$p AND checkpoint_id=$prev;
+   COMMIT;
+   ```
+   0 rows touched by either statement means **fenced**: ROLLBACK (`ep_processor_checkpoints_total{outcome="fenced"}`), drop the lane's state, pause the partition, and never merge or publish for it again.
+4. **Commit the group offset** `next` to Kafka, asynchronously, errors ignored. It is for the lag metric only.
+
+```mermaid
+sequenceDiagram
+  participant K as events.raw
+  participant P as processor (lane p)
+  participant PG as Postgres
+  participant O as aggregates.out / events.late
+  K->>P: batch (offsets a..b)
+  Note over P: merge (synchronous), position = b+1
+  P->>O: publish pending (independent of checkpoints)
+  Note over P: tick: snapshot(engine, clock, outbox) at position
+  P->>PG: BEGIN; UPDATE state WHERE id=prev
+  P->>PG: UPDATE checkpoint (offset, watermark) WHERE id=prev; COMMIT
+  P-->>K: commit offset (lag only)
+  Note over P,PG: crash -> next owner: SELECT pair, claim (id+1), restore, assign at offset
+```
+
+### Restore and assignment
+
+- The client **awaits** the rebalance callback, and an assignment can be returned with explicit offsets. So on **assign**, for each partition, the processor:
+  - loads the pair of rows. One row without the other, or two different ids, is `CorruptCheckpointError`: the process exits 1 and alerts. That should be impossible, since both rows are written in one transaction.
+  - decodes the blob and checks its config hash.
+  - **claims** the partition: `checkpoint_id → checkpoint_id + 1` on both rows, conditional on the id it read. From then on, a zombie that still holds the old id is the one that gets fenced, never the new owner.
+  - restores the engine and the clock, and assigns the partition **at** `kafka_offset`.
+
+  No rows means a fresh start at `PROCESSOR_START` (`earliest`, `latest` or `timestamp`, resolved to a concrete offset).
+- The watermarks of the partitions owned elsewhere are read before the callback returns, so the first batch already has the full minimum.
+- **On revoke** (and on SIGTERM, which leaves the group): a final checkpoint of every revoked lane, bounded by `REVOKE_CHECKPOINT_TIMEOUT_MS`, then the state is dropped. If that checkpoint fails, nothing is lost: the next owner restores the previous one and replays from there.
+- **Readiness:** `/readyz` stays false while partitions are being restored, and after a fatal error.
+- **Metrics:**
+  - `ep_processor_restore_total{outcome}` (`restored`, `fresh`, `reset`, `refused`, `fenced`)
+  - `ep_processor_recovery_duration_seconds`: from assignment until the lane reaches the log end seen at the restore
+  - `ep_processor_replayed_events_total`: records between the checkpoint offset and that log end
+  - A recovery longer than `RECOVERY_SLO_MS` is logged as a breach.
+
+### Why emission order does not matter
+
+Emission (step 5) runs on its own schedule: after every batch, and on the tick after the checkpoint. Every crash point lands in one of these cases:
+
+| Crash point | What the restart sees | Why it is still exact |
+| --- | --- | --- |
+| `processor:after-update` | batch merged in memory only | the old checkpoint is restored, the batch is replayed and merged once |
+| `processor:before-checkpoint` | serialized, no transaction | same: the previous checkpoint is restored, and the replay is deterministic |
+| `processor:during-checkpoint` | state row updated, transaction open | Postgres rolls the transaction back: the old pair is fully visible (`checkpoint-atomicity.e2e-spec.ts`, also with `pg_terminate_backend` mid-transaction) |
+| `processor:after-checkpoint-before-emit` | committed with unsent records in `pending` | `pending` is in the checkpoint: published after the restore |
+| `processor:after-emit-before-checkpoint` | records acked, newer state not checkpointed | replay re-emits the **same** keys and versions. The agg sink replaces them (counted: re-emissions > 0) |
+| `processor:after-side-output-before-checkpoint` | late records acked, not checkpointed | replay produces them again with the same key (`tenant\|event_id`). `late_events` is a ReplacingMergeTree on the event |
+
+**Recovery equivalence** (`tests/stream/test/recovery.e2e-spec.ts`):
+- **At every crash point:** one source partition, with events late beyond the lateness. After the crash, the restore, the replay and a flush, Path B (`agg_*` FINAL) equals the run without a crash, in every window spec.
+- **At random kill times:** three partitions. Path B equals the SQL reference.
+
+Measured restore and catch-up times are in `docs/generated/recovery-measurements.json`: 0.1–1.4 s for these state sizes (restore plus catching up to the log end seen at the restore), with an SLO of 30 s in the test.
+
+**Why the crash-point runs use one partition:** after a restart, the partitions catch up at different speeds. The global watermark (their minimum) then lags the fastest partition, so an event that a live, lock-step run declared late beyond the policy can be **accepted** during the catch-up. That is the cross-partition caveat, and it is true of any backlog, not of checkpoints. Within a partition, the replay is deterministic.
+
+### The interval trade-off
+
+| Shorter `CHECKPOINT_INTERVAL_MS` | Longer |
+| --- | --- |
+| less replay after a crash (recovery time ≈ interval × throughput / catch-up rate) | fewer writes: each checkpoint rewrites the whole partition blob (`ep_processor_checkpoint_size_bytes`) |
+| fewer duplicate emissions after a crash (the sink absorbs them, but they cost) | lower Postgres load (`ep_processor_checkpoint_duration_seconds`) |
+| fresher shared watermarks in a multi-instance group | the global watermark lags by up to one interval |
+
+With the default 5 s and the state sizes of "How big it gets" (a few MB per partition, gzip compresses the JSON several times), a checkpoint is one row update per partition every 5 s. The blob is rewritten whole, not incrementally. That is the limit to revisit (ADR 0012): past tens of MB per partition, a changelog topic with incremental state is cheaper.
+
 ## State model
 
 ### What is kept
@@ -251,21 +360,22 @@ These use the defaults: out-of-orderness 10 s, allowed lateness 2 min.
 - Without eviction (step 3, or `ALLOWED_LATENESS_MS` set huge), every window since the earliest retained record stays in memory. With the 24 h retention of `events.raw` (`retention.ms=86400000`), that is 1,000 × (1,440 + 24 + 1,440) ≈ **2.9 M entries ≈ 1.2 GB**. That is why the key bound exists.
 - Cardinality is the real driver. One tenant that sends 100,000 distinct `type` values adds 100,000 × 14 entries (W5), which is what `PROCESSOR_MAX_KEYS_PER_PARTITION` and later per-tenant limits (Stage 5) are for.
 
-### Where the state lives (v1)
+### Where the state lives
 
-- **In memory only.** On every **assignment**, a partition starts empty and is **rebuilt from its earliest retained offset** (a seek to the beginning), whatever offset the group committed. Resuming from the committed offset would come back without the earlier records, an undercount. Kafka commits are kept for the lag metric only. The golden e2e test kills the processor after its offsets were committed and shows that the restart rebuilds the full, equal state.
-- On **revoke**, the partition's state is dropped. The next owner rebuilds it the same way.
-- Step 7 replaces the rebuild: state and offsets are checkpointed together in one Postgres transaction and restored on assignment.
-- The event dedup index ("Idempotent emission") lives next to the window state, bounded by the same horizon.
+- **In memory, checkpointed to Postgres** (S4-F5, "Checkpoint protocol" below): the window entries, the pending emissions, the dedup index ("Idempotent emission"), the partition clock and the unsent side output / dead letters, per partition, together with the offset they reflect. On assignment the partition is restored and resumes at that offset.
+- Kafka group commits are kept for the lag metric only; they are never read back.
+- `CHECKPOINT_ENABLED=false` is the v1 behavior: on every assignment a partition starts empty and is **rebuilt from PROCESSOR_START** (the earliest retained offset), whatever offset the group committed. Resuming from the committed offset without the state would be an undercount. The golden e2e test runs both modes: kill after the offsets were committed, restart, equal state.
 
-## Operations (v1)
+## Operations
 
 ```bash
 make proc-start                       # foreground, :8040 (services/processor/.env)
-make proc-stats                       # per-partition entries, bytes estimate, events, position, dead letters
+make proc-stats                       # per-partition entries, bytes estimate, events, position, dead letters, checkpoint
+make processor-checkpoints            # checkpoint rows: id, offset, watermark, idle, owner, age, size (docs/runbooks/processor-recovery.md)
+make processor-reset                  # delete the checkpoints (processor stopped): the next start rebuilds from PROCESSOR_START
 curl -s 'localhost:8040/debug/state?tenant=acme&window=1m'    # needs DEBUG_STATE=true (exposes every tenant)
 ```
 
-Metrics: `ep_processor_events_total{partition}` (events per second = its rate), `ep_processor_window_assignments_total{window}`, `ep_processor_state_entries{partition,window}`, `ep_processor_state_bytes_estimate{partition}`, `ep_processor_process_batch_duration_seconds`, `ep_processor_decode_errors_total{reason}`, `ep_processor_state_limit_rejections_total{window}`, `ep_processor_dlq_total{reason}`, `ep_processor_partition_rebuilds_total`, `ep_processor_consumer_lag{partition}`.
+Metrics: `ep_processor_events_total{partition}` (events per second = its rate), `ep_processor_window_assignments_total{window}`, `ep_processor_state_entries{partition,window}`, `ep_processor_state_bytes_estimate{partition}`, `ep_processor_process_batch_duration_seconds`, `ep_processor_decode_errors_total{reason}`, `ep_processor_state_limit_rejections_total{window}`, `ep_processor_dlq_total{reason}`, `ep_processor_partition_rebuilds_total`, `ep_processor_consumer_lag{partition}`; checkpoints: `ep_processor_checkpoints_total{outcome}`, `ep_processor_checkpoint_duration_seconds`, `ep_processor_checkpoint_size_bytes{partition}`, `ep_processor_checkpoint_interval_seconds`, `ep_processor_restore_total{outcome}`, `ep_processor_recovery_duration_seconds`, `ep_processor_replayed_events_total`, `ep_processor_restoring_partitions`.
 
 Undecodable records are dead-lettered under consumer group `processor`. The raw sink dead-letters the same record under its own group: `events.dlq` gets two records (headers tell them apart), and `dlq_meta` keeps one row per source record (the second insert is counted as a duplicate).

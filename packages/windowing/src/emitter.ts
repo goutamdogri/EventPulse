@@ -71,6 +71,12 @@ export function buildRecord(e: WindowEntry, partition: number, watermark: number
   };
 }
 
+export interface PendingSnapshot {
+  finals: AggregateRecord[];
+  updates: AggregateRecord[];
+  superseded: number;
+}
+
 /** Built, not yet acknowledged records: the final of a window in its own slot, plus its newest early / late update. */
 export class PendingEmissions {
   private readonly updates = new Map<string, AggregateRecord>();
@@ -114,6 +120,18 @@ export class PendingEmissions {
 
   values(): AggregateRecord[] {
     return this.list();
+  }
+
+  /** Checkpoint form (S4-F5): both slots and the coalescing counter. */
+  toSnapshot(): PendingSnapshot {
+    return { finals: [...this.finals.values()], updates: [...this.updates.values()], superseded: this.superseded };
+  }
+
+  load(s: PendingSnapshot) {
+    this.clear();
+    for (const r of s.finals) this.finals.set(r.id, r);
+    for (const r of s.updates) this.updates.set(r.id, r);
+    this.superseded = s.superseded;
   }
 
   clear() {

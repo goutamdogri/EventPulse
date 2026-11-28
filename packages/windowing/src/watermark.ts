@@ -14,8 +14,10 @@
 //                         wall clock - OUT_OF_ORDERNESS_MS (windows close without traffic, at the price of declaring
 //                         late whatever a slow producer still sends).
 //
-// Step 4 tracks the partitions this process owns. Step 7 adds the other instances' partitions (their watermarks are
-// read from processor_checkpoint), so the minimum covers the whole topic in a multi-instance group.
+// OWNED partitions are tracked from their events. REMOTE partitions (owned by another instance of the group, S4-F5)
+// enter the minimum with the watermark and idle flag their owner last checkpointed (processor_checkpoint): a remote
+// partition nobody has checkpointed yet holds the minimum at -Infinity, so no window closes before every partition of
+// the topic is accounted for.
 
 export const IDLE_ADVANCE_MODES = ['off', 'processing-time'] as const;
 export type IdleAdvance = (typeof IDLE_ADVANCE_MODES)[number];
@@ -42,13 +44,22 @@ export interface PartitionClock {
   idle: boolean;
 }
 
+export interface RemoteClock {
+  partition: number;
+  /** The owner's partition watermark (-Infinity: unknown or no event yet). */
+  watermark: number;
+  idle: boolean;
+}
+
 export interface WatermarkSnapshot {
   global: number;
   partitions: (PartitionClock & { watermark: number })[];
+  remote: RemoteClock[];
 }
 
 export class WatermarkTracker {
   private readonly clocks = new Map<number, PartitionClock>();
+  private readonly remote = new Map<number, RemoteClock>();
   private globalWm = Number.NEGATIVE_INFINITY;
 
   constructor(readonly opts: WatermarkOptions = DEFAULT_WATERMARK_OPTIONS) {
@@ -59,9 +70,27 @@ export class WatermarkTracker {
     return this.globalWm;
   }
 
-  /** A partition joins (assignment). It holds the watermark at -Infinity until its first event or until it is idle. */
-  add(partition: number, nowMs: number) {
-    this.clocks.set(partition, { partition, maxEventTs: Number.NEGATIVE_INFINITY, lastEventWallMs: nowMs, caughtUp: false, idle: false });
+  /**
+   * A partition joins (assignment). It holds the watermark at -Infinity until its first event or until it is idle;
+   * a restored partition (S4-F5) starts at its checkpointed max event time instead.
+   */
+  add(partition: number, nowMs: number, maxEventTs = Number.NEGATIVE_INFINITY) {
+    this.remote.delete(partition);
+    this.clocks.set(partition, { partition, maxEventTs, lastEventWallMs: nowMs, caughtUp: false, idle: false });
+  }
+
+  clock(partition: number): Readonly<PartitionClock> | undefined {
+    return this.clocks.get(partition);
+  }
+
+  /** Another instance's partition, as its owner last checkpointed it. Ignored for a partition owned here. */
+  setRemote(partition: number, watermark: number, idle: boolean) {
+    if (this.clocks.has(partition)) return;
+    this.remote.set(partition, { partition, watermark, idle });
+  }
+
+  removeRemote(partition: number) {
+    this.remote.delete(partition);
   }
 
   remove(partition: number) {
@@ -107,6 +136,11 @@ export class WatermarkTracker {
       const wm = c.maxEventTs - this.opts.outOfOrdernessMs;
       if (wm < min) min = wm;
     }
+    for (const r of this.remote.values()) {
+      if (r.idle && this.opts.idleDetection) continue;
+      active++;
+      if (r.watermark < min) min = r.watermark;
+    }
     let candidate: number;
     if (active > 0) candidate = min;
     else if (this.clocks.size > 0 && this.opts.idleAdvance === 'processing-time') candidate = nowMs - this.opts.outOfOrdernessMs;
@@ -119,6 +153,7 @@ export class WatermarkTracker {
     return {
       global: this.globalWm,
       partitions: [...this.clocks.values()].sort((a, b) => a.partition - b.partition).map((c) => ({ ...c, watermark: c.maxEventTs - this.opts.outOfOrdernessMs })),
+      remote: [...this.remote.values()].sort((a, b) => a.partition - b.partition),
     };
   }
 }

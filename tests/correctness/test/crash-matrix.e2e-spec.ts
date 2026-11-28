@@ -99,6 +99,11 @@ const EXPECT: Record<string, (r: CrashResult) => void> = {
   // Stage 4 agg sink (Path B). Replace, not add: whatever was re-inserted, every key ends at its highest version.
   'agg-sink:after-insert-before-commit': (r) => expect(r.notes).toMatch(/all at the highest version$/),
   'agg-sink:after-commit': (r) => expect(r.notes).toMatch(/all at the highest version$/),
+  // Stage 4 processor (checkpoints). Path B equals the reference after every crash; records published after the
+  // last checkpoint are published again with the same key and version (replaced by the agg sink).
+  'processor:after-emit-before-checkpoint': (r) => expect(r.duplicatesProduced).toBeGreaterThan(0),
+  'processor:during-checkpoint': (r) => expect(r.notes).toMatch(/^restored checkpoint/),
+  'processor:after-checkpoint-before-emit': (r) => expect(r.notes).toMatch(/^restored checkpoint/),
   // Key done: the retry gets the original result (replayed 202), nothing new is produced.
   'api:after-complete-before-response': (r) => {
     expect(r.duplicatesProduced).toBe(0);

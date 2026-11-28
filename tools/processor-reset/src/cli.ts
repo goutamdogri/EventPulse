@@ -1,4 +1,6 @@
-// processor-reset (S4-F6). See plan.ts for the commands and the backfill procedure.
+// processor-reset (S4-F5, S4-F6). See plan.ts for the commands and the backfill procedure.
+//   make processor-checkpoints               inspect
+//   make processor-reset [ARGS=--force]      delete the checkpoints (the processor must be stopped)
 //   make processor-backfill FROM=2026-11-28T10:00 TO=2026-11-28T11:00
 
 import { spawn } from 'node:child_process';
@@ -6,8 +8,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseEnv } from 'node:util';
 import { createKafka, loadKafkaClientConfig } from '@eventpulse/kafka-config';
+import pg from 'pg';
 import { USAGE, UsageError, parseArgs, planBackfill, settingsFromEnv } from './plan.ts';
-import type { Args, BackfillArgs } from './plan.ts';
+import type { Args, BackfillArgs, CheckpointArgs } from './plan.ts';
 
 const PROCESSOR_DIR = resolve(import.meta.dirname, '../../../services/processor');
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -83,6 +86,63 @@ async function backfill(a: BackfillArgs): Promise<number> {
   return 0;
 }
 
+/** inspect / reset of the checkpoint rows (db/migrations/0009_processor_checkpoint.sql). */
+async function checkpoints(a: CheckpointArgs): Promise<number> {
+  const { env } = processorEnv(a.envFile);
+  if (!env.DATABASE_URL) throw new UsageError('DATABASE_URL is not set (services/processor/.env)');
+  const id = a.processorId || env.PROCESSOR_ID || 'processor-1';
+  const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 1, application_name: 'processor-reset' });
+  try {
+    const rows = (
+      await pool.query(
+        `SELECT c.partition, c.checkpoint_id, c.kafka_offset, c.watermark_ms, c.idle, c.owner, extract(epoch FROM now() - c.updated_at) * 1000 AS age_ms, s.size_bytes, s.checkpoint_id AS state_id
+           FROM processor_checkpoint c LEFT JOIN processor_state s USING (processor_id, partition) WHERE c.processor_id = $1 ORDER BY c.partition`,
+        [id],
+      )
+    ).rows.map((r) => ({
+      partition: r.partition,
+      checkpointId: Number(r.checkpoint_id),
+      offset: String(r.kafka_offset),
+      watermark: r.watermark_ms === null ? null : new Date(Number(r.watermark_ms)).toISOString(),
+      idle: r.idle,
+      owner: r.owner,
+      ageMs: Math.round(Number(r.age_ms)),
+      sizeBytes: r.size_bytes,
+      consistent: r.state_id !== null && String(r.state_id) === String(r.checkpoint_id),
+    }));
+    if (a.cmd === 'inspect') {
+      if (a.json) console.log(JSON.stringify({ processorId: id, partitions: rows }, null, 2));
+      else if (rows.length === 0) console.log(`[checkpoints] ${id}: none (the next start begins at PROCESSOR_START)`);
+      else {
+        console.log(`[checkpoints] ${id}:`);
+        for (const r of rows) console.log(`  p${r.partition}  id ${r.checkpointId}  offset ${r.offset}  watermark ${r.watermark ?? '-'}${r.idle ? ' (idle)' : ''}  ${r.sizeBytes ?? '?'} B  ${Math.round(r.ageMs / 1000)} s ago  by ${r.owner}${r.consistent ? '' : '  INCONSISTENT (state row id differs)'}`);
+      }
+      return rows.every((r) => r.consistent) ? 0 : 1;
+    }
+    const recent = rows.filter((r) => r.ageMs < a.recentMs);
+    if (recent.length > 0 && !a.force) {
+      console.error(`[reset] ${id}: refused: partition(s) ${recent.map((r) => r.partition).join(',')} checkpointed less than ${a.recentMs} ms ago (by ${[...new Set(recent.map((r) => r.owner))].join(', ')}). Stop the processor first, or pass --force.`);
+      return 1;
+    }
+    const c = await pool.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query('DELETE FROM processor_state WHERE processor_id = $1', [id]);
+      const n = (await c.query('DELETE FROM processor_checkpoint WHERE processor_id = $1', [id])).rowCount ?? 0;
+      await c.query('COMMIT');
+      console.log(`[reset] ${id}: deleted ${n} checkpoint(s). The next start rebuilds every partition from PROCESSOR_START (the Path B output replaces itself).`);
+    } catch (e) {
+      await c.query('ROLLBACK').catch(() => undefined);
+      throw e;
+    } finally {
+      c.release();
+    }
+    return 0;
+  } finally {
+    await pool.end();
+  }
+}
+
 /** The temporary group is of no use afterwards (its offsets are for lag only). */
 async function deleteGroup(env: Record<string, string | undefined>, groupId: string) {
   const admin = createKafka(loadKafkaClientConfig(env, 'processor-reset')).admin();
@@ -113,7 +173,7 @@ async function main(): Promise<number> {
     return 0;
   }
   try {
-    return await backfill(args);
+    return args.cmd === 'backfill' ? await backfill(args) : await checkpoints(args);
   } catch (e) {
     if (e instanceof UsageError) {
       console.error(`[backfill] ${e.message}`);

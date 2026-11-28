@@ -1,7 +1,7 @@
-// services/processor (S4-F2 windows, S4-F3 watermarks + side output). Plain node:http like outbox-relay:
+// services/processor (S4-F2 windows, S4-F3 watermarks + side output, S4-F4/F6 emission, S4-F5 checkpoints). node:http:
 //
 //   GET /healthz       process alive
-//   GET /readyz        joined the consumer group
+//   GET /readyz        joined the consumer group and every assigned partition restored (checkpoints)
 //   GET /metrics       ep_processor_* + process metrics
 //   GET /debug/stats   per-partition state size, events, position, dead letters
 //   GET /debug/state   ?tenant=&type=&window=  read-only snapshot of the window state (only with DEBUG_STATE=true:
@@ -9,14 +9,16 @@
 //   POST /debug/flush  ?watermark=inf|<ms>  advance every window to the watermark, emit and publish (DEBUG_FLUSH=true;
 //                      end of input in tests and backfills)
 //
-// Shutdown (SIGTERM/SIGINT): leave the group. v1 state is in memory only: the next owner rebuilds it from the
-// earliest offset.
+// Shutdown (SIGTERM/SIGINT): leave the group; the revoke takes a final checkpoint of every partition (bounded by
+// REVOKE_CHECKPOINT_TIMEOUT_MS). A fatal error (corrupt checkpoint, refused config change) exits with code 1.
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import pg from 'pg';
 import { EventSerde, RegistryClient, latestSchema } from '@eventpulse/schema';
 import { DlqMetaStore, DlqPublisher } from '@eventpulse/sink-common';
 import { loadConfig } from './config.js';
+import { FaultInjector, describeCrash } from '@eventpulse/fault-injector';
+import { CheckpointStore } from './checkpoint/store.js';
 import { ProcessorMetrics } from './metrics.js';
 import { Processor } from './processor.js';
 import { LatePublisher } from './side-output.js';
@@ -27,14 +29,29 @@ const log = (s: string) => {
   if (cfg.logEnabled) console.log(s);
 };
 const metrics = new ProcessorMetrics();
-const pool = cfg.databaseUrl ? new pg.Pool({ connectionString: cfg.databaseUrl, max: 2, connectionTimeoutMillis: 3_000, idleTimeoutMillis: 30_000, application_name: 'processor' }) : undefined;
+const pool = cfg.databaseUrl ? new pg.Pool({ connectionString: cfg.databaseUrl, max: 4, connectionTimeoutMillis: 3_000, idleTimeoutMillis: 30_000, application_name: `processor:${cfg.processorId}`.slice(0, 63) }) : undefined;
 pool?.on('error', (e) => console.error('[pg idle client error]', e.message));
 const dlqPublisher = cfg.dlq.enabled ? new DlqPublisher(cfg.kafka, cfg.dlq.topic, { sourceTopic: cfg.consumer.topic, groupId: cfg.consumer.groupId }) : undefined;
 const reader = latestSchema(cfg.schema.subject);
 const serde = new EventSerde(new RegistryClient({ url: cfg.schema.registryUrl, timeoutMs: cfg.schema.registryTimeoutMs }), { subject: cfg.schema.subject, schema: reader.parsed });
 const late = new LatePublisher(cfg.kafka, cfg.late.topic, cfg.late.subject, cfg.schema.registryUrl, cfg.schema.registryTimeoutMs);
 const agg = new AggregatePublisher(cfg.kafka, cfg.emit.topic, cfg.emit.subject, cfg.schema.registryUrl, cfg.schema.registryTimeoutMs, cfg.processorId, cfg.emit.sendTimeoutMs);
+const faults = new FaultInjector(cfg.faults);
+const store =
+  cfg.checkpoint.enabled && pool
+    ? new CheckpointStore(pool, cfg.processorId, async () => {
+        faults.hit('processor:during-checkpoint');
+        if (cfg.checkpoint.txDelayMs > 0) await new Promise((r) => setTimeout(r, cfg.checkpoint.txDelayMs));
+      })
+    : undefined;
 const processor = new Processor(cfg, {
+  store,
+  faults,
+  // From inside the rebalance callback a clean disconnect can wait on that same callback: exit after 5 s regardless.
+  onFatal: () => {
+    setTimeout(() => process.exit(1), 5_000).unref();
+    setImmediate(() => void shutdown('fatal', 1));
+  },
   serde,
   dlq: dlqPublisher && pool ? { sink: dlqPublisher, recorder: new DlqMetaStore(pool) } : undefined,
   late,
@@ -90,7 +107,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return json(res, 200, {
       ...processor.stats(),
       lag: lastLag,
-      config: { windows: cfg.windows, value_field: cfg.valueField, max_keys_per_partition: cfg.maxKeysPerPartition, watermark: cfg.watermark, allowed_lateness_ms: cfg.allowedLatenessMs, timer_tick_ms: cfg.timerTickMs, late: cfg.late, emit: cfg.emit, start: cfg.start, start_at_ms: cfg.startAtMs, backfill: cfg.backfill, dedup: cfg.dedup, consumer: cfg.consumer, dlq: cfg.dlq },
+      config: { windows: cfg.windows, value_field: cfg.valueField, max_keys_per_partition: cfg.maxKeysPerPartition, watermark: cfg.watermark, allowed_lateness_ms: cfg.allowedLatenessMs, timer_tick_ms: cfg.timerTickMs, late: cfg.late, emit: cfg.emit, checkpoint: cfg.checkpoint, start: cfg.start, start_at_ms: cfg.startAtMs, backfill: cfg.backfill, dedup: cfg.dedup, consumer: cfg.consumer, dlq: cfg.dlq },
     });
   }
   if (url.pathname === '/debug/state') {
@@ -107,7 +124,7 @@ const server = createServer((req, res) => {
 });
 
 let stopping = false;
-async function shutdown(signal: string) {
+async function shutdown(signal: string, code = 0) {
   if (stopping) return;
   stopping = true;
   console.log(`[processor] ${signal}: leaving the group`);
@@ -118,13 +135,15 @@ async function shutdown(signal: string) {
   await agg.stop().catch(() => undefined);
   await dlqPublisher?.disconnect().catch(() => undefined);
   await pool?.end().catch(() => undefined);
-  process.exit(0);
+  process.exit(code);
 }
 process.on('SIGTERM', () => void shutdown('SIGTERM'));
 process.on('SIGINT', () => void shutdown('SIGINT'));
 
 async function main() {
   if (!cfg.dlq.enabled) console.warn('SINK_DLQ_ENABLED=false: undecodable records are skipped (counted), not dead-lettered');
+  if (!cfg.checkpoint.enabled) console.warn('CHECKPOINT_ENABLED=false: state is in memory only; every assigned partition is rebuilt from PROCESSOR_START');
+  if (cfg.faults.crashes.length > 0) console.warn(`DEBUG FAULTS ARMED: ${cfg.faults.crashes.map(describeCrash).join(', ')}`);
   if (cfg.debugState) console.warn('DEBUG_STATE=true: GET /debug/state exposes every tenant\'s window state');
   await new Promise<void>((r) => server.listen(cfg.port, '0.0.0.0', r));
   console.log(`processor listening on :${cfg.port} pid=${process.pid} id=${cfg.processorId} group=${cfg.consumer.groupId} topic=${cfg.consumer.topic}`);

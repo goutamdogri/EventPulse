@@ -102,26 +102,36 @@ describe('golden log: processor state equals the SQL reference over events_raw',
     expect(metricValue(m, 'ep_processor_state_entries')).toBeGreaterThan(0);
   });
 
-  it('a restart (SIGKILL) rebuilds the state from the earliest offset: equal again, not an undercount', async () => {
-    const s = await setup('restart');
+  it.each([
+    ['CHECKPOINT_ENABLED=false (v1): the restart rebuilds the state from the earliest offset', 'false'],
+    ['checkpoints: the restart restores the last checkpoint and replays only what came after it', 'true'],
+  ])('a restart (SIGKILL), %s: equal again, not an undercount', async (_name, checkpoints) => {
+    const s = await setup(`restart${checkpoints === 'true' ? 'cp' : 'v1'}`);
+    const CP = { CHECKPOINT_ENABLED: checkpoints };
     await produceGolden(s.topic, s.events, 'tenant');
     const sink = spawnChSink({ CONSUMER_TOPIC: s.topic, CONSUMER_GROUP_ID: s.sinkGroup, DLQ_TOPIC: s.dlq, CH_FLUSH_INTERVAL_MS: '300' });
     procs.push(sink);
-    const first = spawnProcessor({ CONSUMER_TOPIC: s.topic, CONSUMER_GROUP_ID: s.procGroup, DLQ_TOPIC: s.dlq, LATE_TOPIC: s.late, AGG_TOPIC: s.agg, ...NO_EVICTION });
+    const first = spawnProcessor({ CONSUMER_TOPIC: s.topic, CONSUMER_GROUP_ID: s.procGroup, DLQ_TOPIC: s.dlq, LATE_TOPIC: s.late, AGG_TOPIC: s.agg, ...NO_EVICTION, ...CP });
     procs.push(first);
     await waitProcessorReady(first);
     await waitFor(async () => (await processedEvents(first)) === s.events.length, 60_000, 'first run caught up');
-    await sleep(6_000); // let the auto-commit (5 s) record the processed offsets, so a resume-from-committed would skip them
+    await sleep(6_000); // the auto-commit (5 s, v1) / the checkpoints (500 ms) record the processed offsets
     first.proc.kill('SIGKILL');
     await first.exited;
 
-    const second = spawnProcessor({ CONSUMER_TOPIC: s.topic, CONSUMER_GROUP_ID: s.procGroup, DLQ_TOPIC: s.dlq, LATE_TOPIC: s.late, AGG_TOPIC: s.agg, CONSUMER_SESSION_TIMEOUT_MS: '10000', ...NO_EVICTION });
+    const second = spawnProcessor({ CONSUMER_TOPIC: s.topic, CONSUMER_GROUP_ID: s.procGroup, DLQ_TOPIC: s.dlq, LATE_TOPIC: s.late, AGG_TOPIC: s.agg, CONSUMER_SESSION_TIMEOUT_MS: '10000', ...NO_EVICTION, ...CP });
     procs.push(second);
     await waitProcessorReady(second);
     await waitFor(async () => (await processedEvents(second)) === s.events.length, 90_000, 'second run rebuilt');
     await waitFor(async () => (await Promise.all(s.tenants.map((t) => probe.countFinal(t)))).reduce((a, b) => a + b, 0) === s.events.length, 60_000, 'raw sink caught up');
     for (const t of s.tenants) await expectEqualToReference(second, t);
-    expect(metricValue(await second.metrics(), 'ep_processor_partition_rebuilds_total')).toBeGreaterThan(0);
+    const m = await second.metrics();
+    if (checkpoints === 'false') expect(metricValue(m, 'ep_processor_partition_rebuilds_total')).toBeGreaterThan(0);
+    else {
+      expect(metricValue(m, 'ep_processor_restore_total', { outcome: 'restored' })).toBe(6);
+      expect(metricValue(m, 'ep_processor_partition_rebuilds_total')).toBe(0);
+      expect(metricValue(m, 'ep_processor_replayed_events_total')).toBe(0); // checkpointed after the last event
+    }
   });
 
   it('an undecodable record is dead-lettered by the processor (group header) and does not stop its partition', async () => {

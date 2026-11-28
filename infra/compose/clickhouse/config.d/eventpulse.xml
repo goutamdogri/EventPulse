@@ -45,5 +45,9 @@
         <flush_interval_milliseconds>7500</flush_interval_milliseconds>
         <collect_interval_milliseconds>1000</collect_interval_milliseconds>
         <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+        <!-- metric_log has ~1,000 columns (every ProfileEvent and CurrentMetric). A HORIZONTAL merge opens a write
+             buffer per column at once: ~5 GiB here, which hit the server memory limit and failed unrelated queries.
+             Vertical merges write one column at a time: a few MiB. -->
+        <settings>vertical_merge_algorithm_min_rows_to_activate = 1, vertical_merge_algorithm_min_bytes_to_activate = 0, vertical_merge_algorithm_min_columns_to_activate = 1</settings>
     </metric_log>
 </clickhouse>

@@ -17,14 +17,28 @@
 // until it drains (backpressure). Nothing in the outbox is lost while the process lives; v1 rebuilds it on restart by
 // replaying from the earliest offset, step 7 checkpoints it.
 //
-// v1 keeps state in memory only (step 7 adds checkpoints), so:
-//   - on ASSIGN, a partition starts with an empty engine and is rebuilt from its EARLIEST retained offset, never from
-//     the committed offset (resuming there would come back without the earlier records);
-//   - on REVOKE, its engine and watermark clock are dropped;
-//   - Kafka commits (auto) only feed the lag metric.
-// The watermark covers the partitions THIS instance owns. With more members in the group it would ignore theirs: a
-// warning and ep_processor_watermark_partial = 1 until step 7 shares watermarks through processor_checkpoint.
+// CHECKPOINTS (S4-F5, docs/design/processor.md "Checkpoint protocol"; CHECKPOINT_ENABLED=false = the v1 behavior):
+//   - every CHECKPOINT_INTERVAL_MS (or CHECKPOINT_EVERY_EVENTS), on the tick, per lane: the engine snapshot (windows,
+//     pending emissions, dedup index), the partition clock and the unsent outbox are serialized SYNCHRONOUSLY at a
+//     batch boundary (process() is synchronous, so the state is exactly "every offset below position"), then written
+//     with the offset and the partition watermark in ONE Postgres transaction, conditional on the previous
+//     checkpoint_id (fencing: 0 rows = a newer owner wrote, the lane is dropped and paused);
+//   - then the group offset is committed to Kafka, for the lag metric only;
+//   - on ASSIGN (inside the rebalance callback, which the client awaits): load + claim the partition's checkpoint
+//     (claim bumps checkpoint_id, so a zombie is the one fenced), restore the engine and the clock, and assign the
+//     partition AT the checkpoint offset; no checkpoint = a fresh start at PROCESSOR_START;
+//   - on REVOKE / shutdown: a final checkpoint (REVOKE_CHECKPOINT_TIMEOUT_MS), then the state is dropped;
+//   - emission is independent of checkpoints: a record published after the last checkpoint is published again (same
+//     key, same version) after a restore, and the agg sink replaces it. At least once, effectively once.
+// WATERMARK SHARING: the partitions this instance does not own enter the global minimum with the watermark their
+// owner last checkpointed (processor_checkpoint.watermark_ms / idle), read every WATERMARK_SHARE_INTERVAL_MS. A
+// partition nobody checkpointed yet holds the minimum.
+//
+// Without checkpoints (v1): on ASSIGN a partition is rebuilt from PROCESSOR_START (earliest) whatever the committed
+// offset says, Kafka commits (auto) only feed the lag metric, and a multi-member group gets a warning (no sharing).
 
+import { hostname } from 'node:os';
+import type { CrashPointName, FaultInjector } from '@eventpulse/fault-injector';
 import { KafkaJS, RdKafkaErrors, createKafka } from '@eventpulse/kafka-config';
 import type { Consumer } from '@eventpulse/kafka-config';
 import { RegistryUnavailableError } from '@eventpulse/schema';
@@ -38,6 +52,10 @@ import type { ProcessorMetrics } from './metrics.js';
 import { buildLateRecord, latenessBucket } from './side-output.js';
 import type { LatePublisher, LateRecord } from './side-output.js';
 import type { AggregatePublisher } from './emit.js';
+import { CHECKPOINT_FORMAT, CheckpointFormatError, decodeCheckpoint, encodeCheckpoint, windowsConfigHash } from './checkpoint/codec.js';
+import type { CheckpointBody } from './checkpoint/codec.js';
+import { CorruptCheckpointError } from './checkpoint/store.js';
+import type { CheckpointStore } from './checkpoint/store.js';
 
 type TopicPartition = { topic: string; partition: number };
 type Admin = ReturnType<ReturnType<typeof createKafka>['admin']>;
@@ -63,6 +81,20 @@ interface Lane {
   /** The engine's monotonic fired / evicted totals already added to the metrics. */
   firedSeen: Record<string, number>;
   evictedSeen: Record<string, number>;
+  // --- checkpoints (S4-F5) ---
+  /** The checkpoint_id this owner holds (null: none written yet). */
+  checkpointId: number | null;
+  lastCheckpointAt: number;
+  /** What the last checkpoint covered: an unchanged lane is not written again. */
+  checkpointSig?: string;
+  checkpointing?: Promise<void>;
+  checkpoints: number;
+  lastCheckpointError?: { at: string; message: string };
+  /** Another instance wrote a newer checkpoint: this lane stopped processing (paused, state dropped). */
+  fenced: boolean;
+  restoredFrom?: { checkpointId: number; offset: string; owner: string; at: string; outcome: string };
+  /** Restore -> caught up to the log end seen at the restore (recovery time, replayed records). */
+  recovery?: { startedAt: number; from: bigint; target: bigint; doneMs?: number };
 }
 
 export interface ProcessorDeps {
@@ -75,6 +107,12 @@ export interface ProcessorDeps {
   now?: () => number;
   /** Backfill mode: the watermark passed BACKFILL_EXIT_AFTER and everything was published. */
   onBackfillDone?: (summary: { emitted: number; filtered: number; watermark: number }) => void;
+  /** S4-F5: the checkpoint store (absent = v1, CHECKPOINT_ENABLED=false). */
+  store?: CheckpointStore;
+  /** Crash points processor:* (tests). */
+  faults?: FaultInjector;
+  /** Unrecoverable (corrupt checkpoint, config change refused, store down at assignment): the process must exit. */
+  onFatal?: (message: string) => void;
 }
 
 export class Processor {
@@ -93,6 +131,12 @@ export class Processor {
   private partialWarned = false;
   private running = false;
   private joined = false;
+  /** Partitions being restored inside the rebalance callback (not ready meanwhile). */
+  private restoring = 0;
+  private fatal?: string;
+  private lastShareAt = 0;
+  readonly owner = `${hostname()}:${process.pid}:${Date.now()}`;
+  private readonly configHash: string;
 
   constructor(
     private readonly cfg: ProcessorConfig,
@@ -100,12 +144,14 @@ export class Processor {
   ) {
     this.now = d.now ?? Date.now;
     this.tracker = new WatermarkTracker(cfg.watermark);
+    this.configHash = windowsConfigHash(cfg);
     const c = cfg.consumer;
     this.consumer = createKafka(cfg.kafka).consumer({
       kafkaJS: {
         groupId: c.groupId,
         fromBeginning: true,
-        autoCommit: true,
+        // With checkpoints the group offset is committed by hand after each checkpoint (lag monitoring only).
+        autoCommit: !d.store,
         autoCommitInterval: 5_000,
         sessionTimeout: c.sessionTimeoutMs,
         heartbeatInterval: c.heartbeatIntervalMs,
@@ -115,6 +161,7 @@ export class Processor {
         allowAutoTopicCreation: false,
       },
       'js.consumer.max.batch.size': c.maxBatchSize,
+      // Awaited by the client; an ASSIGN returns the assignment with explicit (restored) offsets.
       rebalance_cb: (err: { code: number }, assignment: TopicPartition[]) => this.onRebalance(err, assignment),
     } as any);
   }
@@ -124,7 +171,7 @@ export class Processor {
   }
 
   get ready() {
-    return this.running && this.joined;
+    return this.running && this.joined && this.restoring === 0 && !this.fatal;
   }
 
   get watermark() {
@@ -151,6 +198,7 @@ export class Processor {
       for (const o of await this.admin.fetchTopicOffsetsByTimestamp(this.topic, at)) this.startOffsets.set(o.partition, String(o.offset));
       this.log(`[processor] PROCESSOR_START=timestamp ${new Date(at).toISOString()}: offsets ${[...this.startOffsets].map(([p, o]) => `${p}:${o}`).join(' ')}`);
     }
+    this.topicPartitions = (await this.admin.fetchTopicOffsets(this.topic)).length;
     if (this.cfg.backfill) {
       const b = this.cfg.backfill;
       this.log(`[processor] BACKFILL: publishing windows starting in [${new Date(b.fromMs).toISOString()}, ${new Date(b.toMs).toISOString()}), exit once the watermark reaches ${new Date(b.exitAfterMs).toISOString()}`);
@@ -167,6 +215,7 @@ export class Processor {
         const { batch } = payload;
         const lane = this.lanes.get(batch.partition);
         if (!lane) throw new Error(`no lane for partition ${batch.partition} (not assigned)`); // seek back; the rebalance creates it
+        if (lane.fenced) return; // a newer owner has it: never merge (paused; the next rebalance takes it away)
         const t0 = performance.now();
         const messages: RawMessage[] = batch.messages.map((m) => ({ partition: batch.partition, offset: m.offset, key: m.key ?? null, value: m.value ?? null, headers: m.headers as Record<string, unknown> | undefined }));
         try {
@@ -180,12 +229,14 @@ export class Processor {
         }
         // From here on the batch is MERGED: nothing may throw (see the header).
         const { letters, late } = this.process(lane, messages);
+        this.crash('processor:after-update', messages.length);
         const last = messages.at(-1);
         if (last) payload.resolveOffset(last.offset); // merged: never deliver these again (see above)
         lane.outbox.letters.push(...letters);
         lane.outbox.late.push(...late);
         lane.batches++;
         if (last) lane.position = String(BigInt(last.offset) + 1n);
+        this.checkRecovered(lane);
         this.tracker.setCaughtUp(lane.partition, Number(batch.offsetLag()) === 0);
         const wm = this.tracker.compute(this.now());
         this.advanceAll(wm);
@@ -238,6 +289,15 @@ export class Processor {
         flushErrors: l.flushErrors,
         lastFlushError: l.lastFlushError,
         rebuiltAt: l.rebuiltAt,
+        checkpoint: {
+          id: l.checkpointId,
+          count: l.checkpoints,
+          lastAt: l.lastCheckpointAt ? new Date(l.lastCheckpointAt).toISOString() : null,
+          lastError: l.lastCheckpointError,
+          fenced: l.fenced,
+          restoredFrom: l.restoredFrom,
+          recovery: l.recovery ? { from: String(l.recovery.from), target: String(l.recovery.target), doneMs: l.recovery.doneMs ?? null } : null,
+        },
       };
     }
     const wm = this.tracker.snapshot();
@@ -250,7 +310,9 @@ export class Processor {
         globalIso: iso(wm.global),
         partitions: Object.fromEntries(wm.partitions.map((p) => [p.partition, { watermark: Number.isFinite(p.watermark) ? p.watermark : null, maxEventTs: iso(p.maxEventTs), idle: p.idle, caughtUp: p.caughtUp }])),
         partial: this.topicPartitions !== undefined && this.lanes.size < this.topicPartitions,
+        remote: Object.fromEntries(wm.remote.map((r) => [r.partition, { watermark: Number.isFinite(r.watermark) ? r.watermark : null, idle: r.idle }])),
       },
+      checkpoints: { enabled: !!this.d.store, owner: this.owner, configHash: this.configHash, restoring: this.restoring, fatal: this.fatal ?? null },
       partitions,
     };
   }
@@ -274,12 +336,15 @@ export class Processor {
     this.ticking = true;
     try {
       await this.refreshCaughtUp();
+      if (this.now() - this.lastShareAt >= this.cfg.watermarkShareIntervalMs) await this.shareWatermarks();
       const now = this.now();
       const wm = this.tracker.compute(now);
       this.advanceAll(wm);
       const early = this.cfg.emit.early && now - this.lastEarlyAt >= this.cfg.emit.earlyIntervalMs;
       if (early) this.lastEarlyAt = now;
       this.collectAll(wm, early);
+      // Checkpoint BEFORE the flush: the records just built are in it as pending (processor:after-checkpoint-before-emit).
+      await Promise.all([...this.lanes.values()].filter((l) => this.checkpointDue(l, now)).map((l) => this.checkpointLane(l)));
       await Promise.all([...this.lanes.values()].map((l) => this.flushLane(l)));
       this.updateGauges();
       this.checkBackfillDone(wm);
@@ -337,7 +402,7 @@ export class Processor {
    * chunks, each acked before the next). Never throws: a failure is counted, kept, and retried by the next flush.
    */
   private async flushLane(lane: Lane): Promise<void> {
-    if (lane.flushing) return;
+    if (lane.flushing || lane.fenced) return;
     lane.flushing = true;
     const m = this.d.metrics;
     try {
@@ -359,6 +424,7 @@ export class Processor {
         lane.outbox.late.splice(0, late.length);
         lane.sideOutput += late.length;
         for (const r of late) m.sideOutput.labels(r.reason).inc();
+        this.crash('processor:after-side-output-before-checkpoint', late.length);
       }
       for (;;) {
         const batch = lane.engine.pending.list(this.cfg.emit.batchMax);
@@ -367,6 +433,7 @@ export class Processor {
         const send = this.cfg.backfill ? batch.filter((r) => this.inRange(r.windowStart)) : batch;
         if (send.length > 0) await this.d.agg.publish(send, now);
         lane.engine.pending.ack(batch);
+        if (send.length > 0) this.crash('processor:after-emit-before-checkpoint', send.length);
         this.filtered += batch.length - send.length;
         lane.emitted += send.length;
         if (send.length === 0) continue;
@@ -486,13 +553,14 @@ export class Processor {
       if (!lane) continue;
       const position = lane.position ?? o.low; // nothing read yet: we start at the beginning (low)
       this.tracker.setCaughtUp(o.partition, BigInt(position) >= BigInt(o.high));
+      this.checkRecovered(lane);
     }
     const partial = this.lanes.size < offsets.length;
     this.d.metrics.watermarkPartial.set(partial ? 1 : 0);
-    if (partial && !this.partialWarned) {
+    if (partial && !this.d.store && !this.partialWarned) {
       this.partialWarned = true;
       console.warn(
-        `[processor] WARNING: this instance owns ${this.lanes.size} of ${offsets.length} partitions of ${this.topic}: its watermark ignores the others' event time until watermarks are shared (step 7). Run ONE processor per group for now.`,
+        `[processor] WARNING: this instance owns ${this.lanes.size} of ${offsets.length} partitions of ${this.topic} and CHECKPOINT_ENABLED=false: its watermark ignores the others' event time (watermarks are shared through the checkpoints). Run ONE processor per group without checkpoints.`,
       );
     }
     if (!partial) this.partialWarned = false;
@@ -540,52 +608,329 @@ export class Processor {
     this.pauseTimers.add(t);
   }
 
-  private onRebalance(err: { code: number }, assignment: TopicPartition[]) {
+  // --- checkpoints, restore, rebalance (S4-F5) --------------------------------------------------------------------
+
+  private crash(point: CrashPointName, rows?: number) {
+    this.d.faults?.hit(point, { rows });
+  }
+
+  private newLane(p: number, engine: WindowEngine): Lane {
+    return {
+      partition: p,
+      engine,
+      batches: 0,
+      deadLetters: 0,
+      sideOutput: 0,
+      rebuiltAt: new Date().toISOString(),
+      outbox: { letters: [], late: [] },
+      flushing: false,
+      backpressured: false,
+      flushErrors: 0,
+      emitted: 0,
+      coalescedSeen: 0,
+      firedSeen: { ...engine.firedByWindow },
+      evictedSeen: { ...engine.evictedByWindow },
+      checkpointId: null,
+      lastCheckpointAt: 0,
+      checkpoints: 0,
+      fenced: false,
+    };
+  }
+
+  private freshEngine(p: number) {
+    return new WindowEngine(p, this.cfg.windows, { maxKeys: this.cfg.maxKeysPerPartition, allowedLatenessMs: this.cfg.allowedLatenessMs, dedup: this.cfg.dedup });
+  }
+
+  private fail(message: string) {
+    if (this.fatal) return;
+    this.fatal = message;
+    console.error(`[processor] FATAL: ${message}`);
+    this.d.onFatal?.(message);
+  }
+
+  private checkpointDue(l: Lane, now: number): boolean {
+    if (!this.d.store || l.fenced || l.checkpointing || l.position === undefined) return false;
+    return now - l.lastCheckpointAt >= this.cfg.checkpoint.intervalMs || l.engine.events - this.eventsAt(l) >= this.cfg.checkpoint.everyEvents;
+  }
+
+  private eventsAt(l: Lane) {
+    return Number(l.checkpointSig?.split('|')[0] ?? 0);
+  }
+
+  /** What a checkpoint of this lane would cover; an unchanged lane is not written again. */
+  private signature(l: Lane) {
+    const c = this.tracker.clock(l.partition);
+    return [l.engine.events, l.position, l.engine.pending.size, l.engine.dirtyCount, l.engine.state.size, l.outbox.letters.length, l.outbox.late.length, c?.maxEventTs, c?.idle, l.engine.firedUpToMs].join('|');
+  }
+
+  /**
+   * One checkpoint of one lane (see the header). Serialized synchronously; the transaction is fenced on the previous
+   * checkpoint_id. Never throws: an error is counted and the next tick tries again.
+   */
+  checkpointLane(lane: Lane, opts: { force?: boolean } = {}): Promise<void> {
+    if (lane.checkpointing) return lane.checkpointing;
+    const run = this.doCheckpoint(lane, opts).finally(() => {
+      lane.checkpointing = undefined;
+    });
+    lane.checkpointing = run;
+    return run;
+  }
+
+  private async doCheckpoint(lane: Lane, opts: { force?: boolean }): Promise<void> {
+    const store = this.d.store;
+    if (!store || lane.fenced || lane.position === undefined) return;
+    const now = this.now();
+    const sig = this.signature(lane);
+    if (!opts.force && sig === lane.checkpointSig) {
+      lane.lastCheckpointAt = now; // nothing changed: the rows already say all of it
+      return;
+    }
+    const m = this.d.metrics;
+    const t0 = performance.now();
+    // --- synchronous from here to encode: the state reflects exactly the offsets below `offset` ---
+    const offset = lane.position;
+    const clock = this.tracker.clock(lane.partition);
+    const maxEventTs = clock?.maxEventTs ?? Number.NEGATIVE_INFINITY;
+    const body: CheckpointBody = { engine: lane.engine.toSnapshot(), clock: { maxEventTs }, outbox: { late: lane.outbox.late.slice(), letters: lane.outbox.letters.slice() } };
+    const unsent = body.engine.pending.finals.length + body.engine.pending.updates.length + body.outbox.late.length;
+    const prev = lane.checkpointId;
+    const next = (prev ?? 0) + 1;
+    const state = encodeCheckpoint({ processorId: this.cfg.processorId, partition: lane.partition, checkpointId: next, offset, windowsConfigHash: this.configHash, createdAt: new Date(now).toISOString() }, body);
+    this.crash('processor:before-checkpoint');
+    const wm = Number.isFinite(maxEventTs) ? maxEventTs - this.cfg.watermark.outOfOrdernessMs : null;
+    let outcome: 'ok' | 'fenced';
+    try {
+      outcome = await store.write({ partition: lane.partition, prev, next, offset, watermarkMs: wm, maxEventTs: Number.isFinite(maxEventTs) ? maxEventTs : null, idle: clock?.idle ?? false, owner: this.owner, format: CHECKPOINT_FORMAT, state });
+    } catch (e) {
+      m.checkpoints.labels('error').inc();
+      lane.lastCheckpointError = { at: new Date().toISOString(), message: (e as Error).message };
+      this.log(`[processor] p${lane.partition}: checkpoint failed (kept trying on the next tick): ${(e as Error).message}`);
+      return;
+    }
+    if (outcome === 'fenced') {
+      m.checkpoints.labels('fenced').inc();
+      this.fence(lane, `checkpoint ${prev} -> ${next} touched 0 rows`);
+      return;
+    }
+    m.checkpoints.labels('ok').inc();
+    m.checkpointDuration.observe((performance.now() - t0) / 1000);
+    m.checkpointSize.labels(String(lane.partition)).set(state.length);
+    if (lane.lastCheckpointAt > 0) m.checkpointInterval.observe((now - lane.lastCheckpointAt) / 1000);
+    lane.checkpointId = next;
+    lane.lastCheckpointAt = now;
+    lane.checkpointSig = sig;
+    lane.checkpoints++;
+    lane.lastCheckpointError = undefined;
+    if (unsent > 0) this.crash('processor:after-checkpoint-before-emit', unsent);
+    // The group offset, for the lag metric only (never read back): async, errors ignored.
+    try {
+      void Promise.resolve(this.consumer.commitOffsets([{ topic: this.topic, partition: lane.partition, offset }])).catch(() => undefined);
+    } catch {
+      /* not assigned any more */
+    }
+  }
+
+  /** A newer owner wrote this partition's checkpoint: stop processing it (zombie after a rebalance). */
+  private fence(lane: Lane, why: string) {
+    lane.fenced = true;
+    lane.outbox.letters.length = 0;
+    lane.outbox.late.length = 0;
+    lane.engine = this.freshEngine(lane.partition);
+    this.tracker.remove(lane.partition);
+    try {
+      this.consumer.pause([{ topic: this.topic, partitions: [lane.partition] }]);
+    } catch {
+      /* revoked */
+    }
+    console.error(`[processor] p${lane.partition}: FENCED (${why}): another instance owns it now; state dropped, partition paused`);
+  }
+
+  /** Restore -> caught up: record the recovery time and the records replayed. */
+  private checkRecovered(lane: Lane) {
+    const r = lane.recovery;
+    if (!r || r.doneMs !== undefined || lane.position === undefined || BigInt(lane.position) < r.target) return;
+    r.doneMs = this.now() - r.startedAt;
+    this.d.metrics.recoveryDuration.observe(r.doneMs / 1000);
+    const replayed = Number(r.target - r.from);
+    if (replayed > 0) this.d.metrics.replayedEvents.inc(replayed);
+    const slo = r.doneMs > this.cfg.checkpoint.recoverySloMs ? ` (over RECOVERY_SLO_MS ${this.cfg.checkpoint.recoverySloMs})` : '';
+    this.log(`[processor] p${lane.partition}: recovered in ${r.doneMs} ms, ${replayed} record(s) replayed from offset ${r.from}${slo}`);
+  }
+
+  /** The other instances' partitions enter the global minimum with their last checkpointed watermark. */
+  private async shareWatermarks() {
+    this.lastShareAt = this.now();
+    if (!this.d.store || this.topicPartitions === undefined) return;
+    let rows;
+    try {
+      rows = await this.d.store.watermarks();
+    } catch (e) {
+      this.log(`[processor] watermark sharing: cannot read processor_checkpoint (${(e as Error).message}); keeping the last values`);
+      return;
+    }
+    const byP = new Map(rows.map((r) => [r.partition, r]));
+    for (let p = 0; p < this.topicPartitions; p++) {
+      if (this.lanes.has(p)) continue;
+      const r = byP.get(p);
+      this.tracker.setRemote(p, r?.watermarkMs ?? Number.NEGATIVE_INFINITY, r?.idle ?? false);
+    }
+  }
+
+  /** The start offset of a partition without a checkpoint (PROCESSOR_START), as a concrete offset. */
+  private async startOffset(p: number): Promise<string> {
+    const o = (await this.admin!.fetchTopicOffsets(this.topic)).find((x) => x.partition === p);
+    if (!o) throw new Error(`partition ${p} not found on ${this.topic}`);
+    if (this.cfg.start === 'latest') return String(o.high);
+    if (this.cfg.start === 'timestamp') {
+      const t = this.startOffsets.get(p);
+      return t === undefined || Number(t) < 0 ? String(o.high) : t;
+    }
+    return String(o.low);
+  }
+
+  /** Assignment of one partition: restore its checkpoint (claimed) or start fresh. Returns its lane and offset. */
+  private async restoreLane(p: number): Promise<{ lane: Lane; offset: string }> {
+    const m = this.d.metrics;
+    const startedAt = this.now();
+    const store = this.d.store;
+    if (!store) {
+      const lane = this.newLane(p, this.freshEngine(p));
+      const offset = await this.startOffset(p);
+      lane.position = offset;
+      this.tracker.add(p, this.now());
+      m.rebuilds.inc();
+      return { lane, offset };
+    }
+    // Load + claim. A claim can lose to the PREVIOUS owner's final checkpoint still in flight after its revoke
+    // timeout (a legitimate write, one id further): reload and claim again a few times before concluding that
+    // another live instance owns the partition.
+    let row = await store.load(p); // CorruptCheckpointError: fatal (caller)
+    let claimed: number | null = null;
+    for (let attempt = 0; row && attempt < 5; attempt++) {
+      claimed = await store.claim(p, row.checkpointId, this.owner);
+      if (claimed !== null) break;
+      await new Promise((r) => setTimeout(r, 200 * (attempt + 1)));
+      row = await store.load(p);
+    }
+    const fresh = async (prev: number | null, outcome: string) => {
+      const lane = this.newLane(p, this.freshEngine(p));
+      lane.checkpointId = prev;
+      const offset = await this.startOffset(p);
+      lane.position = offset;
+      this.tracker.add(p, this.now());
+      m.restores.labels(outcome).inc();
+      m.rebuilds.inc();
+      return { lane, offset };
+    };
+    if (!row) return fresh(null, 'fresh');
+    let decoded: ReturnType<typeof decodeCheckpoint>;
+    try {
+      decoded = decodeCheckpoint(row.state);
+    } catch (e) {
+      if (e instanceof CheckpointFormatError) throw new CorruptCheckpointError(`${this.cfg.processorId} p${p}: ${e.message}`);
+      throw e;
+    }
+    if (claimed === null) {
+      m.restores.labels('fenced').inc();
+      const lane = this.newLane(p, this.freshEngine(p));
+      lane.position = row.offset;
+      this.fence(lane, `claim of checkpoint ${row.checkpointId} lost to another instance (5 attempts)`);
+      return { lane, offset: row.offset };
+    }
+    if (decoded.header.windowsConfigHash !== this.configHash) {
+      const msg = `p${p}: checkpoint ${row.checkpointId} was written with another window config (hash ${decoded.header.windowsConfigHash}, now ${this.configHash}: windows, lateness or value field changed)`;
+      if (this.cfg.checkpoint.onConfigChange === 'refuse') {
+        m.restores.labels('refused').inc();
+        throw new ConfigChangeRefused(`${msg}. Refusing to restore: a config change is a backfill (docs/runbooks/processor-recovery.md); ON_CONFIG_CHANGE=reset rebuilds from PROCESSOR_START instead.`);
+      }
+      this.log(`[processor] ${msg}: ON_CONFIG_CHANGE=reset, rebuilding from PROCESSOR_START=${this.cfg.start}`);
+      return fresh(claimed, 'reset');
+    }
+    const { body } = decoded;
+    const lane = this.newLane(p, WindowEngine.fromSnapshot(body.engine, this.cfg.windows, { maxKeys: this.cfg.maxKeysPerPartition, allowedLatenessMs: this.cfg.allowedLatenessMs, dedup: this.cfg.dedup }));
+    lane.outbox.late.push(...body.outbox.late);
+    lane.outbox.letters.push(...body.outbox.letters);
+    lane.checkpointId = claimed;
+    lane.position = row.offset;
+    lane.lastCheckpointAt = this.now();
+    lane.checkpointSig = undefined; // the claim changed the id: the next checkpoint writes even if nothing changed
+    lane.restoredFrom = { checkpointId: row.checkpointId, offset: row.offset, owner: row.owner, at: new Date().toISOString(), outcome: 'restored' };
+    this.tracker.add(p, this.now(), body.clock.maxEventTs);
+    const o = (await this.admin!.fetchTopicOffsets(this.topic)).find((x) => x.partition === p);
+    if (o && BigInt(row.offset) < BigInt(o.low)) {
+      console.error(`[processor] p${p}: WARNING: checkpoint offset ${row.offset} is below the log start ${o.low} (retention deleted records never processed): those events are missing from the aggregates`);
+    }
+    lane.recovery = { startedAt, from: BigInt(row.offset), target: o ? BigInt(o.high) : BigInt(row.offset) };
+    m.restores.labels('restored').inc();
+    return { lane, offset: row.offset };
+  }
+
+  private async onRebalance(err: { code: number }, assignment: TopicPartition[]): Promise<TopicPartition[] | undefined> {
     const parts = assignment.filter((tp) => tp.topic === this.topic).map((tp) => tp.partition);
     if (err.code === RdKafkaErrors.ERR__ASSIGN_PARTITIONS) {
       this.joined = true;
-      for (const p of parts) {
-        this.lanes.set(p, {
-          partition: p,
-          engine: new WindowEngine(p, this.cfg.windows, { maxKeys: this.cfg.maxKeysPerPartition, allowedLatenessMs: this.cfg.allowedLatenessMs, dedup: this.cfg.dedup }),
-          batches: 0,
-          deadLetters: 0,
-          sideOutput: 0,
-          rebuiltAt: new Date().toISOString(),
-          outbox: { letters: [], late: [] },
-          flushing: false,
-          backpressured: false,
-          flushErrors: 0,
-          emitted: 0,
-          coalescedSeen: 0,
-          firedSeen: {},
-          evictedSeen: {},
-        });
-        this.tracker.add(p, this.now());
-        // v1: rebuild from the earliest retained record (OFFSET_BEGINNING), whatever the committed offset says; a
-        // backfill starts at PROCESSOR_START_AT instead.
-        this.consumer.seek({ topic: this.topic, partition: p, offset: this.startOffsets.get(p) ?? '-2' });
-        this.d.metrics.rebuilds.inc();
+      this.restoring += parts.length;
+      this.d.metrics.restoring.set(this.restoring);
+      const offsets = new Map<number, string>();
+      try {
+        for (const p of parts) {
+          const { lane, offset } = await this.restoreLane(p);
+          this.lanes.set(p, lane);
+          offsets.set(p, offset);
+        }
+        await this.shareWatermarks(); // before any batch: the minimum must include the partitions owned elsewhere
+      } catch (e) {
+        this.fail(e instanceof CorruptCheckpointError || e instanceof ConfigChangeRefused ? e.message : `cannot restore the assignment ${parts.join(',')}: ${(e as Error).message}`);
+        for (const p of parts) this.lanes.delete(p);
+        return []; // assign nothing; the process exits (onFatal)
+      } finally {
+        this.restoring -= parts.length;
+        this.d.metrics.restoring.set(this.restoring);
       }
       this.d.metrics.assignedPartitions.set(this.lanes.size);
-      this.log(`[processor] assigned ${parts.join(', ') || '(none)'}: rebuilding from ${this.cfg.start === 'timestamp' ? `PROCESSOR_START_AT` : 'the earliest offset'}`);
-    } else if (err.code === RdKafkaErrors.ERR__REVOKE_PARTITIONS) {
+      const how = (p: number) => {
+        const l = this.lanes.get(p)!;
+        return l.restoredFrom ? `${p}@${offsets.get(p)} (checkpoint ${l.restoredFrom.checkpointId})` : `${p}@${offsets.get(p)} (${this.d.store ? 'no checkpoint: ' : ''}PROCESSOR_START=${this.cfg.start})`;
+      };
+      this.log(`[processor] assigned ${parts.map(how).join(', ') || '(none)'}`);
+      return assignment.map((tp) => (tp.topic === this.topic && offsets.has(tp.partition) ? { ...tp, offset: Number(offsets.get(tp.partition)) } : tp)) as TopicPartition[];
+    }
+    if (err.code === RdKafkaErrors.ERR__REVOKE_PARTITIONS) {
+      // A final checkpoint of every revoked lane (bounded): the next owner replays less. If it fails, nothing is lost:
+      // the next owner restores the previous checkpoint and replays from there.
+      const lanes = parts.map((p) => this.lanes.get(p)).filter((l): l is Lane => !!l && !l.fenced);
+      if (this.d.store && lanes.length > 0) {
+        const done = Promise.all(lanes.map(async (l) => {
+          await l.checkpointing;
+          await this.checkpointLane(l, { force: true });
+        }));
+        await Promise.race([done, new Promise((r) => setTimeout(r, this.cfg.checkpoint.revokeTimeoutMs))]);
+      }
       for (const p of parts) {
+        const l = this.lanes.get(p);
         this.lanes.delete(p);
+        const wm = this.tracker.partitionWatermark(p);
         this.tracker.remove(p);
+        // Until the next share, a revoked partition keeps holding the minimum with what we knew of it.
+        if (this.d.store && l && !l.fenced) this.tracker.setRemote(p, wm, false);
         for (const w of this.cfg.windows) this.d.metrics.stateEntries.labels(String(p), w.name).set(0);
         this.d.metrics.stateBytes.labels(String(p)).set(0);
         this.d.metrics.pendingEmits.labels(String(p)).set(0);
       }
-      // The client rebalances eagerly (every partition revoked, then the new assignment). With no lane left, the next
-      // assignment rebuilds everything from the earliest offset: event time starts over, so does the watermark.
-      if (this.lanes.size === 0) this.tracker = new WatermarkTracker(this.cfg.watermark);
+      // v1 (no checkpoints): the next assignment rebuilds everything from the start: event time starts over, so does
+      // the watermark. With checkpoints the restored clocks carry on: keep it.
+      if (this.lanes.size === 0 && !this.d.store) this.tracker = new WatermarkTracker(this.cfg.watermark);
       this.d.metrics.assignedPartitions.set(this.lanes.size);
-      this.log(`[processor] revoked ${parts.join(', ') || '(none)'}: state dropped`);
+      this.log(`[processor] revoked ${parts.join(', ') || '(none)'}: ${this.d.store ? 'checkpointed and dropped' : 'state dropped'}`);
     }
+    return undefined;
   }
 
   private log(s: string) {
     this.d.log(s);
   }
+}
+
+export class ConfigChangeRefused extends Error {
+  readonly name = 'ConfigChangeRefused';
 }

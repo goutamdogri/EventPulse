@@ -34,7 +34,22 @@ export function spawnProcessor(env: Record<string, string>): ProcessorProcess {
   const log: string[] = [];
   const proc = spawn(process.execPath, ['dist/main.js'], {
     cwd: resolve(import.meta.dirname, '../../../services/processor'),
-    env: { ...process.env, LOG_ENABLED: 'true', KAFKA_LOG_LEVEL: 'error', DEBUG_STATE: 'true', DEBUG_FLUSH: 'true', LAG_POLL_MS: '0', TIMER_TICK_MS: '200', METRICS_PORT: String(port), ...env },
+    // PROCESSOR_ID (the checkpoint namespace) follows the group unless a test sets it: a restart with the same group
+    // restores the same checkpoints; two tests never share them.
+    env: {
+      ...process.env,
+      LOG_ENABLED: 'true',
+      KAFKA_LOG_LEVEL: 'error',
+      DEBUG_STATE: 'true',
+      DEBUG_FLUSH: 'true',
+      LAG_POLL_MS: '0',
+      TIMER_TICK_MS: '200',
+      CHECKPOINT_INTERVAL_MS: '500',
+      WATERMARK_SHARE_INTERVAL_MS: '500',
+      METRICS_PORT: String(port),
+      PROCESSOR_ID: `t-${(env.CONSUMER_GROUP_ID ?? randomUUID()).slice(-56)}`,
+      ...env,
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   proc.stdout!.on('data', (d) => log.push(String(d)));

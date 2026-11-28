@@ -209,10 +209,10 @@ describe('idle partitions and the global watermark', () => {
   });
 });
 
-describe('more than one processor in a group (until step 7 shares watermarks)', () => {
+describe('more than one processor in a group WITHOUT checkpoints (no watermark sharing)', () => {
   it('each instance warns that its watermark ignores the partitions it does not own', async () => {
     const t = await topicsFor(2);
-    const env = { CONSUMER_TOPIC: t.src, CONSUMER_GROUP_ID: `multi-proc-${t.id}`, DLQ_TOPIC: t.dlq, LATE_TOPIC: t.late, AGG_TOPIC: t.agg, CONSUMER_SESSION_TIMEOUT_MS: '10000' };
+    const env = { CONSUMER_TOPIC: t.src, CONSUMER_GROUP_ID: `multi-proc-${t.id}`, DLQ_TOPIC: t.dlq, LATE_TOPIC: t.late, AGG_TOPIC: t.agg, CONSUMER_SESSION_TIMEOUT_MS: '10000', CHECKPOINT_ENABLED: 'false' };
     const a = spawnProcessor(env);
     const b = spawnProcessor(env);
     procs.push(a, b);

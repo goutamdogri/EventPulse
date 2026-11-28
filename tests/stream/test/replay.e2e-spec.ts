@@ -1,5 +1,5 @@
-// S4-F6 e2e: reprocessing. The processor reads its log again (v1: a restart rebuilds every partition from the earliest
-// offset, whatever was committed) and re-emits every window. Same keys, same versions, same content: the agg sink's
+// S4-F6 e2e: reprocessing. The processor reads its log again (its checkpoints deleted with tools/processor-reset
+// reset, so the restart rebuilds every partition from the earliest offset) and re-emits every window. Same keys, same versions, same content: the agg sink's
 // replace semantics give the same Path B, never a doubled one.
 import { noDiffs, pipeline, streamEvents } from '../src/pipeline.js';
 import type { Pipeline } from '../src/pipeline.js';
@@ -17,7 +17,7 @@ const snapshot = async (tenant: string) => Object.fromEntries(await Promise.all(
 const stored = async (tenant: string) => (await Promise.all(TABLES.map((t) => probe.count(tenant, t)))).reduce((a, b) => a + b, 0);
 
 describe('replay of the processor', () => {
-  it('a restart reprocesses the whole log (group offsets ignored in v1): Path B equal to the reference before and after, the same version per key, no doubling', async () => {
+  it('reset + restart reprocesses the whole log: Path B equal to the reference before and after, the same version per key, no doubling', async () => {
     const p = await pipeline({ tag: 'replay' });
     pipes.push(p);
     const events = streamEvents(p.tenant, 2500, '2026-11-28T00:00:00Z', 1500, 51);
@@ -27,7 +27,8 @@ describe('replay of the processor', () => {
     const before = await snapshot(p.tenant);
     const rowsBefore = await stored(p.tenant);
 
-    await p.proc.stop(); // committed offsets are at the end; v1 rebuilds from the earliest anyway
+    await p.proc.stop(); // its final checkpoint is at the end of the log...
+    expect(await p.resetCheckpoints()).toMatch(/deleted [1-9]\d* checkpoint/); // ...forgotten: a full reprocess
     await p.startProcessor();
     await p.settle(events.length);
 
@@ -44,6 +45,7 @@ describe('replay of the processor', () => {
     await produceGolden(p.topics.src, events);
     await p.settle(events.length);
     await p.proc.stop();
+    await p.resetCheckpoints();
     await p.startProcessor({ EARLY_EMIT: 'true', EARLY_EMIT_INTERVAL_MS: '100' }); // a replay with early records too: more versions per key
     await p.settle(events.length);
     const { compareAggs, fetchAggregates } = await import('@eventpulse/agg-queries');

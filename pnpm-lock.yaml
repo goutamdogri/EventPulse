@@ -715,6 +715,9 @@ importers:
       '@types/pg':
         specifier: ^8.23.1
         version: 8.23.1
+      fast-check:
+        specifier: ^4.11.0
+        version: 4.11.0
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -831,6 +834,9 @@ importers:
       '@eventpulse/clickhouse':
         specifier: workspace:*
         version: link:../../packages/clickhouse
+      '@eventpulse/fault-injector':
+        specifier: workspace:*
+        version: link:../../packages/fault-injector
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
@@ -843,10 +849,16 @@ importers:
       dotenv:
         specifier: ^18.0.10
         version: 18.0.10
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
     devDependencies:
       '@types/node':
         specifier: ^24.19.2
         version: 24.19.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
       fast-check:
         specifier: ^4.11.0
         version: 4.11.0
@@ -972,10 +984,16 @@ importers:
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
     devDependencies:
       '@types/node':
         specifier: ^24.19.2
         version: 24.19.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
