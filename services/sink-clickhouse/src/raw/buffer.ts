@@ -6,7 +6,10 @@
 // (time trigger), whichever comes first.
 //
 // Batch boundaries and the dedup token. A batch is the first min(maxRows, until maxBytes) buffered records, and its
-// token is "<topic>:<partition>:<firstOffset>-<lastOffset>". The consumer always restarts at the committed offset,
+// token is "<topic>@<topicId>:<partition>:<firstOffset>-<lastOffset>". The Kafka topic id makes it unique to this
+// INCARNATION of the topic: after the topic is deleted and recreated (make reset), offsets start again at 0, and a
+// token without the id would repeat a recent one, so ClickHouse would silently drop the new batch as a "duplicate"
+// (block dedup remembers the last non_replicated_deduplication_window tokens). The consumer always restarts at the committed offset,
 // which is the end of the last committed batch, so after a crash a backlog is cut into the SAME batches again
 // (size trigger, maxRows consecutive offsets) and every re-inserted batch carries the token of the original insert:
 // ClickHouse drops it (block-level insert dedup). When the original batch was cut by the TIME trigger instead
@@ -39,7 +42,8 @@ export interface Batch<T = unknown> {
   bytes: number;
 }
 
-export const dedupToken = (topic: string, partition: number, b: Pick<Batch, 'firstOffset' | 'lastOffset'>) => `${topic}:${partition}:${b.firstOffset}-${b.lastOffset}`;
+/** topicRef: "<topic>@<topicId>" (see above). */
+export const dedupToken = (topicRef: string, partition: number, b: Pick<Batch, 'firstOffset' | 'lastOffset'>) => `${topicRef}:${partition}:${b.firstOffset}-${b.lastOffset}`;
 
 export class PartitionBuffer<T = unknown> {
   private records: BufferedRecord<T>[] = [];

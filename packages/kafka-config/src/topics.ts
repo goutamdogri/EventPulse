@@ -8,3 +8,5 @@ export const TOPICS_EVENTS_RETRY = ['events.retry.1', 'events.retry.2', 'events.
 export const GROUP_SINK_POSTGRES = 'sink-postgres';
 /** Stage 4 (S4-F1): sink-clickhouse, role raw (events.raw -> ClickHouse events_raw). */
 export const GROUP_SINK_CLICKHOUSE = 'sink-clickhouse';
+/** Stage 4 (S4-F2): the event-time processor (Path B). */
+export const GROUP_PROCESSOR = 'processor';

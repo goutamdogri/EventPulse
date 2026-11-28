@@ -7,6 +7,7 @@ import { compareAggs, fetchAggregates } from '@eventpulse/agg-queries';
 import {
   ChProbe,
   createTopic,
+  createTopicNamed,
   deleteTopic,
   fixedEvents,
   fullyCommitted,
@@ -206,6 +207,31 @@ describe('sink-clickhouse raw', () => {
     expect(metricValue(m, 'ep_ch_sink_retries_total', { role: 'raw' })).toBeGreaterThan(0);
     expect(metricValue(m, 'ep_ch_sink_dlq_total', { role: 'raw' })).toBe(0);
     await waitChSinkReady(sink, 20_000);
+  });
+
+  it('a topic deleted and recreated (offsets from 0 again) is not mistaken for a retry: its batches get new tokens', async () => {
+    const s = setup(1);
+    const topic = `ch-e2e-recreated-${randomUUID()}`;
+    topics.push(topic);
+    const dlqTopic = await newTopic(1);
+    const common = { CONSUMER_TOPIC: topic, DLQ_TOPIC: dlqTopic, CH_BATCH_MAX_ROWS: '500', CH_FLUSH_INTERVAL_MS: '300', DEDUP_POLL_MS: '0' };
+
+    await createTopicNamed(topic, 1);
+    await produceFixed(topic, s.tenant, fixedEvents(500));
+    const first = start({ ...common, CONSUMER_GROUP_ID: `${s.group}-a` });
+    await waitChSinkReady(first);
+    await waitFor(async () => (await probe.countFinal(s.tenant)) === 500, 60_000, 'first incarnation stored');
+    await first.stop();
+
+    await deleteTopic(topic);
+    await sleep(3000);
+    await createTopicNamed(topic, 1); // same name, new topic id, offsets 0..499 again: the same batch cuts
+    const tenant2 = `${s.tenant}_again`;
+    await produceFixed(topic, tenant2, fixedEvents(500));
+    const second = start({ ...common, CONSUMER_GROUP_ID: `${s.group}-b` });
+    await waitChSinkReady(second);
+    await waitFor(async () => (await probe.countFinal(tenant2)) === 500, 60_000, 'second incarnation stored (not dropped as a duplicate token)');
+    expect(second.log.join('')).toMatch(new RegExp(`dedup token prefix ${topic}@[A-Za-z0-9_-]+`));
   });
 
   it('SIGTERM flushes what is buffered and commits before leaving', async () => {

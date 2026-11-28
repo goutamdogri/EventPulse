@@ -32,7 +32,9 @@ The PRD lists four options.
 
 **Raw (`events_raw`): option 2 + option 3. Aggregates: option 4 (S4-F6).**
 
-1. **Option 3, block dedup per batch.** Every batch belongs to one partition, and its token is `<topic>:<partition>:<firstOffset>-<lastOffset>`. The table sets `non_replicated_deduplication_window = 1000`, which turns block dedup on for a non-replicated MergeTree (it is off by default there). Re-inserting the same token inside the window is dropped by ClickHouse.
+1. **Option 3, block dedup per batch.** Every batch belongs to one partition, and its token is `<topic>@<topicId>:<partition>:<firstOffset>-<lastOffset>`. The table sets `non_replicated_deduplication_window = 1000`, which turns block dedup on for a non-replicated MergeTree (it is off by default there). Re-inserting the same token inside the window is dropped by ClickHouse.
+   - **The Kafka topic id is part of the token** (added in step 3). A topic that is deleted and recreated under the same name (`make reset`) starts again at offset 0. Without the id, its first batches would repeat tokens still inside the 1000-token window, and ClickHouse would silently drop **new** data as "duplicates". This was found when a test reusing a fixed token lost its rows. Asserted by "a topic deleted and recreated" in `services/sink-clickhouse/test/raw-sink.e2e-spec.ts`.
+   - The Path A views are covered by the same token (`deduplicate_blocks_in_dependent_materialized_views`, `0002_path_a.sql`).
    - **Batch boundaries are deterministic for a backlog.** The consumer restarts at the committed offset, which is the end of the last committed batch, and cuts batches of exactly `CH_BATCH_MAX_ROWS` consecutive offsets. So a re-read backlog produces the same batches with the same tokens. A batch is retried exactly as it was cut, kept in memory even when more records arrived in the meantime.
    - A batch cut by the **time** trigger (low traffic) can be re-cut differently after a restart. Its copies then fall through to option 2.
    - A bisected batch (one bad row) uses deterministic sub-tokens `<token>/a`, `<token>/b`, so a retry splits the same way.

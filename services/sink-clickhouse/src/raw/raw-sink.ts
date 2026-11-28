@@ -70,6 +70,8 @@ export interface RawSinkStats {
 
 export class RawSink {
   private readonly consumer: Consumer;
+  /** "<topic>@<Kafka topic id>": the dedup token prefix, unique to this incarnation of the topic (buffer.ts). */
+  private topicRef?: string;
   private readonly lanes = new Map<number, Lane>();
   private tick?: NodeJS.Timeout;
   private running = false;
@@ -123,7 +125,23 @@ export class RawSink {
     return false;
   }
 
+  /** The topic's Kafka id (base64), which changes when the topic is deleted and recreated. */
+  async fetchTopicRef(): Promise<string> {
+    const admin = createKafka(this.cfg.kafka).admin();
+    await admin.connect();
+    try {
+      const md = await admin.fetchTopicMetadata({ topics: [this.topic] });
+      const id = (md[0] as { topicId?: { base64?: string } } | undefined)?.topicId?.base64;
+      if (!id) throw new Error(`no topic id for ${this.topic} in the metadata`);
+      return `${this.topic}@${id}`;
+    } finally {
+      await admin.disconnect();
+    }
+  }
+
   async start() {
+    this.topicRef = await this.fetchTopicRef();
+    this.log(`[raw] dedup token prefix ${this.topicRef}`);
     await this.consumer.connect();
     await this.consumer.subscribe({ topics: [this.topic] });
     await this.consumer.run({
@@ -268,7 +286,8 @@ export class RawSink {
     if (lane.revoked) return;
     const b = lane.pending ?? lane.buf.peek();
     if (!b) return;
-    const token = this.cfg.batch.dedupToken ? dedupToken(this.topic, lane.partition, b) : undefined;
+    if (!this.topicRef) throw new Error('topic id unknown: start() fetches it before consuming');
+    const token = this.cfg.batch.dedupToken ? dedupToken(this.topicRef, lane.partition, b) : undefined;
     lane.lastToken = token;
     this.faults.startBatch();
     try {
@@ -383,6 +402,14 @@ export class RawSink {
     const parts = assignment.filter((tp) => tp.topic === this.topic).map((tp) => tp.partition);
     if (err.code === RdKafkaErrors.ERR__ASSIGN_PARTITIONS) {
       this.joined = true;
+      // A recreated topic gets a new id (and new offsets from 0): refresh the token prefix.
+      void this.fetchTopicRef().then(
+        (ref) => {
+          if (ref !== this.topicRef) this.log(`[raw] topic id changed: dedup token prefix ${this.topicRef} -> ${ref}`);
+          this.topicRef = ref;
+        },
+        (e) => this.log(`[raw] topic id refresh failed (keeping ${this.topicRef}): ${(e as Error).message}`),
+      );
       this.metrics.rebalances.labels(ROLE, 'assign').inc();
       for (const p of parts) {
         this.dropLane(p); // a fresh lane: start from the committed offset

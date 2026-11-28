@@ -23,7 +23,7 @@ make sink-ch-stats              # buffers, last token, errors, dedup hits, lag
 
 | Situation | What happens |
 | --- | --- |
-| Normal | Each partition buffers records. A flush is due at `CH_BATCH_MAX_ROWS` rows, `CH_BATCH_MAX_BYTES` bytes, or after `CH_FLUSH_INTERVAL_MS`, whichever comes first. The batch is inserted with the token `<topic>:<partition>:<first>-<last>`, and **then** offset `last + 1` is committed. |
+| Normal | Each partition buffers records. A flush is due at `CH_BATCH_MAX_ROWS` rows, `CH_BATCH_MAX_BYTES` bytes, or after `CH_FLUSH_INTERVAL_MS`, whichever comes first. The batch is inserted with the token `<topic>@<topicId>:<partition>:<first>-<last>`, and **then** offset `last + 1` is committed. The Kafka topic id makes the token unique to this incarnation of the topic: after a delete and recreate, offsets restart at 0, and the old tokens must not match. |
 | Crash before the commit | The records are re-read from the committed offset and cut into the same batches, so the re-insert carries the same token and ClickHouse drops it. A batch cut by the time trigger may be re-cut differently, and its copies are collapsed by `ReplacingMergeTree` (exact under `FINAL`). ADR 0010. |
 | ClickHouse down, slow or refusing | The partition is paused. The **same** batch (same rows, same token) is retried with backoff and jitter, forever. Lag grows, ingest is unaffected, nothing is dead-lettered. `/readyz` turns 503 after `CH_UNHEALTHY_AFTER_MS`. |
 | Schema or credentials wrong | Blocks like an outage (the data is fine). See the runbook, section 4. |

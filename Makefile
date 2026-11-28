@@ -16,6 +16,7 @@ API           := pnpm --filter @eventpulse/ingest-api
 ADMIN         := pnpm --filter @eventpulse/admin-api
 RELAY         := pnpm --filter @eventpulse/outbox-relay
 CHSINK        := pnpm --filter @eventpulse/sink-clickhouse
+PROC          := pnpm --filter @eventpulse/processor
 # Stage 4: ClickHouse tools read infra/compose/.env (passwords); variables already set in the environment win.
 CH_ENV        := node --env-file-if-exists=infra/compose/.env
 CH_EXEC       := docker exec -i ep-clickhouse sh -c
@@ -36,9 +37,9 @@ help: ## List targets
 
 # --- Pipeline ---
 .PHONY: up down lag audit reset
-up: ## Whole pipeline: containers (ClickHouse too), topics, migrations, schemas, tenants, build, consumer-sink, ingest-api, admin-api, outbox-relay, sink-clickhouse
+up: ## Whole pipeline: containers (ClickHouse too), topics, migrations, schemas, tenants, build, consumer-sink, ingest-api, admin-api, outbox-relay, sink-clickhouse, processor
 	scripts/up.sh
-down: ## Stop the five services gracefully (containers keep running)
+down: ## Stop the six services gracefully (containers keep running)
 	scripts/down.sh
 lag: ## Consumer group lag per partition
 	scripts/lag.sh
@@ -140,13 +141,17 @@ dlq-replay: ## DLQ tool: make dlq-replay ARGS="replay --error-class PERMANENT_DB
 	node tools/dlq-replay/src/cli.ts $(or $(ARGS),--help)
 
 # --- Tenant config and outbox (S3-F4: services/admin-api, services/outbox-relay, docs/runbooks/outbox-stuck.md) ---
-.PHONY: seed-tenants admin-start relay-start outbox sink-ch-start sink-ch-stats
+.PHONY: seed-tenants admin-start relay-start outbox sink-ch-start sink-ch-stats proc-start proc-stats
 seed-tenants: ## Insert the tenants of ingest-api's API_KEYS into `tenants` (idempotent)
 	scripts/seed-tenants.sh
 admin-start: ## admin-api on :8020 (services/admin-api/.env), foreground
 	$(ADMIN) start:prod
 relay-start: ## outbox-relay on :8021 (services/outbox-relay/.env), foreground; a 2nd one: PORT=8022 stands by
 	$(RELAY) start:prod
+proc-start: ## processor (Path B) on :8040 (services/processor/.env), foreground
+	$(PROC) start:prod
+proc-stats: ## processor state per partition: entries, bytes estimate, events, position, dead letters, lag
+	@curl -sf localhost:8040/debug/stats | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(JSON.stringify({id:j.processorId,assigned:j.assigned,partitions:j.partitions,lag:j.lag},null,2))})' || echo "processor not reachable on :8040"
 sink-ch-start: ## sink-clickhouse on :8030 (services/sink-clickhouse/.env), foreground
 	$(CHSINK) start:prod
 sink-ch-stats: ## sink-clickhouse buffers, last token, errors, dedup hits, lag (from its /debug/stats)
@@ -156,8 +161,8 @@ outbox: ## Outbox backlog, oldest unpublished age, relay leader (from the relay'
 
 # --- Build and run single services ---
 .PHONY: build api-start api-start-pinned consumer-start consumer-start-pinned
-build: ## Build the shared packages and the five services
-	$(API) build && $(SINK) build && $(ADMIN) build && $(RELAY) build && $(CHSINK) build
+build: ## Build the shared packages and the six services
+	$(API) build && $(SINK) build && $(ADMIN) build && $(RELAY) build && $(CHSINK) build && $(PROC) build
 api-start: ## ingest-api on :8000 (services/ingest-api/.env), foreground
 	$(API) start:prod
 api-start-pinned: ## Same, pinned with taskset to SERVER_CPUS (default 0,6)

@@ -51,6 +51,13 @@ scrape_configs:
     static_configs:
       - targets: ["host.docker.internal:8030", "host.docker.internal:8031", "host.docker.internal:8032"]
 
+  # Stage 4 (S4-F2): processor instances (8040 = default, 8041/8042 = more members of group processor).
+  - job_name: eventpulse-processor
+    scrape_interval: 1s
+    scrape_timeout: 1s
+    static_configs:
+      - targets: ["host.docker.internal:8040", "host.docker.internal:8041", "host.docker.internal:8042"]
+
   # Stage 4: ClickHouse's built-in exporter (same compose network: the service name works).
   - job_name: clickhouse
     scrape_interval: 2s

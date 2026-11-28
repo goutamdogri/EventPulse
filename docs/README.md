@@ -25,6 +25,7 @@
 
 ## Design
 
+- [The event-time processor (Path B)](design/processor.md) (S4-F2 onwards): window semantics, state model, later watermarks, emission, checkpoints
 - [Path A: aggregates from ClickHouse materialized views](design/path-a.md) (S4-F7): what it does, what it double counts, how to check it
 
 ## Runbooks

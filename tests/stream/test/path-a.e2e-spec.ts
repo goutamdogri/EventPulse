@@ -123,8 +123,10 @@ describe('Path A vs the SQL reference', () => {
   it('a batch RETRIED with the same dedup token (the raw sink after a crash) is counted once by Path A too', async () => {
     const tenant = tenantId('retry');
     const events = generateEvents({ tenant, n: 300, seed: 11 });
-    await insert(events, { token: 'same' });
-    await insert(events, { token: 'same' }); // same batches, same tokens: dropped by events_raw AND by the views
+    // Tokens unique to this run: ClickHouse remembers the last 1000 tokens, so a fixed token reused by a later run of
+    // this test would have its NEW rows dropped (the reason the raw sink's tokens carry the Kafka topic id).
+    await insert(events, { token: `same-${tenant}` });
+    await insert(events, { token: `same-${tenant}` }); // same batches, same tokens: dropped by events_raw AND by the views
     const raw = await ch.query<{ n: string }>('SELECT count() AS n FROM events_raw WHERE tenant_id = {t:String}', { t: tenant });
     expect(Number(raw[0].n)).toBe(300);
     for (const w of ['1m', '1h']) {

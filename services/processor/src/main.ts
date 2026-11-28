@@ -1,0 +1,107 @@
+// services/processor (S4-F2, v1). Plain node:http like outbox-relay:
+//
+//   GET /healthz       process alive
+//   GET /readyz        joined the consumer group
+//   GET /metrics       ep_processor_* + process metrics
+//   GET /debug/stats   per-partition state size, events, position, dead letters
+//   GET /debug/state   ?tenant=&type=&window=  read-only snapshot of the window state (only with DEBUG_STATE=true:
+//                      it can be large, and it exposes every tenant's numbers)
+//
+// Shutdown (SIGTERM/SIGINT): leave the group. v1 state is in memory only: the next owner rebuilds it from the
+// earliest offset.
+import { createServer } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import pg from 'pg';
+import { EventSerde, RegistryClient, latestSchema } from '@eventpulse/schema';
+import { DlqMetaStore, DlqPublisher } from '@eventpulse/sink-common';
+import { loadConfig } from './config.js';
+import { ProcessorMetrics } from './metrics.js';
+import { Processor } from './processor.js';
+
+const cfg = loadConfig();
+const log = (s: string) => {
+  if (cfg.logEnabled) console.log(s);
+};
+const metrics = new ProcessorMetrics();
+const pool = cfg.databaseUrl ? new pg.Pool({ connectionString: cfg.databaseUrl, max: 2, connectionTimeoutMillis: 3_000, idleTimeoutMillis: 30_000, application_name: 'processor' }) : undefined;
+pool?.on('error', (e) => console.error('[pg idle client error]', e.message));
+const dlqPublisher = cfg.dlq.enabled ? new DlqPublisher(cfg.kafka, cfg.dlq.topic, { sourceTopic: cfg.consumer.topic, groupId: cfg.consumer.groupId }) : undefined;
+const reader = latestSchema(cfg.schema.subject);
+const serde = new EventSerde(new RegistryClient({ url: cfg.schema.registryUrl, timeoutMs: cfg.schema.registryTimeoutMs }), { subject: cfg.schema.subject, schema: reader.parsed });
+const processor = new Processor(cfg, { serde, dlq: dlqPublisher && pool ? { sink: dlqPublisher, recorder: new DlqMetaStore(pool) } : undefined, metrics, log });
+
+let lastLag: Record<string, number> = {};
+const lagTimer =
+  cfg.lagPollMs > 0
+    ? setInterval(() => {
+        processor
+          .lag()
+          .then((m) => {
+            lastLag = {};
+            for (const [p, n] of m) {
+              metrics.consumerLag.labels(String(p)).set(n);
+              lastLag[p] = n;
+            }
+          })
+          .catch(() => undefined);
+      }, cfg.lagPollMs)
+    : undefined;
+
+function json(res: ServerResponse, status: number, body: unknown) {
+  res.writeHead(status, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(body));
+}
+
+async function handle(req: IncomingMessage, res: ServerResponse) {
+  const url = new URL(req.url ?? '/', 'http://localhost');
+  if (req.method !== 'GET') return json(res, 405, { message: 'method not allowed' });
+  if (url.pathname === '/healthz') return json(res, 200, { status: 'ok' });
+  if (url.pathname === '/readyz') return json(res, processor.ready ? 200 : 503, { status: processor.ready ? 'ready' : 'not_ready', checks: { consumer_joined: processor.ready } });
+  if (url.pathname === '/metrics') {
+    res.writeHead(200, { 'content-type': 'text/plain; version=0.0.4' });
+    return res.end(await metrics.registry.metrics());
+  }
+  if (url.pathname === '/debug/stats') {
+    return json(res, 200, { ...processor.stats(), lag: lastLag, config: { windows: cfg.windows, value_field: cfg.valueField, max_keys_per_partition: cfg.maxKeysPerPartition, start: cfg.start, consumer: cfg.consumer, dlq: cfg.dlq } });
+  }
+  if (url.pathname === '/debug/state') {
+    if (!cfg.debugState) return json(res, 404, { message: 'state snapshots are disabled (DEBUG_STATE is not true)' });
+    const q = url.searchParams;
+    const rows = processor.snapshot({ tenantId: q.get('tenant') ?? undefined, type: q.get('type') ?? undefined, window: q.get('window') ?? undefined });
+    return json(res, 200, { processorId: cfg.processorId, rows });
+  }
+  json(res, 404, { message: 'not found' });
+}
+
+const server = createServer((req, res) => {
+  handle(req, res).catch((e) => json(res, 500, { message: (e as Error).message }));
+});
+
+let stopping = false;
+async function shutdown(signal: string) {
+  if (stopping) return;
+  stopping = true;
+  console.log(`[processor] ${signal}: leaving the group`);
+  if (lagTimer) clearInterval(lagTimer);
+  server.close();
+  await processor.stop().catch((e) => console.error(`[processor] stop: ${(e as Error).message}`));
+  await dlqPublisher?.disconnect().catch(() => undefined);
+  await pool?.end().catch(() => undefined);
+  process.exit(0);
+}
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('SIGINT', () => void shutdown('SIGINT'));
+
+async function main() {
+  if (!cfg.dlq.enabled) console.warn('SINK_DLQ_ENABLED=false: undecodable records are skipped (counted), not dead-lettered');
+  if (cfg.debugState) console.warn('DEBUG_STATE=true: GET /debug/state exposes every tenant\'s window state');
+  await new Promise<void>((r) => server.listen(cfg.port, '0.0.0.0', r));
+  console.log(`processor listening on :${cfg.port} pid=${process.pid} id=${cfg.processorId} group=${cfg.consumer.groupId} topic=${cfg.consumer.topic}`);
+  if (dlqPublisher) await dlqPublisher.connect();
+  await processor.start();
+}
+
+main().catch((e) => {
+  console.error(`[processor] startup failed: ${(e as Error).stack}`);
+  process.exit(1);
+});

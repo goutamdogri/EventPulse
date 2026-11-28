@@ -26,7 +26,7 @@ describe('PartitionBuffer', () => {
     const batch = b.peek()!;
     expect(batch.records.map((r) => r.item)).toEqual([10, 11, 12]);
     expect(batch).toMatchObject({ firstOffset: '10', lastOffset: '12', nextOffset: '13', bytes: 30 });
-    expect(dedupToken('events.raw', 4, batch)).toBe('events.raw:4:10-12');
+    expect(dedupToken('events.raw@VSLqjsDBTpmTP4vg9EpMhw', 4, batch)).toBe('events.raw@VSLqjsDBTpmTP4vg9EpMhw:4:10-12');
     b.take(batch);
     expect(b.size).toBe(2);
     expect(b.bytes).toBe(20);

@@ -8,13 +8,15 @@
   "scripts": {
     "pretest": "pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build",
     "test": "vitest run",
-    "pretest:e2e": "pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build",
+    "pretest:e2e": "pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build && pnpm --filter @eventpulse/sink-clickhouse --filter @eventpulse/processor build",
     "test:e2e": "vitest run --config ./vitest.config.e2e.ts",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "gen-fixture": "node src/gen-fixture.ts"
   },
   "dependencies": {
     "@eventpulse/agg-queries": "workspace:*",
     "@eventpulse/clickhouse": "workspace:*",
+    "@eventpulse/kafka-config": "workspace:*",
     "@eventpulse/windowing": "workspace:*",
     "dotenv": "^18.0.10"
   },
