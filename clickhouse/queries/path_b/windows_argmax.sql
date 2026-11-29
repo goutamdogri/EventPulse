@@ -33,4 +33,5 @@ FROM
   GROUP BY type, window_start, src_partition
 )
 GROUP BY type, window_start
+HAVING NOT {final_only:Bool} OR is_final = 1
 ORDER BY type, window_start

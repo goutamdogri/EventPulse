@@ -4,7 +4,11 @@
     with SQL access management: tools/ch-migrate and sink-clickhouse use it.
   - eventpulse_reader: read-only (readonly = 1 profile), for tools, ad-hoc analysis and benchmarks. Its password
     comes from the container env (CLICKHOUSE_READER_PASSWORD), never from this file.
-  - The query_api user with the tenant row policy comes in Stage 4 step 8 (S4-F8).
+  - query_api (S4-F8): services/query-api. readonly = 2 (read-only queries, but it may SET settings: it must send
+    SQL_tenant_id with every query), bounded execution time / result size, and constraints so a query cannot raise
+    them. Every tenant table carries the row policy tenant_scope (clickhouse/migrations/0005_query_api.sql):
+    USING tenant_id = getSetting('SQL_tenant_id') TO query_api. The profile's default SQL_tenant_id is '' (written as a quoted literal: custom settings are parsed as values; no
+    tenant): a query without the setting sees 0 rows. Defense in depth behind the API's own WHERE tenant_id = ...
 -->
 <clickhouse>
     <profiles>
@@ -12,6 +16,20 @@
             <readonly>1</readonly>
             <max_execution_time>60</max_execution_time>
         </eventpulse_readonly>
+        <query_api>
+            <readonly>2</readonly>
+            <max_execution_time>10</max_execution_time>
+            <max_result_rows>100000</max_result_rows>
+            <result_overflow_mode>throw</result_overflow_mode>
+            <max_memory_usage>1000000000</max_memory_usage>
+            <SQL_tenant_id>''</SQL_tenant_id>
+            <constraints>
+                <readonly><const /></readonly>
+                <max_execution_time><max>30</max></max_execution_time>
+                <max_result_rows><max>100000</max></max_result_rows>
+                <max_memory_usage><max>2000000000</max></max_memory_usage>
+            </constraints>
+        </query_api>
     </profiles>
 
     <users>
@@ -28,5 +46,18 @@
                 <database>system</database>
             </allow_databases>
         </eventpulse_reader>
+        <query_api>
+            <password from_env="CLICKHOUSE_QUERY_API_PASSWORD" />
+            <profile>query_api</profile>
+            <quota>default</quota>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <allow_databases>
+                <database>eventpulse</database>
+                <database>eventpulse_test</database>
+                <database>eventpulse_bench</database><!-- make ch-generate / ch-bench (S4-F8 8.3) -->
+            </allow_databases>
+        </query_api>
     </users>
 </clickhouse>

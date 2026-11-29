@@ -17,6 +17,7 @@ ADMIN         := pnpm --filter @eventpulse/admin-api
 RELAY         := pnpm --filter @eventpulse/outbox-relay
 CHSINK        := pnpm --filter @eventpulse/sink-clickhouse
 PROC          := pnpm --filter @eventpulse/processor
+QAPI          := pnpm --filter @eventpulse/query-api
 # Stage 4: ClickHouse tools read infra/compose/.env (passwords); variables already set in the environment win.
 CH_ENV        := node --env-file-if-exists=infra/compose/.env
 CH_EXEC       := docker exec -i ep-clickhouse sh -c
@@ -102,7 +103,7 @@ ch-reset: ## DESTRUCTIVE: empty the dev ClickHouse database eventpulse (asks fir
 	$(MAKE) ch-migrate
 
 # --- Path A and aggregate comparison (S4-F7: clickhouse/queries, tools/agg-compare, docs/design/path-a.md) ---
-.PHONY: agg-compare agg-compare-all path-a-backfill
+.PHONY: agg-compare agg-compare-all path-a-backfill ch-generate ch-bench ch-bench-drop
 agg-compare: ## Compare two aggregate sources: make agg-compare ARGS="compare --tenant T --from 2026-11-28T10:00 --to 2026-11-28T11:00 --window 5m"
 	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null
 	$(CH_ENV) tools/agg-compare/src/cli.ts $(or $(ARGS),help)
@@ -110,6 +111,14 @@ agg-compare-all: ## reference vs path-b for every window spec: make agg-compare-
 	@test -n "$(TENANT)" -a -n "$(FROM)" -a -n "$(TO)" || { echo 'usage: make agg-compare-all TENANT=t FROM=iso TO=iso'; exit 64; }
 	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null
 	$(CH_ENV) tools/agg-compare/src/cli.ts compare-all --tenant '$(TENANT)' --from '$(FROM)' --to '$(TO)' $(ARGS)
+ch-generate: ## S4-F8 bench data: N synthetic events into eventpulse_bench (+ Path A views, Path B per day): make ch-generate N=100000000 (several GB)
+	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null
+	$(CH_ENV) tools/ch-bench/src/cli.ts generate --n $(or $(N),100000000)
+ch-bench: ## Dashboard query benchmark (the query API's SQL as query_api): p50/p95/p99 -> docs/generated/query-bench.json
+	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/agg-queries build >/dev/null
+	$(CH_ENV) tools/ch-bench/src/cli.ts run --iterations $(or $(ITER),50)
+ch-bench-drop: ## Drop eventpulse_bench (frees the disk of ch-generate)
+	$(CH_ENV) tools/ch-bench/src/cli.ts drop
 path-a-backfill: ## One-off: copy events_raw rows older than the Path A views into their targets (refuses a 2nd run)
 	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null
 	$(CH_ENV) tools/agg-compare/src/cli.ts backfill-path-a
@@ -145,7 +154,7 @@ dlq-replay: ## DLQ tool: make dlq-replay ARGS="replay --error-class PERMANENT_DB
 	node tools/dlq-replay/src/cli.ts $(or $(ARGS),--help)
 
 # --- Tenant config and outbox (S3-F4: services/admin-api, services/outbox-relay, docs/runbooks/outbox-stuck.md) ---
-.PHONY: seed-tenants admin-start relay-start outbox sink-ch-start sink-ch-stats proc-start proc-stats processor-backfill processor-checkpoints processor-reset
+.PHONY: seed-tenants admin-start relay-start outbox sink-ch-start sink-ch-stats proc-start proc-stats processor-backfill processor-checkpoints processor-reset query-start freshness
 seed-tenants: ## Insert the tenants of ingest-api's API_KEYS into `tenants` (idempotent)
 	scripts/seed-tenants.sh
 admin-start: ## admin-api on :8020 (services/admin-api/.env), foreground
@@ -156,6 +165,10 @@ proc-start: ## processor (Path B) on :8040 (services/processor/.env), foreground
 	$(PROC) start:prod
 proc-stats: ## processor state per partition: entries, bytes estimate, events, position, dead letters, lag
 	@curl -sf localhost:8040/debug/stats | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(JSON.stringify({id:j.processorId,assigned:j.assigned,partitions:j.partitions,lag:j.lag},null,2))})' || echo "processor not reachable on :8040"
+query-start: ## query-api (S4-F8) on :8050 (services/query-api/.env), foreground
+	$(QAPI) start:prod
+freshness: ## The freshness prober's latest p50 / p99 per path (query-api :8050, KEY=<any API key>)
+	@curl -sf -H "authorization: Bearer $(KEY)" localhost:8050/v1/freshness | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(JSON.stringify({rounds:j.rounds,last_error:j.last_error,paths:j.paths},null,2))})' || echo "query-api not reachable on :8050 (or KEY missing / invalid)"
 processor-checkpoints: ## The processor's checkpoints per partition (id, offset, watermark, owner, age, size) [ARGS="--processor-id X --json"]
 	node tools/processor-reset/src/cli.ts inspect $(ARGS)
 processor-reset: ## Delete the processor's checkpoints (STOP IT FIRST): the next start rebuilds from PROCESSOR_START [ARGS=--force]
@@ -189,11 +202,15 @@ consumer-start-pinned: ## Same, pinned with taskset to CONSUMER_CPUS (default 0,
 test: ## Unit tests of every package, service, tool and the correctness suite (no infrastructure)
 	pnpm --filter "./packages/*" build >/dev/null
 	pnpm $(UNIT_PACKAGES) --workspace-concurrency=1 test
-test-e2e: toxiproxy migrate-test ch-migrate-test ## Service e2e suites (Kafka + test databases): consumer-sink, ingest-api, sink-clickhouse; writes their test reports
+test-e2e: toxiproxy migrate-test ch-migrate-test ## Service e2e suites (Kafka + test databases): consumer-sink, ingest-api, sink-clickhouse, query-api; writes their test reports
 	@mkdir -p $(REPORT_TMP)
 	$(SINK) test:e2e $(call json_report,consumer-sink-e2e); $(call stamp,consumer-sink-e2e)
 	$(API) test:e2e $(call json_report,ingest-api-e2e); $(call stamp,ingest-api-e2e)
 	$(CHSINK) test:e2e $(call json_report,sink-clickhouse-e2e); $(call stamp,sink-clickhouse-e2e)
+	$(QAPI) test:e2e $(call json_report,query-api-e2e); $(call stamp,query-api-e2e)
+test-e2e-query: migrate-test ch-migrate-test ## Only the query-api e2e suite (S4-F8: scoping, row policy, correctness, pagination); writes its report
+	@mkdir -p $(REPORT_TMP)
+	$(QAPI) test:e2e $(call json_report,query-api-e2e); $(call stamp,query-api-e2e)
 test-e2e-ch: toxiproxy migrate-test ch-migrate-test ## Only the sink-clickhouse e2e suite (S4-F1); writes its test report
 	@mkdir -p $(REPORT_TMP)
 	$(CHSINK) test:e2e $(call json_report,sink-clickhouse-e2e); $(call stamp,sink-clickhouse-e2e)

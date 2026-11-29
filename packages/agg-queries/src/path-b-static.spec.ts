@@ -14,8 +14,10 @@ describe('clickhouse/queries/path_b', () => {
     expect(files).toEqual(expect.arrayContaining(['windows.sql', 'windows_argmax.sql', 'top_types.sql']));
   });
 
-  it.each(files)('%s collapses versions with FINAL or argMax (outside comments)', (f) => {
-    expect(stripComments(readFileSync(resolve(dir, f), 'utf8'))).toMatch(/\bFINAL\b|\bargMax\s*\(/);
+  it.each(files)('%s collapses versions with FINAL or argMax (outside comments), or says why it needs none', (f) => {
+    const sql = readFileSync(resolve(dir, f), 'utf8');
+    if (/^-- .*path_b: no version collapse needed: \S/m.test(sql)) return; // e.g. watermark.sql: max() over versions
+    expect(stripComments(sql)).toMatch(/\bFINAL\b|\bargMax\s*\(/);
   });
 
   it('no query outside path_b reads a Path B table (they would skip the guard)', () => {

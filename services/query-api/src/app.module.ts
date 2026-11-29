@@ -1,0 +1,17 @@
+import { Module } from '@nestjs/common';
+import { ApiKeyGuard } from './common/auth.guard.js';
+import { ConfigModule } from './config.js';
+import { FreshnessController } from './freshness/freshness.controller.js';
+import { FreshnessProber } from './freshness/prober.js';
+import { QueryMetrics } from './observability/metrics.js';
+import { ObservabilityController } from './observability/observability.controller.js';
+import { AggregatesController } from './query/aggregates.controller.js';
+import { EventsController } from './query/events.controller.js';
+import { QueryRepository } from './query/repository.js';
+
+@Module({
+  imports: [ConfigModule],
+  controllers: [AggregatesController, EventsController, FreshnessController, ObservabilityController],
+  providers: [ApiKeyGuard, QueryMetrics, QueryRepository, FreshnessProber],
+})
+export class AppModule {}

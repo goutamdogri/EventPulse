@@ -1,6 +1,6 @@
 # EventPulse Ingest API Contract
 
-*Current as of Stage 3 (S3-F1: idempotent ingest, S3-F7: Avro on events.raw, S3-F8: time fields, S3-F4: tenant config admin API). Each stage that changes a guarantee updates this file.*
+*Current as of Stage 4 step 8 (S3-F1: idempotent ingest, S3-F7: Avro on events.raw, S3-F8: time fields, S3-F4: tenant config admin API, S4-F8: the query API and freshness). Each stage that changes a guarantee updates this file.*
 
 ## `POST /v1/events`
 
@@ -169,3 +169,128 @@ Avro `config.changed-value` (`schemas/config/v1.avsc`): `event_id`, `tenant_id`,
 - apply only if `version` is greater than the one they hold (`applyIfNewer` in `packages/outbox`): with the default
   single relay messages of one tenant arrive in version order, but after a failover the last batch can be repeated.
 
+
+## Query API (S4-F8, `services/query-api`, port 8050)
+
+Read-only, over ClickHouse. Same keys as the ingest API: `Authorization: Bearer <api key>`, and **the tenant comes only
+from the key**. No endpoint takes a tenant parameter (a `tenant_id` in the query string is ignored). Keys live hashed
+in Postgres (`api_keys`, `packages/tenant-auth`) and are cached for `AUTH_CACHE_TTL_MS` (30 s): a revoked key stops
+working within that time.
+
+### Times and ranges
+
+- Every time is RFC 3339 **with a zone** (`Z` or `±hh:mm`). An offset is converted to UTC. A time without a zone is
+  ambiguous and is a 400. Responses are always UTC with `Z` and milliseconds.
+- Ranges are half-open: `[from, to)`, with `from < to`.
+- **Aggregates** select windows by their **start** in `[from, to)`. `from` is aligned **down** and `to` **up** to the
+  window's slide (1 min for `1m` and `5m_s1m`, 1 h for `1h`). The response states the aligned range (`from`, `to`)
+  and what was asked (`requested`).
+- Widest range: `1m` 48 h, `5m_s1m` 7 days, `1h` 90 days, raw events 24 h (all configurable).
+
+### `GET /v1/aggregates`
+
+| Param | Values |
+| --- | --- |
+| `window` | `1m`, `1h`, `5m_s1m` (alias `5m`) |
+| `from`, `to` | see above |
+| `type` | optional, repeatable (`type=a&type=b` or `type=a,b`), at most 50 |
+| `source` | `processor` (default: Path B, the stream processor's tables) or `mv` (Path A, the materialized views) |
+| `final_only` | `false` (default) or `true`: only windows every source partition has fired (`processor` only) |
+
+200:
+
+```json
+{
+  "window": "1m", "source": "processor",
+  "from": "2026-11-28T10:00:00.000Z", "to": "2026-11-28T11:00:00.000Z",
+  "requested": { "from": "2026-11-28T10:00:30.000Z", "to": "2026-11-28T11:00:00.000Z" },
+  "rows": [
+    { "type": "click", "window_start": "2026-11-28T10:00:00.000Z", "window_end": "2026-11-28T10:01:00.000Z",
+      "cnt": 42, "value_cnt": 40, "sum": 123.5, "min": 0.5, "max": 9.75, "avg": 3.0875, "is_final": true }
+  ],
+  "meta": { "source": "processor", "watermark_ms": 1795859990000, "watermark": "2026-11-28T10:59:50.000Z",
+            "final_only": false, "read_rows": 1200, "read_bytes": 98304, "elapsed_ms": 3.2, "query_ms": 6 }
+}
+```
+
+- `cnt` counts every event, `value_cnt` the events with a numeric value field. `sum`, `min`, `max` and `avg` are over
+  those, and are `null` when there are none.
+- `is_final` (processor source): the watermark has passed the window's end in every source partition. A final window
+  can still change for up to the allowed lateness (2 min, a `late_update` with a higher version), and never after.
+  `mv`: `null`, since the views have no notion of final.
+- `meta.watermark_ms`: the minimum over source partitions of the newest watermark on this tenant's rows. Windows ending
+  at or before it are as complete as the lateness policy allows. `null` for `mv`, or when there is no data yet.
+- `meta.read_rows`, `read_bytes` and `elapsed_ms` are ClickHouse's own numbers for the query. `query_ms` is the API's
+  wall time.
+
+### `GET /v1/aggregates/top-types`
+
+`from`, `to` (aligned to the minute), `limit` (1–100, default 10), `source`. 200: `{ source, from, to, requested,
+types: [{type, cnt}], meta }`, ordered by `cnt` descending, then by type.
+
+### `GET /v1/events/:event_id`
+
+One raw event of the caller's tenant (deduplicated: `events_raw FINAL`):
+`{ event: { event_id, type, occurred_at, received_at, schema_version, value, source, payload }, meta }`. `value` is the
+numeric value field or `null`. `payload` is the original JSON.
+- **404** when the tenant has no such event, including when **another tenant** has one with that id. It is never a 403,
+  so the API does not tell anyone that an id exists elsewhere.
+- **400** when the id is not a UUID.
+
+### `GET /v1/events`
+
+Raw events of the tenant in `[from, to)` (at most 24 h), ordered by `(occurred_at, event_id)`. Params: `type`
+(repeatable), `limit` (1–1000, default 100), `cursor`.
+
+200: `{ from, to, types, events: [...], next_cursor, meta }`. **Keyset pagination:** pass `next_cursor` back as
+`cursor` (alone, or with the same `from`, `to` and `type`) to get the next page. `null` means it was the last page.
+- The cursor is opaque and HMAC-signed: a modified cursor, one from another deployment, or one used with another range
+  or type filter is a 400.
+- Page N costs what page 1 costs (there is no OFFSET).
+- Events that arrive later inside the range appear in later pages only if they sort after the cursor.
+
+### `GET /v1/freshness`
+
+The active prober's latest results: `{ definition, enabled, interval_ms, rounds, last_round_at, last_error, paths: {
+processor | mv | raw: { samples, p50_s, p99_s, max_s, last_s, timeouts } } }`. It is not tenant data, but a valid key
+is still required.
+
+### Freshness (definition)
+
+**Freshness** is the time from the API accepting an event (`received_at`) until the event is **counted in a queryable
+aggregate**, that is, in the Path B `agg_1m` table read with `FINAL`, as `/v1/aggregates?source=processor` reads it.
+- **Measured actively** by the query API's prober (`FRESHNESS_PROBE=true`). Every 5 s it sends a `freshness_marker`
+  event as the reserved tenant `__probe`, then polls until each path shows it. That gives `ep_freshness_seconds{path}`
+  for `processor` (Path B), `mv` (Path A) and `raw` (`events_raw`). A marker not visible within 30 s counts in
+  `ep_freshness_probe_timeouts_total`.
+  - The prober starts its clock just before the POST, so the measure slightly over-states freshness.
+- **Measured passively** on every Path B row: `ep_ch_sink_agg_visibility_lag_seconds`, the time from the row's newest
+  `received_at` until the agg sink's insert was acknowledged.
+- **Target:** p99 ≤ 5 s. The measured values are in `docs/generated/freshness.json`.
+- `__probe` is a real tenant for authentication (seeded with the other keys). No metric has a tenant label, and the
+  audit scopes its run checks by `event_id` prefix, so the markers never show up as tenant traffic.
+
+### Errors
+
+The format of every EventPulse API: `{ statusCode, error, message, reason? }`.
+
+| Status | When |
+| --- | --- |
+| 400 | invalid or missing parameter, range too wide, a time without a zone, a bad cursor, an event id that is not a UUID |
+| 401 | no key, or an unknown or revoked key |
+| 404 | no such event (for this tenant) |
+| 422 `reason: result_too_large` | the result exceeds `QUERY_MAX_RESULT_ROWS`: narrow the range or the types |
+| 504 `reason: query_timeout` | the query took longer than `QUERY_MAX_EXECUTION_S` (5 s) |
+| 503 `reason: clickhouse_unavailable` + `Retry-After` | ClickHouse is unreachable. Retry |
+
+### Isolation, in depth
+
+1. The tenant comes from the key, and every query names `tenant_id = {tenant:String}` as its **first** predicate. The
+   committed SQL files in `clickhouse/queries/` are the only SQL the API runs, and they take query parameters only.
+2. The API reads as the ClickHouse user `query_api`:
+   - it is read-only, with bounded execution time and result size, and constraints so that it cannot lift them;
+   - every query sends `SQL_tenant_id = <tenant>`;
+   - a **row policy** on every tenant table (`clickhouse/migrations/0005_query_api.sql`) only lets rows of that tenant
+     through.
+
+   A query that lost its `WHERE` still reads only the caller's rows. Without the setting it reads nothing.

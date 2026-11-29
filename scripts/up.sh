@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.."
 RUN=.run; mkdir -p "$RUN"
 
 running() { [ -f "$RUN/$1.pid" ] && kill -0 "$(cat "$RUN/$1.pid")" 2>/dev/null; }
-if running ingest-api || running consumer-sink || running admin-api || running outbox-relay || running sink-clickhouse || running processor; then echo "already running (make down to stop)"; exit 1; fi
+if running ingest-api || running consumer-sink || running admin-api || running outbox-relay || running sink-clickhouse || running processor || running query-api; then echo "already running (make down to stop)"; exit 1; fi
 
 echo "[1/6] Postgres + ClickHouse + observability"
 docker compose -f infra/compose/docker-compose.yml up -d >/dev/null   # runtime + monitoring + test groups (one project)
@@ -37,7 +37,7 @@ echo "[4/6] build"
 pnpm --filter @eventpulse/ingest-api build >/dev/null
 pnpm --filter @eventpulse/consumer-sink build >/dev/null
 pnpm --filter @eventpulse/admin-api --filter @eventpulse/outbox-relay build >/dev/null
-pnpm --filter @eventpulse/sink-clickhouse --filter @eventpulse/processor build >/dev/null
+pnpm --filter @eventpulse/sink-clickhouse --filter @eventpulse/processor --filter @eventpulse/query-api build >/dev/null
 
 start() { # name dir port
   (cd "services/$2" && exec node --env-file=.env dist/main.js) >"$RUN/$1.log" 2>&1 &
@@ -50,8 +50,8 @@ start consumer-sink consumer-sink 8001
 echo "[6/6] ingest-api (:8000)"
 start ingest-api ingest-api 8000
 # S3-F4: tenant config admin API and the outbox relay (skipped without their .env, e.g. on an older checkout).
-# S4-F1: the ClickHouse raw sink; S4-F2: the processor (each skipped without its .env).
-for svc in "admin-api 8020" "outbox-relay 8021" "sink-clickhouse 8030" "processor 8040"; do
+# S4-F1: the ClickHouse raw sink; S4-F2: the processor; S4-F8: the query API (each skipped without its .env).
+for svc in "admin-api 8020" "outbox-relay 8021" "sink-clickhouse 8030" "processor 8040" "query-api 8050"; do
   set -- $svc
   if [ -f "services/$1/.env" ]; then echo "[+] $1 (:$2)"; start "$1" "$1" "$2"; else echo "[skip] $1: no services/$1/.env (copy .env.example)"; fi
 done

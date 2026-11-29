@@ -135,6 +135,16 @@ export class Ch {
     return rs.json<T>();
   }
 
+  /**
+   * query() plus what the server says it cost (the X-ClickHouse-Summary header: rows / bytes read, server-side
+   * elapsed time). S4-F8: the query API returns it in its response metadata.
+   */
+  async queryWithStats<T = Record<string, unknown>>(sql: string, params: Record<string, unknown> = {}, settings?: ClickHouseSettings, queryId?: string): Promise<{ rows: T[]; stats: QueryStats }> {
+    const rs = await this.client.query({ query: sql, query_params: params, format: 'JSONEachRow', clickhouse_settings: settings, query_id: queryId });
+    const rows = await rs.json<T>();
+    return { rows, stats: parseSummary(rs.response_headers['x-clickhouse-summary']) };
+  }
+
   /** DDL / statements without a result. */
   async command(sql: string, params: Record<string, unknown> = {}, settings?: ClickHouseSettings): Promise<void> {
     await this.client.command({ query: sql, query_params: params, clickhouse_settings: settings });
@@ -156,4 +166,22 @@ export function chDateTime64(d: Date | number | string): string {
   const t = date.getTime();
   if (!Number.isFinite(t)) throw new Error(`not a date-time: ${String(d)}`);
   return date.toISOString().replace('T', ' ').replace('Z', '');
+}
+
+export interface QueryStats {
+  readRows: number;
+  readBytes: number;
+  /** Server-side elapsed time (ms), null when the server did not report it. */
+  elapsedMs: number | null;
+}
+
+/** The X-ClickHouse-Summary header (JSON with string numbers; elapsed_ns since 23.x). */
+export function parseSummary(h: string | string[] | undefined): QueryStats {
+  const raw = Array.isArray(h) ? h[0] : h;
+  try {
+    const j = raw ? JSON.parse(raw) : {};
+    return { readRows: Number(j.read_rows ?? 0), readBytes: Number(j.read_bytes ?? 0), elapsedMs: j.elapsed_ns !== undefined ? Number(j.elapsed_ns) / 1e6 : null };
+  } catch {
+    return { readRows: 0, readBytes: 0, elapsedMs: null };
+  }
 }

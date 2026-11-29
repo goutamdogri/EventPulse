@@ -1,0 +1,43 @@
+{
+  "name": "@eventpulse/query-api",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 4 (S4-F8): read-only query API over ClickHouse: tenant-scoped aggregates (Path B / Path A), raw event lookup and keyset pagination, end-to-end freshness prober.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "build:deps": "pnpm --filter @eventpulse/kafka-config --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries --filter @eventpulse/tenant-auth build",
+    "build": "pnpm build:deps && nest build",
+    "start:prod": "node --env-file=.env dist/main.js",
+    "pretest": "pnpm build:deps",
+    "test": "vitest run",
+    "pretest:e2e": "pnpm build",
+    "test:e2e": "vitest run --config ./vitest.config.e2e.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@eventpulse/agg-queries": "workspace:*",
+    "@eventpulse/clickhouse": "workspace:*",
+    "@eventpulse/kafka-config": "workspace:*",
+    "@eventpulse/tenant-auth": "workspace:*",
+    "@eventpulse/windowing": "workspace:*",
+    "@nestjs/common": "^12.0.1",
+    "@nestjs/core": "^12.0.1",
+    "@nestjs/platform-express": "^12.0.1",
+    "@prometheus-io/client": "^0.16.1",
+    "pg": "^8.23.1",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.1"
+  },
+  "devDependencies": {
+    "@nestjs/cli": "^12.0.0",
+    "@nestjs/schematics": "^12.0.0",
+    "@types/express": "^5.0.0",
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.23.1",
+    "dotenv": "^18.0.10",
+    "typescript": "^6.0.2",
+    "vite": "^8.0.0",
+    "vitest": "^4.1.2"
+  }
+}

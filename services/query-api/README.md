@@ -1,0 +1,48 @@
+# query-api
+
+Stage 4 (S4-F8). A read-only HTTP API over ClickHouse, on port 8050. It serves tenant-scoped aggregates from Path B
+(the stream processor) or Path A (the materialized views), raw event lookup and keyset pagination, and the end-to-end
+freshness measured by its own prober. The contract is in [docs/api-contract.md](../../docs/api-contract.md#query-api-s4-f8-servicesquery-api-port-8050).
+
+```
+Authorization: Bearer <key> --(packages/tenant-auth: api_keys in Postgres, cached)--> tenant
+   -> QueryRepository: a committed SQL file (clickhouse/queries/path_b | path_a | raw), query parameters only,
+      tenant_id = {tenant:String} first, SETTINGS SQL_tenant_id = <tenant>
+   -> ClickHouse as query_api: read-only, bounded, row policy tenant_scope on every tenant table
+```
+
+| Endpoint | |
+| --- | --- |
+| `GET /v1/aggregates?window=1m\|1h\|5m_s1m&from&to[&type][&source=processor\|mv][&final_only]` | windows whose start is in [from, to), aligned |
+| `GET /v1/aggregates/top-types?from&to[&limit][&source]` | types ranked by count |
+| `GET /v1/events/:event_id` | one raw event; another tenant's id is a 404 |
+| `GET /v1/events?from&to[&type][&limit][&cursor]` | raw events, keyset pagination, signed cursor |
+| `GET /v1/freshness` | the prober's p50 / p99 per path |
+| `GET /healthz`, `/readyz` (ClickHouse answers as query_api), `/metrics` | |
+
+## Run
+
+```bash
+cp services/query-api/.env.example services/query-api/.env   # DATABASE_URL, CLICKHOUSE_QUERY_PASSWORD, CURSOR_SECRET, PROBE_API_KEY
+make migrate ch-migrate && scripts/seed-tenants.sh               # api_keys (hashed) incl. the __probe key; row policies
+make query-start                                                 # or make up (starts it with the rest)
+curl -s -H "authorization: Bearer $KEY" 'localhost:8050/v1/aggregates?window=1m&from=2026-11-28T10:00:00Z&to=2026-11-28T11:00:00Z'
+make freshness KEY=$KEY
+```
+
+## Tests
+
+- `pnpm --filter @eventpulse/query-api test`: range validation and alignment, the cursor, quantiles, and a static
+  check that every SQL file filters on the tenant first.
+- `make test-e2e-query`:
+  - **tenant scoping** for every endpoint, both auth sources, and the row policy as `query_api`;
+  - **correctness** against the SQL reference (both sources, every window);
+  - range edges, pagination (with ties), validation and metrics.
+- `tests/stream/test/freshness.e2e-spec.ts` runs the prober for 60 s against a whole pipeline and writes
+  `docs/generated/freshness.json`.
+- `make ch-generate N=100000000 && make ch-bench` benchmarks the dashboard queries and writes
+  `docs/generated/query-bench.json`.
+
+## Settings
+
+See `src/config.ts` (header) and `.env.example`.

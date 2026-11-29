@@ -1,0 +1,209 @@
+{
+  "generatedAt": "2026-11-29T00:41:14.000Z",
+  "note": "tools/ch-bench run: the query API SQL files as query_api (row policy on), sequential, after 3 warm-ups, query cache off. One machine (docker compose, CH_CPUS / CH_MEM of infra/compose/.env). Client time = HTTP round trip from Node.",
+  "database": "eventpulse_bench",
+  "events_raw_rows": 100000000,
+  "tenant": "bench_0",
+  "tenant_rows": 10002209,
+  "target": "p95 < 200 ms",
+  "scenarios": [
+    {
+      "scenario": "aggregates 1m, 24 h, processor (Path B FINAL)",
+      "sql": "clickhouse/queries/path_b/windows.sql",
+      "iterations": 50,
+      "result_rows": 1440,
+      "read_rows": 24576,
+      "client_ms": {
+        "p50": 13.1,
+        "p95": 14.7,
+        "p99": 15.6
+      },
+      "server_ms": {
+        "p50": 8.9,
+        "p95": 10.1,
+        "p99": 10.8
+      },
+      "meets_200ms_p95": true
+    },
+    {
+      "scenario": "aggregates 1m, 24 h, mv (Path A)",
+      "sql": "clickhouse/queries/path_a/tumbling.sql",
+      "iterations": 50,
+      "result_rows": 1440,
+      "read_rows": 73728,
+      "client_ms": {
+        "p50": 15.2,
+        "p95": 17.1,
+        "p99": 19.6
+      },
+      "server_ms": {
+        "p50": 11.1,
+        "p95": 12.9,
+        "p99": 13.1
+      },
+      "meets_200ms_p95": true
+    },
+    {
+      "scenario": "aggregates 1h, 30 d, processor",
+      "sql": "clickhouse/queries/path_b/windows.sql",
+      "iterations": 50,
+      "result_rows": 720,
+      "read_rows": 81920,
+      "client_ms": {
+        "p50": 14.1,
+        "p95": 17.1,
+        "p99": 18.1
+      },
+      "server_ms": {
+        "p50": 11,
+        "p95": 14,
+        "p99": 14.7
+      },
+      "meets_200ms_p95": true
+    },
+    {
+      "scenario": "aggregates 1h, 30 d, mv",
+      "sql": "clickhouse/queries/path_a/tumbling.sql",
+      "iterations": 50,
+      "result_rows": 720,
+      "read_rows": 49152,
+      "client_ms": {
+        "p50": 9.6,
+        "p95": 10.4,
+        "p99": 16.8
+      },
+      "server_ms": {
+        "p50": 6.8,
+        "p95": 7.3,
+        "p99": 14
+      },
+      "meets_200ms_p95": true
+    },
+    {
+      "scenario": "aggregates 5m sliding, 24 h, processor",
+      "sql": "clickhouse/queries/path_b/windows.sql",
+      "iterations": 50,
+      "result_rows": 1440,
+      "read_rows": 40960,
+      "client_ms": {
+        "p50": 14.5,
+        "p95": 16.3,
+        "p99": 17.2
+      },
+      "server_ms": {
+        "p50": 10.7,
+        "p95": 12.1,
+        "p99": 13.3
+      },
+      "meets_200ms_p95": true
+    },
+    {
+      "scenario": "aggregates 5m sliding, 24 h, mv (merged at query time)",
+      "sql": "clickhouse/queries/path_a/sliding.sql",
+      "iterations": 50,
+      "result_rows": 1440,
+      "read_rows": 73728,
+      "client_ms": {
+        "p50": 16.4,
+        "p95": 18.7,
+        "p99": 19.8
+      },
+      "server_ms": {
+        "p50": 12.7,
+        "p95": 14.4,
+        "p99": 15.7
+      },
+      "meets_200ms_p95": true
+    },
+    {
+      "scenario": "aggregates 1m, 24 h, one type, processor",
+      "sql": "clickhouse/queries/path_b/windows.sql",
+      "iterations": 50,
+      "result_rows": 1440,
+      "read_rows": 24576,
+      "client_ms": {
+        "p50": 12.8,
+        "p95": 14,
+        "p99": 14.8
+      },
+      "server_ms": {
+        "p50": 9,
+        "p95": 9.9,
+        "p99": 10.2
+      },
+      "meets_200ms_p95": true
+    },
+    {
+      "scenario": "top types, 24 h, processor",
+      "sql": "clickhouse/queries/path_b/top_types.sql",
+      "iterations": 50,
+      "result_rows": 1,
+      "read_rows": 24576,
+      "client_ms": {
+        "p50": 6.5,
+        "p95": 7.6,
+        "p99": 7.6
+      },
+      "server_ms": {
+        "p50": 4.3,
+        "p95": 5.1,
+        "p99": 5.2
+      },
+      "meets_200ms_p95": true
+    },
+    {
+      "scenario": "watermark (meta of /v1/aggregates)",
+      "sql": "clickhouse/queries/path_b/watermark.sql",
+      "iterations": 50,
+      "result_rows": 1,
+      "read_rows": 299250,
+      "client_ms": {
+        "p50": 6.1,
+        "p95": 7,
+        "p99": 7.1
+      },
+      "server_ms": {
+        "p50": 3.8,
+        "p95": 4.6,
+        "p99": 4.8
+      },
+      "meets_200ms_p95": true
+    },
+    {
+      "scenario": "raw events page, 1 h, 100 rows",
+      "sql": "clickhouse/queries/raw/events_page.sql",
+      "iterations": 50,
+      "result_rows": 101,
+      "read_rows": 114688,
+      "client_ms": {
+        "p50": 30.4,
+        "p95": 35.2,
+        "p99": 43.9
+      },
+      "server_ms": {
+        "p50": 28,
+        "p95": 32.9,
+        "p99": 41.3
+      },
+      "meets_200ms_p95": true
+    },
+    {
+      "scenario": "raw event by id",
+      "sql": "clickhouse/queries/raw/event_by_id.sql",
+      "iterations": 50,
+      "result_rows": 1,
+      "read_rows": 32768,
+      "client_ms": {
+        "p50": 14.6,
+        "p95": 16.8,
+        "p99": 17.5
+      },
+      "server_ms": {
+        "p50": 12.4,
+        "p95": 14.4,
+        "p99": 15.1
+      },
+      "meets_200ms_p95": true
+    }
+  ]
+}

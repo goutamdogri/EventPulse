@@ -782,6 +782,34 @@ The side output (step 4) follows the same rule. Side records are put into `pendi
 | E2E freshness (`freshness.e2e-spec.ts`) | Run the prober for 60 s on a running pipeline | Samples recorded. p99 reported in the test report JSON (the target 5 s is checked and reported, not asserted as a hard gate) |
 | Perf smoke | `make ch-bench` at 100M rows | p95 recorded. Under 200 ms is the target, reported |
 
+### 8.6 Implementation notes (where the build differs from the plan above)
+
+- **Port 8050**, not 3003. It follows the repo's 80xx convention (ingest 8000, admin 8020, sink 8030, processor 8040). The service is in `make up` / `make down`, in Prometheus (job `eventpulse-query-api`), and has `make query-start` and `make freshness`.
+- **Keys:** `tenants` has no key column, so migration `db/migrations/0010_api_keys.sql` adds `api_keys(key_hash = sha256 hex, tenant_id, revoked_at)`, and `scripts/seed-tenants.sh` now also seeds the hashes from `API_KEYS` (including the `__probe` key).
+  - `packages/tenant-auth` has the Postgres resolver (positive and negative TTL cache, bounded size), the static resolver, and a chain of both.
+  - **query-api** defaults to `AUTH_SOURCE=postgres`.
+  - **ingest-api** keeps `AUTH_SOURCE=env` as its default, so the Stage 1–3 load scripts and tests are unchanged; `postgres` is one setting away.
+- **ClickHouse user:**
+  - `query_api` runs with `readonly = 2`, not 1, because a read-only user must still be able to SET `SQL_tenant_id` on every query. Writes stay impossible, and profile constraints (readonly const, max_execution_time ≤ 30, result rows, memory) stop it from lifting its own limits. The plan's per-query `readonly=1` is therefore the profile's job.
+  - Its default `SQL_tenant_id` is `''`, written as a quoted literal (custom settings are parsed as values): without the setting it reads nothing.
+- **Migration `0005_query_api.sql`** adds the row policy on the seven tenant tables, plus a bloom-filter index on `events_raw.event_id` for the lookup by id.
+- **Queries:**
+  - new: `raw/event_by_id.sql`, `raw/events_page.sql` (keyset on `(occurred_at, event_id)`, page + 1 rows), `path_b/watermark.sql` (marked as needing no version collapse, which the static test accepts);
+  - `final_only` is a `HAVING` in the two `path_b/windows*` files;
+  - a static test in query-api checks that every WHERE of the API's SQL starts with `tenant_id = {tenant:String}`;
+  - `Ch.queryWithStats` reads the `X-ClickHouse-Summary` header for `read_rows`, `read_bytes` and `elapsed`.
+- **Alignment:** `from` down and `to` **up** to the window slide (up, so that a window containing the end of the range is included); the response states both ranges. A time without a zone is a 400 (ambiguous). Offsets are converted to UTC.
+- **Cursor:** HMAC-SHA256 over the page position **and** the query (range, types), so it cannot be replayed against another range. It holds no tenant. Ties at one millisecond are cut by `event_id` in ClickHouse's UUID order (tested with 40 events in one millisecond, in pages of 7).
+- **Errors:** the existing format, with 504 `query_timeout`, 422 `result_too_large` and 503 `clickhouse_unavailable` added.
+- **Freshness prober:** before each marker it reads the minute's count per path (a baseline), so markers left over from earlier runs, restarts or other probers never count as a hit. The clock starts just before the POST (slightly over-states). The raw path is checked by the marker's `event_id`.
+  - Measured on one machine (`docs/generated/freshness.json`): processor p50 2.0 s / p99 2.3 s, mv and raw p50 1.2 s / p99 1.5 s, 0 timeouts.
+  - `__probe`: no metric has a tenant label, and the audit scopes its run checks by `event_id` prefix, so nothing needed excluding.
+- **Dashboard:** `infra/observability/dashboards/stage-4/pipeline.json`, generated with 26 panels: freshness (active and passive), processor (including checkpoints), sinks, ClickHouse and the query API. Import it like the other stage dashboards.
+- **Bench (8.3):** `clickhouse-benchmark` in this image has no JSON report and no query parameters. So `tools/ch-bench` runs the API's **own** committed SQL files (no copies in `clickhouse/bench/`) as `query_api`, with the tenant setting, and computes p50/p95/p99 itself.
+  - `make ch-generate N=` writes to a separate `eventpulse_bench` database (dropped with `make ch-bench-drop`). Path A fills itself through its views. Path B is loaded day by day from the generated raw rows, with the agg sink's row shape (`clickhouse/generator/`).
+  - **Measured at 100M rows** (`docs/generated/query-bench.json`; the heaviest tenant holds 17M of them): all 11 scenarios are under 200 ms p95. The aggregates run 10–20 ms p95 on both paths and every window spec, top types 8 ms, the raw page 35 ms, the lookup by id 17 ms. Generation took 256 s for the raw rows plus 400 s for Path B. The bench database uses about 10 GB of disk: `make ch-bench-drop` frees it.
+  - **Found by the bench:** the lookup by id took 1.1–1.3 s and scanned the whole tenant. ClickHouse ignores skip indexes under `FINAL` by default, and its exact mode widens the kept granules back to whole primary-key ranges. `raw/event_by_id.sql` now sets `use_skip_indexes_if_final = 1, use_skip_indexes_if_final_exact_mode = 0`. That is safe because the sorting key ends in `event_id`: every row that `FINAL` must collapse with the event has its id and passes the bloom filter.
+
 ### Done when
 
 - [ ] The query API serves tenant-scoped aggregates (both paths) and raw lookup and pagination, with validation.

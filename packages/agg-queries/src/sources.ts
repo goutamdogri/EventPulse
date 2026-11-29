@@ -45,6 +45,8 @@ export interface AggQuery {
   types?: string[];
   /** path-b only: collapse versions with FINAL (default) or argMax(col, version). Same result. */
   pathBForm?: PathBForm;
+  /** path-b only: only windows every source partition has fired (is_final). */
+  finalOnly?: boolean;
 }
 
 export const PATH_B_FORMS = ['final', 'argmax'] as const;
@@ -132,7 +134,7 @@ export async function fetchAggregates(ch: Ch, source: AggSource, q: AggQuery): P
   } else {
     const table = PATH_B_TABLES[spec.name];
     if (!table) throw new SourceNotAvailableError(`path-b stores the processor's window specs (${Object.keys(PATH_B_TABLES).join(', ')}), not ${spec.name}`);
-    rows = await ch.query<RawAggRow>(loadSql(q.pathBForm === 'argmax' ? 'path_b/windows_argmax.sql' : 'path_b/windows.sql'), { ...params, table });
+    rows = await ch.query<RawAggRow>(loadSql(q.pathBForm === 'argmax' ? 'path_b/windows_argmax.sql' : 'path_b/windows.sql'), { ...params, table, final_only: q.finalOnly ?? false });
   }
   return rows.map(normalize);
 }

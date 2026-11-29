@@ -85,6 +85,8 @@ services:
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in infra/compose/.env}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
       CLICKHOUSE_READER_PASSWORD: ${CLICKHOUSE_READER_PASSWORD:?set CLICKHOUSE_READER_PASSWORD in infra/compose/.env}
+      # S4-F8: services/query-api's read-only user, scoped by the tenant row policy (users.d, 0005_query_api.sql)
+      CLICKHOUSE_QUERY_API_PASSWORD: ${CLICKHOUSE_QUERY_API_PASSWORD:?set CLICKHOUSE_QUERY_API_PASSWORD in infra/compose/.env}
     cpus: ${CH_CPUS:-4}
     mem_limit: ${CH_MEM:-6g}
     ulimits:

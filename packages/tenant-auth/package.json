@@ -1,0 +1,29 @@
+{
+  "name": "@eventpulse/tenant-auth",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 4 (S4-F8): API key -> tenant for every public API (ingest-api, query-api). Keys live hashed in Postgres (api_keys), cached with a TTL; a static API_KEYS map is the fallback. The tenant comes ONLY from the key.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "@types/pg": "^8.23.1",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

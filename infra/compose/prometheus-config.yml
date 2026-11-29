@@ -58,6 +58,12 @@ scrape_configs:
     static_configs:
       - targets: ["host.docker.internal:8040", "host.docker.internal:8041", "host.docker.internal:8042"]
 
+  # Stage 4 (S4-F8): the query API (requests, ClickHouse cost per route, ep_freshness_seconds from its prober).
+  - job_name: eventpulse-query-api
+    scrape_interval: 5s
+    static_configs:
+      - targets: ["host.docker.internal:8050"]
+
   # Stage 4: ClickHouse's built-in exporter (same compose network: the service name works).
   - job_name: clickhouse
     scrape_interval: 2s
