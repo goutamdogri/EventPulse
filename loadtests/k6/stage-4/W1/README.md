@@ -21,6 +21,7 @@ Both engines run in Docker with the same budget, so the comparison is about the 
 | Image | `clickhouse/clickhouse-server:25.8` | `postgres:15` (same as the pipeline's Postgres) |
 | CPU | `cpus: 4` (CH_CPUS), not pinned | `cpus: 4` (CH_CPUS), not pinned |
 | Memory | 6 GB (CH_MEM), page cache included | 6 GB (CH_MEM), page cache included |
+| Swap | none (`memswap_limit` = `mem_limit`) | none (`memswap_limit` = `mem_limit`) |
 | Table | `eventpulse_w1.events_raw`, created `AS eventpulse.events_raw` (same columns, codecs, sorting key, day partitions, bloom filter on `event_id`) | `w1.events`, the Stage 1-3 table of `db/migrations/0002` + `0005` (payload `jsonb`, PK `(tenant_id, event_id)`, index `(tenant_id, occurred_at)`) |
 | Settings | the stack's own (`infra/compose/clickhouse/`) | set in `docker-compose.runtime.yml`, service `pg-bench`: `shared_buffers` 1.5 GB, `effective_cache_size` 4 GB, `work_mem` 64 MB, 4 parallel workers, `random_page_cost` 1.1, autovacuum off (`run.sh` vacuums after each load) |
 
@@ -47,6 +48,7 @@ The variable is the **table size** (total rows), grown in place: 1M, then +9M, +
 | `WARM` | 20 | timed warm runs per query and engine; the engines alternate, and which one goes first alternates too |
 | `COLD` | 3 | timed cold runs per query and engine; each one comes after `cold.sh` (restart the engine, `sync`, drop the OS page cache) |
 | `COLD_OS_CACHE` | 1 | 0 = cold runs only restart the engine (no sudo). Plumbing trials only |
+| `SWAP_RESET` | 1 | before each size's measurements, `swapoff -a && swapon -a` moves what a load pushed into swap back to memory. Every measure window records the host's swap-ins / -outs in `runs.tsv` (status `SWAPPED` if any) |
 | `MAX_SECONDS` | 300 | one engine stops its warm runs of one query after this much time (at least 5 runs) |
 | `TENANT` | `bench_0` | the generator's heaviest tenant |
 | `MIN_FREE_MEM_GB` | 8 | preflight |
@@ -191,13 +193,14 @@ make w1-chart NAME=<RESULTS_NAME>
   - `docker restart ep-pg-bench` or `docker restart ep-clickhouse`;
   - `sync`, then `sudo -n sh -c 'echo 3 > /proc/sys/vm/drop_caches'`. This drops the clean page cache of the **whole host**, so other programs get slower for a moment. It loses no data.
   - Restarting ClickHouse also interrupts the pipeline's ClickHouse, which is why the pipeline is stopped first.
-- **Nothing to restore:** no sysctl, ulimit or tc change.
+- **`sudo -n swapoff -a && sudo -n swapon -a`** before each size's measurements (`SWAP_RESET=1`). Swap stays on and has the same size afterwards; it is just emptied. It is skipped when the swapped memory would not fit back into RAM with 2 GiB to spare.
+- **Nothing to restore:** no sysctl, ulimit or tc change. The containers' no-swap limit is part of `docker-compose.runtime.yml`.
 
 ## 7. Analyze in Grafana
 
 Import the dashboard JSON (Dashboards → New → Import, pick the Prometheus datasource). Set the time range to one size's `measure` window from `runs.tsv` (epoch seconds × 1000 in the URL `from=` / `to=`). Then read the rows in this order:
 
-1. **Row 4 first:** is the run valid? Swap 0, memory above 2 GB, enough disk.
+1. **Row 4 first:** is the run valid? Swap 0 (also in `runs.tsv`: `swap_in_pages` / `swap_out_pages`), memory above 2 GB, enough disk.
 2. **Row 1:** when ClickHouse was running its queries.
 3. **Row 2:** whether the bytes came from disk or cache. Postgres' big queries show here.
 4. **Row 3:** where the cost landed.

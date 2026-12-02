@@ -89,6 +89,11 @@ services:
       CLICKHOUSE_QUERY_API_PASSWORD: ${CLICKHOUSE_QUERY_API_PASSWORD:?set CLICKHOUSE_QUERY_API_PASSWORD in infra/compose/.env}
     cpus: ${CH_CPUS:-4}
     mem_limit: ${CH_MEM:-6g}
+    # memswap_limit = mem_limit: the container may not swap at all. Without it Docker allows as much swap as memory,
+    # and when the container reaches its limit the kernel may swap the database's own memory (Postgres'
+    # shared_buffers, ClickHouse's caches) instead of dropping page cache: measured in W1, it made the numbers
+    # depend on the disk in a way a real database server (swap off or tiny) does not.
+    memswap_limit: ${CH_MEM:-6g}
     ulimits:
       nofile:
         soft: 262144
@@ -143,6 +148,11 @@ services:
       -c track_io_timing=on
     cpus: ${CH_CPUS:-4}
     mem_limit: ${CH_MEM:-6g}
+    # memswap_limit = mem_limit: the container may not swap at all. Without it Docker allows as much swap as memory,
+    # and when the container reaches its limit the kernel may swap the database's own memory (Postgres'
+    # shared_buffers, ClickHouse's caches) instead of dropping page cache: measured in W1, it made the numbers
+    # depend on the disk in a way a real database server (swap off or tiny) does not.
+    memswap_limit: ${CH_MEM:-6g}
     shm_size: 1g
     ports:
       - "5435:5432"

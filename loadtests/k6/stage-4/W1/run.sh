@@ -21,6 +21,10 @@
 #   COLD [3]                   timed cold runs per query and engine (0 = no cold runs, no sudo)
 #   COLD_OS_CACHE [1]          1 = cold runs also drop the OS page cache (sudo). 0 = only restart the engine
 #                              (plumbing trials; such cold numbers are not "cold" and are never quoted)
+#   SWAP_RESET [1]             1 = before each size's measurements, move everything in swap back to memory
+#                              (sudo swapoff -a && sudo swapon -a), so the queries never wait for swap-ins of pages
+#                              a load pushed out. Every measure window records the host's swap-ins / -outs in
+#                              runs.tsv; any swapping marks it SWAPPED (a discard criterion)
 #   MAX_SECONDS [300]          an engine stops its warm runs of one query after this much time (min 5 runs)
 #   TENANT [bench_0]           the heaviest tenant of the generator (about 10 % of all rows)
 #   MIN_FREE_MEM_GB [8]        refuse to start below this much available memory (stop the pipeline first)
@@ -40,6 +44,7 @@ WARMUP=${WARMUP:-3}
 WARM=${WARM:-20}
 COLD=${COLD:-3}
 export COLD_OS_CACHE=${COLD_OS_CACHE:-1}   # exported: cold.sh reads it
+SWAP_RESET=${SWAP_RESET:-1}
 MAX_SECONDS=${MAX_SECONDS:-300}
 TENANT=${TENANT:-bench_0}
 MIN_FREE_MEM_GB=${MIN_FREE_MEM_GB:-8}
@@ -51,6 +56,9 @@ DRY_RUN=${DRY_RUN:-0}
 
 OUT="$HERE/results/$RESULTS_NAME"
 CH_DB=eventpulse_w1
+# COMPOSE_IGNORE_ORPHANS: the monitoring containers belong to the same project but not to this file (see the
+# comment at the top of docker-compose.runtime.yml); without it compose warns about them as "orphans"
+export COMPOSE_IGNORE_ORPHANS=true
 COMPOSE="docker compose -f infra/compose/docker-compose.runtime.yml --profile w1"
 BENCH="node --env-file-if-exists=infra/compose/.env tools/w1-bench/src/cli.ts"
 DAY0=2026-10-29   # the generator's 30 days: [2026-10-29, 2026-11-28) UTC
@@ -109,20 +117,30 @@ preflight() {
   if [ "$COLD" -gt 0 ]; then
     [ -x "$HERE/cold.sh" ] || die "cold.sh is not executable: chmod +x $HERE/cold.sh"
   fi
-  if [ "$COLD" -gt 0 ] && [ "$COLD_OS_CACHE" = 1 ]; then
-    log "cold runs drop the OS page cache, which needs root. sudo asks for YOUR password now (once):"
-    sudo -v || die "sudo refused; run with COLD=0 to skip cold runs"
+  if { [ "$COLD" -gt 0 ] && [ "$COLD_OS_CACHE" = 1 ]; } || [ "$SWAP_RESET" = 1 ]; then
+    log "cold runs (drop the OS page cache) and the swap reset need root. sudo asks for YOUR password now (once):"
+    sudo -v || die "sudo refused; run with COLD=0 SWAP_RESET=0 to skip what needs it"
     # keep the sudo ticket fresh for the whole run (it expires after ~15 min by default); stops when run.sh ends
     ( while kill -0 $$ 2>/dev/null; do sudo -n -v 2>/dev/null; sleep 50; done ) &
     SUDO_KEEPALIVE=$!
   fi
   log "starting pg-bench (Postgres for W1, same CPU / memory limits as ClickHouse)"
-  $COMPOSE up -d pg-bench >/dev/null
+  # --force-recreate: a stopped pg-bench from before a reboot or an `infra-down` still points at the old,
+  # deleted Docker network and cannot start ("network ... not found"). Recreating the container is cheap; the data
+  # lives in the volume eventpulse-w1-pg-data and is kept.
+  $COMPOSE up -d --force-recreate pg-bench >/dev/null
   for _ in $(seq 1 120); do
     docker exec ep-pg-bench sh -c 'pg_isready -q -U "$POSTGRES_USER" -d w1' && break
     sleep 1
   done
   docker exec ep-pg-bench sh -c 'pg_isready -q -U "$POSTGRES_USER" -d w1' || die "pg-bench did not become ready"
+  # both engines must be unable to swap (memswap_limit = mem_limit in docker-compose.runtime.yml). A ClickHouse
+  # container created before that setting still allows swap: `make ch-up` recreates it with the new limits.
+  local c
+  for c in ep-clickhouse ep-pg-bench; do
+    [ "$(docker inspect -f '{{.HostConfig.MemorySwap}}' "$c")" = "$(docker inspect -f '{{.HostConfig.Memory}}' "$c")" ] \
+      || die "$c may swap (memory+swap > memory): recreate it with make ch-up / make w1-up"
+  done
 }
 
 cleanup() {
@@ -212,18 +230,36 @@ load_size() {
   log "$label: ClickHouse has $(chq -q "SELECT count() FROM system.parts WHERE active AND database = '$CH_DB' AND table = 'events_raw'") active parts"
 }
 
+# ---- swap -----------------------------------------------------------------------------------------------------
+# pswpin / pswpout in /proc/vmstat: pages swapped in / out since boot (cumulative: take the difference)
+swap_pages() { awk '/^pswpin / {i=$2} /^pswpout / {o=$2} END {print i, o}' /proc/vmstat; }
+
+swap_reset() {
+  local used avail
+  used=$(awk '/SwapTotal/ {t=$2} /SwapFree/ {f=$2} END {print int((t-f)/1024)}' /proc/meminfo)   # MiB
+  avail=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo)
+  if [ "$used" -eq 0 ]; then log "swap is empty"; return 0; fi
+  # swapoff reads every swapped page back into memory: only safe with room to spare (2 GiB margin)
+  if [ $(( used + 2048 )) -gt "$avail" ]; then
+    log "swap reset SKIPPED: ${used} MiB in swap, only ${avail} MiB available"; return 0
+  fi
+  log "moving ${used} MiB from swap back to memory (swapoff -a, then swapon -a)"
+  sudo -n swapoff -a && sudo -n swapon -a || log "swap reset FAILED (measuring anyway; runs.tsv shows any swapping)"
+}
+
 # ---- environment record ----------------------------------------------------------------------------------------
 record_env() {
   {
     echo "date: $(date -Is)"
     echo "git: $(git rev-parse --short HEAD) ($(git status --porcelain | wc -l) uncommitted paths)"
     echo "kernel: $(uname -r)  cpus: $(nproc)  memory: $(awk '/MemTotal/ { printf "%.1f GiB", $2 / 1048576 }' /proc/meminfo)"
+    echo "swap: $(awk '/SwapTotal/ {t=$2} /SwapFree/ {f=$2} END {printf "%.1f GiB total, %.1f GiB used", t/1048576, (t-f)/1048576}' /proc/meminfo), swappiness $(cat /proc/sys/vm/swappiness)"
     echo "disk free: $(( $(free_disk_bytes) / 1000000000 )) GB"
     echo "settings: SIZES=[$SIZES] WARMUP=$WARMUP WARM=$WARM COLD=$COLD COLD_OS_CACHE=$COLD_OS_CACHE MAX_SECONDS=$MAX_SECONDS TENANT=$TENANT"
     echo "clickhouse: $(chq -q 'SELECT version()')"
     echo "postgres: $(pgq -At -c 'SHOW server_version')"
     for c in ep-clickhouse ep-pg-bench; do
-      echo "$c limits: $(docker inspect -f 'cpus={{.HostConfig.NanoCpus}} cpuset={{.HostConfig.CpusetCpus}} memory={{.HostConfig.Memory}}' "$c")"
+      echo "$c limits: $(docker inspect -f 'cpus={{.HostConfig.NanoCpus}} cpuset={{.HostConfig.CpusetCpus}} memory={{.HostConfig.Memory}} memory+swap={{.HostConfig.MemorySwap}}' "$c")"
     done
     echo "postgres settings:"
     pgq -At -F '=' -c "SELECT name, setting || coalesce(unit, '') FROM pg_settings WHERE name IN ('shared_buffers','effective_cache_size','work_mem','max_parallel_workers_per_gather','random_page_cost','jit','effective_io_concurrency') ORDER BY name" | sed 's/^/  /'
@@ -241,7 +277,7 @@ if [ "$DRY_RUN" = 1 ]; then
 fi
 
 mkdir -p "$OUT"
-[ -f "$OUT/runs.tsv" ] || echo -e "size\tphase\tstart_epoch\tend_epoch\tstatus" > "$OUT/runs.tsv"
+[ -f "$OUT/runs.tsv" ] || echo -e "size\tphase\tstart_epoch\tend_epoch\tstatus\tswap_in_pages\tswap_out_pages" > "$OUT/runs.tsv"
 [ -f "$OUT/load.tsv" ] || echo -e "size\tstep\tseconds" > "$OUT/load.tsv"
 plan
 preflight
@@ -264,12 +300,19 @@ for s in $SIZES; do
   echo -e "$s\tload\t$start\t$(date +%s)\t$st" >> "$OUT/runs.tsv"
   [ "$st" = OK ] || { status_all=1; log "$s: load FAILED, stopping (later sizes build on this one)"; break; }
 
+  [ "$SWAP_RESET" = 1 ] && swap_reset
   start=$(date +%s); st=OK
+  read -r sin0 sout0 < <(swap_pages)
   $BENCH sizes --size "$s" --out "$OUT" || st=FAILED
   # a failed measurement is recorded and the next size still runs
   $BENCH run --size "$s" --out "$OUT" --tenant "$TENANT" --warmup "$WARMUP" --warm "$WARM" --cold "$COLD" \
     --max-seconds "$MAX_SECONDS" --cold-cmd "$HERE/cold.sh" || st=FAILED
-  echo -e "$s\tmeasure\t$start\t$(date +%s)\t$st" >> "$OUT/runs.tsv"
+  read -r sin1 sout1 < <(swap_pages)
+  # any page swapped in or out while the queries ran = the pre-run discard criterion (Explanation.md, Method)
+  if [ "$st" = OK ] && [ $(( sin1 - sin0 + sout1 - sout0 )) -gt 0 ]; then
+    st=SWAPPED; log "$s: WARNING the host swapped during the measurements (in $(( sin1 - sin0 )), out $(( sout1 - sout0 )) pages)"
+  fi
+  echo -e "$s\tmeasure\t$start\t$(date +%s)\t$st\t$(( sin1 - sin0 ))\t$(( sout1 - sout0 ))" >> "$OUT/runs.tsv"
   [ "$st" = OK ] || status_all=1
 done
 

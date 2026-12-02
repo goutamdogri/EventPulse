@@ -122,7 +122,7 @@ ch-bench-drop: ## Drop eventpulse_bench (frees the disk of ch-generate)
 # --- Experiment W1: Postgres vs ClickHouse at scale (loadtests/k6/stage-4/W1/README.md) ---
 .PHONY: w1-up w1-run w1-dry w1-chart w1-drop
 w1-up: ## W1: start pg-bench (Postgres with ClickHouse's CPU / memory limits, compose profile w1)
-	$(COMPOSE_RUNTIME) --profile w1 up -d --wait pg-bench
+	COMPOSE_IGNORE_ORPHANS=true $(COMPOSE_RUNTIME) --profile w1 up -d --force-recreate --wait pg-bench
 w1-dry: ## W1: print the plan, disk and time estimate (changes nothing)
 	DRY_RUN=1 loadtests/k6/stage-4/W1/run.sh
 w1-run: ## W1: load + measure every size (asks for sudo once for cold runs; stop the pipeline first). Env: see run.sh
