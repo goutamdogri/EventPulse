@@ -119,6 +119,25 @@ ch-bench: ## Dashboard query benchmark (the query API's SQL as query_api): p50/p
 	$(CH_ENV) tools/ch-bench/src/cli.ts run --iterations $(or $(ITER),50)
 ch-bench-drop: ## Drop eventpulse_bench (frees the disk of ch-generate)
 	$(CH_ENV) tools/ch-bench/src/cli.ts drop
+# --- Experiment W1: Postgres vs ClickHouse at scale (loadtests/k6/stage-4/W1/README.md) ---
+.PHONY: w1-up w1-run w1-dry w1-chart w1-drop
+w1-up: ## W1: start pg-bench (Postgres with ClickHouse's CPU / memory limits, compose profile w1)
+	$(COMPOSE_RUNTIME) --profile w1 up -d --wait pg-bench
+w1-dry: ## W1: print the plan, disk and time estimate (changes nothing)
+	DRY_RUN=1 loadtests/k6/stage-4/W1/run.sh
+w1-run: ## W1: load + measure every size (asks for sudo once for cold runs; stop the pipeline first). Env: see run.sh
+	@pnpm --filter @eventpulse/clickhouse build >/dev/null
+	loadtests/k6/stage-4/W1/run.sh
+w1-chart: ## W1: charts of a result: make w1-chart NAME=w1-20261202-1300 -> results/NAME/charts/
+	@test -n "$(NAME)" || { echo 'usage: make w1-chart NAME=<results name>'; exit 64; }
+	@S=loadtests/k6/stage-4/W1/results/$(NAME)/summary.tsv; \
+	for m in warm cold; do python3 loadtests/k6/analyze.py chart $$S --where mode=$$m --log --y p50_ms --y p95_ms --y read_rows --y read_bytes --y os_read_bytes --y memory_bytes; done
+w1-drop: ## W1: DESTRUCTIVE: drop eventpulse_w1 (ClickHouse) and pg-bench with its volume (asks first; results stay)
+	@read -r -p "Delete the W1 data (ClickHouse eventpulse_w1 + the pg-bench container and volume)? Type yes: " a && [ "$$a" = yes ] || { echo aborted; exit 1; }
+	@$(CH_EXEC) 'clickhouse-client --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" -q "DROP DATABASE IF EXISTS eventpulse_w1"'
+	$(COMPOSE_RUNTIME) --profile w1 rm -sf pg-bench
+	-docker volume rm eventpulse-w1-pg-data
+
 path-a-backfill: ## One-off: copy events_raw rows older than the Path A views into their targets (refuses a 2nd run)
 	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null
 	$(CH_ENV) tools/agg-compare/src/cli.ts backfill-path-a

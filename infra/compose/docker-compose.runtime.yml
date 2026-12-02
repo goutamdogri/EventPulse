@@ -108,7 +108,56 @@ services:
       retries: 60
     restart: unless-stopped
 
+  # Experiment W1 only (Postgres vs ClickHouse at scale): a separate Postgres with the SAME budget as ClickHouse
+  # (CH_CPUS / CH_MEM) and settings a reasonable operator would set for analytics on this box, so the comparison is
+  # between the engines and not between a starved and a generous container. Profile "w1": `make up` / `infra-up`
+  # never start it; loadtests/k6/stage-4/W1/run.sh does (make w1-up). Its own volume: make w1-drop frees the disk.
+  #   shared_buffers 1.5 GB = 25 % of 6 GB (the usual rule), effective_cache_size 4 GB (what the planner may assume
+  #   the OS caches), random_page_cost 1.1 (NVMe: a random read costs about the same as a sequential one),
+  #   wal_level minimal + max_wal_size 16 GB (bulk loads write little WAL and do not checkpoint every minute; reads
+  #   are not affected), autovacuum off (the loader runs VACUUM ANALYZE itself after each size, at a known time).
+  pg-bench:
+    image: postgres:15
+    container_name: ep-pg-bench
+    profiles: ["w1"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in infra/compose/.env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in infra/compose/.env}
+      POSTGRES_DB: w1
+    command: >
+      postgres
+      -c shared_buffers=1536MB
+      -c effective_cache_size=4GB
+      -c work_mem=64MB
+      -c maintenance_work_mem=1GB
+      -c max_worker_processes=8
+      -c max_parallel_workers=4
+      -c max_parallel_workers_per_gather=4
+      -c max_parallel_maintenance_workers=4
+      -c random_page_cost=1.1
+      -c effective_io_concurrency=200
+      -c wal_level=minimal
+      -c max_wal_senders=0
+      -c max_wal_size=16GB
+      -c autovacuum=off
+      -c track_io_timing=on
+    cpus: ${CH_CPUS:-4}
+    mem_limit: ${CH_MEM:-6g}
+    shm_size: 1g
+    ports:
+      - "5435:5432"
+    volumes:
+      - pgbenchdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d w1"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+    restart: "no"
+
 volumes:
+  pgbenchdata:
+    name: eventpulse-w1-pg-data
   pgdata:
     name: eventpulse-postgres-data
   chdata:

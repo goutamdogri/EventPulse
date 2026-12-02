@@ -1,0 +1,20 @@
+{
+  "name": "@eventpulse/w1-bench",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 4 experiment W1 (Postgres vs ClickHouse at scale): runs the query pairs of loadtests/k6/stage-4/W1/sql on both engines (warm and cold), records latency, rows and bytes read, memory, plans, and the disk size of both tables.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@eventpulse/clickhouse": "workspace:*",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "@types/pg": "^8.23.1",
+    "typescript": "^6.0.3"
+  }
+}

@@ -1,0 +1,59 @@
+{
+  "name": "ep-w1-pg-vs-ch",
+  "title": "EventPulse W1 - Postgres vs ClickHouse at scale",
+  "tags": ["eventpulse", "stage-4", "W1"],
+  "from": "now-3h", "refresh": "10s",
+  "rows": [
+    {"title": "1. What is running (zoom to a window of runs.tsv)", "panels": [
+      {"title": "ClickHouse SELECT queries / s", "unit": "qps", "width": 8,
+       "description": "ClickHouse's own counter of SELECTs. Bursts = ClickHouse's timed runs of a query; gaps between bursts while CPU or disk are busy = Postgres' runs (pg-bench has no exporter: Postgres shows only in the host panels). Surprising: SELECTs during a load phase (runs.tsv phase=load) - something else is querying.",
+       "queries": [{"expr": "rate(ClickHouseProfileEvents_SelectQuery{job=\"clickhouse\"}[$__rate_interval])", "legend": "selects/s"}]},
+      {"title": "ClickHouse rows selected / s", "unit": "short", "width": 8,
+       "description": "Rows ClickHouse read after index pruning (SelectedRows). Q3 should dominate and grow with the size; Q4 should be tiny (the bloom filter skips granules). Surprising: Q1 reading as much as Q3 (the time filter is not pruning).",
+       "queries": [{"expr": "rate(ClickHouseProfileEvents_SelectedRows{job=\"clickhouse\"}[$__rate_interval])", "legend": "rows/s"}]},
+      {"title": "ClickHouse bytes selected vs compressed bytes read / s", "unit": "Bps", "width": 8,
+       "description": "SelectedBytes = uncompressed bytes of the columns read; ReadCompressedBytes = what came from the files. Their ratio is the compression the query enjoyed. Surprising: the two lines equal (no compression on the read columns).",
+       "queries": [{"expr": "rate(ClickHouseProfileEvents_SelectedBytes{job=\"clickhouse\"}[$__rate_interval])", "legend": "selected (uncompressed)"},
+                   {"expr": "rate(ClickHouseProfileEvents_ReadCompressedBytes{job=\"clickhouse\"}[$__rate_interval])", "legend": "read compressed"}]}
+    ]},
+    {"title": "2. W1 - where the bytes come from (disk or cache)", "panels": [
+      {"title": "Disk read throughput (host NVMe)", "unit": "Bps", "width": 8,
+       "description": "Bytes read from the NVMe by the whole host. Cold runs (after cold.sh) must show a spike; warm runs of a table that fits in memory should show almost nothing. Postgres' Q3 at 100M+ (table bigger than its 6 GB) is expected to read from disk even warm. Surprising: disk reads during ClickHouse's warm runs at small sizes.",
+       "queries": [{"expr": "rate(node_disk_read_bytes_total{job=\"node\",device=\"nvme0n1\"}[$__rate_interval])", "legend": "read"}]},
+      {"title": "Disk reads / s and busy time", "unit": "short", "width": 8,
+       "description": "Read operations per second (many small = random reads, typical for Postgres heap fetches of an index scan) and the fraction of time the disk was busy (io_time, 1 = always busy). Surprising: busy near 1 during warm runs.",
+       "queries": [{"expr": "rate(node_disk_reads_completed_total{job=\"node\",device=\"nvme0n1\"}[$__rate_interval])", "legend": "reads/s"},
+                   {"expr": "rate(node_disk_io_time_seconds_total{job=\"node\",device=\"nvme0n1\"}[$__rate_interval]) * 1000", "legend": "busy (per mille)"}]},
+      {"title": "OS page cache size", "unit": "bytes", "width": 8,
+       "description": "Memory the kernel uses to cache file pages. Every cold run should show it drop (drop_caches) and refill. Each container's cache counts against its 6 GB limit, so a table bigger than that cannot stay cached. Surprising: no drop at a cold run (cold.sh did not drop the cache: check sudo).",
+       "queries": [{"expr": "node_memory_Cached_bytes{job=\"node\"}", "legend": "page cache"}]}
+    ]},
+    {"title": "3. Resources", "panels": [
+      {"title": "Host CPU by mode", "unit": "percentunit", "width": 8, "stack": true, "fill": 30, "max": 1,
+       "description": "Share of all 12 CPUs per mode. Both databases may use 4 CPUs (docker cpus=4, not pinned), i.e. at most about 33 % of the host each. iowait = CPUs idle while waiting for the disk (cold runs, Postgres' big scans). Surprising: user above ~40 % (something else is running).",
+       "queries": [{"expr": "sum by (mode) (rate(node_cpu_seconds_total{job=\"node\",mode!=\"idle\"}[$__rate_interval])) / scalar(count(count by (cpu) (node_cpu_seconds_total{job=\"node\"})))", "legend": "{{mode}}"}]},
+      {"title": "ClickHouse memory", "unit": "bytes", "width": 8,
+       "description": "MemoryTracking = what ClickHouse's queries and caches account for; CGroupMemoryUsed = the container's memory including its page cache, limited to 6 GB. Surprising: tracking near 6 GB (a query close to the memory limit).",
+       "queries": [{"expr": "ClickHouseMetrics_MemoryTracking{job=\"clickhouse\"}", "legend": "tracked"},
+                   {"expr": "ClickHouseAsyncMetrics_CGroupMemoryUsed{job=\"clickhouse\"}", "legend": "cgroup used"}]},
+      {"title": "IO and memory pressure (PSI)", "unit": "percentunit", "width": 8,
+       "description": "Fraction of time at least one task waited for IO or for memory (Linux pressure stall information). IO pressure during cold runs is expected; memory pressure means the host is short of memory and the numbers are not trustworthy.",
+       "queries": [{"expr": "rate(node_pressure_io_waiting_seconds_total{job=\"node\"}[$__rate_interval])", "legend": "io waiting"},
+                   {"expr": "rate(node_pressure_memory_waiting_seconds_total{job=\"node\"}[$__rate_interval])", "legend": "memory waiting"}]}
+    ]},
+    {"title": "4. Validity checks", "panels": [
+      {"title": "Memory available (keep above 2 GB)", "unit": "bytes", "width": 8, "type": "stat",
+       "thresholds": [[0, "red"], [2147483648, "green"]],
+       "description": "MemAvailable of the host. run.sh refuses to start below MIN_FREE_MEM_GB (8). Below 2 GB during a run the kernel starts reclaiming hard and latencies are inflated: discard that size's numbers.",
+       "queries": [{"expr": "node_memory_MemAvailable_bytes{job=\"node\"}", "legend": "available"}]},
+      {"title": "Swap in / out (must be 0)", "unit": "short", "width": 8,
+       "description": "Pages swapped per second. Any swapping during a timed run makes that run invalid (a query waited for the disk because memory ran out, not because of the engine).",
+       "queries": [{"expr": "rate(node_vmstat_pswpin{job=\"node\"}[$__rate_interval])", "legend": "in"},
+                   {"expr": "rate(node_vmstat_pswpout{job=\"node\"}[$__rate_interval])", "legend": "out"}]},
+      {"title": "Free disk on / (keep above 15 GB)", "unit": "bytes", "width": 8, "type": "stat",
+       "thresholds": [[0, "red"], [16106127360, "green"]],
+       "description": "Free space where Docker keeps both databases. run.sh skips a size that would not fit with DISK_MARGIN_GB (15) to spare. A full disk would fail a load half way.",
+       "queries": [{"expr": "node_filesystem_avail_bytes{job=\"node\",mountpoint=\"/\"}", "legend": "free"}]}
+    ]}
+  ]
+}

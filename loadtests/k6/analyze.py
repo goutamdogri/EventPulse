@@ -10,6 +10,8 @@ tab-separated file (summary.tsv) and prints the whole file as a compact table:
     row       one json  ->  one line (appended to --out, or printed)
     table     summary.tsv -> aligned table for the terminal
     suggest   coarse-pass summary.tsv -> the rates for a finer pass (RATES=...)
+    chart     any summary.tsv (also non-k6 ones, e.g. W1's) -> PNG line charts, one per --y column
+              (needs matplotlib; added for W1, generic: --x, --y, --series, --facet, --where, --log)
 
 Every row has the same fixed columns, so experiments can be compared:
 
@@ -341,6 +343,84 @@ def cmd_suggest(a):
     print(open(a.out).read())
 
 
+def _num_label(v):
+    """Sort key for x values: '10M' -> 1e7, '500K' -> 5e5, numbers as numbers, the rest as they come."""
+    t = str(v).strip()
+    mult = {"K": 1e3, "M": 1e6, "G": 1e9}
+    try:
+        if t and t[-1].upper() in mult:
+            return float(t[:-1]) * mult[t[-1].upper()]
+        return float(t)
+    except ValueError:
+        return None
+
+
+def cmd_chart(a):
+    """One PNG per --y column: x on the horizontal axis, one line per --series value, one subplot per
+    --facet value. --where COL=VAL keeps only matching rows (repeatable). Missing / empty cells are skipped."""
+    try:
+        import matplotlib
+
+        matplotlib.use("Agg")  # no display needed: write files only
+        import matplotlib.pyplot as plt
+    except ImportError:
+        sys.exit("chart needs matplotlib (apt install python3-matplotlib)")
+    head, rows = header_of(a.tsv), read_rows(a.tsv)
+    for w in a.where or []:
+        k, _, v = w.partition("=")
+        rows = [r for r in rows if r.get(k) == v]
+    if not rows:
+        sys.exit("chart: no rows left after --where")
+    for col in [a.x, a.series, a.facet] + a.y:
+        if col and col not in head:
+            sys.exit(f"chart: no column {col} (have: {', '.join(head)})")
+    xs = sorted({r[a.x] for r in rows}, key=lambda v: (_num_label(v) is None, _num_label(v) or 0, v))
+    numeric_x = all(_num_label(v) is not None for v in xs)
+    facets = sorted({r[a.facet] for r in rows}) if a.facet else [None]
+    series = sorted({r[a.series] for r in rows}) if a.series else [None]
+    outdir = a.outdir or os.path.join(os.path.dirname(os.path.abspath(a.tsv)), "charts")
+    os.makedirs(outdir, exist_ok=True)
+    tag = ("-" + "-".join(w.replace("=", "_") for w in a.where)) if a.where else ""
+    for y in a.y:
+        fig, axes = plt.subplots(1, len(facets), figsize=(4.2 * len(facets), 3.6), squeeze=False)
+        for ax, f in zip(axes[0], facets):
+            for s in series:
+                pts = []
+                for x in xs:
+                    vals = [
+                        float(r[y])
+                        for r in rows
+                        if r[a.x] == x
+                        and (f is None or r[a.facet] == f)
+                        and (s is None or r[a.series] == s)
+                        and r.get(y) not in (None, "")
+                    ]
+                    if vals:
+                        pts.append((_num_label(x) if numeric_x else xs.index(x), sum(vals) / len(vals)))
+                if pts:
+                    # the same colour for a series in every subplot
+                    ax.plot([p[0] for p in pts], [p[1] for p in pts], marker="o", label=s or y, color=f"C{series.index(s)}")
+            if numeric_x:
+                ax.set_xscale("log")
+                ax.set_xticks([_num_label(x) for x in xs], xs)
+                ax.minorticks_off()
+            else:
+                ax.set_xticks(range(len(xs)), xs)
+            if a.log:
+                ax.set_yscale("log")
+            ax.set_title(f"{f}" if f is not None else y)
+            ax.set_xlabel(a.x)
+            ax.set_ylabel(y)
+            ax.grid(True, which="major", alpha=0.3)
+            ax.legend(fontsize=8)
+        fig.suptitle(f"{y}{(' (' + ', '.join(a.where) + ')') if a.where else ''}")
+        fig.tight_layout()
+        path = os.path.join(outdir, f"{y}{tag}.png")
+        fig.savefig(path, dpi=120)
+        plt.close(fig)
+        print(path)
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="Shared k6 summary analyzer. Read the docstring at the top of this file."
@@ -387,7 +467,22 @@ def main():
     s.add_argument("out")
     s.set_defaults(fn=cmd_suggest)
 
+    c = sub.add_parser("chart")
+    c.add_argument("tsv")
+    c.add_argument("--x", default="size")
+    c.add_argument("--y", action="append", help="column to plot (repeatable); default p50_ms")
+    c.add_argument("--series", default="engine", help="one line per value ('' = none)")
+    c.add_argument("--facet", default="query", help="one subplot per value ('' = none)")
+    c.add_argument("--where", action="append", help="COL=VAL filter (repeatable)")
+    c.add_argument("--log", action="store_true", help="log scale on y")
+    c.add_argument("--outdir", default=None, help="default: <tsv folder>/charts")
+    c.set_defaults(fn=cmd_chart)
+
     args = ap.parse_args()
+    if args.cmd == "chart":
+        args.y = args.y or ["p50_ms"]
+        args.series = args.series or None
+        args.facet = args.facet or None
     args.fn(args)
 
 
