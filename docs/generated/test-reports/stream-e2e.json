@@ -1,0 +1,231 @@
+{
+  "suite": "stream-e2e",
+  "generatedAt": "2026-12-03T07:20:25.785Z",
+  "commit": "40c509fb",
+  "dirty": true,
+  "sourceHash": "591e2d369457132a141e9a7e10ed09f5ffd4fd12631487f8ae9a3df888761eb6",
+  "success": true,
+  "numTotalTests": 44,
+  "tests": [
+    {
+      "file": "tests/stream/test/backfill.e2e-spec.ts",
+      "title": "processor backfill (tools/processor-reset) [G16.backfill] Path B rows of [00:10, 00:20) lost; a backfill of that range restores them while live events keep flowing; the live processor keeps up",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/checkpoint-atomicity.e2e-spec.ts",
+      "title": "checkpoint atomicity [G15.during-checkpoint] SIGKILL at processor:during-checkpoint: both rows keep the same id (the old checkpoint); the restart restores it and ends exact",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/checkpoint-atomicity.e2e-spec.ts",
+      "title": "checkpoint atomicity [G15.backend-killed] the Postgres backend killed (pg_terminate_backend) while the checkpoint transaction is open: rolled back, the process retries, ends exact",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/duplicates.e2e-spec.ts",
+      "title": "duplicates in events.raw [G16.duplicate-input] 10% re-produced: Path B equals the reference, Path A over-counts by exactly the duplicates, raw FINAL unchanged",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/duplicates.e2e-spec.ts",
+      "title": "duplicates in events.raw PROCESSOR_DEDUP=false (W8 / W12 baseline): Path B over-counts by exactly the duplicates too",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/duplicates.e2e-spec.ts",
+      "title": "duplicates in events.raw [G16.dedup-horizon] a copy that arrives after the dedup horizon goes to the side output flagged possible_duplicate, and is not counted twice",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/emission.e2e-spec.ts",
+      "title": "emission to the aggregate topic [G12.versions] a live stream (3 min of event time) with early updates: versions only grow per window, one final each, the last record equals the reference",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/emission.e2e-spec.ts",
+      "title": "emission to the aggregate topic [G12.late-update] EARLY_EMIT=false: only finals and late updates; a late event within the lateness re-emits its window with a higher version",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/emission.e2e-spec.ts",
+      "title": "emission to the aggregate topic [G16.deterministic] determinism: the same input into a fresh state twice gives the SAME finals and the same last record per window",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/emission.e2e-spec.ts",
+      "title": "emission to the aggregate topic [G16.outbox-backpressure] the aggregate topic missing at first: output waits in the outbox (backpressure), is published once it exists, nothing merged twice",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/freshness.e2e-spec.ts",
+      "title": "end-to-end freshness (the active prober) [G18.freshness] 60 s of markers: every path measured, none timed out; p50 / p99 reported against the 5 s target",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/golden.e2e-spec.ts",
+      "title": "golden log: processor state equals the SQL reference over events_raw [G11.golden] fixtures/golden-1.ndjson: 1m, 1h and 5m sliding, every tenant, exactly",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/golden.e2e-spec.ts",
+      "title": "golden log: processor state equals the SQL reference over events_raw [G14.restart] a restart (SIGKILL), CHECKPOINT_ENABLED=false (v1): the restart rebuilds the state from the earliest offset: equal again, not an undercount",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/golden.e2e-spec.ts",
+      "title": "golden log: processor state equals the SQL reference over events_raw [G14.restart] a restart (SIGKILL), checkpoints: the restart restores the last checkpoint and replays only what came after it: equal again, not an undercount",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/golden.e2e-spec.ts",
+      "title": "golden log: processor state equals the SQL reference over events_raw an undecodable record is dead-lettered by the processor (group header) and does not stop its partition",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/late.e2e-spec.ts",
+      "title": "late events: within the lateness they update, beyond it they go to the side output and late_events [G12.lateness][G13.side-output] 5 s and 1 min behind the watermark: counted; 3 min and 1 h behind: side output with lateness and rejected windows",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/late.e2e-spec.ts",
+      "title": "late events: within the lateness they update, beyond it they go to the side output and late_events [G13.replay] the side output survives replay: the same late records (same keys) and late_events keeps one row each",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/late.e2e-spec.ts",
+      "title": "idle partitions and the global watermark [G12.idle-partition] detection on: the silent, caught-up partition leaves the minimum and windows fire; it rejoins on new events (late_after_idle)",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/late.e2e-spec.ts",
+      "title": "idle partitions and the global watermark detection off: the silent partition freezes the watermark, and the windows never fire (W4)",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/late.e2e-spec.ts",
+      "title": "more than one processor in a group WITHOUT checkpoints (no watermark sharing) each instance warns that its watermark ignores the partitions it does not own",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/path-a.e2e-spec.ts",
+      "title": "Path A vs the SQL reference a seeded fixture across midnight: 1m, 1h and 5m sliding match exactly (tolerance 0)",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/path-a.e2e-spec.ts",
+      "title": "Path A vs the SQL reference window boundaries: :59.999 vs :00.000, across the hour and UTC midnight, in both paths",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/path-a.e2e-spec.ts",
+      "title": "Path A vs the SQL reference events without a numeric value are counted, but not in sum / min / max (NULL when none has one)",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/path-a.e2e-spec.ts",
+      "title": "Path A vs the SQL reference a late event (occurred an hour before the others, inserted after them) updates its old window: Path A is additive",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/path-a.e2e-spec.ts",
+      "title": "Path A vs the SQL reference an event RE-SENT in another batch is counted twice by Path A; the reference (FINAL) counts it once (documented weakness)",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/path-a.e2e-spec.ts",
+      "title": "Path A vs the SQL reference a batch RETRIED with the same dedup token (the raw sink after a crash) is counted once by Path A too",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/path-a.e2e-spec.ts",
+      "title": "Path A vs the SQL reference two different batches that aggregate to identical rows are both counted (view dedup keys on the source insert, not on content)",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/path-a.e2e-spec.ts",
+      "title": "Path A vs the SQL reference top types: Path A equals the reference",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/path-a.e2e-spec.ts",
+      "title": "Path A vs the SQL reference tenant scoping: another tenant's rows never appear",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/path-a.e2e-spec.ts",
+      "title": "tools/agg-compare exit 0 on equal sources, 1 when a window differs (also path-b: these rows never went through the processor), 64 on usage",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/path-a.e2e-spec.ts",
+      "title": "Path A backfill copies the rows inserted before the views existed, exactly once",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/rebalance.e2e-spec.ts",
+      "title": "rebalance with checkpoints [G14.rebalance] B joins mid-stream, then leaves: partitions move with their state, the watermark is shared, Path B equals the reference",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/recovery.e2e-spec.ts",
+      "title": "recovery equivalence: crash, restore, replay = never crashed [G14.points-covered] every processor crash point is covered here",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/recovery.e2e-spec.ts",
+      "title": "recovery equivalence: crash, restore, replay = never crashed [G14.crash-point] processor:after-update",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/recovery.e2e-spec.ts",
+      "title": "recovery equivalence: crash, restore, replay = never crashed [G14.crash-point] processor:before-checkpoint",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/recovery.e2e-spec.ts",
+      "title": "recovery equivalence: crash, restore, replay = never crashed [G14.crash-point] processor:during-checkpoint",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/recovery.e2e-spec.ts",
+      "title": "recovery equivalence: crash, restore, replay = never crashed [G14.crash-point] processor:after-checkpoint-before-emit",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/recovery.e2e-spec.ts",
+      "title": "recovery equivalence: crash, restore, replay = never crashed [G14.crash-point] processor:after-emit-before-checkpoint",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/recovery.e2e-spec.ts",
+      "title": "recovery equivalence: crash, restore, replay = never crashed [G14.crash-point] processor:after-side-output-before-checkpoint",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/recovery.e2e-spec.ts",
+      "title": "recovery equivalence: crash, restore, replay = never crashed [G14.random-kill] a SIGKILL at a random moment (900 ms into the stream), 3 partitions: equal to the reference",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/recovery.e2e-spec.ts",
+      "title": "recovery equivalence: crash, restore, replay = never crashed [G14.random-kill] a SIGKILL at a random moment (1700 ms into the stream), 3 partitions: equal to the reference",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/recovery.e2e-spec.ts",
+      "title": "recovery equivalence: crash, restore, replay = never crashed [G14.random-kill] a SIGKILL at a random moment (2600 ms into the stream), 3 partitions: equal to the reference",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/replay.e2e-spec.ts",
+      "title": "replay of the processor [G16.replay] reset + restart reprocesses the whole log: Path B equal to the reference before and after, the same version per key, no doubling",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/replay.e2e-spec.ts",
+      "title": "replay of the processor [G16.argmax] the argMax read form gives the same as FINAL, before any merge",
+      "status": "passed"
+    }
+  ]
+}

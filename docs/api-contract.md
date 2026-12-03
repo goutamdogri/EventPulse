@@ -194,7 +194,7 @@ working within that time.
 | `window` | `1m`, `1h`, `5m_s1m` (alias `5m`) |
 | `from`, `to` | see above |
 | `type` | optional, repeatable (`type=a&type=b` or `type=a,b`), at most 50 |
-| `source` | `processor` (default: Path B, the stream processor's tables) or `mv` (Path A, the materialized views) |
+| `source` | `processor` (default: Path B, the stream processor's tables, authoritative per [ADR 0013](adr/0013-path-a-vs-path-b.md)) or `mv` (Path A, the materialized views: a comparison path that counts a duplicated raw event twice and has no finality) |
 | `final_only` | `false` (default) or `true`: only windows every source partition has fired (`processor` only) |
 
 200:

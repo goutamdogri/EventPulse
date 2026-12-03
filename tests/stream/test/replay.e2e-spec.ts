@@ -17,7 +17,7 @@ const snapshot = async (tenant: string) => Object.fromEntries(await Promise.all(
 const stored = async (tenant: string) => (await Promise.all(TABLES.map((t) => probe.count(tenant, t)))).reduce((a, b) => a + b, 0);
 
 describe('replay of the processor', () => {
-  it('reset + restart reprocesses the whole log: Path B equal to the reference before and after, the same version per key, no doubling', async () => {
+  it('[G16.replay] reset + restart reprocesses the whole log: Path B equal to the reference before and after, the same version per key, no doubling', async () => {
     const p = await pipeline({ tag: 'replay' });
     pipes.push(p);
     const events = streamEvents(p.tenant, 2500, '2026-11-28T00:00:00Z', 1500, 51);
@@ -38,7 +38,7 @@ describe('replay of the processor', () => {
     expect(await p.totals('path-b')).toBe(events.length);
   });
 
-  it('the argMax read form gives the same as FINAL, before any merge', async () => {
+  it('[G16.argmax] the argMax read form gives the same as FINAL, before any merge', async () => {
     const p = await pipeline({ tag: 'argmax' });
     pipes.push(p);
     const events = streamEvents(p.tenant, 1200, '2026-11-28T00:00:00Z', 900, 61);

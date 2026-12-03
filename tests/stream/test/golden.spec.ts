@@ -37,15 +37,15 @@ describe('golden log through the engine', () => {
     expect(new Set(events.map((e) => e.occurred_at.slice(0, 10)))).toEqual(new Set(['2026-11-27', '2026-11-28']));
   });
 
-  it('keyed by tenant (KAFKA_KEY_MODE=tenant): equal to the naive aggregation, every window, exactly', () => {
+  it('[G11.golden-engine] keyed by tenant (KAFKA_KEY_MODE=tenant): equal to the naive aggregation, every window, exactly', () => {
     expect(comparable(run(events, (e) => h(e.tenant_id) % partitions))).toEqual(expected);
   });
 
-  it('keyed by event id (one tenant over every partition): the per-partition sub-aggregates still merge to the same result', () => {
+  it('[G11.partition-merge] keyed by event id (one tenant over every partition): the per-partition sub-aggregates still merge to the same result', () => {
     expect(comparable(run(events, (e) => h(e.event_id) % partitions))).toEqual(expected);
   });
 
-  it('any arrival order gives the same result (event time, not processing time)', () => {
+  it('[G11.arrival-order] any arrival order gives the same result (event time, not processing time)', () => {
     for (const seed of [1, 2, 3]) {
       const rand = mulberry32(seed);
       const shuffled = [...events].sort(() => rand() - 0.5);

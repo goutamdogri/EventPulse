@@ -32,7 +32,7 @@ afterAll(async () => {
 });
 
 describe('end-to-end freshness (the active prober)', () => {
-  it('60 s of markers: every path measured, none timed out; p50 / p99 reported against the 5 s target', async () => {
+  it('[G18.freshness] 60 s of markers: every path measured, none timed out; p50 / p99 reported against the 5 s target', async () => {
     const id = randomUUID().slice(0, 8);
     const src = await createTopic(3);
     const agg = await createTopic(3);

@@ -16,7 +16,7 @@ afterEach(async () => {
 });
 
 describe('processor backfill (tools/processor-reset)', () => {
-  it('Path B rows of [00:10, 00:20) lost; a backfill of that range restores them while live events keep flowing; the live processor keeps up', async () => {
+  it('[G16.backfill] Path B rows of [00:10, 00:20) lost; a backfill of that range restores them while live events keep flowing; the live processor keeps up', async () => {
     const p = await pipeline({ tag: 'backfill' });
     pipes.push(p);
     const events = streamEvents(p.tenant, 1800, '2026-11-28T00:00:00Z', 1800, 71); // 00:00 - 00:30

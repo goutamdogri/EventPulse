@@ -27,7 +27,7 @@ describe('checkpoint store', () => {
     expect(await s.watermarks()).toMatchObject([{ partition: 0, watermarkMs: 1_000, idle: false, checkpointId: 2 }]);
   });
 
-  it('a stale previous id (a zombie) touches 0 rows: fenced, rolled back, the newer checkpoint intact', async () => {
+  it('[G15.zombie-fenced] a stale previous id (a zombie) touches 0 rows: fenced, rolled back, the newer checkpoint intact', async () => {
     const s = new CheckpointStore(pool, `it-${randomUUID()}`);
     await s.write(w({ prev: null, next: 1 }));
     await s.write(w({ prev: 1, next: 2, owner: 'new' }));
@@ -37,7 +37,7 @@ describe('checkpoint store', () => {
     expect([r!.checkpointId, r!.owner, r!.state.toString()]).toEqual([2, 'new', 'state-2']);
   });
 
-  it('claim: a new owner bumps the id, so the old owner (still holding it) is the one fenced', async () => {
+  it('[G15.claim-fences] claim: a new owner bumps the id, so the old owner (still holding it) is the one fenced', async () => {
     const s = new CheckpointStore(pool, `it-${randomUUID()}`);
     await s.write(w({ prev: null, next: 1, owner: 'old' }));
     expect(await s.claim(0, 1, 'new')).toBe(2);

@@ -14,7 +14,7 @@ afterEach(async () => {
 const rawFinal = async (p: Pipeline) => Number((await p.ch.query<{ n: string }>('SELECT count() AS n FROM events_raw FINAL WHERE tenant_id = {tenant:String}', { tenant: p.tenant }))[0].n);
 
 describe('duplicates in events.raw', () => {
-  it('10% re-produced: Path B equals the reference, Path A over-counts by exactly the duplicates, raw FINAL unchanged', async () => {
+  it('[G16.duplicate-input] 10% re-produced: Path B equals the reference, Path A over-counts by exactly the duplicates, raw FINAL unchanged', async () => {
     const p = await pipeline({ tag: 'dups' });
     pipes.push(p);
     const events = streamEvents(p.tenant, 3000, '2026-11-28T00:00:00Z', 1800, 21);
@@ -46,7 +46,7 @@ describe('duplicates in events.raw', () => {
     expect(metricValue(await p.proc.metrics(), 'ep_processor_duplicates_total')).toBe(0);
   });
 
-  it('a copy that arrives after the dedup horizon goes to the side output flagged possible_duplicate, and is not counted twice', async () => {
+  it('[G16.dedup-horizon] a copy that arrives after the dedup horizon goes to the side output flagged possible_duplicate, and is not counted twice', async () => {
     const p = await pipeline({ tag: 'dupslate', processorEnv: { PROCESSOR_WINDOWS: '1m:60000:60000', ALLOWED_LATENESS_MS: '60000' } });
     pipes.push(p);
     const events = streamEvents(p.tenant, 600, '2026-11-28T00:00:00Z', 600, 41); // 10 min of event time

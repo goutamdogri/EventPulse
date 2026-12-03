@@ -72,7 +72,7 @@ async function finalRows(tenant: string) {
 }
 
 describe('agg sink (replace by version)', () => {
-  it('interleaved and out-of-order versions for many keys in three tables: the highest version wins with FINAL before any merge, and plainly after OPTIMIZE FINAL', async () => {
+  it('[G16.highest-version] interleaved and out-of-order versions for many keys in three tables: the highest version wins with FINAL before any merge, and plainly after OPTIMIZE FINAL', async () => {
     const t = await setup();
     const { recs, expected } = history(t.tenant, 200);
     // Interleave keys: round-robin over the keys' histories, so a batch holds versions of many keys.
@@ -101,7 +101,7 @@ describe('agg sink (replace by version)', () => {
     expect(metricValue(m, 'ep_ch_sink_agg_visibility_lag_seconds_count')).toBe(recs.length);
   });
 
-  it('retried identical batches (a second group re-reading the same records): every insert is dropped by its token, 0 rows written', async () => {
+  it('[G16.retried-batch] retried identical batches (a second group re-reading the same records): every insert is dropped by its token, 0 rows written', async () => {
     const t = await setup(3);
     const { recs, expected } = history(t.tenant, 150); // 1800 records
     await produceAggregates(t.topic, recs);
@@ -124,7 +124,7 @@ describe('agg sink (replace by version)', () => {
       expect(pointsOf('agg-sink').map((p) => p.name)).toEqual(['agg-sink:after-insert-before-commit', 'agg-sink:after-commit']);
     });
 
-    it.each(pointsOf('agg-sink').map((p) => p.name))('%s', async (point) => {
+    it.each(pointsOf('agg-sink').map((p) => p.name))('[G16.agg-sink-crash] %s', async (point) => {
       const t = await setup(3);
       const { recs, expected } = history(t.tenant, 300);
       await produceAggregates(t.topic, recs);

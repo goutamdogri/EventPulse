@@ -50,7 +50,7 @@ const at = (tenant: string, iso: string, value: number): GoldenEvent => ({ event
 const window1m = async (p: ProcessorProcess, tenant: string, startIso: string) => (await p.state({ tenant, window: '1m' })).find((r) => r.windowStart === Date.parse(startIso));
 
 describe('late events: within the lateness they update, beyond it they go to the side output and late_events', () => {
-  it('5 s and 1 min behind the watermark: counted; 3 min and 1 h behind: side output with lateness and rejected windows', async () => {
+  it('[G12.lateness][G13.side-output] 5 s and 1 min behind the watermark: counted; 3 min and 1 h behind: side output with lateness and rejected windows', async () => {
     const t = await topicsFor(1);
     const tenant = `late_${t.id}`;
     const proc = spawnProcessor({ CONSUMER_TOPIC: t.src, CONSUMER_GROUP_ID: `late-proc-${t.id}`, DLQ_TOPIC: t.dlq, LATE_TOPIC: t.late, AGG_TOPIC: t.agg });
@@ -107,7 +107,7 @@ describe('late events: within the lateness they update, beyond it they go to the
     expect(metricValue(m, 'ep_processor_watermark_ms', { scope: 'global' })).toBe(Date.parse('2026-11-28T00:09:50Z'));
   });
 
-  it('the side output survives replay: the same late records (same keys) and late_events keeps one row each', async () => {
+  it('[G13.replay] the side output survives replay: the same late records (same keys) and late_events keeps one row each', async () => {
     const t = await topicsFor(1);
     const tenant = `latereplay_${t.id}`;
     const base = timeline(tenant, '2026-11-28T00:00:00Z', 101, 6);
@@ -168,7 +168,7 @@ describe('idle partitions and the global watermark', () => {
     };
   }
 
-  it('detection on: the silent, caught-up partition leaves the minimum and windows fire; it rejoins on new events (late_after_idle)', async () => {
+  it('[G12.idle-partition] detection on: the silent, caught-up partition leaves the minimum and windows fire; it rejoins on new events (late_after_idle)', async () => {
     const { t, tenant, proc, latestP0, stopTrickle } = await scenario({});
     try {
       await waitFor(async () => ((await proc.stats()).watermark.global ?? 0) > Date.parse('2026-11-28T00:02:00Z'), 20_000, 'watermark past the idle partition, following p0');

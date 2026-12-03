@@ -41,7 +41,7 @@ const total = (rows: { cnt: number }[]) => rows.reduce((s, r) => s + r.cnt, 0);
 const q = (o: Record<string, string>) => `?${new URLSearchParams({ ...RANGE, ...o })}`;
 
 describe('tenant scoping', () => {
-  it('aggregates (both sources, every window) and top types: A sees N, B sees N + 1', async () => {
+  it('[G17.aggregates] aggregates (both sources, every window) and top types: A sees N, B sees N + 1', async () => {
     for (const source of ['processor', 'mv']) {
       for (const window of ['1m', '1h']) {
         const a = await api.get(`/v1/aggregates${q({ window, source })}`, keyA);
@@ -54,7 +54,7 @@ describe('tenant scoping', () => {
     }
   });
 
-  it('raw events: A pages through exactly its N events; B\'s extra event id is a 404 for A, a 200 for B', async () => {
+  it('[G17.raw-events] raw events: A pages through exactly its N events; B\'s extra event id is a 404 for A, a 200 for B', async () => {
     const ids: string[] = [];
     let cursor: string | null = null;
     do {
@@ -71,12 +71,12 @@ describe('tenant scoping', () => {
     expect((await api.get(`/v1/events/${shared[0].id}`, keyA)).status).toBe(200);
   });
 
-  it('a tenant_id parameter is ignored: the key decides', async () => {
+  it('[G17.param-ignored] a tenant_id parameter is ignored: the key decides', async () => {
     const r = await api.get(`/v1/aggregates${q({ window: '1h', tenant_id: B, tenant: B })}`, keyA);
     expect(total(r.body.rows)).toBe(N);
   });
 
-  it('no key or an unknown key: 401 with the error format', async () => {
+  it('[G17.auth] no key or an unknown key: 401 with the error format', async () => {
     for (const k of [undefined, 'nope']) {
       const r = await api.get(`/v1/aggregates${q({ window: '1m' })}`, k);
       expect(r.status).toBe(401);
@@ -103,7 +103,7 @@ describe('row policy (defense in depth)', () => {
   const r = reader();
   afterAll(() => r.close());
 
-  it('as query_api, a query WITHOUT a tenant WHERE reads only the tenant of SQL_tenant_id; without the setting, nothing', async () => {
+  it('[G17.row-policy] as query_api, a query WITHOUT a tenant WHERE reads only the tenant of SQL_tenant_id; without the setting, nothing', async () => {
     const count = async (settings: Record<string, string>) => Number((await r.query<{ n: string }>('SELECT count() AS n FROM events_raw', {}, settings as any))[0].n);
     expect(await count({ SQL_tenant_id: A })).toBe(N);
     expect(await count({ SQL_tenant_id: B })).toBe(N + 1);
@@ -112,7 +112,7 @@ describe('row policy (defense in depth)', () => {
     expect(tenants.map((x) => x.t)).toEqual([A]);
   });
 
-  it('query_api cannot write and cannot lift its limits', async () => {
+  it('[G17.read-only] query_api cannot write and cannot lift its limits', async () => {
     await expect(r.command("INSERT INTO late_events (tenant_id) VALUES ('x')")).rejects.toThrow(/readonly/i);
     await expect(r.query('SELECT 1', {}, { max_execution_time: 600 } as any)).rejects.toThrow(/shouldn't be greater/);
   });

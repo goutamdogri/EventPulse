@@ -1,6 +1,6 @@
 # Path A: aggregates from ClickHouse materialized views (S4-F7)
 
-Path A computes the Stage 4 aggregates (count, sum, min and max of the numeric payload field, per tenant and type, over 1-minute and 1-hour tumbling windows and a 5-minute window sliding by 1 minute) **inside ClickHouse**, with materialized views over `events_raw`. It exists to be compared with Path B, the event-time processor (S4-F2 to S4-F6). Step 10's ADR 0013 decides which path the dashboard trusts.
+Path A computes the Stage 4 aggregates (count, sum, min and max of the numeric payload field, per tenant and type, over 1-minute and 1-hour tumbling windows and a 5-minute window sliding by 1 minute) **inside ClickHouse**, with materialized views over `events_raw`. It exists to be compared with Path B, the event-time processor (S4-F2 to S4-F6). [ADR 0013](../adr/0013-path-a-vs-path-b.md) decided that the dashboard trusts Path B; Path A is the comparison path.
 
 ```
 sink-clickhouse --INSERT block--> events_raw --(trigger, per inserted block)--> agg_1m_mv --> agg_1m_mv_target (AggregatingMergeTree)

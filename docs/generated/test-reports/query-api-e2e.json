@@ -1,0 +1,166 @@
+{
+  "suite": "query-api-e2e",
+  "generatedAt": "2026-12-03T07:06:14.605Z",
+  "commit": "40c509fb",
+  "dirty": true,
+  "sourceHash": "591e2d369457132a141e9a7e10ed09f5ffd4fd12631487f8ae9a3df888761eb6",
+  "success": true,
+  "numTotalTests": 31,
+  "tests": [
+    {
+      "file": "services/query-api/test/query-api.e2e-spec.ts",
+      "title": "aggregates vs the SQL reference source=processor window=1m: every window equal (count, value count, sum, min, max, avg)",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-api.e2e-spec.ts",
+      "title": "aggregates vs the SQL reference source=processor window=1h: every window equal (count, value count, sum, min, max, avg)",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-api.e2e-spec.ts",
+      "title": "aggregates vs the SQL reference source=processor window=5m_s1m: every window equal (count, value count, sum, min, max, avg)",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-api.e2e-spec.ts",
+      "title": "aggregates vs the SQL reference source=mv window=1m: every window equal (count, value count, sum, min, max, avg)",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-api.e2e-spec.ts",
+      "title": "aggregates vs the SQL reference source=mv window=1h: every window equal (count, value count, sum, min, max, avg)",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-api.e2e-spec.ts",
+      "title": "aggregates vs the SQL reference source=mv window=5m_s1m: every window equal (count, value count, sum, min, max, avg)",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-api.e2e-spec.ts",
+      "title": "aggregates vs the SQL reference type filter (repeatable), final_only, meta (read_rows, elapsed, watermark), aligned range in the response",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-api.e2e-spec.ts",
+      "title": "aggregates vs the SQL reference final_only drops the windows not every partition has fired",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-api.e2e-spec.ts",
+      "title": "aggregates vs the SQL reference top types: ranked by count, equal to the reference",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-api.e2e-spec.ts",
+      "title": "range edges ([from, to), window edges) raw: an event at from is in, at to is out, the last millisecond is in",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-api.e2e-spec.ts",
+      "title": "range edges ([from, to), window edges) 1m windows: 10:00:59.999 is in the 10:00 window, 10:01:00.000 in the next; the window starting at to is out",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-api.e2e-spec.ts",
+      "title": "raw events: keyset pagination pages of 250 walk the whole range in (occurred_at, event_id) order, exactly once; the last page has no cursor",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-api.e2e-spec.ts",
+      "title": "raw events: keyset pagination 40 events at the SAME millisecond, pages of 7: ties are cut by event_id, nothing skipped or repeated",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-api.e2e-spec.ts",
+      "title": "raw events: keyset pagination a type filter travels with the cursor; a cursor against another range, a tampered one: 400",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-api.e2e-spec.ts",
+      "title": "raw events: keyset pagination one event by id: the raw event with its payload",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-api.e2e-spec.ts",
+      "title": "validation: 400 with the error format /v1/aggregates?from=2026-11-27T23%3A00%3A00Z&to=2026-11-28T01%3A00%3A00Z",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-api.e2e-spec.ts",
+      "title": "validation: 400 with the error format /v1/aggregates?window=1m&from=2026-11-28T01%3A00%3A00Z&to=2026-11-27T23%3A00%3A00Z",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-api.e2e-spec.ts",
+      "title": "validation: 400 with the error format /v1/aggregates?window=1m&from=2026-11-20T00%3A00%3A00Z&to=2026-11-28T01%3A00%3A00Z",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-api.e2e-spec.ts",
+      "title": "validation: 400 with the error format /v1/aggregates?window=1m&from=2026-11-28T00%3A00%3A00&to=2026-11-28T01%3A00%3A00Z",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-api.e2e-spec.ts",
+      "title": "validation: 400 with the error format /v1/aggregates?window=1m&from=2026-11-27T23%3A00%3A00Z&to=2026-11-28T01%3A00%3A00Z&source=mv&final_only=true",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-api.e2e-spec.ts",
+      "title": "validation: 400 with the error format /v1/aggregates/top-types?from=2026-11-27T23%3A00%3A00Z&to=2026-11-28T01%3A00%3A00Z&limit=500",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-api.e2e-spec.ts",
+      "title": "validation: 400 with the error format /v1/events?from=2026-11-26T00%3A00%3A00Z&to=2026-11-28T01%3A00%3A00Z",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-api.e2e-spec.ts",
+      "title": "validation: 400 with the error format /v1/events?from=2026-11-27T23%3A00%3A00Z&to=2026-11-28T01%3A00%3A00Z&limit=5000",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-api.e2e-spec.ts",
+      "title": "metrics requests, latency, ClickHouse read rows per route",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-scoping.e2e-spec.ts",
+      "title": "tenant scoping [G17.aggregates] aggregates (both sources, every window) and top types: A sees N, B sees N + 1",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-scoping.e2e-spec.ts",
+      "title": "tenant scoping [G17.raw-events] raw events: A pages through exactly its N events; B's extra event id is a 404 for A, a 200 for B",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-scoping.e2e-spec.ts",
+      "title": "tenant scoping [G17.param-ignored] a tenant_id parameter is ignored: the key decides",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-scoping.e2e-spec.ts",
+      "title": "tenant scoping [G17.auth] no key or an unknown key: 401 with the error format",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-scoping.e2e-spec.ts",
+      "title": "tenant scoping AUTH_SOURCE=postgres: a hashed key in api_keys works; revoked, it stops working",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-scoping.e2e-spec.ts",
+      "title": "row policy (defense in depth) [G17.row-policy] as query_api, a query WITHOUT a tenant WHERE reads only the tenant of SQL_tenant_id; without the setting, nothing",
+      "status": "passed"
+    },
+    {
+      "file": "services/query-api/test/query-scoping.e2e-spec.ts",
+      "title": "row policy (defense in depth) [G17.read-only] query_api cannot write and cannot lift its limits",
+      "status": "passed"
+    }
+  ]
+}

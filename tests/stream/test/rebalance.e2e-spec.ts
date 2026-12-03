@@ -17,7 +17,7 @@ afterEach(async () => {
 });
 
 describe('rebalance with checkpoints', () => {
-  it('B joins mid-stream, then leaves: partitions move with their state, the watermark is shared, Path B equals the reference', async () => {
+  it('[G14.rebalance] B joins mid-stream, then leaves: partitions move with their state, the watermark is shared, Path B equals the reference', async () => {
     const env = { CONSUMER_SESSION_TIMEOUT_MS: '10000', CHECKPOINT_INTERVAL_MS: '300', WATERMARK_SHARE_INTERVAL_MS: '300' };
     const p = await pipeline({ tag: 'rebal', partitions: 4, processorEnv: env });
     pipes.push(p);

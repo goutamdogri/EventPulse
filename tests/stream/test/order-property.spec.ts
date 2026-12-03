@@ -99,7 +99,7 @@ const comparable = (rows: { tenantId: string; type: string; window: string; wind
   Object.fromEntries(rows.map((r) => [`${r.tenantId}|${r.type}|${r.window}|${r.windowStart}`, [r.cnt, r.valueCnt, r.sum, r.min, r.max]]));
 
 describe('event time with bounded disorder (property)', () => {
-  it('disorder within OUT_OF_ORDERNESS: final aggregates equal the reference, side output empty', () => {
+  it('[G11.property-ooo] disorder within OUT_OF_ORDERNESS: final aggregates equal the reference, side output empty', () => {
     fc.assert(
       fc.property(fc.array(genEvent(10 * 60_000, OOO), { minLength: 1, maxLength: 300, size: 'max' }), (gens) => {
         const events = gens.map(toGolden);
@@ -111,7 +111,7 @@ describe('event time with bounded disorder (property)', () => {
     );
   });
 
-  it('disorder up to OUT_OF_ORDERNESS + ALLOWED_LATENESS: still equal (late updates of fired windows), nothing side-output', () => {
+  it('[G11.property-lateness] disorder up to OUT_OF_ORDERNESS + ALLOWED_LATENESS: still equal (late updates of fired windows), nothing side-output', () => {
     let late = 0;
     fc.assert(
       fc.property(fc.array(genEvent(10 * 60_000, OOO + L), { minLength: 1, maxLength: 300, size: 'max' }), (gens) => {
@@ -126,7 +126,7 @@ describe('event time with bounded disorder (property)', () => {
     expect(late, 'the late-within-policy path was exercised').toBeGreaterThan(100);
   });
 
-  it('disorder beyond the policy: every event is either counted in a window or in the side output, never silently lost', () => {
+  it('[G13.property-beyond] disorder beyond the policy: every event is either counted in a window or in the side output, never silently lost', () => {
     fc.assert(
       fc.property(fc.array(genEvent(30 * 60_000, 20 * 60_000), { minLength: 1, maxLength: 150 }), (gens) => {
         const events = gens.map(toGolden);
@@ -146,7 +146,7 @@ describe('event time with bounded disorder (property)', () => {
     );
   });
 
-  it('the beyond-policy property is not vacuous: its streams do produce side output', () => {
+  it('[G13.property-not-vacuous] the beyond-policy property is not vacuous: its streams do produce side output', () => {
     let side = 0;
     fc.assert(
       fc.property(fc.array(genEvent(30 * 60_000, 20 * 60_000), { minLength: 50, maxLength: 150 }), (gens) => {

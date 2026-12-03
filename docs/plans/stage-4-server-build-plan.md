@@ -945,6 +945,27 @@ Decide which path is authoritative for the dashboard: Path B, Path A, or a hybri
 | Remove one mapped test locally | `guarantee-check` fails (a negative check on the checker itself, already covered by `check.spec.ts`. Add a case for the new suites) |
 | Crash matrix generation | Every crash point in `points.ts` has a row and a passing scenario |
 
+### 10.7 Implementation notes (where the build differs from the plan above)
+
+- **10.1 was mostly done in step 9:** G1 to G10 were restated for ClickHouse when the Postgres sink was retired, so `make guarantees` stayed meaningful between the steps. Step 10 added the plain "not unique at insert, collapsed eventually, invisible under `FINAL` or `argMax`" wording to G2.
+- **Tests are tagged, not new.** Every claim G11 to G18 is proved by tests that steps 3 to 8 had already written; they got `[Gnn.id]` tags (39 tests). Besides the plan's list:
+  - G11 also cites the engine-level golden and arrival-order tests (`golden.spec.ts`).
+  - G14 cites the golden restart and rebalance tests.
+  - G15's fencing is proved by `services/processor/test/checkpoint-store.int-spec.ts` (zombie fenced, claim bumps the id): a new required suite `processor-int`.
+  - G16 cites the backfill, determinism and agg-sink crash tests.
+- **Suites and targets:**
+  - `make stream-test` writes `stream-unit`.
+  - `make stream-e2e` writes `processor-int` and `stream-e2e`, then embeds the freshness; `make stream` is its alias.
+  - `REQUIRED_SUITES` (now in `tools/guarantee-check/src/cli-config.ts`) adds `stream-unit`, `stream-e2e`, `processor-int` and `query-api-e2e`.
+- **Freshness file path:** the numbers come from `docs/generated/freshness.json` (where step 8's freshness test already wrote them), not `docs/generated/test-reports/freshness.json`.
+  - `guarantee-check embed-freshness` writes the table between two markers in G18.
+  - `guarantee-check check` fails when the table differs from the file, so the embedded numbers cannot go stale silently.
+  - The doc is excluded from the source hash, so embedding after stamping does not make the reports stale.
+- **A bug from step 9, found here:** G2 and G6 had `- Mechanism (…):`, which the parser does not read as the Mechanism field. Fixed to `- Mechanism:`. Every claim now parses with all five fields.
+- **ADR 0013:** Path B is authoritative; the query API's default was already `source=processor`, so nothing in the API changed. The API contract links the ADR.
+- **CI:** the unit job already ran every unit and property suite (`make test` includes `tests/stream` and `packages/windowing`), and the schema job every subject in `schemas/subjects.json` (the new ones included). The guarantees job gets the grep check as its own step. The workflow header says what each job covers.
+- **Crash matrix:** regenerated in step 9 with every point (`raw-sink:*`, `agg-sink:*`, `processor:*`, `dlq:*`, `api:*`, `replay:*`, `relay:*`, `admin:*`); `points.ts` did not change since.
+
 ### Done when
 
 - [ ] `docs/delivery-guarantees.md` has the restated G1/G2 and the new G11 to G18, each mapped to a passing test, plus the extended "Not guaranteed" and "exactly-once" sections.

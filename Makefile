@@ -218,7 +218,7 @@ api-start-pinned: ## Same, pinned with taskset to SERVER_CPUS (default 0,6)
 	$(API) start:pinned
 
 # --- Tests ---
-.PHONY: test test-e2e test-e2e-ch stream correctness crash-matrix test-all guarantees
+.PHONY: test test-e2e test-e2e-ch stream stream-test stream-e2e correctness crash-matrix test-all guarantees
 test: ## Unit tests of every package, service, tool and the correctness suite (no infrastructure)
 	pnpm --filter "./packages/*" build >/dev/null
 	pnpm $(UNIT_PACKAGES) --workspace-concurrency=1 test
@@ -233,15 +233,21 @@ test-e2e-query: migrate-test ch-migrate-test ## Only the query-api e2e suite (S4
 test-e2e-ch: toxiproxy migrate-test ch-migrate-test ## Only the sink-clickhouse e2e suite (S4-F1, G2 storage keys); writes its test report
 	@mkdir -p $(REPORT_TMP)
 	$(CHSINK) test:e2e $(call json_report,sink-clickhouse-e2e); $(call stamp,sink-clickhouse-e2e)
-stream: migrate-test ch-migrate-test ## Stage 4 stream suite (tests/stream: Path A vs the SQL reference, later the processor); writes its report
+stream-test: ## Stream unit + property tests (tests/stream: golden through the engine, bounded-disorder property; G11, G13); writes the stream-unit report
 	@mkdir -p $(REPORT_TMP)
-	$(STREAM) test:e2e $(call json_report,stream); $(call stamp,stream)
+	$(STREAM) test $(call json_report,stream-unit); $(call stamp,stream-unit)
+stream-e2e: migrate-test ch-migrate-test ## Stream e2e (golden, late, emission, duplicates, replay, recovery, atomicity, freshness; G11-G18) + the processor's checkpoint integration tests; writes stream-e2e, processor-int, then embeds the freshness numbers
+	@mkdir -p $(REPORT_TMP)
+	$(PROC) test:integration $(call json_report,processor-int); $(call stamp,processor-int)
+	$(STREAM) test:e2e $(call json_report,stream-e2e); $(call stamp,stream-e2e)
+	$(GCHECK) embed-freshness
+stream: stream-e2e ## Alias of stream-e2e
 correctness: toxiproxy migrate-test ch-migrate-test ## Correctness suite (crash matrix, replay, retry, DLQ replay, outbox, time, G1/G4): regenerates the matrix + report
 	@mkdir -p $(REPORT_TMP)
 	$(CORRECTNESS) test:e2e $(call json_report,correctness); $(call stamp,correctness)
 crash-matrix: toxiproxy migrate-test ch-migrate-test ## Only the crash matrix; one point: make crash-matrix ONLY=raw-sink:after-insert-before-commit
 	$(if $(ONLY),CRASH_MATRIX_ONLY=$(ONLY)) $(CORRECTNESS) crash-matrix
-test-all: test test-e2e stream correctness guarantees ## Everything above, in order
+test-all: test stream-test test-e2e stream-e2e correctness guarantees ## Everything above, in order
 guarantees: ## Every claim of docs/delivery-guarantees.md proved by a passing, current test; crash matrix complete; no Postgres events outside the archive (what CI runs)
 	pnpm --filter @eventpulse/fault-injector build >/dev/null
 	scripts/check-no-pg-events.sh

@@ -1,0 +1,136 @@
+{
+  "suite": "sink-clickhouse-e2e",
+  "generatedAt": "2026-12-03T07:06:06.891Z",
+  "commit": "40c509fb",
+  "dirty": true,
+  "sourceHash": "591e2d369457132a141e9a7e10ed09f5ffd4fd12631487f8ae9a3df888761eb6",
+  "success": true,
+  "numTotalTests": 25,
+  "tests": [
+    {
+      "file": "services/sink-clickhouse/test/agg-sink.e2e-spec.ts",
+      "title": "agg sink (replace by version) [G16.highest-version] interleaved and out-of-order versions for many keys in three tables: the highest version wins with FINAL before any merge, and plainly after OPTIMIZE FINAL",
+      "status": "passed"
+    },
+    {
+      "file": "services/sink-clickhouse/test/agg-sink.e2e-spec.ts",
+      "title": "agg sink (replace by version) [G16.retried-batch] retried identical batches (a second group re-reading the same records): every insert is dropped by its token, 0 rows written",
+      "status": "passed"
+    },
+    {
+      "file": "services/sink-clickhouse/test/agg-sink.e2e-spec.ts",
+      "title": "agg sink (replace by version) crash at every agg-sink point, restart: the highest version of every key, nothing lost every agg-sink crash point is covered here",
+      "status": "passed"
+    },
+    {
+      "file": "services/sink-clickhouse/test/agg-sink.e2e-spec.ts",
+      "title": "agg sink (replace by version) crash at every agg-sink point, restart: the highest version of every key, nothing lost [G16.agg-sink-crash] agg-sink:after-insert-before-commit",
+      "status": "passed"
+    },
+    {
+      "file": "services/sink-clickhouse/test/agg-sink.e2e-spec.ts",
+      "title": "agg sink (replace by version) crash at every agg-sink point, restart: the highest version of every key, nothing lost [G16.agg-sink-crash] agg-sink:after-commit",
+      "status": "passed"
+    },
+    {
+      "file": "services/sink-clickhouse/test/agg-sink.e2e-spec.ts",
+      "title": "agg sink (replace by version) a record whose window has no table is dead-lettered; the rest is stored",
+      "status": "passed"
+    },
+    {
+      "file": "services/sink-clickhouse/test/raw-sink.e2e-spec.ts",
+      "title": "sink-clickhouse raw stores every event of events.raw in events_raw, columns mapped (value, has_value, UTC times, source offsets)",
+      "status": "passed"
+    },
+    {
+      "file": "services/sink-clickhouse/test/raw-sink.e2e-spec.ts",
+      "title": "sink-clickhouse raw flushes a small trickle by time (CH_FLUSH_INTERVAL_MS), not only when a batch is full",
+      "status": "passed"
+    },
+    {
+      "file": "services/sink-clickhouse/test/raw-sink.e2e-spec.ts",
+      "title": "sink-clickhouse raw a retried batch (error after the insert was acked) is dropped by its dedup token, not stored twice",
+      "status": "passed"
+    },
+    {
+      "file": "services/sink-clickhouse/test/raw-sink.e2e-spec.ts",
+      "title": "sink-clickhouse raw the same events re-sent in another batch shape: copies until a merge, exact under FINAL and after OPTIMIZE (documented)",
+      "status": "passed"
+    },
+    {
+      "file": "services/sink-clickhouse/test/raw-sink.e2e-spec.ts",
+      "title": "sink-clickhouse raw a poison record goes to the DLQ with a dlq_meta row; the partition keeps flowing",
+      "status": "passed"
+    },
+    {
+      "file": "services/sink-clickhouse/test/raw-sink.e2e-spec.ts",
+      "title": "sink-clickhouse raw ClickHouse unreachable: the partition pauses and lag grows, nothing is dead-lettered or lost; it drains after recovery",
+      "status": "passed"
+    },
+    {
+      "file": "services/sink-clickhouse/test/raw-sink.e2e-spec.ts",
+      "title": "sink-clickhouse raw a topic deleted and recreated (offsets from 0 again) is not mistaken for a retry: its batches get new tokens",
+      "status": "passed"
+    },
+    {
+      "file": "services/sink-clickhouse/test/raw-sink.e2e-spec.ts",
+      "title": "sink-clickhouse raw SIGTERM flushes what is buffered and commits before leaving",
+      "status": "passed"
+    },
+    {
+      "file": "services/sink-clickhouse/test/raw-sink.e2e-spec.ts",
+      "title": "sink-clickhouse raw crash at every raw-sink point, restart: nothing lost, nothing stored twice every raw-sink crash point is covered here",
+      "status": "passed"
+    },
+    {
+      "file": "services/sink-clickhouse/test/raw-sink.e2e-spec.ts",
+      "title": "sink-clickhouse raw crash at every raw-sink point, restart: nothing lost, nothing stored twice raw-sink:after-fetch",
+      "status": "passed"
+    },
+    {
+      "file": "services/sink-clickhouse/test/raw-sink.e2e-spec.ts",
+      "title": "sink-clickhouse raw crash at every raw-sink point, restart: nothing lost, nothing stored twice raw-sink:before-insert",
+      "status": "passed"
+    },
+    {
+      "file": "services/sink-clickhouse/test/raw-sink.e2e-spec.ts",
+      "title": "sink-clickhouse raw crash at every raw-sink point, restart: nothing lost, nothing stored twice raw-sink:after-insert-before-commit",
+      "status": "passed"
+    },
+    {
+      "file": "services/sink-clickhouse/test/raw-sink.e2e-spec.ts",
+      "title": "sink-clickhouse raw crash at every raw-sink point, restart: nothing lost, nothing stored twice raw-sink:after-commit",
+      "status": "passed"
+    },
+    {
+      "file": "services/sink-clickhouse/test/storage-keys.e2e-spec.ts",
+      "title": "G2 storage idempotency (raw BatchWriter, real ClickHouse) inserts 100 rows in one INSERT",
+      "status": "passed"
+    },
+    {
+      "file": "services/sink-clickhouse/test/storage-keys.e2e-spec.ts",
+      "title": "G2 storage idempotency (raw BatchWriter, real ClickHouse) [G2.same-chunk-twice] the same batch again (same token): the block is dropped, nothing stored, not even a copy; the same events in another batch: one row under FINAL, merged away",
+      "status": "passed"
+    },
+    {
+      "file": "services/sink-clickhouse/test/storage-keys.e2e-spec.ts",
+      "title": "G2 storage idempotency (raw BatchWriter, real ClickHouse) a duplicate inside one batch: one row under FINAL",
+      "status": "passed"
+    },
+    {
+      "file": "services/sink-clickhouse/test/storage-keys.e2e-spec.ts",
+      "title": "G2 storage idempotency (raw BatchWriter, real ClickHouse) [G2.tenant-scope] the same event_id under two tenants is stored twice",
+      "status": "passed"
+    },
+    {
+      "file": "services/sink-clickhouse/test/storage-keys.e2e-spec.ts",
+      "title": "G2 storage idempotency (raw BatchWriter, real ClickHouse) [G2.conflict] same key, different content: one row under FINAL and the later copy wins; a different occurred_at is a second row (documented)",
+      "status": "passed"
+    },
+    {
+      "file": "services/sink-clickhouse/test/storage-keys.e2e-spec.ts",
+      "title": "G2 storage idempotency (raw BatchWriter, real ClickHouse) stores received_at from the record, the payload text, and inserted_at after received_at",
+      "status": "passed"
+    }
+  ]
+}

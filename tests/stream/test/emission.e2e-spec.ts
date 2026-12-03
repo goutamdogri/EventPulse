@@ -98,7 +98,7 @@ const lastAsRows = (rs: Emitted[]) =>
 const naiveRows = (events: GoldenEvent[]) => Object.fromEntries(naiveAggregate(events, specs).map((r) => [`${r.tenantId}|${r.type}|${r.window}|${r.windowStart}`, [r.cnt, r.valueCnt, r.sum, r.min, r.max]]));
 
 describe('emission to the aggregate topic', () => {
-  it('a live stream (3 min of event time) with early updates: versions only grow per window, one final each, the last record equals the reference', async () => {
+  it('[G12.versions] a live stream (3 min of event time) with early updates: versions only grow per window, one final each, the last record equals the reference', async () => {
     const t = await setup(1);
     const tenant = `emit_${t.id}`;
     const proc = spawnProcessor({ CONSUMER_TOPIC: t.src, CONSUMER_GROUP_ID: `emit-${t.id}`, DLQ_TOPIC: t.dlq, LATE_TOPIC: t.late, AGG_TOPIC: t.agg, EARLY_EMIT_INTERVAL_MS: '200' });
@@ -134,7 +134,7 @@ describe('emission to the aggregate topic', () => {
     expect(metricValue(m, 'ep_processor_early_emit_coalesced_total')).toBeGreaterThan(0);
   });
 
-  it('EARLY_EMIT=false: only finals and late updates; a late event within the lateness re-emits its window with a higher version', async () => {
+  it('[G12.late-update] EARLY_EMIT=false: only finals and late updates; a late event within the lateness re-emits its window with a higher version', async () => {
     const t = await setup(1);
     const tenant = `noearly_${t.id}`;
     const proc = spawnProcessor({ CONSUMER_TOPIC: t.src, CONSUMER_GROUP_ID: `noearly-${t.id}`, DLQ_TOPIC: t.dlq, LATE_TOPIC: t.late, AGG_TOPIC: t.agg, EARLY_EMIT: 'false' });
@@ -158,7 +158,7 @@ describe('emission to the aggregate topic', () => {
     expect(metricValue(await proc.metrics(), 'ep_processor_reemits_total', { window: '1m' })).toBe(1);
   });
 
-  it('determinism: the same input into a fresh state twice gives the SAME finals and the same last record per window', async () => {
+  it('[G16.deterministic] determinism: the same input into a fresh state twice gives the SAME finals and the same last record per window', async () => {
     const t = await setup(1);
     const tenant = `det_${t.id}`;
     // A shuffled log over two hours, so plenty of late updates and side output; one partition (one order of events).
@@ -189,7 +189,7 @@ describe('emission to the aggregate topic', () => {
     expect(lastAsRows(runs[1])).toEqual(lastAsRows(runs[0]));
   });
 
-  it('the aggregate topic missing at first: output waits in the outbox (backpressure), is published once it exists, nothing merged twice', async () => {
+  it('[G16.outbox-backpressure] the aggregate topic missing at first: output waits in the outbox (backpressure), is published once it exists, nothing merged twice', async () => {
     const t = await setup(1);
     const tenant = `outbox_${t.id}`;
     const missing = `emit-missing-${t.id}`;

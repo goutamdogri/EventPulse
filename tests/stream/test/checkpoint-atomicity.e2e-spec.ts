@@ -31,7 +31,7 @@ async function paced(p: Pipeline, n: number, seed: number) {
 }
 
 describe('checkpoint atomicity', () => {
-  it('SIGKILL at processor:during-checkpoint: both rows keep the same id (the old checkpoint); the restart restores it and ends exact', async () => {
+  it('[G15.during-checkpoint] SIGKILL at processor:during-checkpoint: both rows keep the same id (the old checkpoint); the restart restores it and ends exact', async () => {
     const p = await pipeline({ tag: 'atomkill', partitions: 1, processorEnv: { DEBUG_FAULTS: 'true', FAULTS: 'processor:during-checkpoint@4', CHECKPOINT_INTERVAL_MS: '200', CONSUMER_MAX_BATCH_SIZE: '50' } });
     pipes.push(p);
     const producing = paced(p, 1500, 91);
@@ -54,7 +54,7 @@ describe('checkpoint atomicity', () => {
     expect(after.c).toBeGreaterThan(4); // claimed (4) and checkpointed again
   });
 
-  it('the Postgres backend killed (pg_terminate_backend) while the checkpoint transaction is open: rolled back, the process retries, ends exact', async () => {
+  it('[G15.backend-killed] the Postgres backend killed (pg_terminate_backend) while the checkpoint transaction is open: rolled back, the process retries, ends exact', async () => {
     const p = await pipeline({ tag: 'atomterm', partitions: 1, processorEnv: { DEBUG_CHECKPOINT_TX_DELAY_MS: '1500', CHECKPOINT_INTERVAL_MS: '200', CONSUMER_MAX_BATCH_SIZE: '50' } });
     pipes.push(p);
     const producing = paced(p, 1500, 92);

@@ -154,18 +154,18 @@ async function runWithCrash(name: string, crash: { point: string } | { afterMs: 
 }
 
 describe('recovery equivalence: crash, restore, replay = never crashed', () => {
-  it('every processor crash point is covered here', () => {
+  it('[G14.points-covered] every processor crash point is covered here', () => {
     expect(pointsOf('processor').map((x) => x.name).sort()).toEqual(Object.keys(NTH).sort());
   });
 
-  it.each(Object.keys(NTH))('%s', async (point) => {
+  it.each(Object.keys(NTH))('[G14.crash-point] %s', async (point) => {
     const r = await runWithCrash(point, { point });
     expect(r.restoredPartitions + r.freshPartitions).toBe(1);
     if (point === 'processor:after-emit-before-checkpoint') expect(r.duplicateEmissions).toBeGreaterThan(0); // replacement absorbed them
     if (point === 'processor:after-checkpoint-before-emit') expect(r.restoredPartitions).toBeGreaterThan(0);
   });
 
-  it.each([900, 1700, 2600])('a SIGKILL at a random moment (%i ms into the stream), 3 partitions: equal to the reference', async (ms) => {
+  it.each([900, 1700, 2600])('[G14.random-kill] a SIGKILL at a random moment (%i ms into the stream), 3 partitions: equal to the reference', async (ms) => {
     const jitter = Math.floor(Math.random() * 400);
     const r = await runWithCrash(`random kill at ${ms + jitter} ms`, { afterMs: ms + jitter });
     expect(r.restoredPartitions + r.freshPartitions).toBe(3);

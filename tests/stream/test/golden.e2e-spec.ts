@@ -77,7 +77,7 @@ async function expectEqualToReference(p: ProcessorProcess, tenant: string) {
 }
 
 describe('golden log: processor state equals the SQL reference over events_raw', () => {
-  it(`${GOLDEN_FILE.split('/').slice(-2).join('/')}: 1m, 1h and 5m sliding, every tenant, exactly`, async () => {
+  it(`[G11.golden] ${GOLDEN_FILE.split('/').slice(-2).join('/')}: 1m, 1h and 5m sliding, every tenant, exactly`, async () => {
     const s = await setup('e2e');
     await produceGolden(s.topic, s.events, 'event'); // spread over all 6 partitions: per-partition sub-aggregates
     const sink = spawnChSink({ CONSUMER_TOPIC: s.topic, CONSUMER_GROUP_ID: s.sinkGroup, DLQ_TOPIC: s.dlq, CH_FLUSH_INTERVAL_MS: '300' });
@@ -105,7 +105,7 @@ describe('golden log: processor state equals the SQL reference over events_raw',
   it.each([
     ['CHECKPOINT_ENABLED=false (v1): the restart rebuilds the state from the earliest offset', 'false'],
     ['checkpoints: the restart restores the last checkpoint and replays only what came after it', 'true'],
-  ])('a restart (SIGKILL), %s: equal again, not an undercount', async (_name, checkpoints) => {
+  ])('[G14.restart] a restart (SIGKILL), %s: equal again, not an undercount', async (_name, checkpoints) => {
     const s = await setup(`restart${checkpoints === 'true' ? 'cp' : 'v1'}`);
     const CP = { CHECKPOINT_ENABLED: checkpoints };
     await produceGolden(s.topic, s.events, 'tenant');
