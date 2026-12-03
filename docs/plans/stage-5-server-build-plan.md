@@ -250,11 +250,25 @@ CREATE INDEX endpoints_tenant_idx ON webhook_endpoints (tenant_id) WHERE deleted
 - e2e with relay: limit change appears on `config.changed` with `kind=limits` and the full snapshot.
 - Schema check: v2 is FULL_TRANSITIVE compatible.
 
+### 1.8 Implementation notes (where the build differs from the plan above)
+
+- **Routes are under `/v1/admin/tenants/:t/...`** (next to the existing `/v1/admin/tenants/:t/config`), not `/v1/tenants/...`. `DELETE /limits` was added (back to the defaults).
+- **Limit defaults live in code**, `DEFAULT_TENANT_LIMITS` in `packages/tenant-config` (created here, not in step 2b), not in env: admin-api publishes the effective limits and the ingest nodes must compute the same ones. `LIMITS_MAX_PAYLOAD_BYTES` (default 65536 = ingest `BODY_LIMIT`) is the ceiling for `max_payload_bytes`.
+- **`tenants.config_version` starts at `tenant_config.version`** (migration 0012), so a consumer that already applied version N does not ignore the first Stage 5 event. Every `emit` bumps it once, so one request that announces several changes (`DELETE endpoint?force=true`) gives each event its own increasing version.
+- **v2 field names** (`schemas/config/v2.avsc`, registered): `kind`, `entity_id`, `entity_version`, `deleted`, `entity_json`, `limits_json`, `endpoint_ids`. The event's `version` IS the tenant version (no separate `tenant_version` field). `config_json` keeps its v1 meaning (the config document) so v1 readers are unaffected; the rest of the snapshot is in `limits_json` and `endpoint_ids`, and the changed entity in `entity_json` (null on delete). API key events carry `{key_hash, label, created_at, revoked_at}`, never the key; endpoint events never the secret.
+- **`packages/webhook-signing` was created here** with only the secret part (`generateSecret`, `parseMasterKey`, AES-256-GCM `encryptSecret` / `decryptSecret`); step 10 adds signing and rotation. `packages/rules` (ids + `parseRule`) and `packages/tenant-config` (limits + `loadTenantSnapshot`) were created here too.
+- **Responses** carry the entity's own `version` (ETag / If-Match) and `tenant_version` (the event version). A limits DELETE removes the row, so its `version` restarts at 0 (documented ABA caveat in the admin-api README).
+- **Rule bodies** accept an optional top-level `enabled`; re-enabling a rule (PATCH / PUT) re-checks that its endpoint is live and enabled. Disabling or deleting rules frees `max_rules` slots only on delete.
+- **API key revoke of an already revoked key** is a 200 with no new event (nothing changed).
+- **Metrics:** `ep_admin_config_puts_total` / `ep_admin_config_put_seconds` (Stage 3) now count only the config document; all kinds are in `ep_admin_writes_total{kind,outcome}` and `ep_admin_write_duration_seconds{kind}`.
+- **Body limits:** one `BODY_LIMIT` (16 kb) for all routes; the largest rule body is well under it, so no 32 KiB exception.
+- **Tests:** unit (write-path order with a fake client, endpoint URL rules, config DTO; rules / limits / secrets in their packages), `services/admin-api` `pnpm test:integration` (14 tests against the Postgres test database), and a relay e2e in `tests/correctness/test/outbox.e2e-spec.ts` (`[S5-F6.limits-published]`). The Stage 3 e2e and crash-matrix scenarios now use `retention_days` instead of `rate_limit_per_s`.
+
 ### Done when
 
-- [ ] Limits, rules, endpoints and API keys can be created/updated/deleted through the admin API, each write is one transaction with its outbox row.
-- [ ] `config.changed` v2 registered and consumed in a test; crash-before-commit test passes.
-- [ ] README and API contract updated.
+- [x] Limits, rules, endpoints and API keys can be created/updated/deleted through the admin API, each write is one transaction with its outbox row.
+- [x] `config.changed` v2 registered and consumed in a test; crash-before-commit test passes.
+- [x] README and API contract updated.
 
 ---
 

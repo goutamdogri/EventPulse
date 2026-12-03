@@ -10,9 +10,14 @@ const pipe = new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, t
 const check = (body: unknown) => pipe.transform(body, { type: 'body', metatype: PutConfigDto });
 
 describe('PutConfigDto', () => {
+  it('rate_limit_per_s is rejected with a pointer to /limits (S5-F6)', async () => {
+    const e = await check({ config: { rate_limit_per_s: 5 } }).catch((x: unknown) => x);
+    expect(JSON.stringify((e as { getResponse(): unknown }).getResponse())).toContain('/limits');
+  });
+
   it('accepts a full valid config', async () => {
     const body = {
-      config: { rate_limit_per_s: 500, retention_days: 30, allowed_event_types: ['page.view', 'click'], pii_fields: ['email'], features: { beta_ui: true }, paused: false },
+      config: { retention_days: 30, allowed_event_types: ['page.view', 'click'], pii_fields: ['email'], features: { beta_ui: true }, paused: false },
     };
     const r = await check(body);
     expect(JSON.parse(JSON.stringify(r.config))).toEqual(body.config);
@@ -27,9 +32,7 @@ describe('PutConfigDto', () => {
     ['config not an object', { config: 'x' }],
     ['unknown key', { config: { rate_limit: 5 } }],
     ['unknown top-level key', { config: {}, extra: 1 }],
-    ['rate limit 0', { config: { rate_limit_per_s: 0 } }],
-    ['rate limit not an integer', { config: { rate_limit_per_s: 1.5 } }],
-    ['rate limit as a string', { config: { rate_limit_per_s: '5' } }],
+    ['rate_limit_per_s (moved to /limits)', { config: { rate_limit_per_s: 500 } }],
     ['retention too long', { config: { retention_days: 4000 } }],
     ['event type with a space', { config: { allowed_event_types: ['a b'] } }],
     ['too many event types', { config: { allowed_event_types: Array.from({ length: 201 }, (_, i) => `t${i}`) } }],

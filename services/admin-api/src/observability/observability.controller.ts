@@ -5,7 +5,7 @@ import { CONFIG } from '../config.js';
 import type { AppConfig } from '../config.js';
 import { PG_POOL } from '../db.module.js';
 import { ConfigSerdeService } from '../tenant-config/config-serde.service.js';
-import { FAULT_INJECTOR } from '../tenant-config/tenant-config.service.js';
+import { FAULT_INJECTOR } from '../common/tenant-write.service.js';
 import { AdminMetrics } from './metrics.js';
 
 @Controller()

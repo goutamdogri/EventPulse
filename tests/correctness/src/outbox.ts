@@ -188,7 +188,7 @@ export class OutboxLane {
     try {
       for (let i = 0; i < n; i++) {
         await c.query('BEGIN');
-        const config = { rate_limit_per_s: i + 1 };
+        const config = { retention_days: i + 1 };
         const up = await c.query(
           `INSERT INTO tenant_config (tenant_id, config, version) VALUES ($1, $2, 1)
            ON CONFLICT (tenant_id) DO UPDATE SET config = EXCLUDED.config, version = tenant_config.version + 1, updated_at = now()
@@ -245,7 +245,10 @@ export class OutboxLane {
   async cleanup() {
     await Promise.all(this.procs.map((p) => p.kill()));
     await this.pool.query('DELETE FROM outbox WHERE topic = $1', [this.topic]).catch(() => undefined);
-    await this.pool.query('DELETE FROM tenant_config WHERE tenant_id = $1', [this.tenant]).catch(() => undefined);
+    // Stage 5 (S5-F6): everything the admin API can write for the tenant, children first.
+    for (const t of ['rules', 'webhook_endpoints', 'api_keys', 'tenant_limits', 'tenant_config']) {
+      await this.pool.query(`DELETE FROM ${t} WHERE tenant_id = $1`, [this.tenant]).catch(() => undefined);
+    }
     await this.pool.query('DELETE FROM tenants WHERE tenant_id = $1', [this.tenant]).catch(() => undefined);
     await deleteTopic(this.topic);
     await this.pool.end();

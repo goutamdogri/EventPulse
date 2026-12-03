@@ -1,8 +1,9 @@
-# admin-api (Stage 3, S3-F4)
+# admin-api (Stage 3 S3-F4, Stage 5 S5-F6)
 
-Tenant config admin API. A config change and the `config.changed` event announcing it are written in **one
-Postgres transaction** (transactional outbox, [ADR 0007](../../docs/adr/0007-polling-outbox-vs-cdc.md)). The event is
-then published by [`services/outbox-relay`](../outbox-relay/README.md).
+Admin API for everything about a tenant: the config document, limits, alert rules, webhook endpoints and API keys.
+Every write and the `config.changed` event(s) announcing it are written in **one Postgres transaction** (transactional
+outbox, [ADR 0007](../../docs/adr/0007-polling-outbox-vs-cdc.md)). The events are then published by
+[`services/outbox-relay`](../outbox-relay/README.md).
 
 **Why a separate service, not a module of ingest-api:** the ingest hot path has no dependency on Postgres. Its
 failure modes (Kafka down: 503, Redis down: fail open) are the ones measured in Stage 2 and 3. Putting config
@@ -10,83 +11,164 @@ writes there would add a database connection pool and a new way to fail to every
 
 ## Endpoints
 
-All routes under `/v1/admin` need `Authorization: Bearer <ADMIN_API_KEY>` (not a tenant key).
+All routes under `/v1/admin` need `Authorization: Bearer <ADMIN_API_KEY>` (not a tenant key). `:t` is the tenant id.
 
 | Method | Path | What |
 | --- | --- | --- |
-| `GET` | `/v1/admin/tenants/:tenantId/config` | `{tenant_id, config, version, updated_at}`, `ETag: "<version>"`. Version 0 and `{}` when the tenant has no config yet. 404 for an unknown tenant. |
-| `PUT` | `/v1/admin/tenants/:tenantId/config` | Body `{config}` replaces the whole document. Optional `If-Match: "<version>"`. Returns `{..., version, event_id, outbox_id}` and the new `ETag`. |
+| `GET` | `/v1/admin/tenants/:t/config` | `{tenant_id, config, version, updated_at}`, `ETag`. Version 0 and `{}` when the tenant has no config yet. |
+| `PUT` | `/v1/admin/tenants/:t/config` | Body `{config}` replaces the whole document. `If-Match` optional. |
+| `GET` | `/v1/admin/tenants/:t/limits` | `{tenant_id, limits, source, version, updated_at}`. `source` is `row` or `default`; version 0 = defaults. |
+| `PUT` | `/v1/admin/tenants/:t/limits` | Body = the whole limits document (every field, not wrapped). `If-Match` optional. |
+| `DELETE` | `/v1/admin/tenants/:t/limits` | Back to the defaults. |
+| `POST` | `/v1/admin/tenants/:t/endpoints` | Create a webhook endpoint. **201 with `secret`, the only time it is ever returned.** `Location`. |
+| `GET` | `/v1/admin/tenants/:t/endpoints`, `.../endpoints/:id` | List / one. Never the secret. |
+| `PUT` | `/v1/admin/tenants/:t/endpoints/:id` | Replace url, description, enabled, max_concurrency, timeout_ms. `If-Match` optional. |
+| `DELETE` | `/v1/admin/tenants/:t/endpoints/:id[?force=true]` | Soft delete. **409** with `rule_ids` while enabled rules use it; `force=true` disables those rules in the same transaction. |
+| `POST` | `/v1/admin/tenants/:t/rules` | Create a rule. 201, `Location`. 409 at `max_rules`. |
+| `GET` | `/v1/admin/tenants/:t/rules[?enabled=true\|false]`, `.../rules/:id` | List / one. |
+| `PUT` | `/v1/admin/tenants/:t/rules/:id` | Replace the definition (and `enabled` if given). `If-Match` optional. |
+| `PATCH` | `/v1/admin/tenants/:t/rules/:id` | `{enabled}` only. |
+| `DELETE` | `/v1/admin/tenants/:t/rules/:id` | Soft delete. |
+| `POST` | `/v1/admin/tenants/:t/api-keys` | `{label?}` → 201 with `api_key` (`epk_...`), **returned once**; only its sha256 (`key_hash`) is stored. |
+| `GET` | `/v1/admin/tenants/:t/api-keys` | `key_hash`, label, created_at, revoked_at. |
+| `DELETE` | `/v1/admin/tenants/:t/api-keys/:keyHash` | Revoke. Revoking an already revoked key is a 200 with no new event. |
 | `GET` | `/healthz`, `/readyz`, `/metrics`, `/debug/stats` | `readyz` = Postgres answers and the `config.changed-value` schema id is known. |
 | `GET/POST/DELETE` | `/debug/faults` | Fault injector (needs `DEBUG_FAULTS=true`). |
 
-**PUT, in one transaction:**
+Every write response carries the entity, its new `version` (and `ETag`), plus `event_id`, `outbox_id` and
+`tenant_version` (the `version` of the `config.changed` event, see below). Deletes return
+`{..., deleted: true, event_id, outbox_id, tenant_version}`.
 
-1. Lock the tenant row (`FOR UPDATE OF tenants`). This serializes the changes of one tenant, the first one included. Unknown tenant: 404.
-2. Check `If-Match` against the current version. Mismatch: **412**, with `current_version` in the body.
-3. Upsert `tenant_config` with `version = version + 1`.
-4. `enqueue()` the outbox row: Avro `config.changed-value` (`schemas/config/v1.avsc`), key = tenant, headers `event_id`, `version`, `content-type`. It carries the full config, not a diff.
-5. Crash point `admin:after-update-before-commit`, then `COMMIT`.
+## One write path ([`src/common/tenant-write.service.ts`](src/common/tenant-write.service.ts))
 
-**Responses:**
+```
+BEGIN
+  SELECT config_version FROM tenants WHERE tenant_id = $1 FOR UPDATE      404 unknown tenant; serializes ALL writes of a tenant
+  entity checks (If-Match 412, max_rules 409, endpoint references 400/409) and the entity write
+  per change to announce:
+    UPDATE tenants SET config_version = config_version + 1                 one version per event
+    snapshot (config + effective limits + endpoint ids), read in this transaction
+    enqueue(config.changed)                                                packages/outbox
+  crash / error point admin:after-update-before-commit
+COMMIT
+```
+
+Either the change and all its outbox rows commit, or nothing does. One request can emit several events
+(`DELETE endpoint?force=true`: one per disabled rule, then the endpoint), each with its own version.
+
+**Two versions:**
+
+- The entity's own `version` (config document, limits row, rule, endpoint): what `ETag` / `If-Match` use.
+- `tenants.config_version` (`tenant_version` in responses): bumped once per event of ANY kind. It is the `version`
+  of `config.changed` since Stage 5, so "apply if newer" works across kinds. Migration 0012 started it at the
+  tenant's `tenant_config.version`, so consumers that already hold version N do not ignore the next event.
+
+**Limits `version` after DELETE:** the row is removed, so `version` goes back to 0, and the next PUT makes it 1 again.
+A client holding a stale `If-Match: "1"` from before the reset could then match. Use `tenant_version` when that matters.
+
+## Responses
 
 | Status | When |
 | --- | --- |
-| 200 | Committed. The event will be published at least once. |
-| 400 | Unknown config key, wrong type, value out of range, malformed `If-Match`, bad tenant id. |
+| 200 / 201 | Committed. The event(s) will be published at least once. |
+| 400 | Invalid body (`{error: "invalid", errors: [{path, message}]}` for limits, rules, endpoints), malformed `If-Match`, bad tenant id, `rate_limit_per_s` in a config. |
 | 401 | Missing or wrong admin key. |
-| 404 | Unknown tenant. Tenants come from `make seed-tenants`. |
-| 412 | Stale `If-Match`. |
+| 404 | Unknown tenant, rule, endpoint or API key (deleted ones included). |
+| 409 | `max_rules` reached (`max_rules` in the body); endpoint still used by enabled rules (`rule_ids`). |
+| 412 | Stale `If-Match` (`current_version` in the body). |
 | 413 | Body over `BODY_LIMIT` (16 kb). |
-| 503 + `Retry-After` | Postgres unreachable, or the schema id not known yet. The change did **not** happen. |
-| 500 | Anything else. Rolled back: the change did not happen. |
+| 503 + `Retry-After` | Postgres unreachable, schema id not known yet, or `WEBHOOK_SECRET_KEY` unset (endpoint create). Nothing happened. |
+| 500 | Anything else. Rolled back: nothing happened. |
 
-**`If-Match`:**
+**`If-Match`:** absent = last writer wins; `"3"`, `W/"3"` or a list = the current version must be one of them;
+`"0"` = only if it does not exist yet (config, limits); `*` = only if it exists.
 
-| Value | Meaning |
-| --- | --- |
-| absent | Last writer wins. |
-| `"3"`, `W/"3"`, or a list | The current version must be one of them. |
-| `"0"` | Only if the tenant has no config yet. |
-| `*` | Only if a config exists. |
+**No-op writes** (same content as stored) still get a new version and an event. Consumers apply the same snapshot again.
 
-**No-op PUT** (same document as stored): it still gets a new version and publishes. That is simpler than comparing documents, and harmless, because consumers apply the same snapshot again. The version counts accepted PUTs, not distinct configs.
+## Documents
 
-## Config document
-
-Known keys only. An unknown key is a 400, so a typo cannot become a config nobody reads. Every key is optional.
+**Config** (`PUT .../config`, body `{config}`): known keys only, all optional. Unknown key: 400.
 
 | Key | Type |
 | --- | --- |
-| `rate_limit_per_s` | int 1..1,000,000 |
 | `retention_days` | int 1..3650 |
 | `allowed_event_types` | up to 200 strings of `[A-Za-z0-9_.:-]`, each at most 64 characters |
 | `pii_fields` | up to 100 strings, each at most 128 characters |
 | `features` | up to 50 snake_case keys, boolean values |
 | `paused` | boolean |
 
-Add a key in `src/tenant-config/tenant-config.dto.ts`. The event carries the document as JSON text (`config_json`), so the Avro schema does not change when a config key is added.
+`rate_limit_per_s` (Stage 3) moved to `/limits` in Stage 5: migration 0012 moved stored values (burst = 2 × rate), and
+the key is now a 400 that says where it went.
+
+**Limits** (`PUT .../limits`, every field required; defaults and bounds in [`packages/tenant-config`](../../packages/tenant-config/src/limits.ts)):
+
+| Field | Default | Bounds |
+| --- | --- | --- |
+| `rate_per_s` | 100 | 0.001..1,000,000, at most 3 decimals |
+| `burst` | 200 | ≥ ceil(rate_per_s) |
+| `max_payload_bytes` | 65536 | 256..`LIMITS_MAX_PAYLOAD_BYTES` (the ingest `BODY_LIMIT` ceiling) |
+| `max_inflight` | 64 | 1..10,000 |
+| `action_rate_per_min` | 60 | 1..100,000 |
+| `action_concurrency` | 4 | 1..256 |
+| `max_rules` | 100 | 0..10,000 |
+
+**Rule** (validated and normalized by [`packages/rules`](../../packages/rules/src/model.ts) `parseRule`; an optional
+top-level `enabled` is accepted too):
+
+```json
+{ "name": "too many errors", "metric": "count", "event_type": "error", "window": "1m",
+  "condition": { "op": ">", "value": 100, "clear_value": 80 },
+  "for_windows": 2, "clear_windows": 1, "cooldown_s": 300, "severity": "critical",
+  "action": { "type": "webhook", "endpoint_id": "e_01J..." } }
+```
+
+The endpoint must be the tenant's, not deleted, and enabled (400 at `action.endpoint_id`). Re-enabling a rule
+(PATCH / PUT) checks that again. Deleted rules do not count against `max_rules`.
+
+**Endpoint:** `url` (absolute, `https` unless `WEBHOOK_ALLOW_HTTP=true`, no credentials, no fragment, ≤ 2048),
+`description` (≤ 256), `enabled` (true), `max_concurrency` (1..32, default 2), `timeout_ms` (100..15000, default 5000).
+The signing secret (`whsec_...`) is generated by the server, stored AES-256-GCM encrypted with `WEBHOOK_SECRET_KEY`
+([`packages/webhook-signing`](../../packages/webhook-signing/src/secrets.ts)), returned in the create response only
+(`Cache-Control: no-store`), never logged and never in `config.changed`.
+
+## `config.changed` v2
+
+Avro `schemas/config/v2.avsc` (FULL_TRANSITIVE with v1). Every event carries the tenant's whole snapshot at its version:
+`config_json` (the config document, as in v1), `limits_json` (the effective limits, with `source` and `version`),
+`endpoint_ids`, plus what changed: `kind` (`tenant_config`, `limits`, `rule`, `endpoint`, `api_key`), `entity_id`,
+`entity_version`, `deleted`, `entity_json` (the entity as the API returns it; null on delete). Headers `event_id`,
+`version`, `kind`, `content-type`.
 
 ## Run
 
 ```bash
-cp .env.example .env                          # ADMIN_API_KEY (>= 16 chars), DATABASE_URL (same database as the sink)
+cp .env.example .env                          # ADMIN_API_KEY (>= 16 chars), DATABASE_URL, WEBHOOK_SECRET_KEY
 make migrate && make schemas && make seed-tenants
 make admin-start                              # :8020
-curl -s -X PUT localhost:8020/v1/admin/tenants/acme/config -H "authorization: Bearer $ADMIN_API_KEY" \
-  -H 'content-type: application/json' -H 'if-match: "0"' -d '{"config":{"rate_limit_per_s":500}}'
+curl -s -X PUT localhost:8020/v1/admin/tenants/acme/limits -H "authorization: Bearer $ADMIN_API_KEY" \
+  -H 'content-type: application/json' -H 'if-match: "0"' \
+  -d '{"rate_per_s":500,"burst":1000,"max_payload_bytes":65536,"max_inflight":64,"action_rate_per_min":60,"action_concurrency":4,"max_rules":100}'
 ```
 
-`make up` starts it too, when `services/admin-api/.env` exists.
+`WEBHOOK_SECRET_KEY`: 32 random bytes, base64 / base64url / hex (`openssl rand -base64 32`). Without it everything
+works except endpoint creation (503).
 
 ## Metrics
 
 | Metric | What |
 | --- | --- |
-| `ep_admin_config_puts_total{result}` | `ok`, `invalid`, `not_found`, `precondition_failed`, `unavailable`, `error` |
-| `ep_admin_config_put_seconds` | PUT latency (lock, upsert, enqueue, commit) |
+| `ep_admin_writes_total{kind,outcome}` | Every write. `kind`: `tenant_config`, `limits`, `rule`, `endpoint`, `api_key`. `outcome`: `ok`, `invalid`, `not_found`, `conflict`, `precondition_failed`, `unavailable`, `error` |
+| `ep_admin_write_duration_seconds{kind}` | Write latency (lock, write, version bump, snapshot, enqueue, commit) |
+| `ep_admin_config_puts_total{result}` | Stage 3 series: config document PUTs only |
+| `ep_admin_config_put_seconds` | Stage 3 series: config PUT latency |
 | `ep_outbox_enqueued_total{topic}` | Committed outbox rows |
 
 ## Tests
 
-- Unit (`pnpm test`): the DTO (every rejection is a 400) and `If-Match`.
-- End to end, as a real process: `tests/correctness/test/outbox.e2e-spec.ts` covers the PUT, 412/404/400/401, rollback, and the crash point. The crash matrix covers `admin:after-update-before-commit`.
+- Unit (`pnpm test`): the config DTO and `If-Match`. The rule, limits and secret logic is tested in its package.
+- Integration (`pnpm test:integration`, Postgres test database + schema registry): `test/admin-writes.int-spec.ts`
+  covers one outbox row per write with version = `tenants.config_version`, 412, `max_rules`, endpoint references and
+  the 409 / force delete, secrets returned once and never in events, rollback on an injected error, and concurrent
+  writes of every kind giving versions 1..N without gaps.
+- End to end, as real processes: `tests/correctness/test/outbox.e2e-spec.ts` (config and limits through the relay,
+  rollback, crash point). The crash matrix covers `admin:after-update-before-commit`.

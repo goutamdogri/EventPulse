@@ -8,7 +8,7 @@
 import { BadRequestException, Body, Controller, Delete, Get, HttpCode, Inject, NotFoundException, Post } from '@nestjs/common';
 import { FaultConfigError, FaultInjector } from '@eventpulse/fault-injector';
 
-import { FAULT_INJECTOR } from '../tenant-config/tenant-config.service.js';
+import { FAULT_INJECTOR } from '../common/tenant-write.service.js';
 
 @Controller('debug/faults')
 export class FaultsController {

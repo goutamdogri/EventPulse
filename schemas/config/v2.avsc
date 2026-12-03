@@ -1,0 +1,71 @@
+{
+  "type": "record",
+  "name": "ConfigChanged",
+  "namespace": "com.eventpulse.config",
+  "doc": "Something about a tenant changed (S3-F4; Stage 5 S5-F6 adds limits, rules, webhook endpoints and API keys). Written by services/admin-api into the outbox in the same transaction as the change, published to config.changed by services/outbox-relay (at least once), key = tenant id. Every message carries the tenant's FULL snapshot (config, limits, endpoint ids) at that version plus the entity that changed: a consumer applies it if version > the version it has, and never needs an earlier event.",
+  "fields": [
+    {
+      "name": "event_id",
+      "type": { "type": "string", "logicalType": "uuid" },
+      "doc": "One per change (UUID, lower case): consumers dedup a republished message on it."
+    },
+    { "name": "tenant_id", "type": "string" },
+    {
+      "name": "version",
+      "type": "long",
+      "doc": "The tenant's snapshot version after the change: tenants.config_version, bumped by every admin write of the tenant (any kind), one per event. Until Stage 5 it was tenant_config.version; the migration started config_version there, so the sequence a consumer has seen continues. Apply only if greater than yours."
+    },
+    {
+      "name": "changed_at",
+      "type": { "type": "long", "logicalType": "timestamp-millis" },
+      "doc": "Commit-side time of the change, UTC epoch milliseconds."
+    },
+    {
+      "name": "config_json",
+      "type": "string",
+      "doc": "The tenant's config document (tenant_config.config, {} if none) at this version, as JSON text."
+    },
+    {
+      "name": "kind",
+      "type": "string",
+      "default": "tenant_config",
+      "doc": "What changed: tenant_config | limits | rule | endpoint | api_key. Readers must tolerate kinds they do not know (ignore them, still apply the snapshot)."
+    },
+    {
+      "name": "entity_id",
+      "type": ["null", "string"],
+      "default": null,
+      "doc": "rule_id / endpoint_id / API key hash (sha256 hex). Null for tenant_config and limits."
+    },
+    {
+      "name": "entity_version",
+      "type": "long",
+      "default": 0,
+      "doc": "The changed entity's own version after the change (rules.version, webhook_endpoints.version, tenant_limits.version, tenant_config.version); 0 for an API key. The rule engine orders rule updates by it."
+    },
+    {
+      "name": "deleted",
+      "type": "boolean",
+      "default": false,
+      "doc": "The entity was deleted (soft delete) or, for an API key, revoked."
+    },
+    {
+      "name": "entity_json",
+      "type": ["null", "string"],
+      "default": null,
+      "doc": "The changed entity as the admin API returns it (rule: the full normalized rule; endpoint: without its secret; API key: {key_hash, revoked}); null for tenant_config and limits (they are in the snapshot)."
+    },
+    {
+      "name": "limits_json",
+      "type": "string",
+      "default": "{}",
+      "doc": "The tenant's EFFECTIVE limits at this version (its tenant_limits row, or the defaults), as JSON text. {} only in records written before Stage 5."
+    },
+    {
+      "name": "endpoint_ids",
+      "type": { "type": "array", "items": "string" },
+      "default": [],
+      "doc": "Ids of the tenant's webhook endpoints (not deleted) at this version."
+    }
+  ]
+}

@@ -17,22 +17,22 @@ describe('S3-F4 admin-api: config change + outbox row in one transaction', () =>
     const relay = lane.relay();
     await Promise.all([waitHttpReady(admin), waitHttpReady(relay)]);
 
-    const r1 = await lane.put(admin, { rate_limit_per_s: 100, features: { beta_ui: true } });
+    const r1 = await lane.put(admin, { retention_days: 100, features: { beta_ui: true } });
     expect(r1.status).toBe(200);
-    expect(r1.body).toMatchObject({ tenant_id: lane.tenant, version: 1, config: { rate_limit_per_s: 100, features: { beta_ui: true } } });
+    expect(r1.body).toMatchObject({ tenant_id: lane.tenant, version: 1, config: { retention_days: 100, features: { beta_ui: true } } });
     expect(r1.etag).toBe('"1"');
-    const r2 = await lane.put(admin, { rate_limit_per_s: 200 }, '"1"');
+    const r2 = await lane.put(admin, { retention_days: 200 }, '"1"');
     expect(r2.status).toBe(200);
     expect(r2.body.version).toBe(2);
 
-    expect(await lane.configRow()).toEqual({ version: 2, config: { rate_limit_per_s: 200 } });
+    expect(await lane.configRow()).toEqual({ version: 2, config: { retention_days: 200 } });
     const rows = await lane.outboxRows();
     expect(rows).toHaveLength(2); // exactly one per change
     expect(rows.map((x) => x.headers.version)).toEqual(['1', '2']);
 
     const got = await lane.read(20_000, (rs) => rs.length >= 2);
     expect(got.map((c) => c.version)).toEqual([1, 2]);
-    expect(got[1]).toMatchObject({ tenantId: lane.tenant, eventId: r2.body.event_id, config: { rate_limit_per_s: 200 }, outboxId: r2.body.outbox_id });
+    expect(got[1]).toMatchObject({ tenantId: lane.tenant, eventId: r2.body.event_id, config: { retention_days: 200 }, outboxId: r2.body.outbox_id });
     expect(got[1].headers).toMatchObject({ event_id: r2.body.event_id, version: '2', 'content-type': 'application/vnd.eventpulse.config-changed+avro' });
     expect(new Set(got.map((c) => c.partition)).size).toBe(1); // key = tenant: one partition, order kept
     await waitFor(async () => (await lane.counts()).published === 2, 10_000, 'rows marked published');
@@ -41,7 +41,7 @@ describe('S3-F4 admin-api: config change + outbox row in one transaction', () =>
     const g = await fetch(admin.url(`/v1/admin/tenants/${lane.tenant}/config`), { headers: { authorization: `Bearer ${ADMIN_KEY}` } });
     expect(g.status).toBe(200);
     expect(g.headers.get('etag')).toBe('"2"');
-    expect(await g.json()).toMatchObject({ version: 2, config: { rate_limit_per_s: 200 } });
+    expect(await g.json()).toMatchObject({ version: 2, config: { retention_days: 200 } });
     // Publish latency is measured.
     expect(await metricValue(relay, 'ep_outbox_publish_latency_seconds_count')).toBe(2);
     expect(await metricValue(relay, 'ep_outbox_relay_is_leader')).toBe(1);
@@ -77,12 +77,12 @@ describe('S3-F4 admin-api: config change + outbox row in one transaction', () =>
     await waitHttpReady(admin);
     const before = await lane.configRow();
     const rowsBefore = (await lane.counts()).rows;
-    const r = await lane.put(admin, { rate_limit_per_s: 999 });
+    const r = await lane.put(admin, { retention_days: 999 });
     expect(r.status).toBe(500);
     expect(await lane.configRow()).toEqual(before);
     expect((await lane.counts()).rows).toBe(rowsBefore);
     // The next PUT (fault used up) works and takes the next version: no gap, no ghost event.
-    const ok = await lane.put(admin, { rate_limit_per_s: 1000 });
+    const ok = await lane.put(admin, { retention_days: 1000 });
     expect(ok.body.version).toBe(before!.version + 1);
     await admin.stop();
   });
@@ -97,7 +97,7 @@ describe('S3-F4 admin-api: config change + outbox row in one transaction', () =>
 
     const crashing = lane.admin({ DEBUG_FAULTS: 'true', FAULTS: 'admin:after-update-before-commit' });
     await waitHttpReady(crashing);
-    expect((await lane.put(crashing, { rate_limit_per_s: 31337 })).status).toBe('network_error');
+    expect((await lane.put(crashing, { retention_days: 3137 })).status).toBe('network_error');
     const exit = await crashing.exited;
     expect(exit.signal).toBe('SIGKILL');
     expect(crashing.log.join('')).toContain('CRASH_AT=admin:after-update-before-commit');
@@ -106,9 +106,46 @@ describe('S3-F4 admin-api: config change + outbox row in one transaction', () =>
     expect(await lane.configRow()).toEqual(before);
     expect((await lane.counts()).rows).toBe(rowsBefore);
     const got = await lane.read(5_000, () => false);
-    expect(got.some((c) => c.config.rate_limit_per_s === 31337)).toBe(false);
+    expect(got.some((c) => c.config.retention_days === 3137)).toBe(false);
     expect(got).toHaveLength(rowsBefore); // everything committed was published, nothing else
     await relay.stop();
+  });
+});
+
+describe('S5-F6 config.changed v2: limits change through the outbox', () => {
+  let lane: OutboxLane;
+  beforeAll(async () => {
+    lane = await OutboxLane.create();
+  });
+  afterAll(async () => {
+    await lane.cleanup();
+  });
+
+  it('[S5-F6.limits-published] PUT limits: one outbox row, published with kind=limits, version = tenants.config_version, full snapshot', async () => {
+    const admin = lane.admin();
+    const relay = lane.relay();
+    await Promise.all([waitHttpReady(admin), waitHttpReady(relay)]);
+    expect((await lane.put(admin, { retention_days: 30 })).status).toBe(200);
+    const limits = { rate_per_s: 25.5, burst: 60, max_payload_bytes: 4096, max_inflight: 8, action_rate_per_min: 10, action_concurrency: 1, max_rules: 5 };
+    const r = await fetch(admin.url(`/v1/admin/tenants/${lane.tenant}/limits`), {
+      method: 'PUT',
+      headers: { authorization: `Bearer ${ADMIN_KEY}`, 'content-type': 'application/json', 'if-match': '"0"' },
+      body: JSON.stringify(limits),
+    });
+    expect(r.status).toBe(200);
+    const body = await r.json();
+    expect(body).toMatchObject({ version: 1, source: 'row', limits, tenant_version: 2 });
+
+    const got = await lane.read(20_000, (rs) => rs.length >= 2);
+    expect(got.map((c) => [c.kind, c.version])).toEqual([
+      ['tenant_config', 1],
+      ['limits', 2],
+    ]);
+    expect(got[1].headers).toMatchObject({ kind: 'limits', version: '2', event_id: body.event_id });
+    // The full snapshot: a consumer that only sees this event knows the config AND the limits.
+    expect(got[1]).toMatchObject({ tenantId: lane.tenant, entityVersion: 1, config: { retention_days: 30 }, limits: { ...limits, source: 'row', version: 1 }, endpointIds: [] });
+    await relay.stop();
+    await admin.stop();
   });
 });
 

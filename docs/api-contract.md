@@ -147,28 +147,40 @@ If the server runs with weaker settings for an experiment, 202 promises less:
 - **Always reuse the same `event_id` and the same `Idempotency-Key`** when retrying. A failed or timed-out request may still have been written to Kafka; the same key lets the API return the original result, and the same `event_id` lets the sink keep exactly one row.
 - Do not retry 400, 401, 413 or 422; they will fail the same way.
 
-## Tenant config admin API (S3-F4, `services/admin-api`, port 8020)
+## Admin API (S3-F4, S5-F6, `services/admin-api`, port 8020)
 
 Separate service and credential (`Authorization: Bearer <ADMIN_API_KEY>`); tenant keys are not accepted. Full
 reference: [services/admin-api/README.md](../services/admin-api/README.md).
 
-- `GET /v1/admin/tenants/:tenantId/config`: `{tenant_id, config, version, updated_at}` + `ETag: "<version>"`.
-- `PUT /v1/admin/tenants/:tenantId/config` with `{config}` and optional `If-Match: "<version>"`: 200 with the new
-  version and the `event_id` of the `config.changed` event; 412 when `If-Match` is stale; 400 on an unknown key or a
-  bad value; 404 unknown tenant; 503 + `Retry-After` when Postgres is down (the change did not happen).
-- **What 200 means:** the change and its `config.changed` event committed together. The event is published to Kafka
-  at least once (usually within milliseconds; later if Kafka is down, never lost). A non-2xx means the change did not
-  happen and nothing is published.
+Resources under `/v1/admin/tenants/:tenantId`:
+
+- `config`: `GET`, `PUT {config}`. `rate_limit_per_s` moved to `limits` in Stage 5 (400 if sent).
+- `limits`: `GET` (defaults when none are set, `source: "default"`), `PUT` (the whole document), `DELETE` (back to defaults).
+- `endpoints`: `POST` (201, the signing `secret` returned this once), `GET`, `GET /:id`, `PUT /:id`,
+  `DELETE /:id[?force=true]` (409 while enabled rules use it, unless forced).
+- `rules`: `POST` (409 at `max_rules`), `GET[?enabled=]`, `GET /:id`, `PUT /:id`, `PATCH /:id {enabled}`, `DELETE /:id`.
+- `api-keys`: `POST` (201, the key returned this once), `GET`, `DELETE /:keyHash` (revoke).
+
+Entities carry a `version` and `ETag: "<version>"`; writes take an optional `If-Match` (412 with `current_version`
+when stale). 400 bodies for limits, rules and endpoints list every field error: `{error: "invalid", errors: [{path, message}]}`.
+404 unknown tenant or entity; 503 + `Retry-After` when Postgres is down (nothing happened).
+
+- **What 2xx means:** the change and its `config.changed` event(s) committed together. Each event is published to
+  Kafka at least once (usually within milliseconds; later if Kafka is down, never lost). A non-2xx means nothing
+  happened and nothing is published.
 
 ### `config.changed` (topic, compacted, key = tenant id)
 
-Avro `config.changed-value` (`schemas/config/v1.avsc`): `event_id`, `tenant_id`, `version`, `changed_at`,
-`config_json` (the WHOLE config). Headers `event_id`, `version`, `outbox_id`, `content-type`. Consumers MUST:
+Avro `config.changed-value`, v2 since Stage 5 (`schemas/config/v2.avsc`, compatible with v1): `event_id`, `tenant_id`,
+`version` (= `tenants.config_version`, bumped by every admin write of the tenant, of any kind), `changed_at`,
+`config_json` (the WHOLE config document), and the rest of the snapshot: `limits_json` (effective limits),
+`endpoint_ids`; plus what changed: `kind`, `entity_id`, `entity_version`, `deleted`, `entity_json`. Secrets are never
+in it. Headers `event_id`, `version`, `kind`, `outbox_id`, `content-type`. Consumers MUST:
 
 - dedup on `event_id`: a message can be delivered more than once (relay crash between publish and mark);
 - apply only if `version` is greater than the one they hold (`applyIfNewer` in `packages/outbox`): with the default
   single relay messages of one tenant arrive in version order, but after a failover the last batch can be repeated.
-
+  Every event is a full snapshot, so skipping older ones loses nothing.
 
 ## Query API (S4-F8, `services/query-api`, port 8050)
 

@@ -5,6 +5,9 @@ import { envBool, envInt } from '@eventpulse/kafka-config';
 import { loadFaultConfig } from '@eventpulse/fault-injector';
 import type { FaultConfig } from '@eventpulse/fault-injector';
 import { TOPIC_CONFIG_CHANGED } from '@eventpulse/outbox';
+import { DEFAULT_TENANT_LIMITS } from '@eventpulse/tenant-config';
+import { parseMasterKey } from '@eventpulse/webhook-signing';
+import type { MasterKey } from '@eventpulse/webhook-signing';
 
 export const CONFIG = Symbol('CONFIG');
 
@@ -24,6 +27,15 @@ export interface AppConfig {
   schema: { registryUrl: string; registryTimeoutMs: number; initRetryMaxMs: number };
   retryAfterS: number;
   faults: FaultConfig;
+  /**
+   * Stage 5 (S5-F6). WEBHOOK_SECRET_KEY: master key that encrypts endpoint secrets at rest (32 bytes, base64 or
+   * hex). Optional so the Stage 3/4 deployments keep starting; without it creating an endpoint is a 503.
+   */
+  webhookSecretKey: MasterKey | null;
+  /** WEBHOOK_ALLOW_HTTP=true allows http:// endpoint URLs (local webhook simulator only; https otherwise). */
+  webhookAllowHttp: boolean;
+  /** LIMITS_MAX_PAYLOAD_BYTES: the ingest nodes' BODY_LIMIT; no tenant may be given a larger max_payload_bytes. */
+  limitsMaxPayloadBytes: number;
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
@@ -48,6 +60,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     },
     retryAfterS: envInt(env, 'RETRY_AFTER_S', 1, 0),
     faults: loadFaultConfig(env),
+    webhookSecretKey: env.WEBHOOK_SECRET_KEY ? parseMasterKey(env.WEBHOOK_SECRET_KEY) : null,
+    webhookAllowHttp: envBool(env, 'WEBHOOK_ALLOW_HTTP', false),
+    limitsMaxPayloadBytes: envInt(env, 'LIMITS_MAX_PAYLOAD_BYTES', DEFAULT_TENANT_LIMITS.max_payload_bytes, 256),
   };
 }
 

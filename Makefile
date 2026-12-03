@@ -199,11 +199,14 @@ dlq-replay: ## DLQ tool: make dlq-replay ARGS="replay --error-class PERMANENT_DB
 	node tools/dlq-replay/src/cli.ts $(or $(ARGS),--help)
 
 # --- Tenant config and outbox (S3-F4: services/admin-api, services/outbox-relay, docs/runbooks/outbox-stuck.md) ---
-.PHONY: seed-tenants admin-start relay-start outbox sink-ch-start sink-ch-stats proc-start proc-stats processor-backfill processor-checkpoints processor-reset query-start freshness
+.PHONY: seed-tenants admin-start admin-test-int relay-start outbox sink-ch-start sink-ch-stats proc-start proc-stats processor-backfill processor-checkpoints processor-reset query-start freshness
 seed-tenants: ## Insert the tenants of ingest-api's API_KEYS into `tenants` (idempotent)
 	scripts/seed-tenants.sh
 admin-start: ## admin-api on :8020 (services/admin-api/.env), foreground
 	$(ADMIN) start:prod
+admin-test-int: migrate-test ## admin-api integration tests (S5-F6): every write = one transaction + outbox row, against the Postgres test database
+	$(ADMIN) build >/dev/null
+	$(ADMIN) test:integration
 relay-start: ## outbox-relay on :8021 (services/outbox-relay/.env), foreground; a 2nd one: PORT=8022 stands by
 	$(RELAY) start:prod
 proc-start: ## processor (Path B) on :8040 (services/processor/.env), foreground

@@ -333,14 +333,14 @@ async function adminScenario(point: CrashPointInfo): Promise<CrashResult> {
     const admin = lane.admin();
     await Promise.all([waitHttpReady(relay), waitHttpReady(admin)]);
     for (let i = 1; i <= ADMIN_OK; i++) {
-      const r = await lane.put(admin, { rate_limit_per_s: i });
+      const r = await lane.put(admin, { retention_days: i });
       if (r.status !== 200) throw new Error(`${point.name}: PUT ${i} -> ${r.status} ${JSON.stringify(r.body)}`);
     }
     await admin.stop();
 
     const crashing = lane.admin({ DEBUG_FAULTS: 'true', FAULTS: point.name });
     await waitHttpReady(crashing);
-    const lost = await lane.put(crashing, { rate_limit_per_s: 666 });
+    const lost = await lane.put(crashing, { retention_days: 666 });
     const exit = await Promise.race([crashing.exited, sleep(30_000).then(() => null)]);
     const crashed = lost.status === 'network_error' && exit?.signal === 'SIGKILL' && crashing.log.join('').includes(`CRASH_AT=${point.name}`);
     if (!crashed) throw new Error(`${point.name}: admin-api did not crash there (PUT ${lost.status}, exit ${JSON.stringify(exit)})\n${crashing.log.join('').slice(-3000)}`);
@@ -350,13 +350,13 @@ async function adminScenario(point: CrashPointInfo): Promise<CrashResult> {
     const t0 = Date.now();
     const again = lane.admin();
     await waitHttpReady(again);
-    const next = await lane.put(again, { rate_limit_per_s: ADMIN_OK + 1 });
+    const next = await lane.put(again, { retention_days: ADMIN_OK + 1 });
     const total = ADMIN_OK + 1;
     await waitFor(async () => (await lane.counts()).published === total, 30_000, `${point.name}: published`);
     const recoveryMs = Date.now() - t0;
     const got = await lane.read(20_000, (rs) => rs.length >= total);
     const view = OutboxLane.apply(got);
-    const ghost = got.filter((c) => c.config.rate_limit_per_s === 666).length;
+    const ghost = got.filter((c) => c.config.retention_days === 666).length;
     await again.stop();
     await relay.stop();
     return {
