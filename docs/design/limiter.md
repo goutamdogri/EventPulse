@@ -217,8 +217,26 @@ metrics -> limits middleware ------------------------------------------------> p
 
 Metrics: `ep_ingest_limit_check_duration_seconds{outcome}` (the whole middleware; `allowed`, `rate_limited`,
 `payload_too_large`, `unauthorized`, `store_error`, `limiter_error`, `disabled`),
-`ep_ingest_payload_rejected_total{tenant,by}`, `ep_ingest_limiter_errors_total`. Per-tenant allow/deny counters and
-the `RateLimit-*` headers are step 5.
+`ep_ingest_payload_rejected_total{tenant,by}`, `ep_ingest_limiter_errors_total`.
+
+### The 429 contract and counting (step 5, S5-F3)
+
+- **Responses** (`deny-response.ts`): 429 with `Retry-After` (ceil seconds, min 1), `RateLimit-Limit` (burst),
+  `RateLimit-Remaining: 0`, `RateLimit-Reset` (seconds to a full bucket), `RateLimit-Policy: <burst>;w=<ceil(burst /
+  rate)>`, body `{statusCode, error: "rate_limited", message, limit: {rate_per_s, burst}, retry_after_ms}`. Allowed
+  requests get `RateLimit-Remaining`. The body prefix and headers are built once per (tenant, rate, burst) and written
+  with `writeHead` + `end`: no Nest, no `JSON.stringify` per denial. 413 is `payload_too_large` both by header and
+  while streaming (the exceptions filter maps the body parser's error); 503 stays load shedding / dependencies.
+- **Prometheus:** `ep_ratelimit_requests_total{tenant,decision=allowed|denied}`,
+  `ep_ratelimit_denied_total{tenant,reason=rate|payload|inflight}` (inflight: step 7). `allowed` = passed the check
+  (also when `RATE_LIMIT_ENABLED=false` or the limiter failed open). The first `TENANT_LABEL_MAX` (500) tenants a
+  node sees keep their label; later ones are `__other__`.
+- **Durable usage** (`UsageRecorder`, `packages/ratelimit/src/usage.ts`): `HINCRBY usage:{tenant}:<yyyymmdd>
+  allowed|denied|payload`, pipelined every 100 ms off the request path, TTL 35 days; unwritable counts are dropped
+  (`ep_ingest_usage_dropped_total`). Read by `GET /v1/admin/tenants/:t/usage`. A chunked body cut off while
+  streaming has already been counted `allowed` by the check and is counted `payload` too.
+- **Logs:** no line per denial. `DENY_LOG_SAMPLE` (1000): the 1st, 1001st, ... denial of a tenant, and at most one line
+  per tenant per second.
 
 `make api-multi N=3` starts three nodes on :8000-8002 (no load balancer: clients round-robin); `make api-multi-stop`.
 
@@ -257,6 +275,11 @@ the `RateLimit-*` headers are step 5.
 - Arguments are validated inside the script.
 
 **Ingest e2e** (`make ratelimit-e2e`):
+
+- S5-F3 in the same file: an exhausted bucket answers 429 with every header and the limits in the body; sleeping
+  `Retry-After` seconds and retrying gets 202; the usage endpoint's day totals equal the Prometheus counters. The
+  ingest Kafka-down suite runs one case with the limiter on: a tenant within its limit gets 503, not 429.
+
 
 - `tests/correctness/test/rate-limit.e2e-spec.ts` (admin API + relay + ingest-api, `AUTH_SOURCE=postgres`): rate 10,
   burst 20, a burst of 30 gives exactly 20 x 202; 1 s later about 10 more; `max_payload_bytes` 413; raising and

@@ -6,18 +6,27 @@ import type { OnApplicationShutdown } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { Registry } from '@prometheus-io/client';
 import { RedisMetrics, closeRedis, createRedis } from '@eventpulse/redis';
-import { LeaseLimiter, LimiterMetrics, RedisLeaseSource, createLimiter } from '@eventpulse/ratelimit';
+import { LeaseLimiter, LimiterMetrics, RedisLeaseSource, UsageRecorder, createLimiter } from '@eventpulse/ratelimit';
 import type { RateLimiter } from '@eventpulse/ratelimit';
 import type { TenantCaches } from '@eventpulse/config-invalidator';
 import { CONFIG } from '../config.js';
 import type { AppConfig } from '../config.js';
 import { TENANT_CACHES } from '../tenant-cache/tenant-cache.module.js';
+import type { LimitedRequest } from './body-limit.js';
+import { DenyLog } from './deny-response.js';
 import { LimitMetrics } from './limit-metrics.js';
 import { limitsMiddleware } from './limits.middleware.js';
 
 export const LIMITER_REDIS = Symbol('LIMITER_REDIS');
 export const RATE_LIMITER = Symbol('RATE_LIMITER');
 export const LIMITS_MIDDLEWARE = Symbol('LIMITS_MIDDLEWARE');
+export const USAGE_RECORDER = Symbol('USAGE_RECORDER');
+export const LIMITS_HOOKS = Symbol('LIMITS_HOOKS');
+
+/** For the body parser (bootstrap.ts): a 413 found while streaming counts like the 413 by header. */
+export interface LimitsHooks {
+  streamTooLarge(req: LimitedRequest): void;
+}
 
 export function createRateLimiter(cfg: AppConfig, redis: Redis, metrics: LimiterMetrics): RateLimiter {
   const r = cfg.rateLimit;
@@ -27,8 +36,12 @@ export function createRateLimiter(cfg: AppConfig, redis: Redis, metrics: Limiter
 
 @Injectable()
 class LimiterLifecycle implements OnApplicationShutdown {
-  constructor(@Inject(LIMITER_REDIS) private readonly redis: Redis) {}
+  constructor(
+    @Inject(LIMITER_REDIS) private readonly redis: Redis,
+    @Inject(USAGE_RECORDER) private readonly usage: UsageRecorder | null,
+  ) {}
   async onApplicationShutdown() {
+    await this.usage?.stop(); // last flush before the client closes
     await closeRedis(this.redis);
   }
 }
@@ -40,13 +53,43 @@ class LimiterLifecycle implements OnApplicationShutdown {
       provide: LIMITER_REDIS,
       inject: [CONFIG, RedisMetrics],
       useFactory: (cfg: AppConfig, m: RedisMetrics) => {
-        const c = createRedis(cfg.idempotency.redis, { profile: 'hot', name: 'limiter', metrics: m, log: new Logger('Limiter'), lazyConnect: !cfg.rateLimit.enabled });
+        const c = createRedis(cfg.idempotency.redis, { profile: 'hot', name: 'limiter', metrics: m, log: new Logger('Limiter'), lazyConnect: !cfg.rateLimit.enabled && !cfg.rateLimit.usage });
         c.on('error', () => undefined);
         return c;
       },
     },
     { provide: LimiterMetrics, inject: [Registry], useFactory: (r: Registry) => new LimiterMetrics(r) },
-    { provide: LimitMetrics, inject: [Registry], useFactory: (r: Registry) => new LimitMetrics(r) },
+    { provide: LimitMetrics, inject: [Registry, CONFIG], useFactory: (r: Registry, cfg: AppConfig) => new LimitMetrics(r, cfg.rateLimit.tenantLabelMax) },
+    {
+      provide: USAGE_RECORDER,
+      inject: [CONFIG, LIMITER_REDIS, LimitMetrics],
+      useFactory: (cfg: AppConfig, redis: Redis, m: LimitMetrics) => {
+        if (!cfg.rateLimit.usage) return null;
+        const log = new Logger('Usage');
+        let lastLog = 0;
+        return new UsageRecorder(redis, {
+          flushMs: cfg.rateLimit.usageFlushMs,
+          onFlushError: (e, n) => {
+            m.usageDropped.inc(n);
+            if (Date.now() - lastLog > 5_000) {
+              lastLog = Date.now();
+              log.warn(`usage counters not written (${(e as Error).message}): ${n} increments dropped`);
+            }
+          },
+        }).start();
+      },
+    },
+    {
+      provide: LIMITS_HOOKS,
+      inject: [LimitMetrics, USAGE_RECORDER],
+      useFactory: (m: LimitMetrics, usage: UsageRecorder | null): LimitsHooks => ({
+        streamTooLarge: (req) => {
+          const t = req.tenantId ?? 'unknown';
+          m.payload(t, 'stream');
+          if (req.tenantId) usage?.record(req.tenantId, 'payload');
+        },
+      }),
+    },
     {
       provide: RATE_LIMITER,
       inject: [CONFIG, LIMITER_REDIS, LimiterMetrics],
@@ -54,8 +97,8 @@ class LimiterLifecycle implements OnApplicationShutdown {
     },
     {
       provide: LIMITS_MIDDLEWARE,
-      inject: [CONFIG, TENANT_CACHES, RATE_LIMITER, LimitMetrics],
-      useFactory: (cfg: AppConfig, caches: TenantCaches, limiter: RateLimiter, metrics: LimitMetrics) => {
+      inject: [CONFIG, TENANT_CACHES, RATE_LIMITER, LimitMetrics, USAGE_RECORDER],
+      useFactory: (cfg: AppConfig, caches: TenantCaches, limiter: RateLimiter, metrics: LimitMetrics, usage: UsageRecorder | null) => {
         const log = new Logger('Limits');
         let lastLog = 0;
         if (!cfg.rateLimit.enabled) log.warn('RATE_LIMIT_ENABLED=false: no per-tenant rate limit (the payload cap still applies)');
@@ -67,6 +110,8 @@ class LimiterLifecycle implements OnApplicationShutdown {
           enabled: cfg.rateLimit.enabled,
           bodyLimitBytes: cfg.bodyLimitBytes,
           metrics,
+          usage: usage ?? undefined,
+          denyLog: new DenyLog(cfg.rateLimit.denyLogSample, (line) => log.log(line)),
           onLimiterError: (e) => {
             if (Date.now() - lastLog > 5_000) {
               lastLog = Date.now();
@@ -78,6 +123,6 @@ class LimiterLifecycle implements OnApplicationShutdown {
     },
     LimiterLifecycle,
   ],
-  exports: [RATE_LIMITER, LIMITS_MIDDLEWARE, LimitMetrics],
+  exports: [RATE_LIMITER, LIMITS_MIDDLEWARE, LimitMetrics, LIMITS_HOOKS, USAGE_RECORDER],
 })
 export class LimitsModule {}

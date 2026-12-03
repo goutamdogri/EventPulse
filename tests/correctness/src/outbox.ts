@@ -143,7 +143,8 @@ export class OutboxLane {
   }
 
   admin(env: Record<string, string> = {}): NodeProcess {
-    const p = spawnService('admin-api', 'admin-api', { ADMIN_API_KEY: ADMIN_KEY, CONFIG_TOPIC: this.topic, DATABASE_URL: process.env.DATABASE_URL!, ...env });
+    // REDIS_URL: the usage counters (S5-F3) are read from the same test database ingest() writes them to.
+    const p = spawnService('admin-api', 'admin-api', { ADMIN_API_KEY: ADMIN_KEY, CONFIG_TOPIC: this.topic, DATABASE_URL: process.env.DATABASE_URL!, REDIS_URL: process.env.TEST_REDIS_URL ?? 'redis://localhost:6379/15', ...env });
     this.procs.push(p);
     return p;
   }

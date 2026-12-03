@@ -6,6 +6,8 @@
 // 1. rate 10/s, burst 20: a burst of 30 requests gives exactly 20 x 202 and 10 x 429 (Retry-After); after 1 s ~10 more
 // 2. max_payload_bytes: 413 by Content-Length, before the body is read; within the limit 202
 // 3. a limits change made through the admin API is enforced within CFG_INVALIDATION_TARGET_MS
+// 4. S5-F3: the 429 contract (Retry-After + RateLimit-* headers, body with the limits); waiting Retry-After then
+//    retrying succeeds; the admin usage endpoint shows the day's allowed / denied / payload counts
 import { randomUUID } from 'node:crypto';
 import { ADMIN_KEY, OutboxLane, recordMeasurement, waitHttpReady } from '../src/outbox.js';
 import type { NodeProcess } from '../src/outbox.js';
@@ -35,14 +37,14 @@ async function adminCall(admin: NodeProcess, method: string, path: string, body?
 
 const ev = (pad = '') => ({ event_id: randomUUID(), type: 'ratelimit.e2e', occurred_at: new Date().toISOString(), schema_version: 1, payload: { pad } });
 
-async function post(ingest: NodeProcess, key: string, body: object = ev()): Promise<{ status: number; retryAfter: string | null; body: any }> {
+async function post(ingest: NodeProcess, key: string, body: object = ev()): Promise<{ status: number; retryAfter: string | null; headers: Headers; body: any }> {
   const r = await fetch(ingest.url('/v1/events'), {
     method: 'POST',
     headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(15_000),
   });
-  return { status: r.status, retryAfter: r.headers.get('retry-after'), body: await r.json().catch(() => null) };
+  return { status: r.status, retryAfter: r.headers.get('retry-after'), headers: r.headers, body: await r.json().catch(() => null) };
 }
 
 const count = (rs: { status: number }[], s: number) => rs.filter((r) => r.status === s).length;
@@ -160,5 +162,51 @@ describe('per-tenant token bucket at ingest (S5-F1)', () => {
     recordMeasurement('rate_limit_limits_change', { raise_lag_ms: lag, lower_lag_ms: lagDown, target_ms: TARGET_MS });
     expect(lag).toBeLessThan(TARGET_MS);
     expect(lagDown).toBeLessThan(TARGET_MS);
+  });
+
+  it('S5-F3: 429 with every header; waiting Retry-After then retrying succeeds; usage endpoint counts the day', async () => {
+    expect((await adminCall(admin, 'PUT', `/v1/admin/tenants/${lane.tenant}/limits`, LIMITS(2, 4))).status).toBe(200);
+    // Until a 429 shows the new limit (the previous test left rate 1, burst 2).
+    const until = Date.now() + TARGET_MS * 5;
+    let denied: Awaited<ReturnType<typeof post>> | undefined;
+    while (!denied && Date.now() < until) {
+      const rs = await Promise.all(Array.from({ length: 10 }, () => post(ingest, key)));
+      denied = rs.find((r) => r.status === 429 && r.headers.get('ratelimit-limit') === '4');
+      if (!denied) await sleep(50);
+    }
+    expect(denied).toBeDefined();
+    const h = denied!.headers;
+    expect(Number(h.get('retry-after'))).toBeGreaterThanOrEqual(1);
+    expect(h.get('ratelimit-limit')).toBe('4');
+    expect(h.get('ratelimit-remaining')).toBe('0');
+    expect(Number(h.get('ratelimit-reset'))).toBeGreaterThanOrEqual(1);
+    expect(h.get('ratelimit-policy')).toBe('4;w=2');
+    expect(denied!.body).toMatchObject({ statusCode: 429, error: 'rate_limited', limit: { rate_per_s: 2, burst: 4 } });
+    expect(denied!.body.retry_after_ms).toBeGreaterThan(0);
+    expect(denied!.body.retry_after_ms).toBeLessThanOrEqual(500); // one token at 2/s
+
+    // A client that honors Retry-After (whole seconds, rounded up) gets through.
+    await sleep(Number(h.get('retry-after')) * 1_000);
+    const retried = await post(ingest, key);
+    expect(retried.status).toBe(202);
+    expect(retried.headers.get('ratelimit-remaining')).not.toBeNull();
+
+    // Usage: everything this file did today (UTC), flushed every 100 ms.
+    await sleep(500);
+    const today = new Date().toISOString().slice(0, 10);
+    const u = await adminCall(admin, 'GET', `/v1/admin/tenants/${lane.tenant}/usage?from=${today}&to=${today}`);
+    expect(u.status).toBe(200);
+    expect(u.body.days).toHaveLength(1);
+    expect(u.body.totals.denied).toBeGreaterThanOrEqual(10);
+    expect(u.body.totals.allowed).toBeGreaterThanOrEqual(30);
+    expect(u.body.totals.payload).toBe(1);
+    const metrics = await (await fetch(ingest.url('/metrics'))).text();
+    const m = (name: string) => Number(metrics.match(new RegExp(`^${name} (\\d+)`, 'm'))?.[1] ?? NaN);
+    expect(m(`ep_ratelimit_denied_total{tenant="${lane.tenant}",reason="rate"}`)).toBe(u.body.totals.denied);
+    expect(m(`ep_ratelimit_requests_total{tenant="${lane.tenant}",decision="allowed"}`)).toBe(u.body.totals.allowed);
+    recordMeasurement('rate_limit_usage', { totals: u.body.totals });
+
+    expect((await adminCall(admin, 'GET', `/v1/admin/tenants/${lane.tenant}/usage?from=2026-01-01&to=2026-12-31`)).status).toBe(400);
+    expect((await adminCall(admin, 'GET', `/v1/admin/tenants/nobody_${randomUUID().slice(0, 6)}/usage`)).status).toBe(404);
   });
 });

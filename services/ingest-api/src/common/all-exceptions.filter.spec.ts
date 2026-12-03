@@ -48,6 +48,21 @@ describe('AllExceptionsFilter (S2-F5)', () => {
     const r = run(new MessageTooLargeError(2_000_000, 900_000));
     expect(r.status).toBe(413);
     expect(r.headers['Retry-After']).toBeUndefined();
+    expect(r.body).toMatchObject({ error: 'payload_too_large', reason: 'batch_byte_cap' });
+  });
+
+  it('S5-F3: a body-parser 413 (streamed body over the tenant limit) -> payload_too_large with max_payload_bytes', () => {
+    const r = run(Object.assign(new Error('request entity too large'), { status: 413, type: 'entity.too.large', limit: 4096 }));
+    expect(r.status).toBe(413);
+    expect(r.body).toEqual({ statusCode: 413, error: 'payload_too_large', message: 'request entity too large', max_payload_bytes: 4096 });
+  });
+
+  it('S5-F3: 503 is load shedding / dependency failure, never 429', () => {
+    for (const e of [new KafkaUnavailableError('down'), new OverloadedError()]) {
+      const r = run(e);
+      expect(r.status).toBe(503);
+      expect(r.body.error).toBe('Service Unavailable');
+    }
   });
 
   it('other errors stay 500 and do not leak details', () => {

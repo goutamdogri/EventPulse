@@ -55,9 +55,9 @@ const post = async () => {
       body: JSON.stringify(ev()),
     });
     const body: any = await r.json().catch(() => ({}));
-    return { status: r.status, retryAfter: r.headers.get('retry-after'), reason: body.reason, ms: performance.now() - t0 };
+    return { status: r.status, retryAfter: r.headers.get('retry-after'), reason: body.reason, ms: performance.now() - t0, rateLimitRemaining: r.headers.get('ratelimit-remaining') };
   } catch {
-    return { status: 0, retryAfter: null, reason: undefined, ms: performance.now() - t0 };
+    return { status: 0, retryAfter: null, reason: undefined, ms: performance.now() - t0, rateLimitRemaining: null };
   }
 };
 const stats = async () => (await fetch(`${base}/debug/stats`)).json() as Promise<any>;
@@ -186,12 +186,15 @@ describe('Kafka unavailable', () => {
 
   it('API starts while Kafka is down (readyz 503, requests 503); when brokers start it serves 202', async () => {
     stop(BROKERS);
-    startApi();
+    // S5-F3: with the limiter on, a tenant within its limit gets the Kafka 503, never a 429 (the bucket allowed it).
+    startApi({ RATE_LIMIT_ENABLED: 'true' });
     await waitListening(); // boots without Kafka
     expect(await readyz()).toBe(503);
     const r = await post();
     expect(r.status).toBe(503);
     expect(r.retryAfter).toBe('2');
+    expect(['kafka_unavailable', 'overloaded']).toContain(r.reason);
+    expect(r.rateLimitRemaining).not.toBeNull(); // the limiter checked it and let it through
 
     start(BROKERS);
     await waitBrokersHealthy();

@@ -43,6 +43,12 @@ per tenant. After a short lease it waits until a whole lease has refilled. Unuse
 `nodes × (LEASE_SIZE + maxCost − 1)` beyond `rate × T + burst`
 ([ADR 0015](../../docs/adr/0015-redis-vs-in-process-limiter.md)). `MemoryLeaseSource` (the twin) is for tests.
 
+## Usage counters (step 5, S5-F3)
+
+`UsageRecorder` (ingest-api) adds `record(tenant, 'allowed' | 'denied' | 'payload')` to a map and flushes it every
+100 ms as one pipeline of `HINCRBY usage:{tenant}:<yyyymmdd>` + `EXPIRE` 35 days. Counts that cannot be written are
+dropped and reported (never on the request path). `readUsage` + `usageRange` (admin-api) read a range of UTC days.
+
 Metrics: `ep_ratelimit_script_duration_seconds{algorithm}`, `ep_ratelimit_redis_calls_total{algorithm,outcome}`,
 `ep_ratelimit_decisions_total{algorithm,decision}`, `ep_ratelimit_lease_requests_total{outcome}`,
 `ep_ratelimit_lease_granted_tokens_total`, `ep_ratelimit_lease_local_hits_total{decision}`,

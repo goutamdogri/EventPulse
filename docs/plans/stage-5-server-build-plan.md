@@ -598,10 +598,20 @@ ADR 0014 completed: placement (before body parse), algorithm (token bucket), key
 - Unit: header math (retry_ms 1 -> `Retry-After: 1`; 1500 -> 2), body shape, counters incremented with the right labels, label folding.
 - e2e: exhausted bucket -> 429 with all headers; waiting `Retry-After` seconds then retrying succeeds; usage endpoint shows the denied count; Kafka-down path still returns 503 (not 429).
 
+### 5.5 Implementation notes (where the build differs from the plan above)
+
+- **Responses** in `services/ingest-api/src/limits/deny-response.ts`: the 429 body also has `statusCode` (like every other error body); body prefix, `RateLimit-Limit` and `RateLimit-Policy` are built once per (tenant, rate, burst) and written with `writeHead` + `end`. `RateLimit-Reset` = seconds until the bucket is full (`Decision.resetMs`), min 1 on a 429; the policy window is `ceil(burst / rate)` (integer seconds, min 1). Allowed responses carry `RateLimit-Remaining` only (lease mode: the node's local balance).
+- **413 codes:** the exceptions filter maps the body parser's streamed 413 to `payload_too_large` + `max_payload_bytes` (same as the 413 by header), and the batch byte cap to `payload_too_large` + `reason: "batch_byte_cap"` (was `Payload Too Large`). 503 bodies unchanged.
+- **Counting:** `allowed` = passed the limit check (including `RATE_LIMIT_ENABLED=false` and fail-open); `denied` = 429 or 413. A chunked body cut off while streaming is counted `allowed` by the check and then `payload`. Tenant label folding is per node: the first `TENANT_LABEL_MAX` tenants it sees keep their label. Also `ep_ingest_usage_dropped_total`.
+- **Usage counters** live in `packages/ratelimit/src/usage.ts` (`UsageRecorder`, `readUsage`, `usageRange`), shared by ingest-api (writes, through the limiter's Redis client; it now connects when `USAGE_COUNTERS=true` even with the limiter off) and admin-api (reads; new `REDIS_*` config, lazy background client). Key `usage:{tenant}:<yyyymmdd>` (hash tag like the limiter keys). Env: `USAGE_COUNTERS` (true), `USAGE_FLUSH_MS` (100), `DENY_LOG_SAMPLE` (1000), `TENANT_LABEL_MAX` (500).
+- **Usage endpoint** is `GET /v1/admin/tenants/:t/usage?from=&to=` (under `/v1/admin` like every admin route, not `/v1/tenants`), UTC days inclusive, default the last 7, at most 35 (the TTL); 400 bad range, 404 unknown tenant, 503 Redis down.
+- **Deny log:** the 1st, (N+1)th, ... denial per tenant, and at most one line per tenant per second.
+- **Tests:** ingest-api 146 unit (6 new contract / counting tests, 2 filter); ratelimit 40 unit (4 usage) + 26 integration (1 usage against Redis); `tests/correctness/test/rate-limit.e2e-spec.ts` gains the 429-headers / Retry-After / usage test (4 tests); the Kafka-down suite's "starts while Kafka is down" case runs with the limiter on and asserts 503 (with `RateLimit-Remaining`, so the limiter let it through). The test lane's admin-api reads Redis db 15.
+
 ### Done when
 
-- [ ] 429 + `Retry-After` (+ RateLimit headers) on every denial; 503 and 413 distinct.
-- [ ] Per-tenant counts in Prometheus and in the admin usage endpoint; API contract updated.
+- [x] 429 + `Retry-After` (+ RateLimit headers) on every denial; 503 and 413 distinct.
+- [x] Per-tenant counts in Prometheus and in the admin usage endpoint; API contract updated.
 
 ---
 

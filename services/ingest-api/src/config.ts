@@ -33,7 +33,16 @@ function rateLimitConfig(env: NodeJS.ProcessEnv): AppConfig['rateLimit'] {
   const { algorithm } = limiterConfigFromEnv(env);
   const lease = leaseConfigFromEnv(env);
   if (lease.mode === 'lease' && algorithm !== 'token') throw new Error(`LIMITER_MODE=lease needs LIMITER_ALGORITHM=token, got ${algorithm}`);
-  return { enabled: envBool(env, 'RATE_LIMIT_ENABLED', true), algorithm, lease };
+  return {
+    enabled: envBool(env, 'RATE_LIMIT_ENABLED', true),
+    algorithm,
+    lease,
+    // S5-F3 (step 5)
+    tenantLabelMax: envInt(env, 'TENANT_LABEL_MAX', 500, 1),
+    denyLogSample: envInt(env, 'DENY_LOG_SAMPLE', 1_000, 0),
+    usage: envBool(env, 'USAGE_COUNTERS', true),
+    usageFlushMs: envInt(env, 'USAGE_FLUSH_MS', 100, 10),
+  };
 }
 
 export const COMPRESSIONS = ['none', 'gzip', 'snappy', 'lz4', 'zstd'] as const;
@@ -130,7 +139,18 @@ export interface AppConfig {
    * S5-F1 (step 4): per-tenant token bucket before the body is parsed. RATE_LIMIT_ENABLED (true), LIMITER_ALGORITHM
    * (token), LIMITER_MODE direct | lease (+ LEASE_*). Disabled = the payload cap still applies.
    */
-  rateLimit: { enabled: boolean; algorithm: Algorithm; lease: LeaseEnvConfig };
+  rateLimit: {
+    enabled: boolean;
+    algorithm: Algorithm;
+    lease: LeaseEnvConfig;
+    /** TENANT_LABEL_MAX: distinct tenant label values per metric; the rest are __other__. */
+    tenantLabelMax: number;
+    /** DENY_LOG_SAMPLE: log 1 denial in N (0 = never), and at most one line per tenant per second. */
+    denyLogSample: number;
+    /** USAGE_COUNTERS: durable per-tenant daily counters usage:{tenant}:<yyyymmdd> in REDIS_URL. */
+    usage: boolean;
+    usageFlushMs: number;
+  };
   logEnabled: boolean;
   retryAfterS: number;
   kafka: KafkaClientConfig;

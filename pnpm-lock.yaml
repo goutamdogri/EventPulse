@@ -560,6 +560,12 @@ importers:
       '@eventpulse/outbox':
         specifier: workspace:*
         version: link:../../packages/outbox
+      '@eventpulse/ratelimit':
+        specifier: workspace:*
+        version: link:../../packages/ratelimit
+      '@eventpulse/redis':
+        specifier: workspace:*
+        version: link:../../packages/redis
       '@eventpulse/retry':
         specifier: workspace:*
         version: link:../../packages/retry
@@ -593,6 +599,9 @@ importers:
       class-validator:
         specifier: ^0.15.1
         version: 0.15.1
+      ioredis:
+        specifier: ^6.1.0
+        version: 6.1.0(supports-color@7.2.0)
       pg:
         specifier: ^8.23.1
         version: 8.23.1

@@ -18,10 +18,14 @@ import { RulesService } from './rules/rules.service.js';
 import { ConfigSerdeService } from './tenant-config/config-serde.service.js';
 import { TenantConfigController } from './tenant-config/tenant-config.controller.js';
 import { TenantConfigService } from './tenant-config/tenant-config.service.js';
+import { Logger } from '@nestjs/common';
+import { createRedis } from '@eventpulse/redis';
+import { UsageController } from './usage/usage.controller.js';
+import { USAGE_REDIS, UsageService } from './usage/usage.service.js';
 
 @Module({
   imports: [ConfigModule, DbModule],
-  controllers: [TenantConfigController, LimitsController, RulesController, EndpointsController, ApiKeysController, ObservabilityController, FaultsController],
+  controllers: [TenantConfigController, LimitsController, RulesController, EndpointsController, ApiKeysController, UsageController, ObservabilityController, FaultsController],
   providers: [
     AdminMetrics,
     ConfigSerdeService,
@@ -31,6 +35,17 @@ import { TenantConfigService } from './tenant-config/tenant-config.service.js';
     RulesService,
     EndpointsService,
     ApiKeysService,
+    UsageService,
+    {
+      // S5-F3: the main Redis (ep-main), read only, for the usage counters ingest-api writes.
+      provide: USAGE_REDIS,
+      inject: [CONFIG],
+      useFactory: (c: AppConfig) => {
+        const r = createRedis(c.redis, { profile: 'background', name: 'admin-usage', log: new Logger('UsageRedis'), lazyConnect: true });
+        r.on('error', () => undefined);
+        return r;
+      },
+    },
     { provide: FAULT_INJECTOR, inject: [CONFIG], useFactory: (c: AppConfig) => new FaultInjector(c.faults) },
   ],
 })

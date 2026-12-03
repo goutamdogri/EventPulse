@@ -12,16 +12,21 @@
 //                        Redis failing -> let through (fail open) and count it; the policy is step 6
 //
 // RATE_LIMIT_ENABLED=false skips 4 only (the payload cap is part of the same requirement).
-// The 429 here is the minimal contract (status, Retry-After, error code); step 5 adds the RateLimit-* headers and
-// per-tenant counting.
+// S5-F3 (step 5): the 429 / 413 contract (deny-response.ts: Retry-After + RateLimit-* headers, pre-serialized
+// bodies), per-tenant counters (ep_ratelimit_requests_total / _denied_total) and durable usage counters in Redis
+// (allowed = passed this check, denied = 429, payload = 413), sampled deny logs.
 import type { NextFunction, Request, Response } from 'express';
 import { UnauthorizedError, authenticate } from '@eventpulse/tenant-auth';
 import type { KeyResolver } from '@eventpulse/tenant-auth';
 import { DEFAULT_TENANT_LIMITS } from '@eventpulse/tenant-config';
 import type { EffectiveLimits } from '@eventpulse/tenant-config';
 import type { RateLimiter } from '@eventpulse/ratelimit';
+import type { UsageField } from '@eventpulse/ratelimit';
 import type { LimitedRequest } from './body-limit.js';
 import type { LimitMetrics, LimitOutcome } from './limit-metrics.js';
+import { DenyLog, DenyResponses, payloadTooLarge } from './deny-response.js';
+
+export { retryAfterSeconds } from './deny-response.js';
 
 export type TenantLimits = Pick<EffectiveLimits, 'rate_per_s' | 'burst' | 'max_payload_bytes'>;
 
@@ -39,20 +44,26 @@ export interface LimitsDeps {
   /** Paths checked (POST only). */
   paths?: readonly string[];
   onLimiterError?: (e: unknown) => void;
+  /** Durable per-tenant counters (UsageRecorder.record): synchronous, never throws. */
+  usage?: { record(tenant: string, field: UsageField): void };
+  /** Sampled deny logging (DENY_LOG_SAMPLE). */
+  denyLog?: DenyLog;
 }
 
 const DEFAULTS: TenantLimits = DEFAULT_TENANT_LIMITS;
 
-/** Retry-After in delta-seconds: ceil(ms / 1000), at least 1. */
-export const retryAfterSeconds = (ms: number) => Math.max(1, Math.ceil(ms / 1000));
-
 export function limitsMiddleware(d: LimitsDeps) {
   const paths = new Set(d.paths ?? ['/v1/events']);
+  const deny = new DenyResponses();
   return async (req: Request, res: Response, next: NextFunction) => {
     if (req.method !== 'POST' || !paths.has(req.path)) return next();
     const t0 = process.hrtime.bigint();
     const done = (o: LimitOutcome) => d.metrics?.checkSeconds.labels(o).observe(Number(process.hrtime.bigint() - t0) / 1e9);
     const r = req as LimitedRequest;
+    const passed = (tenant: string) => {
+      d.metrics?.allowed(tenant);
+      d.usage?.record(tenant, 'allowed');
+    };
     try {
       // 1. who
       let tenant: string;
@@ -80,14 +91,16 @@ export function limitsMiddleware(d: LimitsDeps) {
       r.maxPayloadBytes = max;
       const len = Number(req.headers['content-length']);
       if (Number.isFinite(len) && len > max) {
-        d.metrics?.payloadRejected.labels(tenant, 'header').inc();
+        d.metrics?.payload(tenant, 'header');
+        d.usage?.record(tenant, 'payload');
+        d.denyLog?.denied(tenant, `payload ${len} > ${max} bytes`);
         done('payload_too_large');
-        res.setHeader('Connection', 'close'); // do not read a body we refused
-        return res.status(413).json({ statusCode: 413, error: 'payload_too_large', message: `body of ${len} bytes exceeds max_payload_bytes ${max}`, max_payload_bytes: max });
+        return payloadTooLarge(res, len, max);
       }
 
       // 4. rate
       if (!d.enabled || !d.limiter) {
+        passed(tenant);
         done('disabled');
         return next();
       }
@@ -97,15 +110,19 @@ export function limitsMiddleware(d: LimitsDeps) {
       } catch (e) {
         d.metrics?.limiterErrors.inc();
         d.onLimiterError?.(e);
+        passed(tenant);
         done('limiter_error');
         return next(); // fail open until the step-6 failure policy
       }
       if (!decision.allowed) {
+        d.metrics?.deny(tenant, 'rate');
+        d.usage?.record(tenant, 'denied');
+        d.denyLog?.denied(tenant, `rate ${limits.rate_per_s}/s burst ${limits.burst}`);
         done('rate_limited');
-        const ms = decision.retryAfterMs < 0 ? 1_000 : decision.retryAfterMs;
-        res.setHeader('Retry-After', String(retryAfterSeconds(ms)));
-        return res.status(429).json({ statusCode: 429, error: 'rate_limited', message: `tenant ${tenant} is over its rate limit`, retry_after_ms: ms });
+        return deny.tooMany(res, tenant, limits, decision);
       }
+      res.setHeader('RateLimit-Remaining', String(decision.remaining));
+      passed(tenant);
       done('allowed');
       return next();
     } catch (e) {

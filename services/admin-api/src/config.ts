@@ -7,6 +7,8 @@ import type { FaultConfig } from '@eventpulse/fault-injector';
 import { TOPIC_CONFIG_CHANGED } from '@eventpulse/outbox';
 import { DEFAULT_TENANT_LIMITS } from '@eventpulse/tenant-config';
 import { parseMasterKey } from '@eventpulse/webhook-signing';
+import { redisConfigFromEnv } from '@eventpulse/redis';
+import type { RedisConfig } from '@eventpulse/redis';
 import type { MasterKey } from '@eventpulse/webhook-signing';
 
 export const CONFIG = Symbol('CONFIG');
@@ -36,6 +38,8 @@ export interface AppConfig {
   webhookAllowHttp: boolean;
   /** LIMITS_MAX_PAYLOAD_BYTES: the ingest nodes' BODY_LIMIT; no tenant may be given a larger max_payload_bytes. */
   limitsMaxPayloadBytes: number;
+  /** S5-F3: REDIS_* (the main Redis, where ingest-api writes the usage counters). Connected on first use. */
+  redis: RedisConfig;
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
@@ -63,6 +67,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     webhookSecretKey: env.WEBHOOK_SECRET_KEY ? parseMasterKey(env.WEBHOOK_SECRET_KEY) : null,
     webhookAllowHttp: envBool(env, 'WEBHOOK_ALLOW_HTTP', false),
     limitsMaxPayloadBytes: envInt(env, 'LIMITS_MAX_PAYLOAD_BYTES', DEFAULT_TENANT_LIMITS.max_payload_bytes, 256),
+    redis: redisConfigFromEnv(env),
   };
 }
 

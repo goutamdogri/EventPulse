@@ -6,7 +6,8 @@ import { MemoryLimiter } from '@eventpulse/ratelimit';
 import type { RateLimiter } from '@eventpulse/ratelimit';
 import { StaticKeyResolver } from '@eventpulse/tenant-auth';
 import { parseBytes, perRequestJson } from './body-limit.js';
-import { LimitMetrics } from './limit-metrics.js';
+import { LimitMetrics, OTHER_TENANT, TenantLabels } from './limit-metrics.js';
+import { DenyLog, rateLimitPolicy } from './deny-response.js';
 import { limitsMiddleware, retryAfterSeconds } from './limits.middleware.js';
 import type { LimitsDeps, TenantLimits } from './limits.middleware.js';
 
@@ -15,7 +16,7 @@ const LIMITS: Record<string, TenantLimits> = {
   t2: { rate_per_s: 10, burst: 100, max_payload_bytes: 2_000 },
 };
 
-function app(over: Partial<LimitsDeps> = {}, clock = { t: 1_000_000 }) {
+function app(over: Partial<LimitsDeps> = {}, clock = { t: 1_000_000 }, tenantLabelMax = 500) {
   const parsed: string[] = [];
   const handled: string[] = [];
   const registry = new Registry();
@@ -26,12 +27,12 @@ function app(over: Partial<LimitsDeps> = {}, clock = { t: 1_000_000 }) {
     limiter: new MemoryLimiter('token', { clock: { now: () => clock.t } }),
     enabled: true,
     bodyLimitBytes: 1_024,
-    metrics: new LimitMetrics(registry),
+    metrics: new LimitMetrics(registry, tenantLabelMax),
     ...over,
   };
   const a = express();
   a.use(limitsMiddleware(deps));
-  const json = perRequestJson(deps.bodyLimitBytes, (req) => deps.metrics!.payloadRejected.labels(req.tenantId ?? 'unknown', 'stream').inc());
+  const json = perRequestJson(deps.bodyLimitBytes, (req) => deps.metrics!.payload(req.tenantId ?? 'unknown', 'stream'));
   a.use((req, res, next) => {
     parsed.push(req.path); // the body parser's spy: what reached it
     return json(req, res, next);
@@ -165,3 +166,91 @@ describe('helpers', () => {
     expect(() => parseBytes('lots')).toThrow();
   });
 });
+
+describe('429 contract and per-tenant counting (S5-F3)', () => {
+  it('429: Retry-After + RateLimit-* headers and the body with the tenant limits; allowed: RateLimit-Remaining', async () => {
+    const { a } = app();
+    const remaining: string[] = [];
+    for (let i = 0; i < 3; i++) remaining.push((await post(a, 'k1')).headers['ratelimit-remaining']);
+    expect(remaining).toEqual(['2', '1', '0']);
+    const r = await post(a, 'k1');
+    expect(r.status).toBe(429);
+    expect(r.headers['content-type']).toMatch(/^application\/json/);
+    expect(r.headers).toMatchObject({
+      'retry-after': '1',
+      'ratelimit-limit': '3',
+      'ratelimit-remaining': '0',
+      'ratelimit-reset': '1', // 300 ms to a full bucket -> 1 s
+      'ratelimit-policy': '3;w=1',
+    });
+    expect(r.body).toEqual({ statusCode: 429, error: 'rate_limited', message: 'tenant t1 is over its rate limit', limit: { rate_per_s: 10, burst: 3 }, retry_after_ms: 100 });
+  });
+
+  it('header math: Retry-After ceil and min 1; policy window = ceil(burst / rate), min 1', () => {
+    expect([1, 999, 1000, 1001, 1500].map(retryAfterSeconds)).toEqual([1, 1, 1, 2, 2]);
+    expect(rateLimitPolicy({ rate_per_s: 100, burst: 200 })).toBe('200;w=2');
+    expect(rateLimitPolicy({ rate_per_s: 10, burst: 25 })).toBe('25;w=3');
+    expect(rateLimitPolicy({ rate_per_s: 1_000, burst: 10 })).toBe('10;w=1');
+  });
+
+  it('counters by tenant and decision / reason; usage records allowed, denied and payload', async () => {
+    const usage: string[] = [];
+    const { a, registry } = app({ usage: { record: (t, f) => usage.push(`${t}:${f}`) } });
+    for (let i = 0; i < 4; i++) await post(a, 'k1'); // 3 allowed, 1 rate
+    await post(a, 'k2', { pad: 'x'.repeat(1_500) }); // 413 (BODY_LIMIT 1024)
+    await post(a, null); // 401: not a tenant, not counted
+    const text = await registry.metrics();
+    expect(text).toMatch(/ep_ratelimit_requests_total\{tenant="t1",decision="allowed"\} 3/);
+    expect(text).toMatch(/ep_ratelimit_requests_total\{tenant="t1",decision="denied"\} 1/);
+    expect(text).toMatch(/ep_ratelimit_denied_total\{tenant="t1",reason="rate"\} 1/);
+    expect(text).toMatch(/ep_ratelimit_requests_total\{tenant="t2",decision="denied"\} 1/);
+    expect(text).toMatch(/ep_ratelimit_denied_total\{tenant="t2",reason="payload"\} 1/);
+    expect(usage).toEqual(['t1:allowed', 't1:allowed', 't1:allowed', 't1:denied', 't2:payload']);
+  });
+
+  it('a 413 found while streaming is counted like the one by header', async () => {
+    const { a, registry } = app();
+    const status = await new Promise<number>((resolve, reject) => {
+      const server = a.listen(0, () => {
+        const q = nodeHttp.request({ port: (server.address() as any).port, method: 'POST', path: '/v1/events', headers: { authorization: 'Bearer k1', 'content-type': 'application/json', 'transfer-encoding': 'chunked' } }, (res) => {
+          res.resume();
+          res.on('end', () => server.close(() => resolve(res.statusCode!)));
+        });
+        q.on('error', reject);
+        q.end(JSON.stringify({ pad: 'x'.repeat(400) }));
+      });
+    });
+    expect(status).toBe(413);
+    expect(await registry.metrics()).toMatch(/ep_ratelimit_denied_total\{tenant="t1",reason="payload"\} 1/);
+  });
+
+  it('tenant labels fold into __other__ past TENANT_LABEL_MAX', async () => {
+    const labels = new TenantLabels(2);
+    expect(['a', 'b', 'c', 'a', 'd'].map((t) => labels.label(t))).toEqual(['a', 'b', OTHER_TENANT, 'a', OTHER_TENANT]);
+    const { a, registry } = app({}, undefined, 1);
+    await post(a, 'k1');
+    await post(a, 'k2');
+    const text = await registry.metrics();
+    expect(text).toMatch(/ep_ratelimit_requests_total\{tenant="t1",decision="allowed"\} 1/);
+    expect(text).toMatch(/ep_ratelimit_requests_total\{tenant="__other__",decision="allowed"\} 1/);
+    expect(text).not.toContain('tenant="t2"');
+  });
+
+  it('deny log: 1 in DENY_LOG_SAMPLE, at most one line per tenant per second, 0 = never', () => {
+    const lines: string[] = [];
+    let now = 0;
+    const log = new DenyLog(10, (l) => lines.push(l), () => now);
+    for (let i = 0; i < 25; i++) log.denied('t', 'rate'); // denials 1, 11, 21 are sampled; same second -> 1 line
+    expect(lines).toHaveLength(1);
+    now = 1_000;
+    for (let i = 0; i < 10; i++) log.denied('t', 'rate'); // 31 sampled, a second later
+    expect(lines).toHaveLength(2);
+    log.denied('u', 'payload'); // another tenant: its own budget
+    expect(lines).toHaveLength(3);
+    const never: string[] = [];
+    const off = new DenyLog(0, (l) => never.push(l));
+    for (let i = 0; i < 5; i++) off.denied('t', 'rate');
+    expect(never).toEqual([]);
+  });
+});
+

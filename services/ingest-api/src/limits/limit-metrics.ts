@@ -1,16 +1,42 @@
-// S5-F1 (step 4) metrics of the ingest limit check. Per-tenant allowed / denied counters are step 5's.
+// Metrics of the ingest limit check: S5-F1 (step 4) the check itself and payload rejections; S5-F3 (step 5) the
+// per-tenant allowed / denied counters. Tenant labels are bounded: only authenticated tenants get here, and past
+// TENANT_LABEL_MAX distinct tenants the rest are folded into "__other__" (the durable per-tenant numbers are the
+// usage counters in Redis, which have no such limit).
 import { Counter, Histogram } from '@prometheus-io/client';
 import type { Registry } from '@prometheus-io/client';
 
 export type LimitOutcome = 'allowed' | 'rate_limited' | 'payload_too_large' | 'unauthorized' | 'store_error' | 'limiter_error' | 'disabled';
+/** inflight: the per-node bulkhead (step 7). */
+export type DenyReason = 'rate' | 'payload' | 'inflight';
+
+export const OTHER_TENANT = '__other__';
+
+/** The first `max` tenants seen keep their own label value; later ones share OTHER_TENANT. */
+export class TenantLabels {
+  private readonly seen = new Set<string>();
+  constructor(readonly max: number) {}
+  label(tenant: string): string {
+    if (this.seen.has(tenant)) return tenant;
+    if (this.seen.size < this.max) {
+      this.seen.add(tenant);
+      return tenant;
+    }
+    return OTHER_TENANT;
+  }
+}
 
 export class LimitMetrics {
   readonly checkSeconds: Histogram<string>;
   readonly payloadRejected: Counter<string>;
   readonly limiterErrors: Counter<string>;
+  readonly requests: Counter<string>;
+  readonly denied: Counter<string>;
+  readonly usageDropped: Counter<string>;
+  readonly tenants: TenantLabels;
 
-  constructor(registry: Registry) {
+  constructor(registry: Registry, tenantLabelMax = 500) {
     const registers = [registry];
+    this.tenants = new TenantLabels(tenantLabelMax);
     this.checkSeconds = new Histogram({
       name: 'ep_ingest_limit_check_duration_seconds',
       help: 'The whole pre-body limit check of POST /v1/events (auth, tenant limits, payload cap, limiter), by outcome.',
@@ -29,5 +55,37 @@ export class LimitMetrics {
       help: 'Limiter calls that failed (Redis down / slow): the request was let through (fail open until the step-6 policy).',
       registers,
     });
+    this.requests = new Counter({
+      name: 'ep_ratelimit_requests_total',
+      help: 'Authenticated POST /v1/events by tenant and limit decision (denied = 429 rate or 413 payload; allowed = passed the check).',
+      labelNames: ['tenant', 'decision'],
+      registers,
+    });
+    this.denied = new Counter({
+      name: 'ep_ratelimit_denied_total',
+      help: 'Denied requests by tenant and reason (rate = 429, payload = 413, inflight = per-node bulkhead).',
+      labelNames: ['tenant', 'reason'],
+      registers,
+    });
+    this.usageDropped = new Counter({
+      name: 'ep_ingest_usage_dropped_total',
+      help: 'Usage counter increments that could not be written to Redis (flush failed or too many pending tenants).',
+      registers,
+    });
+  }
+
+  allowed(tenant: string): void {
+    this.requests.labels(this.tenants.label(tenant), 'allowed').inc();
+  }
+
+  deny(tenant: string, reason: DenyReason): void {
+    const t = this.tenants.label(tenant);
+    this.requests.labels(t, 'denied').inc();
+    this.denied.labels(t, reason).inc();
+  }
+
+  payload(tenant: string, by: 'header' | 'stream'): void {
+    this.payloadRejected.labels(this.tenants.label(tenant), by).inc();
+    this.deny(tenant, 'payload');
   }
 }

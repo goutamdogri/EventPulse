@@ -6,11 +6,11 @@
   "license": "UNLICENSED",
   "type": "module",
   "scripts": {
-    "build": "pnpm --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/outbox --filter @eventpulse/rules --filter @eventpulse/tenant-config --filter @eventpulse/webhook-signing build && nest build",
+    "build": "pnpm --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/outbox --filter @eventpulse/rules --filter @eventpulse/tenant-config --filter @eventpulse/webhook-signing --filter @eventpulse/redis --filter @eventpulse/ratelimit build && nest build",
     "start": "nest start",
     "start:prod": "node --env-file=.env dist/main.js",
     "seed": "node --env-file-if-exists=.env dist/seed.js",
-    "pretest": "pnpm --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/outbox --filter @eventpulse/rules --filter @eventpulse/tenant-config --filter @eventpulse/webhook-signing build",
+    "pretest": "pnpm --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/outbox --filter @eventpulse/rules --filter @eventpulse/tenant-config --filter @eventpulse/webhook-signing --filter @eventpulse/redis --filter @eventpulse/ratelimit build",
     "test": "vitest run",
     "test:integration": "vitest run --config ./vitest.config.integration.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json"
@@ -19,6 +19,8 @@
     "@eventpulse/fault-injector": "workspace:*",
     "@eventpulse/kafka-config": "workspace:*",
     "@eventpulse/outbox": "workspace:*",
+    "@eventpulse/ratelimit": "workspace:*",
+    "@eventpulse/redis": "workspace:*",
     "@eventpulse/retry": "workspace:*",
     "@eventpulse/rules": "workspace:*",
     "@eventpulse/schema": "workspace:*",
@@ -30,6 +32,7 @@
     "@prometheus-io/client": "^0.16.1",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.15.1",
+    "ioredis": "^6.1.0",
     "pg": "^8.23.1",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1"

@@ -101,19 +101,19 @@
     "measured_at": "2026-12-03T13:41:15.099Z"
   },
   "rate_limit_ingest_burst": {
-    "burst_ms": 139,
+    "burst_ms": 93,
     "first_accepted": 20,
-    "after_1s_ms": 33,
-    "second_accepted": 11,
+    "after_1s_ms": 20,
+    "second_accepted": 10,
     "rate": 10,
     "burst": 20,
-    "measured_at": "2026-12-03T15:19:07.428Z"
+    "measured_at": "2026-12-03T15:37:24.052Z"
   },
   "rate_limit_limits_change": {
-    "raise_lag_ms": 46,
-    "lower_lag_ms": 62,
+    "raise_lag_ms": 39,
+    "lower_lag_ms": 54,
     "target_ms": 2000,
-    "measured_at": "2026-12-03T15:19:09.743Z"
+    "measured_at": "2026-12-03T15:37:26.322Z"
   },
   "rate_limit_multi_node_direct": {
     "nodes": 3,
@@ -156,5 +156,13 @@
     "lease_calls": 809,
     "admitted_per_lease_call": 2.59,
     "measured_at": "2026-12-03T15:05:56.325Z"
+  },
+  "rate_limit_usage": {
+    "totals": {
+      "allowed": 68,
+      "denied": 124,
+      "payload": 1
+    },
+    "measured_at": "2026-12-03T15:37:27.916Z"
   }
 }

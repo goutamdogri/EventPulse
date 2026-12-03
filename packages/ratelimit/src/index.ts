@@ -8,3 +8,4 @@ export { MemoryFixedWindow, MemorySlidingLog, MemorySlidingWindow, MemoryTokenBu
 export type { Raw } from './memory/algorithms.js';
 export { ExpiringMap } from './memory/state.js';
 export * from './lease.js';
+export * from './usage.js';

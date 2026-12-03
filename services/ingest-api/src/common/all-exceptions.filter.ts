@@ -30,6 +30,10 @@ export class AllExceptionsFilter implements ExceptionFilter {
     }
     // body-parser errors (413 too large, 400 bad JSON) are http-errors, not HttpException
     const status = err?.status ?? err?.statusCode;
+    // S5-F3: a body over the tenant's max_payload_bytes found while streaming: the same 413 as the one by header.
+    if (status === 413 && err?.type === 'entity.too.large') {
+      return res.status(413).json({ statusCode: 413, error: 'payload_too_large', message: err.message, max_payload_bytes: err.limit });
+    }
     if (typeof status === 'number' && status >= 400 && status < 500) {
       return res.status(status).json({
         statusCode: status,
@@ -60,7 +64,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
     // Event larger than the batch byte cap (only reachable if BODY_LIMIT is raised above it): the client's
     // fault, never retryable, so 413 like the edge limit, not 500.
     if (err instanceof MessageTooLargeError) {
-      return res.status(413).json({ statusCode: 413, error: 'Payload Too Large', message: err.message });
+      return res.status(413).json({ statusCode: 413, error: 'payload_too_large', message: err.message, reason: 'batch_byte_cap' });
     }
     // Kafka unavailable, ingest queue full, or the instance is shutting down (SIGTERM drain in progress):
     // 503 + Retry-After. The client retries with the same event_id (another instance, or this one restarted).
