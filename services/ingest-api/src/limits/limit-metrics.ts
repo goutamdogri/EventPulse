@@ -5,7 +5,7 @@
 import { Counter, Histogram } from '@prometheus-io/client';
 import type { Registry } from '@prometheus-io/client';
 
-export type LimitOutcome = 'allowed' | 'rate_limited' | 'payload_too_large' | 'unauthorized' | 'store_error' | 'limiter_error' | 'limiter_unavailable' | 'disabled';
+export type LimitOutcome = 'allowed' | 'rate_limited' | 'payload_too_large' | 'inflight' | 'unauthorized' | 'store_error' | 'limiter_error' | 'limiter_unavailable' | 'disabled';
 /** inflight: the per-node bulkhead (step 7). */
 export type DenyReason = 'rate' | 'payload' | 'inflight';
 
@@ -32,6 +32,8 @@ export class LimitMetrics {
   readonly requests: Counter<string>;
   readonly denied: Counter<string>;
   readonly usageDropped: Counter<string>;
+  readonly requestSeconds: Histogram<string>;
+  readonly nodeShed: Counter<string>;
   readonly tenants: TenantLabels;
 
   constructor(registry: Registry, tenantLabelMax = 500) {
@@ -67,11 +69,28 @@ export class LimitMetrics {
       labelNames: ['tenant', 'reason'],
       registers,
     });
+    // S5-F10 (step 7): the number the isolation bound is stated on (server side; the test measures at the client too).
+    this.requestSeconds = new Histogram({
+      name: 'ep_http_request_duration_seconds',
+      help: 'POST /v1/events from the limit check to the end of the response, by tenant (folded past TENANT_LABEL_MAX; unauthenticated = none) and status class.',
+      labelNames: ['route', 'tenant', 'status_class'],
+      buckets: [0.0005, 0.001, 0.0025, 0.005, 0.0075, 0.01, 0.015, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5],
+      registers,
+    });
+    this.nodeShed = new Counter({
+      name: 'ep_ingest_node_shed_total',
+      help: 'POST /v1/events refused with 503 node_overloaded: INGEST_MAX_INFLIGHT requests were already in flight on the node.',
+      registers,
+    });
     this.usageDropped = new Counter({
       name: 'ep_ingest_usage_dropped_total',
       help: 'Usage counter increments that could not be written to Redis (flush failed or too many pending tenants).',
       registers,
     });
+  }
+
+  observeRequest(tenant: string | undefined, status: number, seconds: number): void {
+    this.requestSeconds.labels('/v1/events', tenant ? this.tenants.label(tenant) : 'none', `${Math.floor(status / 100)}xx`).observe(seconds);
   }
 
   allowed(tenant: string): void {

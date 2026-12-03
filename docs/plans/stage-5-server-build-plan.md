@@ -699,10 +699,22 @@ The PRD table with columns Dependency / Failure / Policy / Rationale / Measured 
 - Unit: bulkhead semaphore (acquire/release on finish, error, and client abort).
 - The isolation test above (also runnable as `make isolation-test [SHORT=1]`).
 
+### 7.6 Implementation notes (where the build differs from the plan above)
+
+- **Bulkhead and node guard** live in the limits middleware (`src/limits/bulkhead.ts`). The node guard runs first, before authentication: 503 `node_overloaded` + `Retry-After: RETRY_AFTER_S`, `INGEST_MAX_INFLIGHT` default 4 096, 0 = off. The tenant bulkhead runs after the rate check: the token is already spent. It answers 429 `{error: "too_many_inflight", reason: "inflight", max_inflight}` with `Retry-After: 1` and counts `ep_ratelimit_denied_total{reason=inflight}` and usage `denied`. It applies only with `RATE_LIMIT_ENABLED` (`TENANT_BULKHEAD`, default true), so the limits-off phase has neither. Slots are released once, on `finish` or `close` (`releaseOnClose`).
+- **Per-tenant latency** `ep_http_request_duration_seconds{route,tenant,status_class}` is observed by the limits middleware (POST `/v1/events` only; `tenant="none"` before authentication), with the same folding as step 5.
+- **Queue share:** `ep_ingest_queue_tenant_messages{tenant}` and `ep_ingest_queue_top_tenant_share` count each tenant's events from enqueue to Kafka ack (`EventsService.publish`). The fairness knob is not built: measured, not enforced. Also `ep_ingest_inflight` and `ep_ingest_bulkhead_tenants`.
+- **Denied-path benchmark** (`denied-path.bench.spec.ts`): the middleware called directly, 20 000 denials: p50 0.006 ms, p99 0.016 ms. Allocation is reported, not asserted (not measurable reliably without `--expose-gc`).
+- **The automated test** spawns its own stack through the correctness lane (admin-api + relay + one ingest node per phase, `OutboxLane.addTenant` for the extra tenants) instead of a running stack. The flood is a separate process (`tests/isolation/src/flood.ts`), so the client that measures normal tenants does not share its event loop. Open-loop load with latency from the scheduled send time. A 5 s warm-up per phase is discarded (`WARMUP_S`): without it a fresh node's first-second stall made baseline p99 800 ms. "Kafka lag per partition" is recorded as events written per partition (the topic has no consumer in this test). Redis CPU is the whole server's.
+- **Results** (60 s phases): normal p99 baseline 85.6 ms, limits off 93.1 ms, limits on 72.6 ms (ratio 0.85 ≤ 1.2); flood held to 20.3/s; API CPU 15.7 / 59.7 / 29.2 %. The 20 s run: 76 / 115 / 79 ms. Details in `docs/design/isolation.md`.
+- **k6 harness** `loadtests/k6/multi-tenant.js` with per-tenant thresholds (k6 only reports tagged sub-metrics a threshold names) and `scripts/seed-isolation-tenants.sh` / `make seed-isolation-tenants`. Checked with `k6 inspect`, not run against a stack in this step: the automated test is the claim.
+- **One end-of-response hook per request** (latency + node guard + bulkhead slot in one closure): the Stage 2 "memory stays flat under a flood while Kafka is down" test saw heapUsed drift 73 -> 126 MB with one hook per concern. It is not a leak: with the old space capped at 160 MB the same build stayed at 33 MB. It is uncollected garbage under V8's default limit, which grows with per-request allocation. That test now runs its API with `--max-old-space-size=256`, so it measures live memory (a leak still fails it). `limiter-failure.e2e-spec.ts` sets `TENANT_BULKHEAD=false`: its 150-request concurrent bursts would hit the default `max_inflight` 64 before the limiter.
+- **Tests:** ingest-api 151 unit (7 bulkhead / node guard / latency / queue share, 1 denied-path benchmark); `make isolation-test [SHORT=1]`.
+
 ### Done when
 
-- [ ] Bulkheads and per-tenant latency metrics in place; harness and automated test exist.
-- [ ] The automated test passes the 20 % bound with limits on, and the limits-off phase is recorded for comparison.
+- [x] Bulkheads and per-tenant latency metrics in place; harness and automated test exist.
+- [x] The automated test passes the 20 % bound with limits on, and the limits-off phase is recorded for comparison.
 
 ---
 

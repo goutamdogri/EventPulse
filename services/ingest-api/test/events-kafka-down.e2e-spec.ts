@@ -214,7 +214,11 @@ describe('Kafka unavailable', () => {
   }, 240_000);
 
   it('memory stays flat under a sustained flood while Kafka is down; queue never exceeds BATCH_MAX_QUEUE', async () => {
-    startApi();
+    // A bounded old space (256 MB): heapUsed then tracks LIVE memory. With V8's default limit, uncollected garbage
+    // drifts upward for minutes before a full GC, and that drift grows with per-request allocation (S5 added some):
+    // 73 -> 126 MB unbounded vs 33 -> 33 MB with a 160 MB cap, same build. A real leak still fails this: the heap
+    // climbs to the cap, or the process dies of OOM.
+    startApi({ NODE_OPTIONS: '--max-old-space-size=256' });
     await waitListening();
     await waitReady();
     stop(BROKERS);

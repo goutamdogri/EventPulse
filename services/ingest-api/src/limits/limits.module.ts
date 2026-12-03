@@ -7,7 +7,7 @@
 import { Global, Inject, Injectable, Logger, Module } from '@nestjs/common';
 import type { OnApplicationShutdown } from '@nestjs/common';
 import type { Redis } from 'ioredis';
-import { Registry } from '@prometheus-io/client';
+import { Gauge, Registry } from '@prometheus-io/client';
 import { RedisMetrics, closeRedis, createRedis } from '@eventpulse/redis';
 import { LeaseLimiter, LimiterMetrics, RedisLeaseSource, ResilientLimiter, UsageRecorder, createLimiter } from '@eventpulse/ratelimit';
 import type { RateLimiter } from '@eventpulse/ratelimit';
@@ -18,6 +18,8 @@ import { TENANT_CACHES } from '../tenant-cache/tenant-cache.module.js';
 import type { LimitedRequest } from './body-limit.js';
 import { DenyLog } from './deny-response.js';
 import { LimitMetrics } from './limit-metrics.js';
+import { NodeGuard, TenantBulkhead } from './bulkhead.js';
+import { TenantQueueShare } from './queue-share.js';
 import { limitsMiddleware } from './limits.middleware.js';
 
 export const LIMITER_REDIS = Symbol('LIMITER_REDIS');
@@ -27,6 +29,9 @@ export const USAGE_RECORDER = Symbol('USAGE_RECORDER');
 export const LIMITS_HOOKS = Symbol('LIMITS_HOOKS');
 export const USAGE_REDIS = Symbol('USAGE_REDIS');
 export const LIMITER_READINESS = Symbol('LIMITER_READINESS');
+export const QUEUE_SHARE = Symbol('QUEUE_SHARE');
+export const NODE_GUARD = Symbol('NODE_GUARD');
+export const TENANT_BULKHEAD = Symbol('TENANT_BULKHEAD');
 
 /**
  * /readyz: under LIMITER_FAILURE_POLICY=closed a node whose limiter Redis is down would answer every request with
@@ -98,6 +103,26 @@ class LimiterLifecycle implements OnApplicationShutdown {
       },
     },
     { provide: LimiterMetrics, inject: [Registry], useFactory: (r: Registry) => new LimiterMetrics(r) },
+    // S5-F10 (step 7)
+    { provide: QUEUE_SHARE, inject: [Registry, LimitMetrics], useFactory: (r: Registry, m: LimitMetrics) => new TenantQueueShare(r, m.tenants) },
+    {
+      provide: NODE_GUARD,
+      inject: [CONFIG, Registry],
+      useFactory: (cfg: AppConfig, r: Registry) => {
+        const g = new NodeGuard(cfg.isolation.maxInflight);
+        new Gauge({ name: 'ep_ingest_inflight', help: 'POST /v1/events in flight on this node (INGEST_MAX_INFLIGHT bounds it).', registers: [r], collect() { this.set(g.inflight); } });
+        return g;
+      },
+    },
+    {
+      provide: TENANT_BULKHEAD,
+      inject: [Registry],
+      useFactory: (r: Registry) => {
+        const b = new TenantBulkhead();
+        new Gauge({ name: 'ep_ingest_bulkhead_tenants', help: 'Tenants with at least one POST /v1/events in flight on this node.', registers: [r], collect() { this.set(b.tenants); } });
+        return b;
+      },
+    },
     { provide: LimitMetrics, inject: [Registry, CONFIG], useFactory: (r: Registry, cfg: AppConfig) => new LimitMetrics(r, cfg.rateLimit.tenantLabelMax) },
     {
       provide: USAGE_RECORDER,
@@ -136,8 +161,8 @@ class LimiterLifecycle implements OnApplicationShutdown {
     },
     {
       provide: LIMITS_MIDDLEWARE,
-      inject: [CONFIG, TENANT_CACHES, RATE_LIMITER, LimitMetrics, USAGE_RECORDER],
-      useFactory: (cfg: AppConfig, caches: TenantCaches, limiter: RateLimiter, metrics: LimitMetrics, usage: UsageRecorder | null) => {
+      inject: [CONFIG, TENANT_CACHES, RATE_LIMITER, LimitMetrics, USAGE_RECORDER, NODE_GUARD, TENANT_BULKHEAD],
+      useFactory: (cfg: AppConfig, caches: TenantCaches, limiter: RateLimiter, metrics: LimitMetrics, usage: UsageRecorder | null, nodeGuard: NodeGuard, bulkhead: TenantBulkhead) => {
         const log = new Logger('Limits');
         let lastLog = 0;
         if (!cfg.rateLimit.enabled) log.warn('RATE_LIMIT_ENABLED=false: no per-tenant rate limit (the payload cap still applies)');
@@ -150,6 +175,9 @@ class LimiterLifecycle implements OnApplicationShutdown {
           bodyLimitBytes: cfg.bodyLimitBytes,
           metrics,
           usage: usage ?? undefined,
+          nodeGuard: cfg.isolation.maxInflight > 0 ? nodeGuard : undefined,
+          bulkhead: cfg.isolation.tenantBulkhead ? bulkhead : undefined,
+          retryAfterS: cfg.retryAfterS,
           denyLog: new DenyLog(cfg.rateLimit.denyLogSample, (line) => log.log(line)),
           onLimiterError: (e) => {
             if (Date.now() - lastLog > 5_000) {
@@ -174,6 +202,6 @@ class LimiterLifecycle implements OnApplicationShutdown {
     },
     LimiterLifecycle,
   ],
-  exports: [RATE_LIMITER, LIMITS_MIDDLEWARE, LimitMetrics, LIMITS_HOOKS, USAGE_RECORDER, LIMITER_READINESS],
+  exports: [RATE_LIMITER, LIMITS_MIDDLEWARE, LimitMetrics, LIMITS_HOOKS, USAGE_RECORDER, LIMITER_READINESS, QUEUE_SHARE, NODE_GUARD, TENANT_BULKHEAD],
 })
 export class LimitsModule {}

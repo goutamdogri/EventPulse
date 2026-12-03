@@ -129,6 +129,7 @@ export class OutboxLane {
   readonly serde = new ConfigChangedSerde(new RegistryClient({ url: process.env.SCHEMA_REGISTRY_URL ?? 'http://localhost:8081', timeoutMs: 5000 }));
   readonly lockKey = 1_000_000 + Math.floor(Math.random() * 1_000_000_000);
   private readonly procs: NodeProcess[] = [];
+  private readonly extraTenants: string[] = [];
 
   private constructor(readonly topic: string, readonly tenant: string) {
     this.pool.on('error', () => undefined);
@@ -140,6 +141,13 @@ export class OutboxLane {
     await lane.pool.query('INSERT INTO tenants (tenant_id, name) VALUES ($1, $1)', [lane.tenant]);
     await lane.serde.init(); // config.changed-value is registered by `make schemas` (tools/schema-check register)
     return lane;
+  }
+
+  /** Another tenant of this lane (S5-F10 isolation tests), removed by cleanup() like the lane's own. */
+  async addTenant(tenantId: string): Promise<string> {
+    await this.pool.query('INSERT INTO tenants (tenant_id, name) VALUES ($1, $1)', [tenantId]);
+    this.extraTenants.push(tenantId);
+    return tenantId;
   }
 
   admin(env: Record<string, string> = {}): NodeProcess {
@@ -265,10 +273,11 @@ export class OutboxLane {
     await Promise.all(this.procs.map((p) => p.kill()));
     await this.pool.query('DELETE FROM outbox WHERE topic = $1', [this.topic]).catch(() => undefined);
     // Stage 5 (S5-F6): everything the admin API can write for the tenant, children first.
+    const tenants = [this.tenant, ...this.extraTenants];
     for (const t of ['rules', 'webhook_endpoints', 'api_keys', 'tenant_limits', 'tenant_config']) {
-      await this.pool.query(`DELETE FROM ${t} WHERE tenant_id = $1`, [this.tenant]).catch(() => undefined);
+      await this.pool.query(`DELETE FROM ${t} WHERE tenant_id = ANY($1)`, [tenants]).catch(() => undefined);
     }
-    await this.pool.query('DELETE FROM tenants WHERE tenant_id = $1', [this.tenant]).catch(() => undefined);
+    await this.pool.query('DELETE FROM tenants WHERE tenant_id = ANY($1)', [tenants]).catch(() => undefined);
     await deleteTopic(this.topic);
     await this.pool.end();
   }

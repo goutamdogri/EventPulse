@@ -141,6 +141,8 @@ export interface AppConfig {
    * S5-F1 (step 4): per-tenant token bucket before the body is parsed. RATE_LIMIT_ENABLED (true), LIMITER_ALGORITHM
    * (token), LIMITER_MODE direct | lease (+ LEASE_*). Disabled = the payload cap still applies.
    */
+  /** S5-F10 (step 7). INGEST_MAX_INFLIGHT: node-wide (0 = off); TENANT_BULKHEAD: limits.max_inflight per tenant. */
+  isolation: { maxInflight: number; tenantBulkhead: boolean };
   rateLimit: {
     enabled: boolean;
     algorithm: Algorithm;
@@ -259,6 +261,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     bodyLimit: env.BODY_LIMIT || '64kb',
     bodyLimitBytes: parseBytes(env.BODY_LIMIT || '64kb'),
     rateLimit: rateLimitConfig(env),
+    isolation: { maxInflight: envInt(env, 'INGEST_MAX_INFLIGHT', 4_096, 0), tenantBulkhead: envBool(env, 'TENANT_BULKHEAD', true) },
     logEnabled: env.LOG_ENABLED === 'true',
     retryAfterS: envInt(env, 'RETRY_AFTER_S', 1, 0),
     kafka: loadKafkaClientConfig(env, 'ingest-api'),

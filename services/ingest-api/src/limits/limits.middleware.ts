@@ -12,6 +12,8 @@
 //                        Redis failing -> the ResilientLimiter's policy (step 6, ADR 0016): local / open decide
 //                        here; closed throws LimiterUnavailableError -> 503 limiter_unavailable (exceptions filter).
 //                        Any other limiter error (a bug) still lets the request through and is counted.
+//   5. bulkhead          S5-F10: limits.max_inflight requests in flight per tenant on this node  429 reason=inflight
+//   (0. node guard       INGEST_MAX_INFLIGHT on the node, before auth                            503 node_overloaded)
 //
 // RATE_LIMIT_ENABLED=false skips 4 only (the payload cap is part of the same requirement).
 // S5-F3 (step 5): the 429 / 413 contract (deny-response.ts: Retry-After + RateLimit-* headers, pre-serialized
@@ -28,10 +30,12 @@ import type { UsageField } from '@eventpulse/ratelimit';
 import type { LimitedRequest } from './body-limit.js';
 import type { LimitMetrics, LimitOutcome } from './limit-metrics.js';
 import { DenyLog, DenyResponses, payloadTooLarge } from './deny-response.js';
+import { inflightResponse, nodeOverloadedResponse, releaseOnClose } from './bulkhead.js';
+import type { NodeGuard, TenantBulkhead } from './bulkhead.js';
 
 export { retryAfterSeconds } from './deny-response.js';
 
-export type TenantLimits = Pick<EffectiveLimits, 'rate_per_s' | 'burst' | 'max_payload_bytes'>;
+export type TenantLimits = Pick<EffectiveLimits, 'rate_per_s' | 'burst' | 'max_payload_bytes'> & Partial<Pick<EffectiveLimits, 'max_inflight'>>;
 
 export interface LimitsDeps {
   resolver: KeyResolver;
@@ -51,6 +55,12 @@ export interface LimitsDeps {
   usage?: { record(tenant: string, field: UsageField): void };
   /** Sampled deny logging (DENY_LOG_SAMPLE). */
   denyLog?: DenyLog;
+  /** S5-F10: node-wide in-flight cap (INGEST_MAX_INFLIGHT) -> 503 node_overloaded, before anything else. */
+  nodeGuard?: NodeGuard;
+  /** S5-F10: per-tenant in-flight cap (limits.max_inflight) -> 429 inflight, after the rate check. */
+  bulkhead?: TenantBulkhead;
+  /** Retry-After of the node guard's 503 (RETRY_AFTER_S). */
+  retryAfterS?: number;
 }
 
 const DEFAULTS: TenantLimits = DEFAULT_TENANT_LIMITS;
@@ -61,6 +71,23 @@ export function limitsMiddleware(d: LimitsDeps) {
   return async (req: Request, res: Response, next: NextFunction) => {
     if (req.method !== 'POST' || !paths.has(req.path)) return next();
     const t0 = process.hrtime.bigint();
+    // S5-F10: ONE end-of-response hook per request (finish or close, once): the per-tenant latency the isolation
+    // bound is stated on, and the node guard / bulkhead slots this request holds. One closure, not one per concern:
+    // this runs for every request, floods included.
+    const held: { guard: boolean; tenantSlot: string | null } = { guard: false, tenantSlot: null };
+    releaseOnClose(res, () => {
+      d.metrics?.observeRequest((req as LimitedRequest).tenantId, res.statusCode, Number(process.hrtime.bigint() - t0) / 1e9);
+      if (held.guard) d.nodeGuard?.release();
+      if (held.tenantSlot !== null) d.bulkhead?.release(held.tenantSlot);
+    });
+    // S5-F10: protect the node itself first (no tenant work at all when it is full).
+    if (d.nodeGuard) {
+      if (!d.nodeGuard.tryAcquire()) {
+        d.metrics?.nodeShed.inc();
+        return nodeOverloadedResponse(res, d.nodeGuard.max, d.retryAfterS ?? 1);
+      }
+      held.guard = true;
+    }
     const done = (o: LimitOutcome) => d.metrics?.checkSeconds.labels(o).observe(Number(process.hrtime.bigint() - t0) / 1e9);
     const r = req as LimitedRequest;
     const passed = (tenant: string) => {
@@ -127,6 +154,18 @@ export function limitsMiddleware(d: LimitsDeps) {
         d.denyLog?.denied(tenant, `rate ${limits.rate_per_s}/s burst ${limits.burst}`);
         done('rate_limited');
         return deny.tooMany(res, tenant, limits, decision);
+      }
+      // 5. bulkhead: this tenant's requests in flight on this node (a token was spent: a refused request is a request)
+      if (d.bulkhead && limits.max_inflight) {
+        const b = d.bulkhead;
+        if (!b.tryAcquire(tenant, limits.max_inflight)) {
+          d.metrics?.deny(tenant, 'inflight');
+          d.usage?.record(tenant, 'denied');
+          d.denyLog?.denied(tenant, `inflight ${limits.max_inflight}`);
+          done('inflight');
+          return inflightResponse(res, tenant, limits.max_inflight);
+        }
+        held.tenantSlot = tenant;
       }
       if (decision.remaining >= 0) res.setHeader('RateLimit-Remaining', String(decision.remaining)); // -1: fail open, unknown
       passed(tenant);

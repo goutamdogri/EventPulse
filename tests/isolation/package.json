@@ -2,7 +2,7 @@
   "name": "@eventpulse/isolation-tests",
   "version": "0.0.1",
   "private": true,
-  "description": "Stage 5 multi-tenant isolation suite: multi-node rate limiting (S5-F1, step 4); noisy-neighbor tests come in step 7.",
+  "description": "Stage 5 multi-tenant isolation suite: multi-node rate limiting (S5-F1, step 4) and the noisy-neighbor test (S5-F10, step 7).",
   "license": "UNLICENSED",
   "type": "module",
   "scripts": {
@@ -12,6 +12,7 @@
   },
   "devDependencies": {
     "@types/node": "^24.19.2",
+    "ioredis": "^6.1.0",
     "typescript": "^6.0.3",
     "vitest": "^4.1.12"
   }

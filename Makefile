@@ -91,7 +91,7 @@ toxiproxy: ## Create the Toxiproxy proxies if missing: "pg" (:15434), "redis" (:
 	$(call toxi_proxy,webhook,18090,host.docker.internal:8090)
 
 # --- Redis (Stage 5 step 0: "ep-main" = primary + replica + 3 Sentinels; redis-cache = config cache L2) ---
-.PHONY: redis-cli redis-sentinel-info redis-failover redis-failback redis-cache-cli redis-bench redis-test-int cache-test-int cache-e2e ratelimit-e2e limiter-failure-e2e ratelimit-test-int limiter-bench limiter-bench-smoke
+.PHONY: redis-cli redis-sentinel-info redis-failover redis-failback redis-cache-cli redis-bench redis-test-int cache-test-int cache-e2e ratelimit-e2e limiter-failure-e2e isolation-test seed-isolation-tenants ratelimit-test-int limiter-bench limiter-bench-smoke
 redis-cli: ## redis-cli on the CURRENT primary of ep-main (asks Sentinel; ARGS="info replication" for one command)
 	scripts/redis.sh cli $(ARGS)
 redis-sentinel-info: ## Primary of ep-main, replica link and offset, what each of the 3 sentinels believes
@@ -117,6 +117,11 @@ ratelimit-e2e: migrate-test ## Ingest rate limit end to end (S5-F1): admin-api +
 limiter-failure-e2e: toxiproxy ## Limiter failure policy (S5-F4): Toxiproxy latency / cut per policy, recovery, a Sentinel failover under load (fails back after) -> docs/generated/limiter-failure.json
 	pnpm --filter @eventpulse/ingest-api build >/dev/null
 	cd services/ingest-api && npx vitest run --config ./vitest.config.e2e.ts test/limiter-failure.e2e-spec.ts
+isolation-test: migrate-test ## Noisy neighbor (S5-F10): baseline / flood limits off / flood limits on, 60 s phases (SHORT=1: 20 s) -> docs/generated/test-reports/isolation.json
+	pnpm --filter @eventpulse/isolation-tests pretest:e2e >/dev/null
+	cd tests/isolation && $(if $(SHORT),SHORT=1) npx vitest run --config ./vitest.config.e2e.ts test/noisy-neighbor.e2e-spec.ts
+seed-isolation-tenants: ## Tenants + keys for loadtests/k6/multi-tenant.js (dev database, admin API on :8020) -> .run/isolation-tenants.env
+	scripts/seed-isolation-tenants.sh $(N)
 ratelimit-test-int: ## packages/ratelimit integration tests (S5-F2): Lua scripts vs in-memory oracle, 100x50 concurrency, expiry (Redis db 15)
 	pnpm --filter @eventpulse/ratelimit build >/dev/null
 	pnpm --filter @eventpulse/ratelimit test:integration

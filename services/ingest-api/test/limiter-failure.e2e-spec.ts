@@ -52,6 +52,7 @@ const BASE_ENV = {
   LIMITER_BREAKER_FAILURES: '5',
   LIMITER_BREAKER_PROBE_MS: '300',
   LIMITER_EXPECTED_NODES: '3',
+  TENANT_BULKHEAD: 'false', // S5-F10's per-tenant in-flight cap (64) would refuse the concurrent bursts first
 };
 
 async function startApp(env: Record<string, string>) {
