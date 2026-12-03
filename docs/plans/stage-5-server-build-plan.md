@@ -448,10 +448,23 @@ Pure TypeScript implementations of all four algorithms with an injectable clock.
 - **Concurrency:** 100 parallel clients x 50 requests against one real Redis bucket -> allowed total <= `burst + rate * elapsed` (+0 slack) and `tokens >= 0` at all times (read with `HGET` after).
 - **Fixed-window boundary:** burst of `limit` just before and `limit` just after a boundary -> fixed window allows `2 x limit` within `< window`; token bucket with `burst = limit` allows at most `limit + rate * Δt`.
 
+### 3a.7 Implementation notes (where the build differs from the plan above)
+
+- **Integer units:** token bucket tokens are stored in micro-tokens and the rate is passed as milli-tokens/s (= micro-tokens per ms), so refill is an exact integer; values are written with `string.format('%d')` (Lua's default number format keeps 14 digits). Spec bounds keep everything < 2^53: `burst` <= 10^8, rate <= 10^6/s (3 decimals), window <= 1 day, cost <= 10^6. Out of range -> `LimitSpecError`.
+- **Fixed window reads before it writes** (`GET`, then `INCRBY` only when allowed) instead of `INCRBY` + `DECRBY` rollback: same effect inside one atomic script, one command fewer for a denial, and no key without a TTL.
+- **Window scripts get a key prefix** and append `:<idx>` themselves; the `{tenant}` hash tag keeps the built keys on the prefix's slot. Sliding log takes a second key for its member sequence.
+- **Sliding window Retry-After is exact**, not capped at the window end: the closed form covers both the current and the next window (`waiting retry_ms passes, retry_ms - 1 does not` is tested for every algorithm).
+- **Time going back** (failover): the token bucket keeps the stored `ts` (no refill, never negative).
+- **Test variant:** lines tagged `--@TEST ` are enabled at load time; it honours `ARGV[4]` and adds 1 h to every TTL so test time and wall time can differ. `RedisLimiter({ testClock })` / `consumeAt(key, spec, cost, now)`; a test checks the production script ignores the argument.
+- **`MemoryLimiter`** has PEXPIRE-like expiry (`ExpiringMap`), a `maxKeys` bound (100 000) and a synchronous `consumeSync` (for the lease limiter, 3b). Redis errors propagate (failure policy: step 6).
+- **Metrics:** `ep_ratelimit_redis_calls_total` has an `outcome` label (ok | error); `decisions_total` has `decision="impossible"` for cost above burst / limit.
+- **Tests:** 27 unit (shared scenarios on the memory backend, params, factory, metrics, bounds, 6 fast-check properties) + 22 integration (`make ratelimit-test-int`: the same scenarios on Lua, oracle 4 x 10 000 sequences, 100 x 50 concurrency: 116 of 5000 admitted in 84 ms = exactly `burst + rate x elapsed`, expiry, argument validation). The "tokens >= 0 at all times" check reads every decision's `remaining` and the hash afterwards.
+- **Docs:** `docs/design/limiter.md`, not `notebook/limiter-notes.md` (the boundary drawing is there); ADR 0014 records the algorithm, placement is step 4's.
+
 ### Done when
 
-- [ ] Four Lua algorithms + in-memory twins behind one interface; `LIMITER_ALGORITHM` switches them.
-- [ ] Unit, oracle, property, concurrency and boundary tests pass.
+- [x] Four Lua algorithms + in-memory twins behind one interface; `LIMITER_ALGORITHM` switches them.
+- [x] Unit, oracle, property, concurrency and boundary tests pass.
 
 ---
 

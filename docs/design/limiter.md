@@ -1,0 +1,149 @@
+# The rate limiter (S5-F2, step 3a)
+
+One interface, four algorithms, two backends. The code is in `packages/ratelimit`; the per-tenant token bucket at
+ingest is built on it in step 4. The algorithm choice is recorded in [ADR 0014](../adr/0014-limiter-algorithm-and-placement.md).
+
+## Interface
+
+```ts
+interface LimitSpec { ratePerS: number; burst: number; windowMs?: number }
+interface Decision  { allowed; remaining; retryAfterMs; limit; resetMs; source: 'redis'|'local'|'lease'|'failopen'|'failclosed' }
+interface RateLimiter { algorithm; consume(key, spec, cost = 1): Promise<Decision>; close() }
+createLimiter('token' | 'fixed' | 'sliding' | 'sliding-log', { backend: 'redis', redis } | { backend: 'memory', clock })
+```
+
+- `key` is the tenant id. The spec is passed on every call, so a limit change (`config.changed`) takes effect on the
+  next request, with no limiter state to migrate.
+- `retryAfterMs` is exact: waiting that long and retrying the same request passes, and retrying 1 ms earlier does
+  not (if nothing else happens in between). `-1` means it can never pass (`cost > burst`, or `cost > limit` for the
+  window algorithms); the caller answers 413/400, not 429.
+- Window algorithms: limit per window = `floor(ratePerS × windowMs / 1000)` (at least 1), with `windowMs` defaulting
+  to 1000. They ignore `burst`.
+- `LIMITER_ALGORITHM` (default `token`) picks the implementation. Every algorithm is a drop-in replacement.
+
+## Why Lua and `TIME`
+
+The check and the update must be one atomic operation. With a separate `GET` and `SET`, two nodes both read "1 token
+left" and both spend it. A Lua script runs atomically on the Redis primary. Time comes from `redis.call('TIME')`
+inside the script, not from the node, so nodes with skewed clocks still agree: one clock refills the bucket. This
+works because Redis ≥ 5 replicates a script's *effects* (the written values), not the script, so a replica never
+re-runs `TIME`. We run Redis 7.4.
+
+Scripts are called with `EVALSHA`. After a Sentinel failover the new primary does not have them cached and answers
+`NOSCRIPT`; `defineScripts` (`packages/redis`) then retries with `EVAL`.
+
+**Test variant.** The same source, with the lines tagged `--@TEST` turned on when the script is loaded. Only this
+variant uses `ARGV[4]` as the time, which makes tests deterministic. It also keeps keys alive for an extra hour, so
+test time and wall time can differ. Production code never loads it, and a test checks that the production script
+ignores a time argument.
+
+## Integer math
+
+All four scripts use integers only:
+
+- Token bucket tokens are stored in **micro-tokens**.
+- The rate is passed as milli-tokens per second, which equals micro-tokens per ms. So refill = `elapsed_ms × rate` is
+  an integer.
+
+Every intermediate value stays below 2^53, so it is exact in a Lua double. This is why the limits are `burst` ≤ 10^8,
+rate ≤ 10^6 /s and window ≤ 1 day. Values are written with `string.format('%d')`, because Lua's default number
+format keeps only 14 significant digits.
+
+Each script has an in-memory TypeScript twin (`src/memory/algorithms.ts`) written statement for statement. The
+oracle test runs 10 000 random (time, cost) sequences per algorithm through both and gets **identical decisions**:
+allowed, remaining, retry and reset.
+
+## Algorithms
+
+| Algorithm | Redis keys (hash tag `{tenant}`) | State per tenant | Script work | Accuracy |
+| --- | --- | --- | --- | --- |
+| Token bucket (`token`) | `rl:tb:{t}` hash `t` (µtokens), `ts` (ms); TTL 2 × fill time | 1 hash, 2 fields | `HMGET` + `HSET` + `PEXPIRE` | exact for its model: at most `burst + rate × T` in any interval T |
+| Fixed window (`fixed`) | `rl:fw:{t}:<floor(now/W)>` counter; TTL 2W from its first hit | 1 counter (2 around a boundary) | `GET` (+ `INCRBY`, `PEXPIRE` on the first hit) | up to **2 × limit** within < W at a boundary |
+| Sliding window counter (`sliding`) | `rl:sw:{t}:<idx>`, `:<idx-1>`; TTL 2W | 2 counters | `MGET` (+ `INCRBY`, `PEXPIRE`) | approximate: assumes the previous window's requests were spread evenly |
+| Sliding log (`sliding-log`) | `rl:sl:{t}` sorted set + `rl:sl:{t}:seq`; TTL 2W | one member **per admitted unit** | `ZREMRANGEBYSCORE`, `ZCARD`, `ZADD` × cost | exact; memory grows with the limit (the reference for R1) |
+
+The window scripts receive a key *prefix* and append the window index themselves. Because of the `{tenant}` hash tag,
+every key they build lands on the prefix's cluster slot (Stage 6).
+
+### Token bucket
+
+```
+tokens = min(burst, tokens + elapsed × rate)          (all of it once elapsed ≥ fill time = burst / rate)
+allowed  if tokens ≥ cost:   tokens -= cost
+denied   retry = ceil((cost − tokens) / rate)          reset (until full) = ceil((burst − tokens) / rate)
+```
+
+- If time goes backwards (failover to a node whose clock is behind), the stored `ts` is kept. There is no refill, and
+  the balance never goes negative.
+- A denied request still writes the refilled balance. This changes nothing: refill is a function of time.
+
+### The fixed-window 2× boundary
+
+```
+limit 10 per 1000 ms
+              window k                         window k+1
+  |--------------------------------|--------------------------------|
+                          10 requests ▲ ▲ 10 requests
+                               t = 999   t = 1001
+  fixed window:   20 admitted within 2 ms (each window sees only its own 10)
+  token bucket:   10 admitted (burst 10; 2 ms refills 0.02 tokens)
+  sliding window: 10 admitted (at 1001: prev 10 × 999/1000 + cur ≥ 10)
+  sliding log:    10 admitted (exact)
+```
+
+The test `fixed-window boundary` in `test/scenarios.ts` reproduces this on both backends.
+
+### Sliding window counter
+
+```
+estimate = prev × (W − elapsed) / W + cur        compared as  prev × (W − elapsed) + (cur + cost) × W ≤ limit × W
+```
+
+Retry-After has a closed form:
+
+- Within the current window: `d = W − elapsed − floor(r / prev)`, where `r = (limit − cur − cost) × W`.
+- Otherwise, in the next window, `prev' = cur` and `cur' = 0`: `d = W − elapsed + (W − floor((limit − cost) × W / cur))`.
+
+### Sliding log
+
+An entry admitted at time `s` counts while `now − W < s`, that is until `now = s + W`. A request of cost `c` is
+denied when `count + c > limit`. It can pass once the `(count + c − limit)`-th oldest entry has left:
+`retry = score + W − now`. Members are `<now>:<seq>`, so equal timestamps never collide.
+
+## Backends
+
+- **Redis** (`RedisLimiter`): one `EVALSHA` per call, on a `hot`-profile client of the main Redis (`ep-main`,
+  `noeviction`: limiter keys must never be evicted). Redis errors propagate for now; the failure policy is step 6.
+- **Memory** (`MemoryLimiter`): the twins. It has the same expiry semantics (`ExpiringMap`) and is bounded by
+  `maxKeys` (100 000), so a flood of tenants cannot grow memory without limit. It is used as the oracle, in the
+  property tests, as the local fallback (step 6), and as the local balance of the lease limiter (step 3b).
+
+## Metrics
+
+| Metric | Labels |
+| --- | --- |
+| `ep_ratelimit_script_duration_seconds` | `algorithm` |
+| `ep_ratelimit_redis_calls_total` | `algorithm`, `outcome` (`ok` or `error`) |
+| `ep_ratelimit_decisions_total` | `algorithm`, `decision` (`allowed`, `denied` or `impossible`) |
+
+## Tests
+
+**Unit and property tests** (`pnpm test`, in memory):
+
+- The scenarios, run on both backends: burst, refill, steady rate, cost > 1, cost above burst, fractional rates, time
+  going back, exact Retry-After, the boundary.
+- fast-check properties:
+  - units spent in any interval ≤ `rate × T + burst`;
+  - the token balance always stays within [0, burst];
+  - Retry-After is exact from any state;
+  - the sliding log never exceeds the limit in any window, and the fixed window never exceeds it within one window.
+
+**Integration tests** (`make ratelimit-test-int`, Redis database 15):
+
+- The same scenarios against the Lua test variant.
+- The oracle: 4 × 10 000 sequences.
+- 100 clients × 50 requests on one real bucket. One run admitted 116 of 5 000 in 84 ms, exactly the bound
+  `burst + rate × elapsed`, and the token balance stayed ≥ 0.
+- Key expiry.
+- The production script ignores a time argument.
+- Arguments are validated inside the script.

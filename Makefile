@@ -91,7 +91,7 @@ toxiproxy: ## Create the Toxiproxy proxies if missing: "pg" (:15434), "redis" (:
 	$(call toxi_proxy,webhook,18090,host.docker.internal:8090)
 
 # --- Redis (Stage 5 step 0: "ep-main" = primary + replica + 3 Sentinels; redis-cache = config cache L2) ---
-.PHONY: redis-cli redis-sentinel-info redis-failover redis-failback redis-cache-cli redis-bench redis-test-int cache-test-int cache-e2e
+.PHONY: redis-cli redis-sentinel-info redis-failover redis-failback redis-cache-cli redis-bench redis-test-int cache-test-int cache-e2e ratelimit-test-int
 redis-cli: ## redis-cli on the CURRENT primary of ep-main (asks Sentinel; ARGS="info replication" for one command)
 	scripts/redis.sh cli $(ARGS)
 redis-sentinel-info: ## Primary of ep-main, replica link and offset, what each of the 3 sentinels believes
@@ -110,6 +110,9 @@ cache-test-int: toxiproxy ## packages/cache integration tests (S5-F5): redis-cac
 cache-e2e: migrate-test ## Config cache end to end (S5-F5): admin-api + relay + ingest-api; invalidation lag, revoke -> 401, lost-invalidation bound, hit ratio
 	pnpm --filter @eventpulse/correctness-tests pretest:e2e >/dev/null
 	cd tests/correctness && npx vitest run --config ./vitest.config.e2e.ts test/cache-invalidation.e2e-spec.ts
+ratelimit-test-int: ## packages/ratelimit integration tests (S5-F2): Lua scripts vs in-memory oracle, 100x50 concurrency, expiry (Redis db 15)
+	pnpm --filter @eventpulse/ratelimit build >/dev/null
+	pnpm --filter @eventpulse/ratelimit test:integration
 redis-test-int: ## packages/redis integration tests against the running Sentinel group (forces failovers, then fails back)
 	pnpm --filter @eventpulse/redis build >/dev/null
 	pnpm --filter @eventpulse/redis test:integration

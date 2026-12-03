@@ -26,6 +26,7 @@
 | [0011](adr/0011-watermark-and-lateness-defaults.md) | Watermark defaults: 10 s out-of-orderness, 2 min lateness, 30 s idle timeout (only when caught up) |
 | [0012](adr/0012-checkpoint-store-postgres.md) | Processor checkpoints in Postgres: state blob + offset in one fenced transaction; also the watermark exchange |
 | [0013](adr/0013-path-a-vs-path-b.md) | Path B (the processor) is authoritative for the dashboard; Path A stays a comparison path |
+| [0014](adr/0014-limiter-algorithm-and-placement.md) | Token bucket for per-tenant ingest limits: one atomic Lua script with Redis `TIME`, integer math, in-memory twins (placement: step 4) |
 | [0017](adr/0017-cache-invalidation.md) | Config cache: event-driven delete on `config.changed` with a version guard, TTL (5 min ± 20 %) as the safety net |
 
 ## Design
@@ -35,6 +36,7 @@
 - [The event-time processor (Path B)](design/processor.md) (S4-F2 onwards): window semantics, watermarks and lateness, emission, idempotent emission and dedup, checkpoint protocol, state model
 - [Path A: aggregates from ClickHouse materialized views](design/path-a.md) (S4-F7): what it does, what it double counts, how to check it
 
+- [The rate limiter](design/limiter.md) (S5-F2): interface, token bucket / fixed / sliding window / sliding log as Lua scripts, the 2x fixed-window boundary, integer math, the in-memory twins
 - [Cache design](cache-design.md) (S5-F5): tenant config and API keys through L1 + redis-cache + Postgres, invalidation by `config.changed`, staleness bounds (2 s normal, 6 min if an event is lost)
 - [Failure policy](failure-policy.md) (Stage 5): what each component does when a dependency is slow or down
 
