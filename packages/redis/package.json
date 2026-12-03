@@ -1,0 +1,30 @@
+{
+  "name": "@eventpulse/redis",
+  "version": "0.0.1",
+  "private": true,
+  "description": "ioredis factory for every service (Stage 5): standalone or Sentinel, natMap, hot-path vs background profiles, Lua script definitions, client metrics.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "test:integration": "vitest run --config ./vitest.config.integration.ts"
+  },
+  "dependencies": {
+    "@prometheus-io/client": "^0.16.1",
+    "ioredis": "^6.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

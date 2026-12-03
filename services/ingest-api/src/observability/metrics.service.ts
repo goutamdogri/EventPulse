@@ -18,6 +18,7 @@ import { IDEM_BREAKER, REDIS } from '../idempotency/idempotency.module.js';
 import { IdempotencyMetrics } from '../idempotency/idempotency-metrics.js';
 import type { CircuitBreaker } from '../kafka/breaker.js';
 import type { Redis } from 'ioredis';
+import { describeRedis } from '@eventpulse/redis';
 import { SchemaService } from '../schema/schema.service.js';
 
 @Injectable()
@@ -188,7 +189,7 @@ export class MetricsService {
         key_mode: this.cfg.keyMode,
         idempotency: {
           enabled: this.cfg.idempotency.enabled,
-          redis: new URL(this.cfg.idempotency.redisUrl).host,
+          redis: describeRedis(this.cfg.idempotency.redis),
           ttl_s: this.cfg.idempotency.ttlS,
           inflight_ttl_s: this.cfg.idempotency.inflightTtlS,
           failure_policy: this.cfg.idempotency.policy,

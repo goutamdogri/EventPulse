@@ -1,6 +1,7 @@
 # EventPulse runtime dependencies: what the services need to run.
 #   Postgres (metadata, outbox, dlq_meta, processor checkpoints; the Stage 1-3 events table, archived by S4-F9),
-#   Redis (API idempotency keys),
+#   Redis "ep-main" (redis primary + redis-replica + 3 sentinels: idempotency keys, limiter buckets, rule state),
+#   redis-cache (Stage 5 config cache L2, allkeys-lru),
 #   ClickHouse (Stage 4 analytics store).
 # Kafka, its topics and the Schema Registry are in docker-compose.kafka.yml (a separate project).
 # Observability is in docker-compose.monitoring.yml, test tooling (Toxiproxy) in docker-compose.test.yml.
@@ -47,7 +48,16 @@ services:
 
   # Stage 3 (S3-F1): API idempotency keys. A CACHE by design: no persistence (correctness never depends on it; the
   # sink's (tenant_id, event_id) key does). noeviction: when full, writes fail (visible, handled by
-  # IDEM_FAILURE_POLICY) instead of keys being silently evicted. Single instance; clustering comes in Stage 5.
+  # IDEM_FAILURE_POLICY) instead of keys being silently evicted.
+  # Stage 5 (step 0): the INITIAL PRIMARY of the Sentinel group "ep-main" (redis + redis-replica, 3 sentinels). It
+  # also holds the rate limiter buckets and the rule engine's eval state, which must never be evicted either.
+  # After a failover this container may be the REPLICA: ask Sentinel (make redis-sentinel-info), not the name.
+  # replica-announce-ip: if it is ever demoted, it announces itself by name (see infra/compose/redis/sentinel.conf).
+  # repl-diskless-sync-delay 0: after every role change the demoted node needs a FULL resync, and the default 5 s
+  # wait for more replicas to join is 5 s during which Sentinel refuses another failover (NOGOODSLAVE). The data
+  # set is small and there is one replica, so send it at once.
+  # No persistence on either node: a primary that restarts EMPTY faster than Sentinel notices (down-after 3 s) is
+  # replicated empty to the replica. Acceptable for this data (idempotency cache, limiter state: R3 measures it).
   # Tests use database 15 (redis://localhost:6379/15), never 0.
   redis:
     image: redis:7.4.2-alpine
@@ -59,6 +69,8 @@ services:
       --save ""
       --maxmemory 1gb
       --maxmemory-policy noeviction
+      --replica-announce-ip redis
+      --repl-diskless-sync-delay 0
     cpus: 1
     # maxmemory (1 GB, ~3.9 M idempotency keys = ~1,000 events/s over the 1 h IDEM_TTL_S window, ADR 0004)
     # plus headroom for buffers and fragmentation, so the container is never OOM-killed before Redis says "full".
@@ -67,6 +79,117 @@ services:
       - "6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    restart: unless-stopped
+
+  # Stage 5 (step 0): the replica of "ep-main" (async replication: writes acked by the primary just before it dies
+  # are lost on promotion, e.g. the last token-bucket updates, R3). Same limits as the primary, since it may become
+  # one. Host port 6380; inside the network it is redis-replica:6379.
+  redis-replica:
+    image: redis:7.4.2-alpine
+    container_name: ep-redis-replica
+    cpuset: *postgres-cpus
+    command: >
+      redis-server
+      --appendonly no
+      --save ""
+      --maxmemory 1gb
+      --maxmemory-policy noeviction
+      --replicaof redis 6379
+      --replica-announce-ip redis-replica
+      --repl-diskless-sync-delay 0
+    cpus: 1
+    mem_limit: 1280m
+    ports:
+      - "6380:6379"
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    restart: unless-stopped
+
+  # Stage 5 (step 0): 3 Sentinels watch "ep-main" (quorum 2). Clients (packages/redis, REDIS_MODE=sentinel) ask
+  # them for the primary and follow +switch-master. Host ports 26379-26381. The template is copied to /data at
+  # start because Sentinel rewrites its config (state survives a container restart, not a recreate: intended).
+  redis-sentinel-1: &sentinel
+    image: redis:7.4.2-alpine
+    container_name: ep-redis-sentinel-1
+    cpuset: *postgres-cpus
+    hostname: redis-sentinel-1
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        [ -f /data/sentinel.conf ] || { cp /etc/redis/sentinel.template.conf /data/sentinel.conf &&
+          echo "sentinel announce-ip $$(hostname)" >> /data/sentinel.conf; }
+        exec redis-server /data/sentinel.conf --sentinel
+    cpus: 0.25
+    mem_limit: 64m
+    ports:
+      - "26379:26379"
+    volumes:
+      - ./redis/sentinel.conf:/etc/redis/sentinel.template.conf:ro
+      - sentinel1:/data
+    depends_on:
+      redis:
+        condition: service_healthy
+      redis-replica:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "redis-cli", "-p", "26379", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    restart: unless-stopped
+
+  redis-sentinel-2:
+    <<: *sentinel
+    container_name: ep-redis-sentinel-2
+    hostname: redis-sentinel-2
+    ports:
+      - "26380:26379"
+    volumes:
+      - ./redis/sentinel.conf:/etc/redis/sentinel.template.conf:ro
+      - sentinel2:/data
+
+  redis-sentinel-3:
+    <<: *sentinel
+    container_name: ep-redis-sentinel-3
+    hostname: redis-sentinel-3
+    ports:
+      - "26381:26379"
+    volumes:
+      - ./redis/sentinel.conf:/etc/redis/sentinel.template.conf:ro
+      - sentinel3:/data
+
+  # Stage 5 (step 0, S5-F5): L2 of the config cache (packages/cache). SEPARATE from "ep-main" because it needs the
+  # opposite eviction policy: cache keys SHOULD be evicted under memory pressure (allkeys-lru), limiter and
+  # idempotency keys must NEVER be (noeviction). Single node, no Sentinel: losing it costs only hit ratio (the
+  # cache falls through to Postgres with single-flight and an origin cap, docs/failure-policy.md).
+  # Port 6390 inside and outside, so the same address works from the host and the network.
+  redis-cache:
+    image: redis:7.4.2-alpine
+    container_name: ep-redis-cache
+    cpuset: *postgres-cpus
+    command: >
+      redis-server
+      --port 6390
+      --appendonly no
+      --save ""
+      --maxmemory 256mb
+      --maxmemory-policy allkeys-lru
+      --maxmemory-samples 10
+    cpus: 0.5
+    mem_limit: 384m
+    ports:
+      - "6390:6390"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-p", "6390", "ping"]
       interval: 2s
       timeout: 2s
       retries: 30
@@ -176,3 +299,9 @@ volumes:
     name: eventpulse-postgres-data
   chdata:
     name: eventpulse-chdata
+  sentinel1:
+    name: eventpulse-redis-sentinel-1
+  sentinel2:
+    name: eventpulse-redis-sentinel-2
+  sentinel3:
+    name: eventpulse-redis-sentinel-3

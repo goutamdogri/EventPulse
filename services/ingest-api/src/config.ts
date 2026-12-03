@@ -12,6 +12,8 @@ import { loadFaultConfig } from '@eventpulse/fault-injector';
 import type { FaultConfig } from '@eventpulse/fault-injector';
 import { IDEMPOTENCY_POLICIES } from '@eventpulse/idempotency';
 import type { IdempotencyPolicy } from '@eventpulse/idempotency';
+import { redisConfigFromEnv } from '@eventpulse/redis';
+import type { RedisConfig } from '@eventpulse/redis';
 import { AUTH_SOURCES, parseApiKeys } from '@eventpulse/tenant-auth';
 import type { AuthSource } from '@eventpulse/tenant-auth';
 
@@ -75,6 +77,9 @@ export interface SchemaConfig {
 /** S3-F1: API idempotency (layer 1, Redis). The sink's (tenant_id, event_id) key stays the source of truth. */
 export interface IdempotencyConfig {
   enabled: boolean;
+  /** Stage 5 (packages/redis): REDIS_MODE=standalone (default, REDIS_URL) | sentinel (REDIS_SENTINELS, "ep-main"). */
+  redis: RedisConfig;
+  /** = redis.url (standalone address; kept for logs and /debug/stats). */
   redisUrl: string;
   /** Per Redis command; with enableOfflineQueue off, a dead Redis fails within this (or at once). */
   commandTimeoutMs: number;
@@ -166,11 +171,13 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     throw new Error(`BATCH_MAX_BYTES must be <= ${MAX_BATCH_BYTES_LIMIT} (broker message.max.bytes)`);
   }
 
+  const redis = redisConfigFromEnv(env);
   const idempotency: IdempotencyConfig = {
     enabled: envBool(env, 'IDEM_ENABLED', true),
-    redisUrl: env.REDIS_URL || 'redis://localhost:6379',
-    commandTimeoutMs: envInt(env, 'REDIS_COMMAND_TIMEOUT_MS', 50, 1),
-    connectTimeoutMs: envInt(env, 'REDIS_CONNECT_TIMEOUT_MS', 1000, 1),
+    redis,
+    redisUrl: redis.url,
+    commandTimeoutMs: redis.commandTimeoutMs,
+    connectTimeoutMs: redis.connectTimeoutMs,
     ttlS: envInt(env, 'IDEM_TTL_S', 3_600, 1), // 1 h: covers client retry horizons; sizing in ADR 0004
     inflightTtlS: envInt(env, 'IDEM_INFLIGHT_TTL_S', 30, 1),
     policy: envEnum(env, 'IDEM_FAILURE_POLICY', IDEMPOTENCY_POLICIES, 'open'),

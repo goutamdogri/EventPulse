@@ -56,11 +56,11 @@ pg-drop-archive: ## DESTRUCTIVE: drop events_stage3_archive (the Stage 1-3 event
 
 # --- Infrastructure ---
 .PHONY: infra-up infra-down runtime-up monitoring-up monitoring-down test-infra-up test-infra-down kafka-up kafka-down toxiproxy
-infra-up: ## All core containers: runtime (Postgres, Redis, ClickHouse) + monitoring + test tooling (then make toxiproxy)
+infra-up: ## All core containers: runtime (Postgres, Redis ep-main + Sentinels, redis-cache, ClickHouse) + monitoring + test tooling (then make toxiproxy)
 	$(COMPOSE_CORE) up -d
 infra-down: ## Stop and remove the core containers (data volumes are kept)
 	$(COMPOSE_CORE) down
-runtime-up: ## Only the runtime group: Postgres, Redis, ClickHouse (docker-compose.runtime.yml)
+runtime-up: ## Only the runtime group: Postgres, Redis (ep-main + Sentinels, redis-cache), ClickHouse (docker-compose.runtime.yml)
 	COMPOSE_IGNORE_ORPHANS=true $(COMPOSE_RUNTIME) up -d
 monitoring-up: ## Start the monitoring group: Prometheus, node_exporter, Grafana, renderer, postgres/redis exporters
 	$(COMPOSE_CORE) up -d $(call group_services,monitoring)
@@ -81,11 +81,32 @@ define toxi_proxy
 	         -d '{"name":"$(1)","listen":"0.0.0.0:$(2)","upstream":"$(3)","enabled":true}' >/dev/null \
 	       && echo 'toxiproxy: proxy "$(1)" created'; }
 endef
-toxiproxy: ## Create the Toxiproxy proxies if missing: "pg" (:15434), "redis" (:16379), "registry" (:18081), "ch" (:18123)
+toxiproxy: ## Create the Toxiproxy proxies if missing: "pg" (:15434), "redis" (:16379), "redis-replica" (:16380), "redis-cache" (:16390), "registry" (:18081), "ch" (:18123), "webhook" (:18090)
 	$(call toxi_proxy,pg,15434,postgres:5432)
 	$(call toxi_proxy,redis,16379,redis:6379)
+	$(call toxi_proxy,redis-replica,16380,redis-replica:6379)
+	$(call toxi_proxy,redis-cache,16390,redis-cache:6390)
 	$(call toxi_proxy,registry,18081,host.docker.internal:8081)
 	$(call toxi_proxy,ch,18123,clickhouse:8123)
+	$(call toxi_proxy,webhook,18090,host.docker.internal:8090)
+
+# --- Redis (Stage 5 step 0: "ep-main" = primary + replica + 3 Sentinels; redis-cache = config cache L2) ---
+.PHONY: redis-cli redis-sentinel-info redis-failover redis-failback redis-cache-cli redis-bench redis-test-int
+redis-cli: ## redis-cli on the CURRENT primary of ep-main (asks Sentinel; ARGS="info replication" for one command)
+	scripts/redis.sh cli $(ARGS)
+redis-sentinel-info: ## Primary of ep-main, replica link and offset, what each of the 3 sentinels believes
+	scripts/redis.sh info
+redis-failover: ## Force a Sentinel failover of ep-main and wait for the new primary (prints how long it took)
+	scripts/redis.sh failover
+redis-failback: ## Make ep-redis (:6379) the primary again: REDIS_MODE=standalone services need it after a failover
+	scripts/redis.sh failback
+redis-cache-cli: ## redis-cli on redis-cache (:6390, allkeys-lru)
+	docker exec -it ep-redis-cache redis-cli -p 6390 $(ARGS)
+redis-bench: ## redis-benchmark against the ep-main primary: make redis-bench [ARGS="-q -n 200000 -t incr -P 16"]
+	scripts/redis.sh bench $(ARGS)
+redis-test-int: ## packages/redis integration tests against the running Sentinel group (forces failovers, then fails back)
+	pnpm --filter @eventpulse/redis build >/dev/null
+	pnpm --filter @eventpulse/redis test:integration
 
 # --- ClickHouse (S4-F1: clickhouse/migrations, tools/ch-migrate, docs/runbooks/clickhouse-sink-lag.md) ---
 .PHONY: ch-up ch-client ch-migrate ch-migrate-test ch-status ch-parts ch-reset

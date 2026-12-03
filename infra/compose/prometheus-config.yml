@@ -77,6 +77,25 @@ scrape_configs:
     static_configs:
       - targets: ["redis-exporter:9121"]
 
+  # Stage 5 (step 0): the other Redis nodes through the SAME redis_exporter, in multi-target mode (/scrape?target=).
+  # instance = the node, so dashboards can tell the primary of the moment (redis_instance_info{role}) from the
+  # replica and from the cache. job="redis" on purpose: one job, one set of panels.
+  - job_name: redis-nodes
+    scrape_interval: 1s
+    scrape_timeout: 1s
+    metrics_path: /scrape
+    static_configs:
+      - targets: ["redis://redis-replica:6379", "redis://redis-cache:6390"]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: redis-exporter:9121
+      - target_label: job
+        replacement: redis
+
   # K4: kafka-exporter container (leader / ISR / offsets per topic partition). Defined in docker-compose.kafka.yml.
   - job_name: kafka
     scrape_interval: 1s

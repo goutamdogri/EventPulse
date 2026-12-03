@@ -123,11 +123,24 @@ Notes:
 - `packages/redis` unit tests: config parsing (sentinel list, natMap, profiles), hot-profile options set exactly.
 - Integration: connect via Sentinel, `make redis-failover`, client keeps working after `+switch-master` within `down-after + failover` time; scripts re-loaded on the new primary (EVALSHA works after NOSCRIPT).
 
+### 0.5 Implementation notes (where the build differs from the plan above)
+
+- **Sentinel addressing.** Both data nodes set `replica-announce-ip` to their own container name and the sentinels use `resolve-hostnames` / `announce-hostnames`, so Sentinel always hands out `redis:6379` / `redis-replica:6379`. `REDIS_NAT_MAP` maps those to `localhost:6379` / `localhost:6380`. ioredis `updateSentinels` is off, because the sentinels announce each other by container names the host cannot reach.
+- **Toxiproxy proxy `redis-replica` (:16380) was added** next to `redis-cache` and `webhook`. With both data nodes proxied, `REDIS_VIA_TOXIPROXY=1` still goes through a proxy after a failover.
+- **`repl-diskless-sync-delay 0` on both data nodes.** After every role change the demoted node needs a FULL resync. Sentinel reconfigures it about 10 s after the switch, and the default 5 s RDB delay comes on top of that. Until the resync is done, Sentinel refuses another failover (`NOGOODSLAVE`). `scripts/redis.sh failover` now reads the reply and retries for up to 60 s, because `redis-cli` exits 0 even on an error reply.
+- **Two kinds of write loss on failover, both seen while building the test (inputs for R3, S5-F4, G21):**
+  1. A write acknowledged by the primary but not yet replicated is lost on promotion. The test first saw this when the replica was still resyncing from the previous failback. The integration test now `WAIT`s for one replica ack before it forces a failover.
+  2. Sentinel announces the new primary before the old one is demoted. For a few hundred ms the old node still answers as master and accepts writes, and those writes are lost when it resyncs. A client is safe only once it has reconnected (`ep_redis_role_changes_total`). In the test the client was on the new primary about 300 ms after the switch became visible, and a forced failover took about 1 s.
+- **Metrics hook.** ioredis has no per-command hook, so `instrument()` wraps the client's `sendCommand`. Script calls show up as `command="evalsha"` (or `eval` after NOSCRIPT); per-script metrics belong to the limiter (step 3a). Failover detection compares the socket's remote address on each `ready`.
+- **Profiles.** The hot profile also sets `autoResendUnfulfilledCommands: false`, the only behavior change for ingest-api idempotency. `IdempotencyConfig` gained `redis: RedisConfig`; `REDIS_URL`, `REDIS_COMMAND_TIMEOUT_MS` and `REDIS_CONNECT_TIMEOUT_MS` keep their meaning; the default stays `REDIS_MODE=standalone`.
+- **Monitoring.** One `redis_exporter` now also scrapes `redis-replica` and `redis-cache` in multi-target mode (`job="redis"`, `instance` = node). The dashboard is `infra/observability/dashboards/stage-5/redis.json`, imported by hand like the stage 1-4 JSONs (Grafana provisions only `ui-dashboards/`). `prometheus-config.yml` is a single-file bind mount: an editor that replaces the file (new inode) needs `docker restart ep-prometheus`, because a SIGHUP is not enough.
+- **Dev topology after experiments.** Services with `REDIS_MODE=standalone` on :6379 break (READONLY) while `ep-redis` is a replica. `make redis-failback` restores it, and the integration test always fails back in `afterAll`.
+
 ### Done when
 
-- [ ] `make infra-up` brings up primary, replica, 3 sentinels and `redis-cache`, all healthy; `make redis-sentinel-info` shows the primary.
-- [ ] A forced failover is followed by the client, and a Lua command succeeds on the new primary.
-- [ ] ingest-api idempotency suites pass on the new factory.
+- [x] `make infra-up` brings up primary, replica, 3 sentinels and `redis-cache`, all healthy; `make redis-sentinel-info` shows the primary.
+- [x] A forced failover is followed by the client, and a Lua command succeeds on the new primary (`make redis-test-int`, 5 tests, including NOSCRIPT after `SCRIPT FLUSH`).
+- [x] ingest-api idempotency suites pass on the new factory (unit 124, idempotency e2e 18).
 
 ---
 

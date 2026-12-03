@@ -7,7 +7,7 @@
   "license": "UNLICENSED",
   "type": "module",
   "scripts": {
-    "build": "pnpm --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/idempotency --filter @eventpulse/schema --filter @eventpulse/tenant-auth build && nest build",
+    "build": "pnpm --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/idempotency --filter @eventpulse/redis --filter @eventpulse/schema --filter @eventpulse/tenant-auth build && nest build",
     "deploy": "nest deploy",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "start": "nest start",
@@ -21,7 +21,7 @@
     "test:cov": "vitest run --coverage",
     "test:debug": "vitest --inspect-brk --no-file-parallelism",
     "test:e2e": "vitest run --config ./vitest.config.e2e.ts",
-    "pretest": "pnpm --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/idempotency --filter @eventpulse/schema --filter @eventpulse/tenant-auth build",
+    "pretest": "pnpm --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/idempotency --filter @eventpulse/redis --filter @eventpulse/schema --filter @eventpulse/tenant-auth build",
     "pretest:e2e": "pnpm build"
   },
   "dependencies": {
@@ -29,6 +29,7 @@
     "@eventpulse/fault-injector": "workspace:*",
     "@eventpulse/idempotency": "workspace:*",
     "@eventpulse/kafka-config": "workspace:*",
+    "@eventpulse/redis": "workspace:*",
     "@eventpulse/schema": "workspace:*",
     "@eventpulse/tenant-auth": "workspace:*",
     "@nestjs/common": "^12.0.1",
