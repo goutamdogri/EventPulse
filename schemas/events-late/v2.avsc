@@ -1,0 +1,111 @@
+{
+  "type": "record",
+  "name": "LateEvent",
+  "namespace": "com.eventpulse",
+  "doc": "events.late (S4-F3): an event the processor did NOT count in some of its windows, because their state was already evicted (late beyond the allowed lateness) or the partition state was full. Kept for inspection and offline correction, never lost. Key: tenant|event_id (same on a replay).",
+  "fields": [
+    {
+      "name": "event_id",
+      "type": {
+        "type": "string",
+        "logicalType": "uuid"
+      }
+    },
+    {
+      "name": "tenant_id",
+      "type": "string"
+    },
+    {
+      "name": "type",
+      "type": "string"
+    },
+    {
+      "name": "occurred_at",
+      "type": {
+        "type": "long",
+        "logicalType": "timestamp-millis"
+      },
+      "doc": "Event time, UTC epoch ms."
+    },
+    {
+      "name": "received_at",
+      "type": {
+        "type": "long",
+        "logicalType": "timestamp-millis"
+      },
+      "doc": "API receipt time, UTC epoch ms."
+    },
+    {
+      "name": "schema_version",
+      "type": "int",
+      "doc": "The client's payload schema version."
+    },
+    {
+      "name": "payload_json",
+      "type": "string",
+      "doc": "The tenant payload as canonical JSON text."
+    },
+    {
+      "name": "value",
+      "type": "double",
+      "doc": "The numeric payload field (AGG_VALUE_FIELD); 0 when has_value is false."
+    },
+    {
+      "name": "has_value",
+      "type": "boolean"
+    },
+    {
+      "name": "watermark_ms",
+      "type": "long",
+      "doc": "The global watermark when the processor classified the event."
+    },
+    {
+      "name": "lateness_ms",
+      "type": "long",
+      "doc": "watermark_ms - occurred_at: how far behind the watermark the event was."
+    },
+    {
+      "name": "rejected_windows",
+      "type": {
+        "type": "array",
+        "items": "string"
+      },
+      "doc": "Window specs that did not count it (1m, 1h, 5m_s1m). The others did."
+    },
+    {
+      "name": "reason",
+      "type": "string",
+      "doc": "beyond_lateness | late_after_idle (its partition had been idle) | state_limit (PROCESSOR_MAX_KEYS_PER_PARTITION)."
+    },
+    {
+      "name": "possible_duplicate",
+      "type": "boolean",
+      "default": false,
+      "doc": "v2 (S4-F6): the event is past the processor's dedup horizon (occurred_at + largest window + allowed lateness <= watermark), so nobody can tell whether it was already counted. Default false (v1 writers)."
+    },
+    {
+      "name": "processor_id",
+      "type": "string"
+    },
+    {
+      "name": "src_topic",
+      "type": "string"
+    },
+    {
+      "name": "src_partition",
+      "type": "int"
+    },
+    {
+      "name": "src_offset",
+      "type": "long"
+    },
+    {
+      "name": "emitted_at",
+      "type": {
+        "type": "long",
+        "logicalType": "timestamp-millis"
+      },
+      "doc": "When the processor produced this record (wall clock)."
+    }
+  ]
+}

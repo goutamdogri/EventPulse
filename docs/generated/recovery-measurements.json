@@ -1,0 +1,115 @@
+{
+  "generatedAt": "2026-12-03T07:11:01.396Z",
+  "sloMs": 30000,
+  "note": "tests/stream/test/recovery.e2e-spec.ts: restore + catch-up after a crash, per scenario",
+  "scenarios": [
+    {
+      "scenario": "processor:after-update",
+      "partitions": 1,
+      "restoredPartitions": 1,
+      "freshPartitions": 0,
+      "replayedRecords": 2310,
+      "recoveryMs": 1608,
+      "restartToSettledMs": 15194,
+      "duplicateEmissions": 36,
+      "aggregateRecords": 468,
+      "fenced": 0
+    },
+    {
+      "scenario": "processor:before-checkpoint",
+      "partitions": 1,
+      "restoredPartitions": 1,
+      "freshPartitions": 0,
+      "replayedRecords": 1950,
+      "recoveryMs": 837,
+      "restartToSettledMs": 14150,
+      "duplicateEmissions": 44,
+      "aggregateRecords": 504,
+      "fenced": 0
+    },
+    {
+      "scenario": "processor:during-checkpoint",
+      "partitions": 1,
+      "restoredPartitions": 1,
+      "freshPartitions": 0,
+      "replayedRecords": 1950,
+      "recoveryMs": 580,
+      "restartToSettledMs": 13881,
+      "duplicateEmissions": 44,
+      "aggregateRecords": 448,
+      "fenced": 0
+    },
+    {
+      "scenario": "processor:after-checkpoint-before-emit",
+      "partitions": 1,
+      "restoredPartitions": 1,
+      "freshPartitions": 0,
+      "replayedRecords": 1950,
+      "recoveryMs": 1538,
+      "restartToSettledMs": 15079,
+      "duplicateEmissions": 0,
+      "aggregateRecords": 523,
+      "fenced": 0
+    },
+    {
+      "scenario": "processor:after-emit-before-checkpoint",
+      "partitions": 1,
+      "restoredPartitions": 1,
+      "freshPartitions": 0,
+      "replayedRecords": 2190,
+      "recoveryMs": 1527,
+      "restartToSettledMs": 15001,
+      "duplicateEmissions": 44,
+      "aggregateRecords": 532,
+      "fenced": 0
+    },
+    {
+      "scenario": "processor:after-side-output-before-checkpoint",
+      "partitions": 1,
+      "restoredPartitions": 1,
+      "freshPartitions": 0,
+      "replayedRecords": 630,
+      "recoveryMs": 243,
+      "restartToSettledMs": 13645,
+      "duplicateEmissions": 36,
+      "aggregateRecords": 664,
+      "fenced": 0
+    },
+    {
+      "scenario": "random kill at 1128 ms",
+      "partitions": 3,
+      "restoredPartitions": 3,
+      "freshPartitions": 0,
+      "replayedRecords": 1920,
+      "recoveryMs": 377,
+      "restartToSettledMs": 14494,
+      "duplicateEmissions": 24,
+      "aggregateRecords": 1248,
+      "fenced": 0
+    },
+    {
+      "scenario": "random kill at 1957 ms",
+      "partitions": 3,
+      "restoredPartitions": 3,
+      "freshPartitions": 0,
+      "replayedRecords": 1560,
+      "recoveryMs": 498,
+      "restartToSettledMs": 14321,
+      "duplicateEmissions": 108,
+      "aggregateRecords": 1572,
+      "fenced": 0
+    },
+    {
+      "scenario": "random kill at 2609 ms",
+      "partitions": 3,
+      "restoredPartitions": 3,
+      "freshPartitions": 0,
+      "replayedRecords": 1080,
+      "recoveryMs": 286,
+      "restartToSettledMs": 14173,
+      "duplicateEmissions": 108,
+      "aggregateRecords": 1842,
+      "fenced": 0
+    }
+  ]
+}

@@ -1,7 +1,13 @@
-# Runbook: DLQ triage and replay (S3-F6)
+# Runbook: DLQ triage and replay (S3-F6; ClickHouse sink since S4-F9)
 
-**When:** `ep_dlq_size` is above 0 (Grafana *Stage 3 Correctness*, row *Retry tiers and DLQ*), or someone asks
+**When:** `ep_dlq_size` is above 0 (exported by `sink-clickhouse` since S4-F9; `ep_ch_sink_dlq_total` counts new dead
+letters by reason), or someone asks
 "where did my events go?". **Tool:** `tools/dlq-replay` (`pnpm dlq-replay <cmd>` or `make dlq-replay ARGS="..."`).
+
+Since S4-F9 the dead letters come from `sink-clickhouse` (role raw), the only events sink. The Stage 3 Postgres sink
+(`consumer-sink`) and its retry tiers are retired; old dead letters it wrote (failed topic `events.retry.N`, class
+`TRANSIENT_RECORD`, `PERMANENT_DB` with a SQLSTATE code) are still in `dlq_meta` and replay the same way: the replay
+target is the source topic, and `sink-clickhouse` stores them.
 
 Dead letters live in two places:
 
@@ -23,10 +29,11 @@ Read the class first. It tells you who has to fix something:
 | --- | --- | --- |
 | `PERMANENT_PARSE` | bytes that are not JSON/Avro, missing fields | Usually a producer bug. Fix the producer. These records often stay poison (see step 4). |
 | `PERMANENT_SCHEMA` | writer schema id unknown to the registry | Register the schema (`make schemas`, see `schema-change.md`), then replay. |
-| `PERMANENT_DB` | a row Postgres rejects (22xxx/23xxx) | Fix the data rule or the code that wrote the bad value, then replay. |
-| `TRANSIENT_RECORD` / `UNKNOWN` | failed on every retry tier (3 attempts) | Find out why it kept failing (locks, timeouts on one key) and fix that, then replay. |
+| `PERMANENT_DB` | a row ClickHouse rejects as data (code = the ClickHouse error name: `TYPE_MISMATCH`, `CANNOT_PARSE_*`, `VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE`...), isolated by bisecting its batch. Stage 3 rows: a SQLSTATE (22xxx/23xxx) from Postgres | Fix the data rule or the code that wrote the bad value, then replay. |
+| `TRANSIENT_RECORD` / `UNKNOWN` | Stage 3 only: failed on every retry tier (3 attempts). `sink-clickhouse` never dead-letters these | Find out why it kept failing, then replay. |
 
-`TRANSIENT_SYSTEMIC` / `SYSTEMIC_CONFIG` never reach the DLQ. An outage pauses the partition instead.
+A ClickHouse or registry outage, or any other error that is not bad data, never reaches the DLQ: `sink-clickhouse`
+pauses the partition and retries the same batch until it succeeds (lag grows; see `clickhouse-sink-lag.md`).
 
 ## 2. Look at a few
 
@@ -94,25 +101,44 @@ pnpm dlq-replay stats                       # the replayed class should be gone
 
 On the dashboard:
 
-- `ep_sink_duplicates_total` rises if you replayed records that were in fact stored already. That is expected and
-  harmless.
+- `ep_ch_sink_rows_inserted_total` rises by the replayed records. A replayed record that was in fact stored already is
+  a second copy: invisible to a correct query (`FINAL`), removed by the next merge. Expected and harmless.
 - *Replay success rate* shows replayed / selected for the last run.
 
 If records came back to the DLQ, `stats` shows them again as new rows, and their DLQ records carry `replay.count`.
 
 ## Why replay is safe
 
-- **Replaying a stored event changes nothing.** The sink dedups on `(tenant_id, event_id)`, so replaying a record
-  that was stored meanwhile, or replaying twice (`--include-replayed`), only adds a counted sink duplicate.
+- **Replaying a stored event changes nothing.** `events_raw` collapses copies of one `(tenant_id, event_id)` (same
+  sorting key): replaying a record that was stored meanwhile, or replaying twice (`--include-replayed`), only adds a
+  copy that `FINAL` hides and the merge removes (G3).
 - **A crash mid-replay loses nothing.** Some rows are marked and some are not. Run the same command again and it
   replays the unmarked rest. A record that was produced but not marked yet (crash point
-  `replay:after-produce-before-mark`) is produced a second time and is absorbed as a sink duplicate. Proven by
+  `replay:after-produce-before-mark`) is produced a second time and is absorbed the same way. Proven by
   `tests/correctness/test/dlq-replay.e2e-spec.ts` and the crash matrix.
 - **A replay does not refill the DLQ.** The pre-check skips records that would fail to parse again. Records that still
   fail (forced, or `PERMANENT_DB`) come back with `replay.count`, and the loop guard stops them after
   `DLQ_MAX_REPLAYS` rounds.
 - **The run is bounded.** Rate limit `--rate`, and the run stops at the first Kafka or Postgres error (status
   `failed`) instead of hammering a dead dependency. A crashed run stays `running` in `dlq_replays`, so you can see it.
+
+## Is a replayed event stored now? (ClickHouse)
+
+```bash
+make ch-client      # then, with the event's tenant and id from `pnpm dlq-replay show <id>`:
+SELECT event_id, occurred_at, received_at, inserted_at, kafka_partition, kafka_offset
+  FROM events_raw FINAL WHERE tenant_id = 'acme' AND event_id = '...';
+```
+
+`inserted_at` after the replay and `received_at` unchanged (the original server time) means the replay stored it.
+Without `FINAL` you may see two rows until the merge: the copy and the original.
+
+## The retired retry topics
+
+`events.retry.{1,2,3}` were the Postgres sink's retry tiers. Nothing produces to them since S4-F9; `make
+retire-pg-sink` checked their group (`sink-postgres-retry`) was drained before deleting it. kafka-init still creates
+the topics for one more stage; Stage 5 removes them. If a tier still holds records from before the retirement, they
+were also stored in ClickHouse from `events.raw` (sink-clickhouse read the source topic independently).
 
 ## If `dlq_meta` is missing rows
 
@@ -132,7 +158,7 @@ header still drives the loop guard.
 
 | Env | Default | Meaning |
 | --- | --- | --- |
-| `DLQ_REPLAY_DATABASE_URL` / `DATABASE_URL` | `services/consumer-sink/.env` | Postgres with `dlq_meta` |
+| `DLQ_REPLAY_DATABASE_URL` / `DATABASE_URL` | `services/sink-clickhouse/.env` | Postgres with `dlq_meta` |
 | `KAFKA_BROKERS` | `localhost:9092,9094,9096` | |
 | `DLQ_TOPIC` | `events.dlq` | topic `reindex` scans |
 | `DLQ_MAX_REPLAYS` | 3 | loop guard |

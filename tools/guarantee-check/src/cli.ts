@@ -4,6 +4,8 @@
 //       Reads docs/delivery-guarantees.md, docs/generated/test-reports/*.json and docs/generated/crash-matrix.json,
 //       applies the rules in check.ts, prints one line per claim, exits 1 on any problem. Runs in CI (job
 //       guarantees) on the COMMITTED reports, which must match the committed source.
+//   node tools/guarantee-check/src/cli.ts embed-freshness
+//       G18 (S4-F10): rewrites the freshness block of docs/delivery-guarantees.md from docs/generated/freshness.json.
 //   node tools/guarantee-check/src/cli.ts stamp <suite> <vitest-json-file>
 //       Turns a Vitest --reporter=json output into docs/generated/test-reports/<suite>.json, with the commit and the
 //       source hash. Called by `make test-e2e` and `make correctness` after each suite (also when it failed).
@@ -11,6 +13,9 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { resolve } from 'node:path';
 import { CRASH_POINTS } from '@eventpulse/fault-injector';
 import { checkGuarantees } from './check.ts';
+import { REQUIRED_SUITES } from './cli-config.ts';
+import { embedFreshness } from './freshness.ts';
+import type { FreshnessFile } from './freshness.ts';
 import type { CrashMatrixFile } from './check.ts';
 import { testsOf } from './reports.ts';
 import type { StampedReport } from './reports.ts';
@@ -20,8 +25,11 @@ const REPO = resolve(import.meta.dirname, '../../..');
 const DOC = resolve(REPO, 'docs/delivery-guarantees.md');
 const REPORTS = resolve(REPO, 'docs/generated/test-reports');
 const MATRIX = resolve(REPO, 'docs/generated/crash-matrix.json');
+const FRESHNESS = resolve(REPO, 'docs/generated/freshness.json');
+const readFreshness = (): FreshnessFile | null => (existsSync(FRESHNESS) ? (JSON.parse(readFileSync(FRESHNESS, 'utf8')) as FreshnessFile) : null);
 export const POINTS_FILE = resolve(REPO, 'packages/fault-injector/src/points.ts');
-export const REQUIRED_SUITES = ['consumer-sink-e2e', 'ingest-api-e2e', 'correctness'];
+// S4-F9: consumer-sink-e2e was replaced by sink-clickhouse-e2e (the G2 storage-key tests moved there).
+export { REQUIRED_SUITES };
 
 function check(): number {
   if (!existsSync(DOC)) {
@@ -41,6 +49,7 @@ function check(): number {
     matrix: existsSync(MATRIX) ? (JSON.parse(readFileSync(MATRIX, 'utf8')) as CrashMatrixFile) : null,
     pointNames: CRASH_POINTS.map((p) => p.name),
     pointsHash: fileHash(POINTS_FILE),
+    freshness: readFreshness(),
   });
   for (const c of r.claims) {
     console.log(`${c.ok ? 'ok  ' : 'FAIL'} ${c.id.padEnd(4)} ${c.title}`);
@@ -85,5 +94,17 @@ function stamp(suite: string, file: string): number {
 }
 
 const [cmd, ...args] = process.argv.slice(2);
-const code = cmd === 'stamp' ? stamp(args[0], args[1]) : cmd === 'check' || cmd === undefined ? check() : (console.error('usage: guarantee-check check | stamp <suite> <file>'), 2);
+function embed(): number {
+  const f = readFreshness();
+  if (!f) {
+    console.error('embed-freshness: docs/generated/freshness.json missing (make stream-e2e measures it)');
+    return 1;
+  }
+  writeFileSync(DOC, embedFreshness(readFileSync(DOC, 'utf8'), f));
+  console.log(`embedded the freshness of ${f.generatedAt} into docs/delivery-guarantees.md`);
+  return 0;
+}
+
+const code =
+  cmd === 'stamp' ? stamp(args[0], args[1]) : cmd === 'embed-freshness' ? embed() : cmd === 'check' || cmd === undefined ? check() : (console.error('usage: guarantee-check check | embed-freshness | stamp <suite> <file>'), 2);
 process.exit(code);

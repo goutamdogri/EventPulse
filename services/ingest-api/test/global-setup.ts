@@ -1,5 +1,5 @@
 // Runs once per e2e run: creates a throw-away topic so the tests never write into events.raw
-// (whatever lands in events.raw is later stored in the dev database by the real sink-postgres group).
+// (whatever lands in events.raw is later stored in the dev ClickHouse by the real sink-clickhouse group).
 import { randomUUID } from 'node:crypto';
 import { createKafka, loadKafkaClientConfig, waitTopicReady } from '@eventpulse/kafka-config';
 

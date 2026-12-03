@@ -1,0 +1,5 @@
+// Which stamped reports guarantee-check requires (docs/generated/test-reports/<suite>.json). A module of its own so the
+// unit tests can import it without running the CLI.
+// S3-F9: ingest-api-e2e, correctness. S4-F9: sink-clickhouse-e2e replaced consumer-sink-e2e. S4-F10: the stream suites
+// (unit + property, e2e), the processor's checkpoint integration tests and the query API.
+export const REQUIRED_SUITES = ['sink-clickhouse-e2e', 'ingest-api-e2e', 'correctness', 'stream-unit', 'stream-e2e', 'processor-int', 'query-api-e2e'];

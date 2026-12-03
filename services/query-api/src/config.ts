@@ -1,0 +1,82 @@
+// query-api env (S4-F8). Read-only HTTP API over ClickHouse, tenant from the API key only.
+//
+//   PORT                           8050
+//   AUTH_SOURCE                    postgres (default: api_keys via DATABASE_URL, cached; API_KEYS as fallback) | env
+//   API_KEYS / DATABASE_URL / AUTH_CACHE_TTL_MS (30000)
+//   CLICKHOUSE_URL / CLICKHOUSE_DB  the ClickHouse to read
+//   CLICKHOUSE_QUERY_USER / CLICKHOUSE_QUERY_PASSWORD   query_api (read-only, row-policied by SQL_tenant_id)
+//   QUERY_MAX_EXECUTION_S          5: max_execution_time per query (the profile caps it at 30)
+//   QUERY_MAX_RESULT_ROWS          50000
+//   MAX_RANGE_1M_HOURS / MAX_RANGE_5M_S1M_HOURS / MAX_RANGE_1H_DAYS / MAX_RAW_RANGE_HOURS   48 / 168 / 90 / 24
+//   CURSOR_SECRET                  HMAC key of the /v1/events cursor (>= 16 chars; a random one per process if unset,
+//                                  so cursors then do not survive a restart: set it)
+//   --- freshness prober (S4-F8) ---
+//   FRESHNESS_PROBE                false: true sends a marker event every PROBE_INTERVAL_MS through ingest-api as the
+//                                  reserved tenant __probe and measures when it becomes visible per path
+//   PROBE_INTERVAL_MS / PROBE_TIMEOUT_MS / PROBE_POLL_MS / PROBE_SAMPLES   5000 / 30000 / 100 / 120
+//   PROBE_INGEST_URL / PROBE_API_KEY  http://localhost:8000 and the __probe key (API_KEYS of ingest-api)
+//   LOG_ENABLED                    false
+
+import { Global, Module } from '@nestjs/common';
+import { randomBytes } from 'node:crypto';
+import { loadChConfig } from '@eventpulse/clickhouse';
+import type { ChConfig } from '@eventpulse/clickhouse';
+import { envBool, envEnum, envInt } from '@eventpulse/kafka-config';
+import { AUTH_SOURCES, parseApiKeys } from '@eventpulse/tenant-auth';
+import type { AuthSource } from '@eventpulse/tenant-auth';
+import type { Limits } from './query/range.js';
+
+export const CONFIG = Symbol('CONFIG');
+
+export interface AppConfig {
+  port: number;
+  logEnabled: boolean;
+  auth: { source: AuthSource; apiKeys: Map<string, string>; databaseUrl?: string; cacheTtlMs: number };
+  clickhouse: ChConfig;
+  query: { maxExecutionS: number; maxResultRows: number };
+  limits: Limits;
+  cursorSecret: string;
+  cursorSecretGenerated: boolean;
+  probe: { enabled: boolean; intervalMs: number; timeoutMs: number; pollMs: number; samples: number; ingestUrl: string; apiKey?: string };
+}
+
+export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
+  const source = envEnum(env, 'AUTH_SOURCE', AUTH_SOURCES, 'postgres');
+  const apiKeys = parseApiKeys(env.API_KEYS);
+  if (source === 'postgres' && !env.DATABASE_URL) throw new Error('AUTH_SOURCE=postgres needs DATABASE_URL (api_keys)');
+  if (source === 'env' && apiKeys.size === 0) throw new Error('AUTH_SOURCE=env needs API_KEYS=key:tenant,...');
+  const ch = loadChConfig({ ...env, CLICKHOUSE_USER: env.CLICKHOUSE_QUERY_USER || 'query_api', CLICKHOUSE_PASSWORD: env.CLICKHOUSE_QUERY_PASSWORD }, 'query-api');
+  const h = 3_600_000;
+  const generated = !env.CURSOR_SECRET;
+  const cursorSecret = env.CURSOR_SECRET || randomBytes(24).toString('hex');
+  const probeEnabled = envBool(env, 'FRESHNESS_PROBE', false);
+  if (probeEnabled && !env.PROBE_API_KEY) throw new Error('FRESHNESS_PROBE=true needs PROBE_API_KEY (the __probe key ingest-api knows)');
+  return {
+    port: envInt(env, 'PORT', 8050, 0),
+    logEnabled: env.LOG_ENABLED === 'true',
+    auth: { source, apiKeys, databaseUrl: env.DATABASE_URL || undefined, cacheTtlMs: envInt(env, 'AUTH_CACHE_TTL_MS', 30_000, 0) },
+    clickhouse: ch,
+    query: { maxExecutionS: envInt(env, 'QUERY_MAX_EXECUTION_S', 5, 1), maxResultRows: envInt(env, 'QUERY_MAX_RESULT_ROWS', 50_000, 1) },
+    limits: {
+      maxRangeMs: { '1m': envInt(env, 'MAX_RANGE_1M_HOURS', 48, 1) * h, '5m_s1m': envInt(env, 'MAX_RANGE_5M_S1M_HOURS', 168, 1) * h, '1h': envInt(env, 'MAX_RANGE_1H_DAYS', 90, 1) * 24 * h },
+      maxRawRangeMs: envInt(env, 'MAX_RAW_RANGE_HOURS', 24, 1) * h,
+      maxRawLimit: 1000,
+      maxTopTypes: 100,
+    },
+    cursorSecret,
+    cursorSecretGenerated: generated,
+    probe: {
+      enabled: probeEnabled,
+      intervalMs: envInt(env, 'PROBE_INTERVAL_MS', 5_000, 100),
+      timeoutMs: envInt(env, 'PROBE_TIMEOUT_MS', 30_000, 100),
+      pollMs: envInt(env, 'PROBE_POLL_MS', 100, 10),
+      samples: envInt(env, 'PROBE_SAMPLES', 120, 1),
+      ingestUrl: env.PROBE_INGEST_URL || 'http://localhost:8000',
+      apiKey: env.PROBE_API_KEY || undefined,
+    },
+  };
+}
+
+@Global()
+@Module({ providers: [{ provide: CONFIG, useFactory: () => loadConfig() }], exports: [CONFIG] })
+export class ConfigModule {}

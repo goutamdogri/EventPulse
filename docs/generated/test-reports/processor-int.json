@@ -1,0 +1,41 @@
+{
+  "suite": "processor-int",
+  "generatedAt": "2026-12-03T07:06:15.294Z",
+  "commit": "40c509fb",
+  "dirty": true,
+  "sourceHash": "591e2d369457132a141e9a7e10ed09f5ffd4fd12631487f8ae9a3df888761eb6",
+  "success": true,
+  "numTotalTests": 6,
+  "tests": [
+    {
+      "file": "services/processor/test/checkpoint-store.int-spec.ts",
+      "title": "checkpoint store first write inserts both rows; later writes need the previous id; load returns the pair",
+      "status": "passed"
+    },
+    {
+      "file": "services/processor/test/checkpoint-store.int-spec.ts",
+      "title": "checkpoint store [G15.zombie-fenced] a stale previous id (a zombie) touches 0 rows: fenced, rolled back, the newer checkpoint intact",
+      "status": "passed"
+    },
+    {
+      "file": "services/processor/test/checkpoint-store.int-spec.ts",
+      "title": "checkpoint store [G15.claim-fences] claim: a new owner bumps the id, so the old owner (still holding it) is the one fenced",
+      "status": "passed"
+    },
+    {
+      "file": "services/processor/test/checkpoint-store.int-spec.ts",
+      "title": "checkpoint store a failure between the two updates (the during-checkpoint point) rolls back: both rows keep the old id",
+      "status": "passed"
+    },
+    {
+      "file": "services/processor/test/checkpoint-store.int-spec.ts",
+      "title": "checkpoint store a pair with different ids, or a single row, is corruption (never silently restored)",
+      "status": "passed"
+    },
+    {
+      "file": "services/processor/test/checkpoint-store.int-spec.ts",
+      "title": "checkpoint store deleteAll forgets every partition of one processor id only",
+      "status": "passed"
+    }
+  ]
+}

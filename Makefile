@@ -1,16 +1,28 @@
-# EventPulse: one entry point for the current pipeline (Stage 3: Correctness).
+# EventPulse: one entry point for the current pipeline (Stage 4: Stream Processing and Analytics, in progress).
 # `make` or `make help` lists every target.
 
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
 COMPOSE_CORE  := docker compose -f infra/compose/docker-compose.yml
+# The core project is split into groups (infra/compose/docker-compose.yml includes them): runtime, monitoring, test.
+COMPOSE_RUNTIME := docker compose -f infra/compose/docker-compose.runtime.yml
+# Services of one group file (monitoring, test): resolved together with the runtime file they depend on, minus the
+# runtime services. Expanded only when a recipe uses it.
+group_services = $(shell cd infra/compose && comm -23 <(docker compose -f docker-compose.runtime.yml -f docker-compose.$(1).yml config --services | sort) <(docker compose -f docker-compose.runtime.yml config --services | sort))
 COMPOSE_KAFKA := docker compose -f infra/compose/docker-compose.kafka.yml
-SINK          := pnpm --filter @eventpulse/consumer-sink
+PGMIGRATE     := pnpm --filter @eventpulse/pg-migrate
 API           := pnpm --filter @eventpulse/ingest-api
 ADMIN         := pnpm --filter @eventpulse/admin-api
 RELAY         := pnpm --filter @eventpulse/outbox-relay
+CHSINK        := pnpm --filter @eventpulse/sink-clickhouse
+PROC          := pnpm --filter @eventpulse/processor
+QAPI          := pnpm --filter @eventpulse/query-api
+# Stage 4: ClickHouse tools read infra/compose/.env (passwords); variables already set in the environment win.
+CH_ENV        := node --env-file-if-exists=infra/compose/.env
+CH_EXEC       := docker exec -i ep-clickhouse sh -c
 CORRECTNESS   := pnpm --filter @eventpulse/correctness-tests
+STREAM        := pnpm --filter @eventpulse/stream-tests
 UNIT_PACKAGES := --filter "./packages/*" --filter "./services/*" --filter "./tools/*" --filter "./tests/*"
 TOXI_URL      ?= http://localhost:8474
 # S3-F9: Vitest JSON of the e2e suites, stamped (commit + source hash) into docs/generated/test-reports/<suite>.json
@@ -25,24 +37,39 @@ help: ## List targets
 	@awk 'BEGIN {FS = ":.*## "} /^# ---/ {printf "\n%s\n", substr($$0, 7)} /^[a-z0-9-]+:.*## / {printf "  make %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 # --- Pipeline ---
-.PHONY: up down lag audit reset
-up: ## Whole pipeline: containers, topics, migrations, schemas, tenants, build, consumer-sink, ingest-api, admin-api, outbox-relay
+.PHONY: up down lag audit reset retire-pg-sink pg-drop-archive
+up: ## Whole pipeline: containers (ClickHouse too), topics, migrations, schemas, tenants, build, ingest-api, admin-api, outbox-relay, sink-clickhouse, processor, query-api
 	scripts/up.sh
-down: ## Stop the four services gracefully (containers keep running)
+down: ## Stop the services gracefully (containers keep running)
 	scripts/down.sh
-lag: ## Consumer group lag per partition
-	scripts/lag.sh
-audit: ## Load + reconciliation: make audit RATE=500 DURATION=30s [RUN=a1b2c3d4] [RESEND=0.1]
-	RATE=$(or $(RATE),200) DURATION=$(or $(DURATION),30s) $(if $(RUN),RUN_ID=$(RUN)) $(if $(RESEND),RESEND_FRACTION=$(RESEND)) scripts/audit.sh run
-reset: ## DESTRUCTIVE clean slate: truncate events, recreate topics, delete the group (asks first)
+lag: ## Consumer group lag per partition (default group sink-clickhouse; GROUP=processor ...)
+	scripts/lag.sh $(if $(GROUP),--group $(GROUP))
+audit: ## Load + reconciliation against ClickHouse (+ Path B vs reference): make audit RATE=500 DURATION=30s [RUN=a1b2c3d4] [RESEND=0.1] [AGG=off]
+	@pnpm --filter @eventpulse/kafka-config --filter @eventpulse/clickhouse --filter @eventpulse/schema --filter @eventpulse/sink-common --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null
+	RATE=$(or $(RATE),200) DURATION=$(or $(DURATION),30s) $(if $(RUN),RUN_ID=$(RUN)) $(if $(RESEND),RESEND_FRACTION=$(RESEND)) $(if $(AGG),AUDIT_AGG=$(AGG)) scripts/audit.sh run
+reset: ## DESTRUCTIVE clean slate: empty events_raw and the aggregates, recreate topics, delete the groups (asks first)
 	scripts/reset.sh
+retire-pg-sink: ## S4-F9 one-off: drain the Postgres sink's groups, delete them, apply 0011 (events -> events_stage3_archive) [ARGS=--force]
+	scripts/retire-pg-sink.sh $(ARGS)
+pg-drop-archive: ## DESTRUCTIVE: drop events_stage3_archive (the Stage 1-3 events table, kept after S4-F9; asks first)
+	scripts/retire-pg-sink.sh --drop-archive
 
 # --- Infrastructure ---
-.PHONY: infra-up infra-down kafka-up kafka-down toxiproxy
-infra-up: ## Postgres, Redis, Prometheus, Grafana, exporters, Toxiproxy (then make toxiproxy)
+.PHONY: infra-up infra-down runtime-up monitoring-up monitoring-down test-infra-up test-infra-down kafka-up kafka-down toxiproxy
+infra-up: ## All core containers: runtime (Postgres, Redis, ClickHouse) + monitoring + test tooling (then make toxiproxy)
 	$(COMPOSE_CORE) up -d
-infra-down: ## Stop the core containers (data volumes are kept)
+infra-down: ## Stop and remove the core containers (data volumes are kept)
 	$(COMPOSE_CORE) down
+runtime-up: ## Only the runtime group: Postgres, Redis, ClickHouse (docker-compose.runtime.yml)
+	COMPOSE_IGNORE_ORPHANS=true $(COMPOSE_RUNTIME) up -d
+monitoring-up: ## Start the monitoring group: Prometheus, node_exporter, Grafana, renderer, postgres/redis exporters
+	$(COMPOSE_CORE) up -d $(call group_services,monitoring)
+monitoring-down: ## Stop the monitoring group (e.g. to measure without its overhead); data volumes are kept
+	$(COMPOSE_CORE) stop $(call group_services,monitoring)
+test-infra-up: ## Start the test tooling group: Toxiproxy (then make toxiproxy)
+	$(COMPOSE_CORE) up -d $(call group_services,test)
+test-infra-down: ## Stop the test tooling group
+	$(COMPOSE_CORE) stop $(call group_services,test)
 kafka-up: ## 3 KRaft brokers + topic init + exporter
 	$(COMPOSE_KAFKA) up -d
 kafka-down: ## Stop the brokers
@@ -54,22 +81,83 @@ define toxi_proxy
 	         -d '{"name":"$(1)","listen":"0.0.0.0:$(2)","upstream":"$(3)","enabled":true}' >/dev/null \
 	       && echo 'toxiproxy: proxy "$(1)" created'; }
 endef
-toxiproxy: ## Create the Toxiproxy proxies if missing: "pg" (:15434), "redis" (:16379), "registry" (:18081)
+toxiproxy: ## Create the Toxiproxy proxies if missing: "pg" (:15434), "redis" (:16379), "registry" (:18081), "ch" (:18123)
 	$(call toxi_proxy,pg,15434,postgres:5432)
 	$(call toxi_proxy,redis,16379,redis:6379)
 	$(call toxi_proxy,registry,18081,host.docker.internal:8081)
+	$(call toxi_proxy,ch,18123,clickhouse:8123)
 
-# --- Database (db/migrations, run through consumer-sink, which owns the events table) ---
+# --- ClickHouse (S4-F1: clickhouse/migrations, tools/ch-migrate, docs/runbooks/clickhouse-sink-lag.md) ---
+.PHONY: ch-up ch-client ch-migrate ch-migrate-test ch-status ch-parts ch-reset
+ch-up: ## ClickHouse container (limits CH_CPUS / CH_MEM in infra/compose/.env), wait until healthy
+	$(COMPOSE_CORE) up -d clickhouse
+	@for i in $$(seq 1 60); do [ "$$(docker inspect -f '{{.State.Health.Status}}' ep-clickhouse)" = healthy ] && exit 0; sleep 1; done; echo "clickhouse not healthy after 60 s"; exit 1
+ch-client: ## clickhouse-client in the container as the writer user (database eventpulse)
+	@docker exec -it ep-clickhouse sh -c 'clickhouse-client --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" -d "$${CLICKHOUSE_DB:-eventpulse}"'
+ch-migrate: ## Apply pending ClickHouse migrations to the dev database (eventpulse)
+	$(CH_ENV) tools/ch-migrate/src/cli.ts up
+ch-migrate-test: ## Apply pending ClickHouse migrations to the test database (eventpulse_test)
+	CLICKHOUSE_DB=eventpulse_test $(CH_ENV) tools/ch-migrate/src/cli.ts up
+ch-status: ## Applied and pending ClickHouse migrations of the dev database
+	$(CH_ENV) tools/ch-migrate/src/cli.ts status
+ch-parts: ## Active parts, rows and size per table and partition (dev database)
+	@$(CH_EXEC) 'clickhouse-client --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" --queries-file /dev/stdin' < clickhouse/queries/diagnostics/parts.sql
+ch-reset: ## DESTRUCTIVE: empty the dev ClickHouse database eventpulse (asks first), then make ch-migrate
+	@read -r -p "Delete ALL data of ClickHouse database eventpulse? Type yes: " a && [ "$$a" = yes ] || { echo aborted; exit 1; }
+	@$(CH_EXEC) 'clickhouse-client --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" --queries-file /dev/stdin' < clickhouse/queries/diagnostics/reset-dev.sql
+	$(MAKE) ch-migrate
+
+# --- Path A and aggregate comparison (S4-F7: clickhouse/queries, tools/agg-compare, docs/design/path-a.md) ---
+.PHONY: agg-compare agg-compare-all path-a-backfill ch-generate ch-bench ch-bench-drop
+agg-compare: ## Compare two aggregate sources: make agg-compare ARGS="compare --tenant T --from 2026-11-28T10:00 --to 2026-11-28T11:00 --window 5m"
+	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null
+	$(CH_ENV) tools/agg-compare/src/cli.ts $(or $(ARGS),help)
+agg-compare-all: ## reference vs path-b for every window spec: make agg-compare-all TENANT=acme FROM=2026-11-28T10:00 TO=2026-11-28T11:00 [ARGS="--form argmax"]
+	@test -n "$(TENANT)" -a -n "$(FROM)" -a -n "$(TO)" || { echo 'usage: make agg-compare-all TENANT=t FROM=iso TO=iso'; exit 64; }
+	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null
+	$(CH_ENV) tools/agg-compare/src/cli.ts compare-all --tenant '$(TENANT)' --from '$(FROM)' --to '$(TO)' $(ARGS)
+ch-generate: ## S4-F8 bench data: N synthetic events into eventpulse_bench (+ Path A views, Path B per day): make ch-generate N=100000000 (several GB)
+	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null
+	$(CH_ENV) tools/ch-bench/src/cli.ts generate --n $(or $(N),100000000)
+ch-bench: ## Dashboard query benchmark (the query API's SQL as query_api): p50/p95/p99 -> docs/generated/query-bench.json
+	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/agg-queries build >/dev/null
+	$(CH_ENV) tools/ch-bench/src/cli.ts run --iterations $(or $(ITER),50)
+ch-bench-drop: ## Drop eventpulse_bench (frees the disk of ch-generate)
+	$(CH_ENV) tools/ch-bench/src/cli.ts drop
+# --- Experiment W1: Postgres vs ClickHouse at scale (loadtests/k6/stage-4/W1/README.md) ---
+.PHONY: w1-up w1-run w1-dry w1-chart w1-drop
+w1-up: ## W1: start pg-bench (Postgres with ClickHouse's CPU / memory limits, compose profile w1)
+	COMPOSE_IGNORE_ORPHANS=true $(COMPOSE_RUNTIME) --profile w1 up -d --force-recreate --wait pg-bench
+w1-dry: ## W1: print the plan, disk and time estimate (changes nothing)
+	DRY_RUN=1 loadtests/k6/stage-4/W1/run.sh
+w1-run: ## W1: load + measure every size (asks for sudo once for cold runs; stop the pipeline first). Env: see run.sh
+	@pnpm --filter @eventpulse/clickhouse build >/dev/null
+	loadtests/k6/stage-4/W1/run.sh
+w1-chart: ## W1: charts of a result: make w1-chart NAME=w1-20261202-1300 -> results/NAME/charts/
+	@test -n "$(NAME)" || { echo 'usage: make w1-chart NAME=<results name>'; exit 64; }
+	@S=loadtests/k6/stage-4/W1/results/$(NAME)/summary.tsv; \
+	for m in warm cold; do python3 loadtests/k6/analyze.py chart $$S --where mode=$$m --log --y p50_ms --y p95_ms --y read_rows --y read_bytes --y os_read_bytes --y memory_bytes; done
+w1-drop: ## W1: DESTRUCTIVE: drop eventpulse_w1 (ClickHouse) and pg-bench with its volume (asks first; results stay)
+	@read -r -p "Delete the W1 data (ClickHouse eventpulse_w1 + the pg-bench container and volume)? Type yes: " a && [ "$$a" = yes ] || { echo aborted; exit 1; }
+	@$(CH_EXEC) 'clickhouse-client --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" -q "DROP DATABASE IF EXISTS eventpulse_w1"'
+	$(COMPOSE_RUNTIME) --profile w1 rm -sf pg-bench
+	-docker volume rm eventpulse-w1-pg-data
+
+path-a-backfill: ## One-off: copy events_raw rows older than the Path A views into their targets (refuses a 2nd run)
+	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null
+	$(CH_ENV) tools/agg-compare/src/cli.ts backfill-path-a
+
+# --- Database (db/migrations, through tools/pg-migrate; DATABASE_URL of services/sink-clickhouse/.env[.test]) ---
 .PHONY: migrate migrate-down migrate-test migrate-new
-migrate: ## Apply pending migrations to the dev database (services/consumer-sink/.env)
-	$(SINK) migrate:up
+migrate: ## Apply pending migrations to the dev database (services/sink-clickhouse/.env)
+	$(PGMIGRATE) migrate:up
 migrate-down: ## Roll back the LAST migration on the dev database
-	$(SINK) migrate:down
-migrate-test: ## Apply pending migrations to the test database (services/consumer-sink/.env.test)
-	$(SINK) migrate:test
+	$(PGMIGRATE) migrate:down
+migrate-test: ## Apply pending migrations to the test database (services/sink-clickhouse/.env.test)
+	$(PGMIGRATE) migrate:test
 migrate-new: ## New migration file: make migrate-new NAME=add_something
 	@test -n "$(NAME)" || { echo "usage: make migrate-new NAME=add_something"; exit 2; }
-	$(SINK) migrate:new $(NAME)
+	$(PGMIGRATE) migrate:new $(NAME)
 
 # --- Schemas (S3-F7: schemas/, tools/schema-check, Schema Registry on :8081) ---
 .PHONY: schemas schema-check schema-check-against schema-fixtures
@@ -90,44 +178,77 @@ dlq-replay: ## DLQ tool: make dlq-replay ARGS="replay --error-class PERMANENT_DB
 	node tools/dlq-replay/src/cli.ts $(or $(ARGS),--help)
 
 # --- Tenant config and outbox (S3-F4: services/admin-api, services/outbox-relay, docs/runbooks/outbox-stuck.md) ---
-.PHONY: seed-tenants admin-start relay-start outbox
+.PHONY: seed-tenants admin-start relay-start outbox sink-ch-start sink-ch-stats proc-start proc-stats processor-backfill processor-checkpoints processor-reset query-start freshness
 seed-tenants: ## Insert the tenants of ingest-api's API_KEYS into `tenants` (idempotent)
 	scripts/seed-tenants.sh
 admin-start: ## admin-api on :8020 (services/admin-api/.env), foreground
 	$(ADMIN) start:prod
 relay-start: ## outbox-relay on :8021 (services/outbox-relay/.env), foreground; a 2nd one: PORT=8022 stands by
 	$(RELAY) start:prod
+proc-start: ## processor (Path B) on :8040 (services/processor/.env), foreground
+	$(PROC) start:prod
+proc-stats: ## processor state per partition: entries, bytes estimate, events, position, dead letters, lag
+	@curl -sf localhost:8040/debug/stats | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(JSON.stringify({id:j.processorId,assigned:j.assigned,partitions:j.partitions,lag:j.lag},null,2))})' || echo "processor not reachable on :8040"
+query-start: ## query-api (S4-F8) on :8050 (services/query-api/.env), foreground
+	$(QAPI) start:prod
+freshness: ## The freshness prober's latest p50 / p99 per path (query-api :8050, KEY=<any API key>)
+	@curl -sf -H "authorization: Bearer $(KEY)" localhost:8050/v1/freshness | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(JSON.stringify({rounds:j.rounds,last_error:j.last_error,paths:j.paths},null,2))})' || echo "query-api not reachable on :8050 (or KEY missing / invalid)"
+processor-checkpoints: ## The processor's checkpoints per partition (id, offset, watermark, owner, age, size) [ARGS="--processor-id X --json"]
+	node tools/processor-reset/src/cli.ts inspect $(ARGS)
+processor-reset: ## Delete the processor's checkpoints (STOP IT FIRST): the next start rebuilds from PROCESSOR_START [ARGS=--force]
+	node tools/processor-reset/src/cli.ts reset $(ARGS)
+processor-backfill: ## Reprocess Path B windows starting in [FROM, TO) next to the live processor (docs/runbooks/backfill.md): make processor-backfill FROM=2026-11-28T10:00 TO=2026-11-28T11:00 [ARGS=--dry-run]
+	@test -n "$(FROM)" -a -n "$(TO)" || { echo 'usage: make processor-backfill FROM=iso TO=iso [ARGS="--force|--dry-run"]'; exit 64; }
+	@pnpm --filter @eventpulse/processor --filter @eventpulse/kafka-config build >/dev/null
+	node tools/processor-reset/src/cli.ts backfill --from '$(FROM)' --to '$(TO)' $(ARGS)
+sink-ch-start: ## sink-clickhouse on :8030 (services/sink-clickhouse/.env), foreground
+	$(CHSINK) start:prod
+sink-ch-stats: ## sink-clickhouse buffers, last token, errors, dedup hits, lag (from its /debug/stats)
+	@curl -sf 'localhost:8030/debug/stats?fresh=1' | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(JSON.stringify({raw:j.raw,dedup:j.dedup,lag:j.lag,clickhouse_up:j.clickhouse_up},null,2))})' || echo "sink-clickhouse not reachable on :8030"
 outbox: ## Outbox backlog, oldest unpublished age, relay leader (from the relay's /debug/stats)
 	@curl -sf localhost:8021/debug/stats | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(JSON.stringify({leader:j.is_leader,backlog:j.backlog,published:j.relay.published,republished:j.relay.republished,failed_cycles:j.relay.failedCycles,last_error:j.relay.lastError},null,2))})' || echo "outbox-relay not reachable on :8021"
 
 # --- Build and run single services ---
-.PHONY: build api-start api-start-pinned consumer-start consumer-start-pinned
-build: ## Build the shared packages and the four services
-	$(API) build && $(SINK) build && $(ADMIN) build && $(RELAY) build
+.PHONY: build api-start api-start-pinned
+build: ## Build the shared packages and the services
+	$(API) build && $(ADMIN) build && $(RELAY) build && $(CHSINK) build && $(PROC) build && $(QAPI) build
 api-start: ## ingest-api on :8000 (services/ingest-api/.env), foreground
 	$(API) start:prod
 api-start-pinned: ## Same, pinned with taskset to SERVER_CPUS (default 0,6)
 	$(API) start:pinned
-consumer-start: ## consumer-sink on :8001 (services/consumer-sink/.env), foreground
-	$(SINK) start:prod
-consumer-start-pinned: ## Same, pinned with taskset to CONSUMER_CPUS (default 0,6)
-	$(SINK) start:pinned
 
 # --- Tests ---
-.PHONY: test test-e2e correctness crash-matrix test-all guarantees
+.PHONY: test test-e2e test-e2e-ch stream stream-test stream-e2e correctness crash-matrix test-all guarantees
 test: ## Unit tests of every package, service, tool and the correctness suite (no infrastructure)
 	pnpm --filter "./packages/*" build >/dev/null
 	pnpm $(UNIT_PACKAGES) --workspace-concurrency=1 test
-test-e2e: toxiproxy migrate-test ## Service e2e suites (Kafka + test database): consumer-sink, then ingest-api; writes their test reports
+test-e2e: toxiproxy migrate-test ch-migrate-test ## Service e2e suites (Kafka + test databases): ingest-api, sink-clickhouse, query-api; writes their test reports
 	@mkdir -p $(REPORT_TMP)
-	$(SINK) test:e2e $(call json_report,consumer-sink-e2e); $(call stamp,consumer-sink-e2e)
 	$(API) test:e2e $(call json_report,ingest-api-e2e); $(call stamp,ingest-api-e2e)
-correctness: toxiproxy migrate-test ## Correctness suite (crash matrix, replay, retry, DLQ replay, outbox, time, G1/G4): regenerates the matrix + report
+	$(CHSINK) test:e2e $(call json_report,sink-clickhouse-e2e); $(call stamp,sink-clickhouse-e2e)
+	$(QAPI) test:e2e $(call json_report,query-api-e2e); $(call stamp,query-api-e2e)
+test-e2e-query: migrate-test ch-migrate-test ## Only the query-api e2e suite (S4-F8: scoping, row policy, correctness, pagination); writes its report
+	@mkdir -p $(REPORT_TMP)
+	$(QAPI) test:e2e $(call json_report,query-api-e2e); $(call stamp,query-api-e2e)
+test-e2e-ch: toxiproxy migrate-test ch-migrate-test ## Only the sink-clickhouse e2e suite (S4-F1, G2 storage keys); writes its test report
+	@mkdir -p $(REPORT_TMP)
+	$(CHSINK) test:e2e $(call json_report,sink-clickhouse-e2e); $(call stamp,sink-clickhouse-e2e)
+stream-test: ## Stream unit + property tests (tests/stream: golden through the engine, bounded-disorder property; G11, G13); writes the stream-unit report
+	@mkdir -p $(REPORT_TMP)
+	$(STREAM) test $(call json_report,stream-unit); $(call stamp,stream-unit)
+stream-e2e: migrate-test ch-migrate-test ## Stream e2e (golden, late, emission, duplicates, replay, recovery, atomicity, freshness; G11-G18) + the processor's checkpoint integration tests; writes stream-e2e, processor-int, then embeds the freshness numbers
+	@mkdir -p $(REPORT_TMP)
+	$(PROC) test:integration $(call json_report,processor-int); $(call stamp,processor-int)
+	$(STREAM) test:e2e $(call json_report,stream-e2e); $(call stamp,stream-e2e)
+	$(GCHECK) embed-freshness
+stream: stream-e2e ## Alias of stream-e2e
+correctness: toxiproxy migrate-test ch-migrate-test ## Correctness suite (crash matrix, replay, retry, DLQ replay, outbox, time, G1/G4): regenerates the matrix + report
 	@mkdir -p $(REPORT_TMP)
 	$(CORRECTNESS) test:e2e $(call json_report,correctness); $(call stamp,correctness)
-crash-matrix: toxiproxy migrate-test ## Only the crash matrix; one point: make crash-matrix ONLY=consumer:after-db-commit
+crash-matrix: toxiproxy migrate-test ch-migrate-test ## Only the crash matrix; one point: make crash-matrix ONLY=raw-sink:after-insert-before-commit
 	$(if $(ONLY),CRASH_MATRIX_ONLY=$(ONLY)) $(CORRECTNESS) crash-matrix
-test-all: test test-e2e correctness guarantees ## Everything above, in order
-guarantees: ## Every claim of docs/delivery-guarantees.md proved by a passing, current test; crash matrix complete (what CI runs)
+test-all: test stream-test test-e2e stream-e2e correctness guarantees ## Everything above, in order
+guarantees: ## Every claim of docs/delivery-guarantees.md proved by a passing, current test; crash matrix complete; no Postgres events outside the archive (what CI runs)
 	pnpm --filter @eventpulse/fault-injector build >/dev/null
+	scripts/check-no-pg-events.sh
 	$(GCHECK) check

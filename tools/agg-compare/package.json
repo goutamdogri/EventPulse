@@ -1,0 +1,23 @@
+{
+  "name": "@eventpulse/agg-compare",
+  "version": "0.0.1",
+  "private": true,
+  "description": "S4-F7: compares two aggregate sources (SQL reference over events_raw, Path A materialized views, later Path B) window by window; also the one-off Path A backfill.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "compare": "node src/cli.ts compare",
+    "pretest": "pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@eventpulse/agg-queries": "workspace:*",
+    "@eventpulse/clickhouse": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

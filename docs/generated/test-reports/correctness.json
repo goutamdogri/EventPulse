@@ -1,42 +1,12 @@
 {
   "suite": "correctness",
-  "generatedAt": "2026-11-28T06:26:10.431Z",
-  "commit": "e2895bc1",
+  "generatedAt": "2026-12-03T07:36:57.466Z",
+  "commit": "40c509fb",
   "dirty": true,
-  "sourceHash": "1c5a97f274594accaa2086838e6b10551de6e953be376feaf8d1d1b46241a44e",
+  "sourceHash": "591e2d369457132a141e9a7e10ed09f5ffd4fd12631487f8ae9a3df888761eb6",
   "success": true,
-  "numTotalTests": 73,
+  "numTotalTests": 78,
   "tests": [
-    {
-      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
-      "title": "crash matrix [G2.crash-matrix] consumer:before-parse",
-      "status": "passed"
-    },
-    {
-      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
-      "title": "crash matrix [G2.crash-matrix] consumer:after-parse",
-      "status": "passed"
-    },
-    {
-      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
-      "title": "crash matrix [G2.crash-matrix] consumer:before-insert",
-      "status": "passed"
-    },
-    {
-      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
-      "title": "crash matrix [G2.crash-matrix] consumer:after-insert-before-commit",
-      "status": "passed"
-    },
-    {
-      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
-      "title": "crash matrix [G2.crash-matrix] consumer:after-db-commit",
-      "status": "passed"
-    },
-    {
-      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
-      "title": "crash matrix [G2.crash-matrix] consumer:after-offset-commit",
-      "status": "passed"
-    },
     {
       "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
       "title": "crash matrix [G2.crash-matrix] api:before-produce",
@@ -50,16 +20,6 @@
     {
       "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
       "title": "crash matrix [G2.crash-matrix] api:after-complete-before-response",
-      "status": "passed"
-    },
-    {
-      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
-      "title": "crash matrix [G2.crash-matrix] retry:before-insert",
-      "status": "passed"
-    },
-    {
-      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
-      "title": "crash matrix [G2.crash-matrix] retry:after-retry-publish-before-commit",
       "status": "passed"
     },
     {
@@ -98,6 +58,66 @@
       "status": "passed"
     },
     {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] raw-sink:after-fetch",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] raw-sink:before-insert",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] raw-sink:after-insert-before-commit",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] raw-sink:after-commit",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] agg-sink:after-insert-before-commit",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] agg-sink:after-commit",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] processor:after-update",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] processor:before-checkpoint",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] processor:during-checkpoint",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] processor:after-checkpoint-before-emit",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] processor:after-emit-before-checkpoint",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] processor:after-side-output-before-checkpoint",
+      "status": "passed"
+    },
+    {
       "file": "tests/correctness/test/dlq-replay.e2e-spec.ts",
       "title": "S3-F6 DLQ replay tool (real sink + CLI) [setup] dead letters: 3 PERMANENT_DB with tenant and event id, 2 PERMANENT_PARSE without",
       "status": "passed"
@@ -124,7 +144,7 @@
     },
     {
       "file": "tests/correctness/test/dlq-replay.e2e-spec.ts",
-      "title": "S3-F6 DLQ replay tool (real sink + CLI) [G3.replay-twice] the same replay again with --include-replayed: sink duplicates +3, stored rows unchanged",
+      "title": "S3-F6 DLQ replay tool (real sink + CLI) [G3.replay-twice] the same replay again with --include-replayed: 3 more copies reach the sink, stored rows unchanged under FINAL and after the merge",
       "status": "passed"
     },
     {
@@ -149,22 +169,22 @@
     },
     {
       "file": "tests/correctness/test/duplicates.e2e-spec.ts",
-      "title": "S3-F3 duplicates are counted at the layer that stopped them [G9.redelivered] API dedup off: the same N twice more reach Kafka (3N) and are counted at the sink as redelivered (2N)",
+      "title": "S3-F3 duplicates are counted at the layer that stopped them [G9.redelivered] API dedup off: the same N twice more reach Kafka (3N); one row per event under FINAL, the event unchanged; the 2N copies are visible until merged, then gone",
       "status": "passed"
     },
     {
       "file": "tests/correctness/test/duplicates.e2e-spec.ts",
-      "title": "S3-F3 duplicates are counted at the layer that stopped them [G9.reprocessed] the log consumed again from the start: counted as reprocessed, not redelivered",
+      "title": "S3-F3 duplicates are counted at the layer that stopped them [G9.reprocessed] the log consumed again from the start: every record written again; dropped by token or collapsed, storage under FINAL unchanged",
       "status": "passed"
     },
     {
       "file": "tests/correctness/test/duplicates.e2e-spec.ts",
-      "title": "S3-F3 duplicates are counted at the layer that stopped them [G9.conflict] same (tenant, event_id) with other content: counted as a conflict, stored row untouched",
+      "title": "S3-F3 duplicates are counted at the layer that stopped them [G9.conflict] same (tenant, event_id) with other content: still one row under FINAL; the later copy wins (last write wins, documented)",
       "status": "passed"
     },
     {
       "file": "tests/correctness/test/duplicates.e2e-spec.ts",
-      "title": "S3-F3 duplicates are counted at the layer that stopped them [G9.metrics-present] every catalogue series exists on /metrics of both services",
+      "title": "S3-F3 duplicates are counted at the layer that stopped them [G9.metrics-present] every catalogue series exists on /metrics of the API and the sink",
       "status": "passed"
     },
     {
@@ -174,12 +194,12 @@
     },
     {
       "file": "tests/correctness/test/duplicates.e2e-spec.ts",
-      "title": "S3-F3 duplicates are counted at the layer that stopped them [G9.audit-redelivered] audit with resends and API dedup OFF: every extra copy is accounted for at the sink (J = 0)",
+      "title": "S3-F3 duplicates are counted at the layer that stopped them [G9.audit-redelivered] audit with resends and API dedup OFF: every extra copy in the log is accounted for (J = 0)",
       "status": "passed"
     },
     {
       "file": "tests/correctness/test/durability.e2e-spec.ts",
-      "title": "G1 durability [G1.durability] 300 events, a broker killed mid-run, then the API and the consumer SIGKILLed: every 202 is stored after restart",
+      "title": "G1 durability [G1.durability] 300 events, a broker killed mid-run, then the API and the sink SIGKILLed: every 202 is stored after restart",
       "status": "passed"
     },
     {
@@ -189,7 +209,7 @@
     },
     {
       "file": "tests/correctness/test/event-time.e2e-spec.ts",
-      "title": "S3-F8 late and out-of-order events (API -> Kafka -> sink) [G5.retry-late] a record waits on a retry tier while NEWER events of the tenant are stored first: both stored, occurred_at correct, received_at the original",
+      "title": "S3-F8 late and out-of-order events (API -> Kafka -> sink) [G5.retry-late] a batch whose insert fails and is retried while NEWER events of the tenant are stored first (other partitions): stored with occurred_at and the original received_at",
       "status": "passed"
     },
     {
@@ -204,12 +224,12 @@
     },
     {
       "file": "tests/correctness/test/event-time.e2e-spec.ts",
-      "title": "S3-F8 late and out-of-order events (API -> Kafka -> sink) the sink measures lateness of what it stores (ep_sink_lateness_seconds)",
+      "title": "S3-F8 late and out-of-order events (API -> Kafka -> sink) the sink measures how long stored events took from the API (ep_ch_sink_ingest_to_stored_seconds)",
       "status": "passed"
     },
     {
       "file": "tests/correctness/test/order-property.e2e-spec.ts",
-      "title": "S3-F8 property: order and lateness do not change what is stored [G5.property] BatchWriter, 1000 runs: stored set == first-wins reference; counts, min/max(occurred_at), duplicates and conflicts match",
+      "title": "S3-F8 property: order and lateness do not change what is stored [G5.property] raw-sink BatchWriter, 1000 runs: one row per key under FINAL; stored set == reference; counts and min/max(occurred_at) match; content is a delivered copy",
       "status": "passed"
     },
     {
@@ -289,42 +309,37 @@
     },
     {
       "file": "tests/correctness/test/replay.e2e-spec.ts",
-      "title": "S3-F2 replay safety (real process, real log) [G3.triple-replay] the same log consumed 3 times: storage unchanged, duplicates = 2N",
+      "title": "S3-F2 replay safety (real process, real log, ClickHouse) [G3.triple-replay] the same log consumed 3 times: storage unchanged, every re-read row dropped by its batch token (2N counted)",
       "status": "passed"
     },
     {
       "file": "tests/correctness/test/replay.e2e-spec.ts",
-      "title": "S3-F2 replay safety (real process, real log) [G3.range-replay] replaying from the middle of every partition: storage unchanged, duplicates = replayed records",
+      "title": "S3-F2 replay safety (real process, real log, ClickHouse) [G3.range-replay] replaying from the middle of every partition: storage unchanged under FINAL; the copies are visible until merged, then gone",
       "status": "passed"
     },
     {
       "file": "tests/correctness/test/retry.e2e-spec.ts",
-      "title": "S3-F5 retry tiers and DLQ (real process) [G6.permanent] an unparseable record: one DLQ record + one dlq_meta row with full metadata, no retry traffic",
+      "title": "S3-F5 failure handling (real sink-clickhouse process) [G6.permanent] an unparseable record: one DLQ record + one dlq_meta row with full metadata, never retried",
       "status": "passed"
     },
     {
       "file": "tests/correctness/test/retry.e2e-spec.ts",
-      "title": "S3-F5 retry tiers and DLQ (real process) [G6.transient-recovers] a row failing with 40001 on the main path is stored from tier 1 after its delay; the records behind it do not wait",
+      "title": "S3-F5 failure handling (real sink-clickhouse process) [G6.transient-recovers] a batch failing with a retryable error is retried (same batch, same token) and stored once; the other partitions do not wait",
       "status": "passed"
     },
     {
       "file": "tests/correctness/test/retry.e2e-spec.ts",
-      "title": "S3-F5 retry tiers and DLQ (real process) [G6.never-recovers] a row that keeps failing: tiers 1, 2, 3, then the DLQ with attempts 3, origin = the source record",
+      "title": "S3-F5 failure handling (real sink-clickhouse process) [G6.never-recovers] a batch that keeps failing blocks ONLY its partition, is never dead-lettered or skipped, and is stored once the cause is fixed",
       "status": "passed"
     },
     {
       "file": "tests/correctness/test/retry.e2e-spec.ts",
-      "title": "S3-F5 retry tiers and DLQ (real process) [G6.outage] Postgres unreachable for 15 s: the partition pauses; ZERO retry or DLQ records; everything stored after",
+      "title": "S3-F5 failure handling (real sink-clickhouse process) [G6.outage] ClickHouse unreachable for 15 s: the partitions pause; ZERO dead letters; everything stored after",
       "status": "passed"
     },
     {
       "file": "tests/correctness/test/retry.e2e-spec.ts",
-      "title": "S3-F5 retry tiers and DLQ (real process) [G6.rate-limit] more retriable rows than RETRY_MAX_RATE_PER_S: the partition is paused instead of flooding the tiers",
-      "status": "passed"
-    },
-    {
-      "file": "tests/correctness/test/retry.e2e-spec.ts",
-      "title": "S3-F5 retry tiers and DLQ (real process) [G6.poison-in-batch] 1 poison record among 500: 499 stored, 1 dead letter, no retry traffic for the good rows",
+      "title": "S3-F5 failure handling (real sink-clickhouse process) [G6.poison-in-batch] 1 row ClickHouse rejects among 500: the batch is bisected, 499 stored, 1 dead letter, nothing retried",
       "status": "passed"
     },
     {
@@ -370,6 +385,16 @@
     {
       "file": "tests/correctness/test/schema.e2e-spec.ts",
       "title": "S3-F7 pipeline: Avro on events.raw (API -> Kafka -> sink) [G10.registry-down-consumer] registry down for a FRESH sink (writer id not cached): partition paused, nothing dead-lettered, stored once it is back",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/storage-inventory.e2e-spec.ts",
+      "title": "S4-F9 storage inventory (Postgres) Postgres holds only the allow-listed tables: metadata, outbox, checkpoints (and the archive)",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/storage-inventory.e2e-spec.ts",
+      "title": "S4-F9 storage inventory (Postgres) the events table is gone (archived), and so are the old sink progress and counter tables",
       "status": "passed"
     }
   ]

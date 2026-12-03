@@ -1,0 +1,35 @@
+{
+  "name": "@eventpulse/processor",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 4 (S4-F2..F6): the event-time stream processor (Path B). v1 (S4-F2): per-partition keyed window state for count / sum / min / max over 1m, 1h and 5m sliding by 1m.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "build:deps": "pnpm --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/idempotency --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/sink-common --filter @eventpulse/clickhouse --filter @eventpulse/windowing build",
+    "build": "pnpm build:deps && tsc -p tsconfig.json",
+    "start:prod": "node --env-file=.env dist/main.js",
+    "pretest": "pnpm build:deps",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test:integration": "vitest run --config ./vitest.config.integration.ts"
+  },
+  "dependencies": {
+    "@confluentinc/kafka-javascript": "1.11.0",
+    "@eventpulse/fault-injector": "workspace:*",
+    "@eventpulse/kafka-config": "workspace:*",
+    "@eventpulse/retry": "workspace:*",
+    "@eventpulse/schema": "workspace:*",
+    "@eventpulse/sink-common": "workspace:*",
+    "@eventpulse/windowing": "workspace:*",
+    "@prometheus-io/client": "^0.16.1",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "@types/pg": "^8.23.1",
+    "fast-check": "^4.11.0",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

@@ -1,0 +1,65 @@
+size	 query	 engine	 mode	 n 	 p50_ms  	 p95_ms  	 min_ms  	 max_ms  	 server_ms	 read_rows	 read_bytes 	 os_read_bytes	 memory_bytes	 result_rows	 same_answer	 plan
+1M  	 q1   	 pg    	 warm	 20	     0.61	     0.82	     0.31	     0.88	      0.09	       157	       40960	             0	        25600	          58	 yes        	 Aggregate,Sort,Index Only Scan
+1M  	 q1   	 ch    	 warm	 20	     5.12	     6.45	     4.37	     6.79	      2   	      8192	       74898	             0	      8774120	          58	 yes        	 
+1M  	 q1   	 pg    	 cold	  3	     9.51	    10.91	     9.49	    10.91	      0.55	       157	       65536	         40960	        25600	          58	 yes        	 Aggregate,Sort,Index Only Scan
+1M  	 q1   	 ch    	 cold	  3	     8.16	     8.87	     7.5 	     8.87	      5   	      8192	       74898	       1052672	      8183504	          58	 yes        	 
+1M  	 q2   	 pg    	 warm	 20	     1.57	     1.7 	     1.29	     1.8 	      1.35	      3306	     5136384	             0	        25600	          10	 yes        	 Limit,Sort,Aggregate,Bitmap Heap Scan,Bitmap Index Scan
+1M  	 q2   	 ch    	 warm	 20	     4.72	     5.88	     4.4 	    22.22	      2   	      8192	       83403	             0	      8773796	          10	 yes        	 
+1M  	 q2   	 pg    	 cold	  3	    14.31	    14.78	    13.75	    14.78	      6.56	      3306	     5185536	       5136384	        25600	          10	 yes        	 Limit,Sort,Aggregate,Bitmap Heap Scan,Bitmap Index Scan
+1M  	 q2   	 ch    	 cold	  3	     7.88	     8.75	     7.85	     8.75	      5   	      8192	       83403	       1187840	      8183477	          10	 yes        	 
+1M  	 q3   	 pg    	 warm	 20	    72.33	    77.43	    70.08	    77.6 	     80   	    100042	   154419200	             0	     13187072	          30	 yes        	 Aggregate,Sort,Bitmap Heap Scan,Bitmap Index Scan
+1M  	 q3   	 ch    	 warm	 20	     8.75	     9.48	     7.49	    35.56	      6   	    245760	     4459037	             0	      8754256	          30	 yes        	 
+1M  	 q3   	 pg    	 cold	  3	   206.41	   213.68	   201.8 	   213.68	    205.64	    100042	   154443776	     154419200	     13187072	          30	 yes        	 Aggregate,Sort,Bitmap Heap Scan,Bitmap Index Scan
+1M  	 q3   	 ch    	 cold	  3	    17.1 	    17.17	    16.82	    17.17	     13   	    245760	     4459037	      17227776	      8874932	          30	 yes        	 
+1M  	 q4   	 pg    	 warm	 20	     0.36	     0.5 	     0.18	     0.73	      0.17	         1	       32768	             0	            0	           1	 yes        	 Index Scan
+1M  	 q4   	 ch    	 warm	 20	     5.05	     5.47	     3.85	     5.9 	      3   	      8192	      644316	             0	      8621622	           1	 yes        	 
+1M  	 q4   	 pg    	 cold	  3	     6.71	     6.8 	     6.6 	     6.8 	      0.63	         1	       32768	         32768	            0	           1	 yes        	 Index Scan
+1M  	 q4   	 ch    	 cold	  3	    11.34	    11.8 	    11.16	    11.8 	      8   	      8192	      644561	       3485696	      7927229	           1	 yes        	 
+10M 	 q1   	 pg    	 warm	 20	     0.92	     1.19	     0.68	     1.38	      0.6 	      1417	     2310144	             0	        50176	          60	 yes        	 Aggregate,Sort,Index Only Scan
+10M 	 q1   	 ch    	 warm	 20	     5.31	     5.78	     3.79	     6.11	      2   	     40960	      368640	             0	      8773480	          60	 yes        	 
+10M 	 q1   	 pg    	 cold	  3	    10.37	    10.43	     9   	    10.43	      1.29	      1417	     2334720	         90112	        50176	          60	 yes        	 Aggregate,Sort,Index Only Scan
+10M 	 q1   	 ch    	 cold	  3	    10.24	    10.69	     9.48	    10.69	      7   	     40960	      368640	       1454080	      8567515	          60	 yes        	 
+10M 	 q2   	 pg    	 warm	 20	    12.22	    12.61	    11.64	    12.89	     13.83	     33662	    51240960	             0	        25600	          10	 yes        	 Limit,Sort,Aggregate,Bitmap Heap Scan,Bitmap Index Scan
+10M 	 q2   	 ch    	 warm	 20	     5.48	     6.1 	     4.94	    22.51	      3   	     40960	      409600	             0	      8783332	          10	 yes        	 
+10M 	 q2   	 pg    	 cold	  3	    64.85	    66.6 	    62.82	    66.6 	     54.94	     33662	    51290112	      51240960	        25600	          10	 yes        	 Limit,Sort,Aggregate,Bitmap Heap Scan,Bitmap Index Scan
+10M 	 q2   	 ch    	 cold	  3	    11.74	    11.87	    11.27	    11.87	      8   	     40960	      409600	       1568768	      9077627	          10	 yes        	 
+10M 	 q3   	 pg    	 warm	 20	   826.06	   834.06	   816.22	   836.08	    928.65	    999154	  1543602176	             0	     65462272	          30	 yes        	 Aggregate,Sort,Bitmap Heap Scan,Bitmap Index Scan
+10M 	 q3   	 ch    	 warm	 20	    16.15	    18.42	    15.41	    41.65	     13   	   1220608	    21970944	             0	      8753872	          30	 yes        	 
+10M 	 q3   	 pg    	 cold	  3	  2108.89	  2124.57	  2105.17	  2124.57	   2224.94	    999154	  1543626752	    1543602176	     65462272	          30	 yes        	 Aggregate,Sort,Bitmap Heap Scan,Bitmap Index Scan
+10M 	 q3   	 ch    	 cold	  3	    33.44	    34.19	    33.39	    34.19	     30   	   1220608	    21970944	      28725248	     15503622	          30	 yes        	 
+10M 	 q4   	 pg    	 warm	 20	     0.45	     0.66	     0.17	     0.67	      0.26	         1	       40960	          8192	            0	           1	 yes        	 Index Scan
+10M 	 q4   	 ch    	 warm	 20	     8.26	     9.46	     6.38	    11.26	      6   	     24576	     1951043	       1245184	     10221987	           1	 yes        	 
+10M 	 q4   	 pg    	 cold	  3	     7.59	     7.7 	     7.35	     7.7 	      0.83	         1	       40960	         40960	            0	           1	 yes        	 Index Scan
+10M 	 q4   	 ch    	 cold	  3	    19.49	    22.12	    18.98	    22.12	     16   	     32768	     2601345	       9117696	     14744396	           1	 yes        	 
+100M	 q1   	 pg    	 warm	 20	     3.9 	     4.09	     3.59	     4.12	      5.17	     13892	    21569536	             0	       394240	          60	 yes        	 Aggregate,Sort,Index Only Scan
+100M	 q1   	 ch    	 warm	 20	     8.22	     8.68	     7.66	     9.08	      5   	    303104	     2718631	             0	      8757736	          60	 yes        	 
+100M	 q1   	 pg    	 cold	  3	    15.33	    15.45	    15.29	    15.45	      5.74	     13892	    21594112	        491520	       394240	          60	 yes        	 Aggregate,Sort,Index Only Scan
+100M	 q1   	 ch    	 cold	  3	    17.4 	    18.07	    17.36	    18.07	     14   	    303104	     2718631	       6516736	     10014949	          60	 yes        	 
+100M	 q2   	 pg    	 warm	 20	   100.2 	   106.94	    97.41	   108.1 	    105.01	    332935	   511614976	             0	        26624	          10	 yes        	 Limit,Sort,Aggregate,Gather Merge,Bitmap Heap Scan,Bitmap Index Scan
+100M	 q2   	 ch    	 warm	 20	     9.29	    10.23	     8.36	    21.94	      6   	    352256	     3526190	             0	      8758836	          10	 yes        	 
+100M	 q2   	 pg    	 cold	  3	   349.8 	   372.32	   345.16	   372.32	    341.3 	    332935	   511639552	     511352832	        26624	          10	 yes        	 Limit,Sort,Aggregate,Gather Merge,Bitmap Heap Scan,Bitmap Index Scan
+100M	 q2   	 ch    	 cold	  3	    20.58	    20.73	    19.93	    20.73	     17   	    352256	     3526190	       7331840	     11513240	          10	 yes        	 
+100M	 q3   	 pg    	 warm	 20	  4924.5 	  5282.38	  4848.41	  5311.17	   5522.87	 100000000	 15085117440	   14552866816	    135233536	          30	 yes        	 Aggregate,Gather Merge,Sort,Seq Scan
+100M	 q3   	 ch    	 warm	 20	    93.07	   101.56	    86.91	   110.1 	     90   	  10584064	   190575118	             0	      8815696	          30	 yes        	 
+100M	 q3   	 pg    	 cold	  3	  5245.9 	  5278.11	  5229.46	  5278.11	   5383.92	 100000000	 15085117440	   15083905024	    130244608	          30	 yes        	 Aggregate,Gather Merge,Sort,Seq Scan
+100M	 q3   	 ch    	 cold	  3	   195.66	   208.29	   193.31	   208.29	    192   	  10584064	   190575118	     236019712	     12122448	          30	 yes        	 
+100M	 q4   	 pg    	 warm	 20	     0.83	     0.95	     0.59	     1.04	      0.53	         1	       40960	         24576	            0	           1	 yes        	 Index Scan
+100M	 q4   	 ch    	 warm	 20	    17.01	    23.47	    14.32	    24.69	     14   	     73728	     5919183	       4022272	     16664983	           1	 yes        	 
+100M	 q4   	 pg    	 cold	  3	     9.32	     9.33	     9   	     9.33	      0.87	         1	       40960	         40960	            0	           1	 yes        	 Index Scan
+100M	 q4   	 ch    	 cold	  3	    64.58	    78.83	    62.9 	    78.83	     61   	    122880	     9860227	      55144448	     20163124	           1	 yes        	 
+300M	 q1   	 pg    	 warm	 20	    11.54	    11.88	    10.78	    12.13	     14.5 	     41596	   161185792	             0	      1573888	          60	 yes        	 Aggregate,Sort,Index Only Scan
+300M	 q1   	 ch    	 warm	 20	     9.66	    11.29	     9.02	    18.37	      6   	    352256	     3136594	             0	      8760392	          60	 yes        	 
+300M	 q1   	 pg    	 cold	  3	    23.79	    24.19	    23.71	    24.19	     17.09	     41596	   161210368	       1368064	      1573888	          60	 yes        	 Aggregate,Sort,Index Only Scan
+300M	 q1   	 ch    	 cold	  3	    22.26	    23.58	    22.25	    23.58	     19   	    352256	     3136594	       7610368	      9675517	          60	 yes        	 
+300M	 q2   	 pg    	 warm	 20	   367.23	   386.97	   350.47	   395.85	    375.16	    998585	  1538809856	             0	        26624	          10	 yes        	 Limit,Sort,Aggregate,Gather Merge,Bitmap Heap Scan,Bitmap Index Scan
+300M	 q2   	 ch    	 warm	 20	    13.09	    15.53	    11.4 	    33.85	     10   	   1015808	    10153902	             0	      8753524	          10	 yes        	 
+300M	 q2   	 pg    	 cold	  3	   987.92	   990.46	   969.69	   990.46	    979.47	    998585	  1538834432	    1538547712	        26624	          10	 yes        	 Limit,Sort,Aggregate,Gather Merge,Bitmap Heap Scan,Bitmap Index Scan
+300M	 q2   	 ch    	 cold	  3	    25.02	    26.16	    24.76	    26.16	     21   	   1015808	    10153902	      10952704	     10376414	          10	 yes        	 
+300M	 q3   	 pg    	 warm	 19	 16428.09	 17239.09	 16066.64	 17239.09	  17531.69	 300000000	 45371965440	   43834638336	    399679488	          30	 yes        	 Aggregate,Gather Merge,Sort,Seq Scan
+300M	 q3   	 ch    	 warm	 20	   207.5 	   223.22	   198.22	   225.74	    204   	  30474240	   548520954	             0	      8811728	          30	 yes        	 
+300M	 q3   	 pg    	 cold	  3	 16674.33	 16957.39	 16530.41	 16957.39	  17005.3 	 300000000	 45371965440	   45370753024	    392675328	          30	 yes        	 Aggregate,Gather Merge,Sort,Seq Scan
+300M	 q3   	 ch    	 cold	  3	   328.01	   331.92	   324.77	   331.92	    325   	  30474240	   548520954	     427298816	     12141878	          30	 yes        	 
+300M	 q4   	 pg    	 warm	 20	     0.9 	     1.17	     0.6 	     1.26	      0.72	         1	       40960	         32768	            0	           1	 yes        	 Index Scan
+300M	 q4   	 ch    	 warm	 20	    23.03	    35.05	    17.15	    43.16	     21   	    163840	    13229275	       8871936	     19935644	           1	 yes        	 
+300M	 q4   	 pg    	 cold	  3	     9.55	     9.56	     9.39	     9.56	      1.07	         1	       40960	         40960	            0	           1	 yes        	 Index Scan
+300M	 q4   	 ch    	 cold	  3	    83.75	    90.64	    76.8 	    90.64	     81   	    172032	    14699560	      88727552	     21197353	           1	 yes        	 

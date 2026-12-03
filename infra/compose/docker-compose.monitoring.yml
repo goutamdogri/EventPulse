@@ -1,0 +1,118 @@
+# EventPulse observability (Stage 0+): Prometheus, node_exporter, Grafana (+ image renderer), and the exporters
+# that only exist to be scraped: postgres-exporter (B2) and redis-exporter (Stage 3). Scrape targets:
+# prometheus-config.yml. Kafka's exporter stays in docker-compose.kafka.yml with the brokers.
+#
+# Not runnable alone: the exporters depend on the runtime services (postgres, redis). Run it through
+# docker-compose.yml (make infra-up), or start/stop just this group with make monitoring-up / monitoring-down
+# (stopping it is how an experiment measures without the monitoring overhead).
+#
+# Everything here is pinned to the monitoring cores (CPU layout: see docker-compose.yml).
+
+x-monitoring-cpus: &monitoring-cpus "5,11"
+
+services:
+  prom-server:
+    image: prom/prometheus:v3.15.0
+    container_name: ep-prometheus
+    cpuset: *monitoring-cpus
+    ports:
+      - "9090:9090"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./prometheus-config.yml:/etc/prometheus/prometheus.yml:ro
+      - prom-data:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --web.enable-remote-write-receiver   # k6 pushes metrics here
+      - --web.enable-lifecycle               # lets you reload config: curl -X POST localhost:9090/-/reload
+      - --enable-feature=native-histograms   # needed for k6 native-histogram latency
+    restart: unless-stopped
+
+  node-exporter:
+    image: prom/node-exporter:v1.12.1
+    container_name: ep-node-exporter
+    cpuset: *monitoring-cpus
+    pid: host
+    network_mode: host                       # sees the HOST network (loopback, ListenOverflows). Reachable at host.docker.internal:9100
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro,rslave
+      - ./textfile:/var/lib/node_exporter/textfile:ro   # scripts/listen-queue-exporter.sh writes ep_listen.prom here
+    command:
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --path.rootfs=/rootfs
+      - --web.listen-address=0.0.0.0:9100
+      - --collector.textfile.directory=/var/lib/node_exporter/textfile
+      - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)
+    restart: unless-stopped
+
+  renderer:
+    image: grafana/grafana-image-renderer:v5.12.10
+    container_name: ep-grafana-renderer
+    cpuset: *monitoring-cpus
+    environment:
+      AUTH_TOKEN: ${GRAFANA_RENDERER_TOKEN}
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana-oss:13.0.2
+    container_name: ep-grafana
+    cpuset: *monitoring-cpus
+    ports:
+      - "3000:3000"
+    environment:
+      GF_DASHBOARDS_MIN_REFRESH_INTERVAL: 1s      # default is 5s, which blocks the 1s refresh option
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_RENDERING_SERVER_URL: http://renderer:8081/render
+      GF_RENDERING_CALLBACK_URL: http://grafana:3000/
+      GF_RENDERING_RENDERER_TOKEN: ${GRAFANA_RENDERER_TOKEN}
+    volumes:
+      - grafana-data:/var/lib/grafana             # Grafana's database: UI-saved dashboards live HERE and persist
+      - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./grafana/ui-dashboards:/etc/grafana/ui-dashboards:ro
+    depends_on:
+      - prom-server
+      - renderer
+    restart: unless-stopped
+
+  # B2: Postgres metrics (connections by state, commits, settings...) from the prometheus-community exporter.
+  # It holds 1 connection of Postgres' max_connections, so B2 counts it in its "usable slots" maths.
+  postgres-exporter:
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.20.1
+    container_name: ep-postgres-exporter
+    cpuset: *monitoring-cpus
+    environment:
+      DATA_SOURCE_NAME: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
+    ports:
+      - "9187:9187"       # for a manual check: curl localhost:9187/metrics
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Redis memory, keys, ops and latency for Prometheus (Stage 3: Redis memory per million keys, C14).
+  redis-exporter:
+    image: oliver006/redis_exporter:v1.67.0
+    container_name: ep-redis-exporter
+    cpuset: *monitoring-cpus
+    environment:
+      REDIS_ADDR: redis://redis:6379
+    ports:
+      - "9121:9121"       # curl localhost:9121/metrics
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  prom-data:
+    name: eventpulse-prom-data
+  grafana-data:
+    name: eventpulse-grafana-data

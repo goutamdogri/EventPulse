@@ -1,0 +1,71 @@
+{
+  "suite": "stream-unit",
+  "generatedAt": "2026-12-03T06:56:52.623Z",
+  "commit": "40c509fb",
+  "dirty": true,
+  "sourceHash": "591e2d369457132a141e9a7e10ed09f5ffd4fd12631487f8ae9a3df888761eb6",
+  "success": true,
+  "numTotalTests": 12,
+  "tests": [
+    {
+      "file": "tests/stream/src/fixtures.spec.ts",
+      "title": "generateEvents is deterministic for a seed and different across seeds",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/src/fixtures.spec.ts",
+      "title": "generateEvents ids are unique UUIDs; times inside the range; values are multiples of 0.25 or absent",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/src/fixtures.spec.ts",
+      "title": "generateEvents crosses UTC midnight and maps to raw rows like the sink",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/golden.spec.ts",
+      "title": "golden log through the engine the fixture is what the test expects: 1800 events, 3 tenants, across UTC midnight",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/golden.spec.ts",
+      "title": "golden log through the engine [G11.golden-engine] keyed by tenant (KAFKA_KEY_MODE=tenant): equal to the naive aggregation, every window, exactly",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/golden.spec.ts",
+      "title": "golden log through the engine [G11.partition-merge] keyed by event id (one tenant over every partition): the per-partition sub-aggregates still merge to the same result",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/golden.spec.ts",
+      "title": "golden log through the engine [G11.arrival-order] any arrival order gives the same result (event time, not processing time)",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/golden.spec.ts",
+      "title": "golden log through the engine state size: one event lands in 1 + 1 + 5 windows; the entry count matches the distinct windows",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/order-property.spec.ts",
+      "title": "event time with bounded disorder (property) [G11.property-ooo] disorder within OUT_OF_ORDERNESS: final aggregates equal the reference, side output empty",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/order-property.spec.ts",
+      "title": "event time with bounded disorder (property) [G11.property-lateness] disorder up to OUT_OF_ORDERNESS + ALLOWED_LATENESS: still equal (late updates of fired windows), nothing side-output",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/order-property.spec.ts",
+      "title": "event time with bounded disorder (property) [G13.property-beyond] disorder beyond the policy: every event is either counted in a window or in the side output, never silently lost",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/order-property.spec.ts",
+      "title": "event time with bounded disorder (property) [G13.property-not-vacuous] the beyond-policy property is not vacuous: its streams do produce side output",
+      "status": "passed"
+    }
+  ]
+}

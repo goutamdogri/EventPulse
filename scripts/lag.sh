@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Per-partition lag and owner of a consumer group, refreshed every N seconds (watch-style).
-# Usage: scripts/lag.sh [--once] [--interval S] [--group sink-postgres]
+# Usage: scripts/lag.sh [--once] [--interval S] [--group sink-clickhouse]   (other groups: sink-clickhouse-agg, processor, ...)
 set -euo pipefail
-ONCE=0 INTERVAL=2 GROUP=sink-postgres CONTAINER="${KAFKA_CONTAINER:-ep-kafka1}"
+ONCE=0 INTERVAL=2 GROUP=sink-clickhouse CONTAINER="${KAFKA_CONTAINER:-ep-kafka1}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --once) ONCE=1; shift ;;

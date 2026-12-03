@@ -1,6 +1,7 @@
 // S3-F8 end to end: late and out-of-order events are stored correctly, keeping both occurred_at and received_at.
 // Everything goes through the real API (Avro on the topic: received_at travels IN the record), into real
-// consumer-sink processes, on throw-away topics and the test database.
+// sink-clickhouse processes, on throw-away topics and the test databases (S4-F9: stored = ClickHouse events_raw
+// under FINAL; Stage 3's stored_at is events_raw.inserted_at).
 import { randomUUID } from 'node:crypto';
 import { StoreProbe, createTopic, createTopicNamed, deleteTopic, sleep, spawnSink, waitFor, waitReady } from '../src/harness.js';
 import type { SinkProcess } from '../src/harness.js';
@@ -16,34 +17,25 @@ describe('S3-F8 late and out-of-order events (API -> Kafka -> sink)', () => {
   const store = new StoreProbe();
   const cleanups: (() => Promise<unknown>)[] = [];
 
-  async function lane(opts: { tiers?: boolean; dlq?: boolean } = {}) {
+  async function lane(opts: { dlq?: boolean; keyMode?: 'tenant' | 'event' } = {}) {
     const id = randomUUID().slice(0, 8);
     const topic = await createTopic(3);
     const tenant = `time_${id}`;
     const apiKey = `k_${randomUUID()}`;
-    const tiers = opts.tiers ? await Promise.all([1, 2, 3].map((n) => createTopicNamed(`${topic}-retry-${n}`, 3))) : [];
-    const dlq = opts.dlq || opts.tiers ? await createTopicNamed(`${topic}-dlq`, 1) : undefined;
+    const dlq = opts.dlq ? await createTopicNamed(`${topic}-dlq`, 1) : undefined;
     const group = `time-e2e-${id}`;
-    const api = spawnApi({ KAFKA_TOPIC: topic, API_KEYS: `${apiKey}:${tenant}`, IDEM_KEY_PREFIX: `t${id}` });
+    const api = spawnApi({ KAFKA_TOPIC: topic, API_KEYS: `${apiKey}:${tenant}`, IDEM_KEY_PREFIX: `t${id}`, ...(opts.keyMode ? { KAFKA_KEY_MODE: opts.keyMode } : {}) });
     const sinks: SinkProcess[] = [];
     const startSink = async (extra: Record<string, string> = {}) => {
-      const s = spawnSink({
-        CONSUMER_TOPIC: topic,
-        CONSUMER_GROUP_ID: group,
-        SINK_MAX_ROWS: '50',
-        ...(dlq ? { SINK_DLQ_TOPIC: dlq, DLQ_SIZE_POLL_MS: '0' } : {}),
-        ...(tiers.length ? { RETRY_TOPICS: tiers.join(','), RETRY_TIER_DELAYS_MS: '3000,3000,3000' } : {}),
-        ...extra,
-      });
+      const s = spawnSink({ CONSUMER_TOPIC: topic, CONSUMER_GROUP_ID: group, CH_BATCH_MAX_ROWS: '50', ...(dlq ? { DLQ_TOPIC: dlq } : {}), ...extra });
       sinks.push(s);
       await waitReady(s);
       return s;
     };
     cleanups.push(async () => {
       await Promise.all([api.stop(), ...sinks.map((s) => s.stop())]);
-      await Promise.all([topic, ...tiers, ...(dlq ? [dlq] : [])].map(deleteTopic));
-      if (dlq) await store.pool.query('delete from dlq_meta where dlq_topic = $1', [dlq]);
-      await store.cleanup(tenant, group);
+      await Promise.all([topic, ...(dlq ? [dlq] : [])].map(deleteTopic));
+      await store.cleanup(tenant, { dlqTopic: dlq });
     });
     await waitApiReady(api);
     const post = async (body: object) => {
@@ -51,8 +43,7 @@ describe('S3-F8 late and out-of-order events (API -> Kafka -> sink)', () => {
       const r = await postEvent(api, apiKey, body);
       return { ...r, t0, t1: Date.now() };
     };
-    const row = async (eventId: string) =>
-      (await store.pool.query('select occurred_at, received_at, stored_at, payload from events where tenant_id = $1 and event_id = $2', [tenant, eventId])).rows[0];
+    const row = (eventId: string) => store.get(tenant, eventId);
     return { id, topic, tenant, api, dlq, startSink, post, row, sinks };
   }
 
@@ -96,11 +87,11 @@ describe('S3-F8 late and out-of-order events (API -> Kafka -> sink)', () => {
     }
     await waitFor(async () => (await store.countTenant(l.tenant)) === 300, 30_000, 'all stored');
 
-    const rows = (await store.pool.query('select event_id::text, occurred_at, received_at, payload from events where tenant_id = $1', [l.tenant])).rows;
+    const rows = await store.rows(l.tenant);
     expect(rows).toHaveLength(D.length);
     const byId = new Map(rows.map((r) => [r.event_id, r]));
     for (const d of D) {
-      const r = byId.get(d.body.event_id);
+      const r = byId.get(d.body.event_id)!;
       expect(r, d.body.event_id).toBeDefined();
       expect(r.occurred_at.toISOString()).toBe(d.utc); // UTC, millisecond precision, exactly
       expect(r.payload).toEqual(d.body.payload);
@@ -113,26 +104,27 @@ describe('S3-F8 late and out-of-order events (API -> Kafka -> sink)', () => {
     expect(lateRows.length).toBe(10);
   });
 
-  it('[G5.retry-late] a record waits on a retry tier while NEWER events of the tenant are stored first: both stored, occurred_at correct, received_at the original', async () => {
-    const l = await lane({ tiers: true });
-    await l.startSink({ DEBUG_FAULTS: 'true', FAULT_ERRORS: 'consumer:before-insert=40001x*:marker=retry-late' });
+  it('[G5.retry-late] a batch whose insert fails and is retried while NEWER events of the tenant are stored first (other partitions): stored with occurred_at and the original received_at', async () => {
+    // Event keying spreads the tenant over the 3 partitions; the batch holding the old event fails 3 times (a
+    // retryable error) and is retried after backoffs (its partition paused), while the other partitions store newer events.
+    const l = await lane({ keyMode: 'event' });
+    await l.startSink({ DEBUG_FAULTS: 'true', FAULT_ERRORS: 'raw-sink:before-insert=ECONNRESETx3:marker=retry-late', CH_RETRY_BASE_MS: '1000', CH_RETRY_MAX_MS: '2000' });
     const old = ev(new Date(Date.now() - 2 * H).toISOString(), { tag: 'retry-late' });
     const sent = await l.post(old);
     expect(sent.status).toBe(202);
     const newer = Array.from({ length: 50 }, (_, i) => ev(new Date(Date.now() - i).toISOString(), { i }));
     for (const n of newer) expect((await l.post(n)).status).toBe(202);
-    await waitFor(async () => (await store.countTenant(l.tenant)) === 50, 30_000, 'newer events stored first');
-    expect(await l.row(old.event_id)).toBeUndefined(); // still on tier 1
-    await waitFor(async () => (await store.countTenant(l.tenant)) === 51, 30_000, 'the retried record stored');
+    await waitFor(async () => (await store.countTenant(l.tenant)) === 51, 60_000, 'all stored, the retried batch too');
 
-    const r = await l.row(old.event_id);
+    const r = (await l.row(old.event_id))!;
     expect(r.occurred_at.toISOString()).toBe(old.occurred_at);
-    // received_at is when the API got it, not when the retry tier stored it.
+    // received_at is when the API got it, not when the retried insert stored it.
     expect(r.received_at.getTime()).toBeGreaterThanOrEqual(sent.t0 - 5);
     expect(r.received_at.getTime()).toBeLessThanOrEqual(sent.t1 + 5);
-    expect(r.stored_at.getTime() - r.received_at.getTime()).toBeGreaterThanOrEqual(1500); // waited half the tier delay at least
-    const newest = (await store.pool.query('select min(stored_at) as s from events where tenant_id = $1 and event_id <> $2', [l.tenant, old.event_id])).rows[0].s as Date;
-    expect(r.stored_at.getTime()).toBeGreaterThan(newest.getTime()); // stored AFTER newer events: order does not matter
+    expect(r.inserted_at.getTime() - r.received_at.getTime()).toBeGreaterThanOrEqual(1000); // waited at least one backoff
+    const others = (await store.rows(l.tenant)).filter((x) => x.event_id !== old.event_id && x.kafka_partition !== r.kafka_partition);
+    expect(others.length).toBeGreaterThan(0);
+    expect(Math.min(...others.map((x) => x.inserted_at.getTime()))).toBeLessThan(r.inserted_at.getTime()); // newer events stored first: order does not matter
   });
 
   it('[G5.replay-late] DLQ replay of an old event: stored with its ORIGINAL received_at (it does not look new)', async () => {
@@ -141,7 +133,7 @@ describe('S3-F8 late and out-of-order events (API -> Kafka -> sink)', () => {
     const old = ev(new Date(Date.now() - 180 * DAY).toISOString(), { tag: FIXABLE }); // half a year late
     const sent = await l.post(old);
     expect(sent.status).toBe(202);
-    await waitFor(async () => Number((await store.pool.query('select count(*) from dlq_meta where dlq_topic = $1', [l.dlq])).rows[0].count) === 1, 30_000, 'dead-lettered');
+    await waitFor(async () => (await store.dlqMeta(l.dlq!)).length === 1, 30_000, 'dead-lettered');
     await faulty.stop();
     await l.startSink(); // the cause is fixed
     await sleep(1500); // the replay happens clearly later than the original request
@@ -150,12 +142,12 @@ describe('S3-F8 late and out-of-order events (API -> Kafka -> sink)', () => {
     expect(r.code, r.stderr).toBe(0);
     expect(r.json.counts.replayed).toBe(1);
     await waitFor(async () => (await l.row(old.event_id)) !== undefined, 30_000, 'replayed event stored');
-    const row = await l.row(old.event_id);
+    const row = (await l.row(old.event_id))!;
     expect(row.occurred_at.toISOString()).toBe(old.occurred_at);
     expect(row.received_at.getTime()).toBeGreaterThanOrEqual(sent.t0 - 5);
     expect(row.received_at.getTime()).toBeLessThanOrEqual(sent.t1 + 5);
     expect(row.received_at.getTime()).toBeLessThan(replayAt);
-    expect(row.stored_at.getTime()).toBeGreaterThanOrEqual(replayAt);
+    expect(row.inserted_at.getTime()).toBeGreaterThanOrEqual(replayAt);
   });
 
   it('[G5.skew] occurred_at 1 year + 1 day old -> 422 occurred_at_too_old, 10 min ahead -> 422 occurred_at_in_future, no zone -> 400; nothing produced', async () => {
@@ -184,15 +176,14 @@ describe('S3-F8 late and out-of-order events (API -> Kafka -> sink)', () => {
     expect((await l.post(fixed)).status).toBe(202);
   });
 
-  it('the sink measures lateness of what it stores (ep_sink_lateness_seconds)', async () => {
+  it('the sink measures how long stored events took from the API (ep_ch_sink_ingest_to_stored_seconds)', async () => {
     const l = await lane();
     const sink = await l.startSink();
     for (const late of [0, H - MIN, DAY - MIN]) expect((await l.post(ev(new Date(Date.now() - late).toISOString()))).status).toBe(202);
     await waitFor(async () => (await store.countTenant(l.tenant)) === 3, 30_000, 'stored');
-    const text = await (await fetch(`http://localhost:${sink.port}/metrics`)).text();
-    expect(text).toMatch(/ep_sink_lateness_seconds_count 3/);
-    expect(text).toMatch(/ep_sink_lateness_seconds_bucket\{le="900"\} 1/); // the on-time one
-    expect(text).toMatch(/ep_sink_lateness_seconds_bucket\{le="3600"\} 2/); // + the hour-late one
-    expect(text).toMatch(/ep_sink_lateness_seconds_bucket\{le="86400"\} 3/); // + the day-late one
+    const rows = await store.rows(l.tenant);
+    expect(rows.filter((r) => r.received_at.getTime() - r.occurred_at.getTime() >= 23 * H)).toHaveLength(1); // lateness visible in storage
+    const text = await sink.metrics();
+    expect(text).toMatch(/ep_ch_sink_ingest_to_stored_seconds_count\{role="raw"\} 3/); // by received_at, not by event time
   });
 });

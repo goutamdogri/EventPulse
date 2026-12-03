@@ -9,6 +9,8 @@
 //     point has no row), or has a row with a crash that did not happen, lost > 0 or stored twice > 0
 import { FIELDS, parseDoc } from './doc.ts';
 import { idsOf } from './reports.ts';
+import { checkFreshness } from './freshness.ts';
+import type { FreshnessFile } from './freshness.ts';
 import type { StampedReport } from './reports.ts';
 
 export interface CrashRow {
@@ -34,6 +36,8 @@ export interface CheckInput {
   matrix: CrashMatrixFile | null;
   pointNames: string[];
   pointsHash: string;
+  /** G18: the measured freshness (docs/generated/freshness.json); undefined = not checked (fixtures). */
+  freshness?: FreshnessFile | null;
 }
 
 export interface ClaimRow {
@@ -107,5 +111,6 @@ export function checkGuarantees(i: CheckInput): CheckResult {
       if (r.duplicatesStored > 0) errors.push(`crash matrix: ${r.point}: ${r.duplicatesStored} event(s) STORED TWICE`);
     }
   }
+  if (i.freshness !== undefined) errors.push(...checkFreshness(i.doc, i.freshness));
   return { ok: errors.length === 0, errors, claims };
 }

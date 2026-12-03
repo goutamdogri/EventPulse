@@ -139,3 +139,73 @@ describe('parsing', () => {
     expect(hashFiles([{ path: 'x', content: '1' }, { path: 'y', content: '3' }])).not.toBe(a);
   });
 });
+
+// --- S4-F10: the analytics claims (stream suites) and the embedded freshness ----------------------------------------
+import { FRESHNESS_END, FRESHNESS_START, checkFreshness, embedFreshness, renderFreshness } from './freshness.ts';
+import type { FreshnessFile } from './freshness.ts';
+import { REQUIRED_SUITES } from './cli-config.ts';
+
+describe('guarantee-check: the stream suites (S4-F10)', () => {
+  const STREAM_DOC = `${GOOD_DOC}\n${claim('G11', '[test: G11.golden] [test: G11.property-ooo]')}`;
+  const withStream = (tests: [string, string][]) =>
+    input({
+      doc: STREAM_DOC,
+      requiredSuites: ['e2e', 'stream-unit', 'stream-e2e'],
+      reports: [...input().reports, report('stream-unit', tests.filter(([t]) => t.includes('property'))), report('stream-e2e', tests.filter(([t]) => !t.includes('property')))],
+    });
+
+  it('the required suites include the stream reports, the processor integration tests and the query API', () => {
+    expect(REQUIRED_SUITES).toEqual(expect.arrayContaining(['stream-unit', 'stream-e2e', 'processor-int', 'query-api-e2e', 'sink-clickhouse-e2e', 'correctness']));
+  });
+
+  it('a claim proved by tests of two stream suites passes', () => {
+    const r = checkGuarantees(withStream([['golden [G11.golden] exact', 'passed'], ['property [G11.property-ooo] within', 'passed']]));
+    expect(r.errors).toEqual([]);
+    expect(r.claims.find((c) => c.id === 'G11')!.ok).toBe(true);
+  });
+
+  it('removing one mapped stream test fails the check (the negative case of the checker itself)', () => {
+    const errors = checkGuarantees(withStream([['golden [G11.golden] exact', 'passed']])).errors.join('\n');
+    expect(errors).toMatch(/G11: \[test: G11\.property-ooo\] does not exist in any report/);
+  });
+
+  it('a missing stream-e2e report fails', () => {
+    const i = withStream([['property [G11.property-ooo] within', 'passed']]);
+    expect(checkGuarantees({ ...i, reports: i.reports.filter((r) => r.suite !== 'stream-e2e') }).errors.join('\n')).toMatch(/report stream-e2e: missing/);
+  });
+});
+
+describe('guarantee-check: embedded freshness (G18)', () => {
+  const f: FreshnessFile = {
+    generatedAt: '2026-11-29T00:21:35.707Z',
+    target_p99_s: 5,
+    rounds: 31,
+    paths: {
+      raw: { samples: 31, p50_s: 1.2, p99_s: 1.478, timeouts: 0, meets_target: true },
+      processor: { samples: 31, p50_s: 2.032, p99_s: 2.293, timeouts: 0, meets_target: true },
+    },
+  };
+  const doc = `# x\n\n${FRESHNESS_START}\nold numbers\n${FRESHNESS_END}\n\nafter\n`;
+
+  it('renders one row per path, Path B first, with p50 / p99 and the target', () => {
+    const md = renderFreshness(f);
+    expect(md).toContain('target p99 ≤ 5 s');
+    expect(md.indexOf('Path B')).toBeLessThan(md.indexOf('raw events'));
+    expect(md).toContain('| Path B aggregates (processor, the default source) | 31 | 2.03 s | 2.29 s | 0 | yes |');
+  });
+
+  it('embed replaces only the block; check is clean after the embed and stale before it', () => {
+    expect(checkFreshness(doc, f).join()).toMatch(/STALE/);
+    const out = embedFreshness(doc, f);
+    expect(out.startsWith('# x\n\n')).toBe(true);
+    expect(out.endsWith('\n\nafter\n')).toBe(true);
+    expect(checkFreshness(out, f)).toEqual([]);
+  });
+
+  it('no block or no measurement fails; the check runs only when the CLI passes the file', () => {
+    expect(checkFreshness('# x', f).join()).toMatch(/no freshness block/);
+    expect(checkFreshness(embedFreshness(doc, f), null).join()).toMatch(/freshness.json missing/);
+    expect(checkGuarantees(input({ freshness: null })).errors.join()).toMatch(/no freshness block/);
+    expect(checkGuarantees(input()).errors).toEqual([]);
+  });
+});

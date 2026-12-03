@@ -1,3 +1,6 @@
+// HISTORICAL (S4-F9): Stage 1-2 experiment code, kept as the record of how it was run. It uses the Postgres events
+// sink (consumer-sink, table `events`), which was retired in Stage 4: the table is events_stage3_archive and the service
+// is gone. To run it again, check out the tag temp-stage-3-complete.
 // K5: Kill a consumer at every step
 // ONE k6 script for every cell (dedup on/off x crash point). The cell lives in the consumer-sink's settings, not here:
 // this script only sends a steady stream of valid events through the ingest-api and counts what the API answered.

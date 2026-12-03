@@ -1,4 +1,4 @@
-// Pre-check (S3-F6): run the SAME parse/deserialize step the sink runs (services/consumer-sink parseMessage, Avro via
+// Pre-check (S3-F6): run the SAME parse/deserialize step the sink runs (packages/sink-common parseMessage, Avro via
 // packages/schema with the sink's reader schema) on a dead letter's bytes. A record that would fail permanently
 // again is skipped by default, so a replay does not just refill the DLQ.
 //
@@ -6,8 +6,8 @@
 
 import { classifyParseCode } from '@eventpulse/retry';
 import { EventSerde, RegistryClient, latestSchema, looksLikeWire } from '@eventpulse/schema';
-import { parseMessage } from '../../../services/consumer-sink/src/sink/parse.ts';
-import type { EventRow, RawMessage } from '../../../services/consumer-sink/src/sink/parse.ts';
+import { parseMessage } from '@eventpulse/sink-common';
+import type { EventRow, RawMessage } from '@eventpulse/sink-common';
 import type { CheckResult } from './decide.ts';
 
 export interface PreCheckConfig {

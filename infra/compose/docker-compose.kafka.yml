@@ -10,7 +10,7 @@
 #
 # Listeners (see notebook/stage-2/learning/Kafka/listeners.md for why each one exists):
 #   INTERNAL   kafkaN:19092             broker <-> broker replication, CLI tools run inside containers
-#   EXTERNAL   localhost:9092/9094/9096  clients on the host (ingest-api, consumer-sink, k6 helpers)
+#   EXTERNAL   localhost:9092/9094/9096  clients on the host (ingest-api, sink-clickhouse, processor, k6 helpers)
 #   CONTROLLER kafkaN:9093              KRaft quorum traffic only, never advertised to clients
 #
 # Resources (record these with every result): each broker gets 1 CPU and 1 GiB (512 MiB heap), all three
@@ -115,6 +115,11 @@ services:
       EVENTS_DLQ_RETENTION_MS: ${EVENTS_DLQ_RETENTION_MS:-604800000}  # 7 days
       # Stage 3 (S3-F5): retry tiers keep records at least 10x the longest tier delay (10 min) -> 7 days.
       EVENTS_RETRY_RETENTION_MS: ${EVENTS_RETRY_RETENTION_MS:-604800000}
+      # Stage 4 (S4-F3): the processor's side output of late events, kept 14 days for inspection and correction.
+      EVENTS_LATE_RETENTION_MS: ${EVENTS_LATE_RETENTION_MS:-1209600000}
+      # Stage 4 (S4-F4): the processor's aggregate records; compacted (only the newest version per window key matters,
+      # so a rebuild of the aggregate tables from the topic is cheap) and deleted after 7 days.
+      AGGREGATES_OUT_RETENTION_MS: ${AGGREGATES_OUT_RETENTION_MS:-604800000}
     entrypoint: ["/bin/bash", "-c"]
     command:
       - |
@@ -136,6 +141,15 @@ services:
         $$T --bootstrap-server "$$BOOTSTRAP" --create --if-not-exists --topic config.changed \
           --partitions 3 --replication-factor 3 \
           --config min.insync.replicas=2 --config cleanup.policy=compact
+        # Stage 4 (S4-F3): events the processor did not count (late beyond the allowed lateness, or state full).
+        # Same partition count as events.raw; key tenant|event_id.
+        $$T --bootstrap-server "$$BOOTSTRAP" --create --if-not-exists --topic events.late \
+          --partitions "$$EVENTS_RAW_PARTITIONS" --replication-factor 3 \
+          --config min.insync.replicas=2 --config retention.ms="$$EVENTS_LATE_RETENTION_MS"
+        # Stage 4 (S4-F4): early / final / late-update aggregate records, key = the window key (tenant|type|window|start|partition).
+        $$T --bootstrap-server "$$BOOTSTRAP" --create --if-not-exists --topic aggregates.out \
+          --partitions "$$EVENTS_RAW_PARTITIONS" --replication-factor 3 \
+          --config min.insync.replicas=2 --config cleanup.policy=compact,delete --config retention.ms="$$AGGREGATES_OUT_RETENTION_MS"
         $$T --bootstrap-server "$$BOOTSTRAP" --describe --topic events.raw
         $$T --bootstrap-server "$$BOOTSTRAP" --describe --topic events.dlq
 

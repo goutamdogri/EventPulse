@@ -1,0 +1,40 @@
+size	column	type	compressed_bytes	uncompressed_bytes
+10M	event_id	UUID	160659435	160000000
+10M	payload	String	85601767	263339914
+10M	occurred_at	DateTime64(3, 'UTC')	53889338	80000000
+10M	received_at	DateTime64(3, 'UTC')	53889243	80000000
+10M	kafka_offset	UInt64	50091992	80000000
+10M	value	Float64	41723129	80000000
+10M	kafka_partition	UInt16	13646691	20000000
+10M	inserted_at	DateTime64(3, 'UTC')	6189732	80000000
+10M	has_value	UInt8	4060304	10000000
+10M	type	LowCardinality(String)	1986489	10024930
+10M	tenant_id	LowCardinality(String)	327504	15647450
+10M	schema_version	UInt16	90319	20000000
+10M	source	LowCardinality(Nullable(String))	49278	10020220
+100M	event_id	UUID	1463721965	1457714560
+100M	payload	String	813136212	2487096284
+100M	occurred_at	DateTime64(3, 'UTC')	489349973	728857280
+100M	received_at	DateTime64(3, 'UTC')	489347242	728857280
+100M	kafka_offset	UInt64	470172548	728857280
+100M	value	Float64	380077157	728857280
+100M	kafka_partition	UInt16	124336650	182214320
+100M	inserted_at	DateTime64(3, 'UTC')	56573636	728857280
+100M	has_value	UInt8	36996061	91107160
+100M	type	LowCardinality(String)	10292379	91307184
+100M	tenant_id	LowCardinality(String)	1712409	139345384
+100M	schema_version	UInt16	817201	182214320
+100M	source	LowCardinality(Nullable(String))	435231	91288344
+300M	event_id	UUID	4681771589	4662560784
+300M	payload	String	2710976952	8086664862
+300M	kafka_offset	UInt64	1594824463	2331280392
+300M	received_at	DateTime64(3, 'UTC')	1549626813	2331280392
+300M	occurred_at	DateTime64(3, 'UTC')	1549605361	2331280392
+300M	value	Float64	1215609054	2331280392
+300M	inserted_at	DateTime64(3, 'UTC')	415150708	2331280392
+300M	kafka_partition	UInt16	397701027	582820098
+300M	has_value	UInt8	118347906	291410049
+300M	type	LowCardinality(String)	11422753	292000843
+300M	tenant_id	LowCardinality(String)	3200751	442362532
+300M	schema_version	UInt16	2608286	582820098
+300M	source	LowCardinality(Nullable(String))	1371056	291982317

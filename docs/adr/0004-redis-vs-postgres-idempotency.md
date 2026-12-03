@@ -4,7 +4,7 @@
 - **Date:** 2026-11-27
 - **Author:** Goutam Dogri
 - **Stage:** 3 (Correctness), requirement S3-F1
-- **Affects:** `packages/idempotency` (`RedisStore`, Lua scripts), `infra/compose/docker-compose.yml` (`ep-redis`), `services/ingest-api/src/idempotency/`
+- **Affects:** `packages/idempotency` (`RedisStore`, Lua scripts), `infra/compose/docker-compose.runtime.yml` (`ep-redis`; was `docker-compose.yml` before the Stage 4 compose split), `services/ingest-api/src/idempotency/`
 
 ## Context
 

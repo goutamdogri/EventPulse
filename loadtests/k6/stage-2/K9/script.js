@@ -1,3 +1,6 @@
+// HISTORICAL (S4-F9): Stage 1-2 experiment code, kept as the record of how it was run. It uses the Postgres events
+// sink (consumer-sink, table `events`), which was retired in Stage 4: the table is events_stage3_archive and the service
+// is gone. To run it again, check out the tag temp-stage-3-complete.
 // K9: Hot key and skew
 // ONE k6 script for every cell (key mode x rate). The key mode lives in how run.sh starts the ingest-api, not here:
 // this script sends a steady stream of valid events where ONE tenant sends HOT_SHARE % of the requests.

@@ -1,4 +1,5 @@
-// Reconciliation rules (S2-F7, extended for Stage 3 S3-F3). Pure: unit-tested with fixtures, no I/O.
+// Reconciliation rules (S2-F7, extended for Stage 3 S3-F3, moved to ClickHouse in S4-F9). Pure: unit-tested with
+// fixtures, no I/O.
 //
 // Stage 3 vocabulary: "accepted" = DISTINCT events that got a 202 (k6 unique_202; a resend with the same key that
 // gets the replayed 202 is not a second event). Falls back to the 202 count for a Stage 2 k6 summary.
@@ -8,26 +9,30 @@
 //   C  delta Kafka end offsets >= accepted                             acked but NOT in log CRITICAL (loss)
 //   D  delta Kafka end offsets - accepted = extra copies in the log    reported (resends past API dedup, failed batches,
 //                                                                      injected records)
-//   E  distinct rows (run) == accepted - dlq_run                       below: acked but missing from Postgres CRITICAL
+//   E  distinct events (run, FINAL) == accepted - dlq_run          below: acked but missing from ClickHouse CRITICAL
 //                                                                      (only once drained; before that it is "not final")
 //                                                                      above: 503 but stored (expected), reported
-//   F  per consumer process: consumed - inserted - dlq - retried       metrics bug
-//      == duplicates, and reprocessed + redelivered + unknown == duplicates
-//   G  duplicates absorbed by the sink, by cause                       reported, never hidden
+//   F  sink processes (sink-clickhouse, role raw): rows written,      reported (counters reset on a restart: best effort)
+//      dead letters, rows dropped by their batch token
+//   G  duplicates absorbed, where: extra copies in the committed log  reported, never hidden
+//      range (resends past API dedup, replays; conflicting content
+//      among them), rows dropped by token (re-read batches), copies of
+//      the run's events stored and not merged yet (FINAL hides them)
 //   H  log start offset moved during the run (retention deleted data)  reported
 //   I  group lag at the end == 0                                       otherwise NOT DRAINED (exit 2)
-//   J  every record the group committed is accounted for:              unexplained != 0 with complete counters, drained:
-//      committed - new rows - new dead letters - redelivered - unknown CRITICAL (a record vanished or a counter lies)
-//      (dead letters = new dlq_meta rows, one per source record, when    (drained includes the retry-tier group: a record
-//       migration 0006 is there; else new DLQ topic records)             waiting on a tier is committed but not stored yet)
-//      == 0 ("unexplained difference", must be zero)                   counters incomplete (restart): reported
+//   J  every record the group committed is accounted for, read back   missing != 0 once drained: CRITICAL (a committed
+//      from the log: committed = first copies stored (FINAL) + extra   record is neither stored nor dead-lettered: loss)
+//      copies + dead-lettered (dlq_meta by source offset) + missing,   range not fully readable (retention, size): skipped
+//      and missing ("unexplained difference") must be 0
 //   K  API idempotency (replayed, in progress, key reused, fail open)  reported; fail_open / fail_closed are findings
 //   L  outbox lag at the end (S3-F4): unpublished rows, oldest age    reported; a row older than OUTBOX_LAG_FINDING_S
 //                                                                      (60 s) is a finding (relay stuck or Kafka down)
+//   M  aggregates (S4-F9): Path B == the SQL reference over events_raw reported (a finding when different: the
+//      for the run's tenants and time range, every window spec         processor is behind or stopped, or a Path B bug)
 //
 // Exit code: 1 if a critical check failed, else 2 if not drained, else 0.
 
-import type { AuditResult, Check, ConsumerStats, IdemCounts, K6Summary, RunFacts, Snapshot } from './types.ts';
+import type { AuditResult, Check, IdemCounts, K6Summary, LogScan, RunFacts, SinkStats, Snapshot } from './types.ts';
 
 /** An unpublished outbox row older than this at the end of a run is a finding (check L). */
 export const OUTBOX_LAG_FINDING_S = 60;
@@ -110,59 +115,43 @@ export function evaluate(start: Snapshot, end: Snapshot, k6: K6Summary | null, f
     if (rows === expected) add({ id: 'E', title: 'rows == acknowledged - DLQ', status: 'ok', critical: true, detail: `${rows} == ${accepted} - ${facts.dlq_run}` });
     else if (rows < expected && !facts.drained)
       // Not drained: the missing rows may still be on their way. Not a false "loss": I reports NOT DRAINED (exit 2).
-      add({ id: 'E', title: 'rows == acknowledged - DLQ', status: 'finding', critical: false, detail: `not final: ${expected - rows} acknowledged event(s) not stored YET (consumer not drained, lag ${facts.lag_end}); rerun "audit end" later` });
+      add({ id: 'E', title: 'rows == acknowledged - DLQ', status: 'finding', critical: false, detail: `not final: ${expected - rows} acknowledged event(s) not stored YET (sink not drained, lag ${facts.lag_end}); rerun "audit end" later` });
     else if (rows < expected)
-      add({ id: 'E', title: 'rows == acknowledged - DLQ', status: 'fail', critical: true, detail: `ACKNOWLEDGED BUT MISSING FROM POSTGRES: ${expected - rows} (expected ${expected}, rows ${rows})` });
+      add({ id: 'E', title: 'rows == acknowledged - DLQ', status: 'fail', critical: true, detail: `ACKNOWLEDGED BUT MISSING FROM CLICKHOUSE: ${expected - rows} (expected ${expected}, events under FINAL ${rows})` });
     else
       add({ id: 'E', title: 'rows == acknowledged - DLQ', status: 'finding', critical: false, detail: `${rows - expected} extra row(s): events answered 503 that were written anyway (expected, a client retry with the same event_id stays one row)` });
   }
 
-  // F, G
-  const { perProcess, notes } = consumerDeltas(start.consumers, end.consumers, elapsedS);
-  let deltaConsumed = 0;
-  let deltaInserted = 0;
-  let deltaDup = 0;
-  let deltaDlq = 0;
-  const causes = { reprocessed: 0, redelivered: 0, unknown: 0, conflicts: 0 };
-  let causesComplete = perProcess.length > 0;
-  const broken: string[] = [];
-  for (const c of perProcess) {
-    deltaConsumed += c.consumed;
-    deltaInserted += c.inserted;
-    deltaDup += c.duplicates;
-    deltaDlq += c.dlq;
-    const retried = c.retried ?? 0;
-    if (c.consumed - c.inserted - c.dlq - retried !== c.duplicates) broken.push(`${c.url}: ${c.consumed} - ${c.inserted} - ${c.dlq} - ${retried} retried != ${c.duplicates}`);
-    if (c.dup_reprocessed === undefined) {
-      causesComplete = false; // a Stage 2 sink: no split
-      continue;
-    }
-    causes.reprocessed += c.dup_reprocessed;
-    causes.redelivered += c.dup_redelivered ?? 0;
-    causes.unknown += c.dup_unknown ?? 0;
-    causes.conflicts += c.conflicts ?? 0;
-    const sum = c.dup_reprocessed + (c.dup_redelivered ?? 0) + (c.dup_unknown ?? 0);
-    if (sum !== c.duplicates) broken.push(`${c.url}: reprocessed + redelivered + unknown ${sum} != duplicates ${c.duplicates}`);
-  }
-  if (perProcess.length === 0) add({ id: 'F', title: 'consumed - inserted - dlq == duplicates', status: 'skipped', critical: false, detail: 'no consumer /debug/stats reachable at the end' });
-  else if (broken.length) add({ id: 'F', title: 'consumed - inserted - dlq == duplicates', status: 'fail', critical: false, detail: `metrics bug: ${broken.join('; ')}` });
+  // F: the sink processes' own counters (informational: loss is decided by C, E and J, never by these).
+  const { perProcess, notes } = sinkDeltas(start.sinks, end.sinks, elapsedS);
+  const written = perProcess.reduce((a, c) => a + c.written, 0);
+  const sinkDead = perProcess.reduce((a, c) => a + c.dead_letters, 0);
+  const tokenDropped = perProcess.reduce((a, c) => a + c.token_dropped_rows, 0);
+  if (perProcess.length === 0) add({ id: 'F', title: 'sink counters', status: 'skipped', critical: false, detail: 'no sink-clickhouse /debug/stats reachable at the end' });
   else
     add({
       id: 'F',
-      title: 'consumed - inserted - dlq == duplicates',
+      title: 'sink counters',
       status: 'ok',
       critical: false,
-      detail: `${deltaConsumed} - ${deltaInserted} - ${deltaDlq} == ${deltaDup}${notes.length ? ` (${notes.join('; ')})` : ''}`,
+      detail: `${perProcess.length} process(es): rows written ${written}, dead letters ${sinkDead}, rows dropped by their batch token ${tokenDropped}${notes.length ? ` (best effort: ${notes.join('; ')})` : ''}`,
     });
-  const split = causesComplete
-    ? ` (reprocessed ${causes.reprocessed}: crash/rebalance/offset reset; redelivered ${causes.redelivered}: new offset, key already stored; unknown ${causes.unknown}; conflicting content ${causes.conflicts})`
-    : '';
+
+  // G: every duplicate that got past the API, and where it was absorbed.
+  const scan: LogScan | null = facts.log ?? null;
+  const extra = scan?.complete ? scan.extra_copies : null;
+  const conflicts = scan?.complete ? scan.conflicting_copies : null;
+  const unmerged = facts.copies_unmerged ?? 0;
+  const absorbed = (extra ?? 0) + tokenDropped;
   add({
     id: 'G',
-    title: 'duplicates absorbed by the sink',
-    status: deltaDup > 0 || causes.conflicts > 0 ? 'finding' : 'ok',
+    title: 'duplicates absorbed',
+    status: absorbed > 0 || unmerged > 0 || (conflicts ?? 0) > 0 ? 'finding' : 'ok',
     critical: false,
-    detail: `${deltaDup}${split}${notes.length ? '; best-effort: ' + notes.join('; ') : ''}`,
+    detail:
+      `extra copies in the committed log ${extra ?? 'n/a'} (conflicting content ${conflicts ?? 'n/a'}: the later copy wins under FINAL); ` +
+      `rows dropped by their batch token ${tokenDropped} (re-read batches); copies of this run's events stored and not merged yet ${unmerged} (FINAL hides them)` +
+      (notes.length ? `; best-effort: ${notes.join('; ')}` : ''),
   });
 
   // H
@@ -186,26 +175,22 @@ export function evaluate(start: Snapshot, end: Snapshot, k6: K6Summary | null, f
     detail: facts.drained ? `0 (waited ${facts.drain_waited_s}s)` : `lag ${facts.lag_end} after waiting ${facts.drain_waited_s}s: rows may still arrive, E is not final`,
   });
 
-  // J: every record the group committed during the run is accounted for.
+  // J: every record the group committed during the run is accounted for, read back from the log (S4-F9).
   const committedDelta = committedSum(end) - committedSum(start);
-  const rowsNew = end.db.rows_total - start.db.rows_total;
-  // One per dead-lettered SOURCE record (dlq_meta, S3-F5): a dead letter published twice after a crash is not a
-  // second record. Without dlq_meta (Stage 2), the DLQ topic's new records.
   const metaS = start.db.dlq_meta_rows;
   const metaE = end.db.dlq_meta_rows;
   const deadNew = typeof metaS === 'number' && typeof metaE === 'number' ? metaE - metaS : facts.dlq_new_total;
-  const deadLabel = typeof metaS === 'number' && typeof metaE === 'number' ? 'new dead letters (dlq_meta)' : 'new DLQ records';
   let unexplained: number | null = null;
-  if (!causesComplete) {
-    add({ id: 'J', title: 'every committed record accounted for', status: 'skipped', critical: true, detail: 'no duplicate split from the consumers (Stage 2 sink, or no /debug/stats)' });
+  if (!scan || !scan.complete) {
+    add({ id: 'J', title: 'every committed record accounted for', status: 'skipped', critical: true, detail: `the committed range was not read back completely${scan?.note ? `: ${scan.note}` : ''}` });
   } else {
-    unexplained = committedDelta - rowsNew - deadNew - causes.redelivered - causes.unknown;
-    const formula = `committed ${committedDelta} - new rows ${rowsNew} - ${deadLabel} ${deadNew} - redelivered ${causes.redelivered} - unknown ${causes.unknown} = ${unexplained}`;
-    if (unexplained === 0) add({ id: 'J', title: 'every committed record accounted for', status: 'ok', critical: true, detail: formula });
-    else if (!facts.drained || notes.length > 0)
-      add({ id: 'J', title: 'every committed record accounted for', status: 'finding', critical: false, detail: `not final / best-effort (${!facts.drained ? 'not drained' : notes.join('; ')}): ${formula}` });
+    unexplained = scan.missing;
+    const formula = `committed ${scan.committed_records} = first copies stored ${scan.first_copies_stored} + extra copies ${scan.extra_copies} + dead-lettered ${scan.dead_lettered} + missing ${scan.missing}`;
+    if (scan.missing === 0) add({ id: 'J', title: 'every committed record accounted for', status: 'ok', critical: true, detail: formula });
+    else if (!facts.drained)
+      add({ id: 'J', title: 'every committed record accounted for', status: 'finding', critical: false, detail: `not final (not drained): ${formula}; e.g. ${scan.missing_sample.join(', ')}` });
     else
-      add({ id: 'J', title: 'every committed record accounted for', status: 'fail', critical: true, detail: `UNEXPLAINED DIFFERENCE: ${formula} (a record committed but neither stored, dead-lettered nor counted as a duplicate)` });
+      add({ id: 'J', title: 'every committed record accounted for', status: 'fail', critical: true, detail: `UNEXPLAINED DIFFERENCE: ${formula} (committed but neither stored nor dead-lettered), e.g. ${scan.missing_sample.join(', ')}` });
   }
 
   // K: API-side idempotency (layer 1). Its duplicates never reach Kafka, so they are only visible here.
@@ -241,6 +226,11 @@ export function evaluate(start: Snapshot, end: Snapshot, k6: K6Summary | null, f
     });
   }
 
+  // M: the processor's aggregates (Path B) agree with the SQL reference over what was stored.
+  const agg = facts.agg;
+  if (!agg || agg.status === 'skipped') add({ id: 'M', title: 'aggregates (Path B == reference)', status: 'skipped', critical: false, detail: agg?.detail ?? 'not run' });
+  else add({ id: 'M', title: 'aggregates (Path B == reference)', status: agg.status === 'ok' ? 'ok' : 'finding', critical: false, detail: agg.detail });
+
   if (facts.dlq_new_total > facts.dlq_run) findings.push(`DLQ: ${facts.dlq_new_total - facts.dlq_run} new record(s) not from this run (e.g. injected poison)`);
 
   const criticalFail = checks.some((c) => c.critical && c.status === 'fail');
@@ -269,22 +259,22 @@ export function evaluate(start: Snapshot, end: Snapshot, k6: K6Summary | null, f
       api_fail_open_delta: idem?.fail_open ?? null,
       api_fail_closed_delta: idem?.fail_closed ?? null,
       rows_distinct_run: facts.rows_distinct,
+      copies_unmerged_run: facts.copies_unmerged ?? null,
       dlq_run: facts.dlq_run,
       dlq_new_total: facts.dlq_new_total,
-      consumed_delta: deltaConsumed,
-      inserted_delta: deltaInserted,
-      duplicates_delta: deltaDup,
-      dup_reprocessed: causesComplete ? causes.reprocessed : null,
-      dup_redelivered: causesComplete ? causes.redelivered : null,
-      dup_unknown: causesComplete ? causes.unknown : null,
+      sink_written_delta: perProcess.length ? written : null,
+      sink_dead_letters_delta: perProcess.length ? sinkDead : null,
+      token_dropped_rows: perProcess.length ? tokenDropped : null,
       dead_letters_new: deadNew,
-      retried_delta: perProcess.reduce((a, c) => a + (c.retried ?? 0), 0),
-      retry_lag_end: end.retry_lag ?? null,
-      conflicts_delta: causesComplete ? causes.conflicts : null,
       committed_delta: committedDelta,
-      rows_new_total: rowsNew,
+      rows_new_total: end.db.rows_final - start.db.rows_final,
+      first_copies_stored: scan?.complete ? scan.first_copies_stored : null,
+      extra_copies: extra,
+      conflicting_copies: conflicts,
+      dead_lettered_committed: scan?.complete ? scan.dead_lettered : null,
       unexplained,
-      consumer_dlq_delta: deltaDlq,
+      agg_windows: agg?.windows ?? null,
+      agg_windows_differing: agg?.differing ?? null,
       lag_end: facts.lag_end,
       freshness_p50_s: facts.freshness_p50_s,
       freshness_p99_s: facts.freshness_p99_s,
@@ -295,12 +285,12 @@ export function evaluate(start: Snapshot, end: Snapshot, k6: K6Summary | null, f
 }
 
 /**
- * Per consumer process, the counters for this run. A process present at both ends with enough uptime gives a
- * delta. A process that (re)started during the run gives its counters since it started: complete for itself (its
- * invariant still holds), but whatever the process before it counted is lost, so sums are best-effort.
+ * Per sink process, the counters for this run. A process present at both ends with enough uptime gives a delta. A
+ * process that (re)started during the run gives its counters since it started (whatever the process before it
+ * counted is lost), so sums are best-effort.
  */
-export function consumerDeltas(start: ConsumerStats[], end: ConsumerStats[], elapsedS: number) {
-  const perProcess: ConsumerStats[] = [];
+export function sinkDeltas(start: SinkStats[], end: SinkStats[], elapsedS: number) {
+  const perProcess: SinkStats[] = [];
   const notes: string[] = [];
   for (const e of end) {
     const s = start.find((x) => x.url === e.url);
@@ -309,28 +299,57 @@ export function consumerDeltas(start: ConsumerStats[], end: ConsumerStats[], ela
       notes.push(`${e.url} ${s ? 'restarted' : 'started'} during the run: its counters cover only its own lifetime`);
       perProcess.push(e);
     } else {
-      perProcess.push({
-        url: e.url,
-        uptime_s: e.uptime_s,
-        consumed: e.consumed - s.consumed,
-        attempted: e.attempted - s.attempted,
-        inserted: e.inserted - s.inserted,
-        duplicates: e.duplicates - s.duplicates,
-        dlq: e.dlq - s.dlq,
-        ...(e.dup_reprocessed !== undefined
-          ? {
-              dup_reprocessed: e.dup_reprocessed - (s.dup_reprocessed ?? 0),
-              dup_redelivered: (e.dup_redelivered ?? 0) - (s.dup_redelivered ?? 0),
-              dup_unknown: (e.dup_unknown ?? 0) - (s.dup_unknown ?? 0),
-              conflicts: (e.conflicts ?? 0) - (s.conflicts ?? 0),
-            }
-          : {}),
-        ...(e.retried !== undefined ? { retried: e.retried - (s.retried ?? 0) } : {}),
-      });
+      perProcess.push({ url: e.url, uptime_s: e.uptime_s, written: e.written - s.written, dead_letters: e.dead_letters - s.dead_letters, token_dropped_rows: e.token_dropped_rows - s.token_dropped_rows });
     }
   }
   for (const s of start) if (!end.find((e) => e.url === s.url)) notes.push(`${s.url} was gone at the end: its counters are lost`);
   return { perProcess, notes };
+}
+
+/** One record of the committed range, decoded (no key when it could not be decoded). */
+export interface ScannedRecord {
+  partition: number;
+  offset: number;
+  tenant?: string;
+  eventId?: string;
+  /** Content hash of the event (packages/idempotency), to tell an exact copy from a conflicting one. */
+  content?: string;
+  occurredAt?: string;
+}
+
+/**
+ * Check J's arithmetic: each committed record is dead-lettered (its source offset has a dlq_meta row), or its key is
+ * stored (the first record of the key in the range is "the" copy, every later one an extra copy), or it is missing.
+ */
+export function classifyRecords(records: readonly ScannedRecord[], stored: ReadonlySet<string>, dead: ReadonlySet<string>) {
+  const sorted = [...records].sort((a, b) => a.partition - b.partition || a.offset - b.offset);
+  const first = new Map<string, string | undefined>();
+  let firstCopies = 0;
+  let extra = 0;
+  let conflicting = 0;
+  let deadLettered = 0;
+  let missing = 0;
+  const sample: string[] = [];
+  for (const r of sorted) {
+    if (dead.has(`${r.partition}:${r.offset}`)) {
+      deadLettered++;
+      continue;
+    }
+    const key = r.tenant && r.eventId ? `${r.tenant}|${r.eventId}` : undefined;
+    if (!key || !stored.has(key)) {
+      missing++;
+      if (sample.length < 5) sample.push(`${r.partition}:${r.offset} ${key ? key.replace('|', '/') : '(undecodable)'}`);
+      continue;
+    }
+    if (!first.has(key)) {
+      first.set(key, r.content);
+      firstCopies++;
+    } else {
+      extra++;
+      if (r.content !== first.get(key)) conflicting++;
+    }
+  }
+  return { first_copies_stored: firstCopies, extra_copies: extra, conflicting_copies: conflicting, dead_lettered: deadLettered, missing, missing_sample: sample };
 }
 
 /** API idempotency counters for the run; null without them or when the API restarted (counters reset). */

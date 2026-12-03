@@ -1,7 +1,14 @@
-# EventPulse CI. Stage 3: unit tests of every workspace project, the schema compatibility policy (S3-F7: an
-# incompatible change to schemas/ fails the build), and the delivery guarantees (S3-F9: every claim of
-# docs/delivery-guarantees.md proved by a passing test). Infrastructure-heavy e2e suites run locally (make test-e2e,
-# make correctness) and their stamped reports are committed; job `guarantees` fails when they do not match the code.
+# EventPulse CI.
+#   unit          unit tests of every workspace project (make test): packages/windowing (windows, watermark, timers,
+#                 emitter), every service, the tools, and the stream suite's unit + property tests (tests/stream:
+#                 golden through the engine, bounded-disorder property, G11 / G13)
+#   schema-check  the schema compatibility policy (S3-F7) for every subject in schemas/subjects.json: events.raw-value,
+#                 config.changed-value, and (Stage 4) events.late-value, aggregates.out-value
+#   guarantees    no SQL on the retired Postgres events table (S4-F9), then every claim of docs/delivery-guarantees.md
+#                 (G1 to G18) proved by a passing test in a CURRENT stamped report, the crash matrix complete and
+#                 loss-free, the embedded freshness equal to docs/generated/freshness.json (S3-F9, S4-F10)
+# Infrastructure-heavy suites run locally (make test-e2e, make stream-e2e, make correctness) and their stamped reports
+# are committed; job `guarantees` fails when they do not match the code.
 name: ci
 
 on:
@@ -53,5 +60,7 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Every claim proved by a passing, current test; crash matrix complete and loss-free
+      - name: No reference to the retired Postgres events table (S4-F9)
+        run: scripts/check-no-pg-events.sh
+      - name: Every claim proved by a passing, current test; crash matrix complete and loss-free; freshness embedded
         run: make guarantees

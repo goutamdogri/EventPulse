@@ -16,6 +16,7 @@
     "@eventpulse/kafka-config": "workspace:*",
     "@eventpulse/retry": "workspace:*",
     "@eventpulse/schema": "workspace:*",
+    "@eventpulse/sink-common": "workspace:*",
     "pg": "^8.23.1"
   },
   "devDependencies": {

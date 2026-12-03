@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# HISTORICAL (S4-F9): Stage 1-2 experiment code, kept as the record of how it was run. It uses the Postgres events
+# sink (consumer-sink, table `events`), which was retired in Stage 4: the table is events_stage3_archive and the service
+# is gone. To run it again, check out the tag temp-stage-3-complete.
 # K2: Producer settings sweep
 # ONE command runs the whole sweep:
 #     ./run.sh            16 configs x 2 repeats, 30 s each at RATE (default 4000 req/s), about 50 min

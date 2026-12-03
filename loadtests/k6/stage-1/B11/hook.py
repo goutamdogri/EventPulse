@@ -1,3 +1,6 @@
+# HISTORICAL (S4-F9): Stage 1-2 experiment code, kept as the record of how it was run. It uses the Postgres events
+# sink (consumer-sink, table `events`), which was retired in Stage 4: the table is events_stage3_archive and the service
+# is gone. To run it again, check out the tag temp-stage-3-complete.
 """B11 hook for loadtests/k6/analyze.py (passed with --hook).
 
 Adds the "how did the run change over time" columns to its summary row. k6's summary json only has numbers for the

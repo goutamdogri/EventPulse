@@ -1,0 +1,19 @@
+{
+  "name": "@eventpulse/ch-bench",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 4 (S4-F8, 8.3): synthetic data generator (eventpulse_bench) and the dashboard query benchmark: the query API's own SQL, as query_api, p50/p95/p99 -> docs/generated/query-bench.json.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@eventpulse/agg-queries": "workspace:*",
+    "@eventpulse/clickhouse": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3"
+  }
+}

@@ -1,6 +1,6 @@
-// Env for tools/dlq-replay. Defaults match the dev pipeline (services/consumer-sink/.env for the database).
+// Env for tools/dlq-replay. Defaults match the dev pipeline (services/sink-clickhouse/.env for the database since S4-F9).
 //
-//   DLQ_REPLAY_DATABASE_URL | DATABASE_URL   Postgres with dlq_meta (default: DATABASE_URL of services/consumer-sink/.env)
+//   DLQ_REPLAY_DATABASE_URL | DATABASE_URL   Postgres with dlq_meta (default: DATABASE_URL of services/sink-clickhouse/.env)
 //   KAFKA_BROKERS ...                        packages/kafka-config
 //   DLQ_TOPIC                                topic `reindex` scans (default events.dlq)
 //   DLQ_MAX_REPLAYS                          loop guard: max times one event is re-injected (default 3)
@@ -45,8 +45,8 @@ function int(env: Record<string, string | undefined>, key: string, def: number, 
 }
 
 export function loadReplayConfig(env: Record<string, string | undefined> = process.env): ReplayConfig {
-  const databaseUrl = env.DLQ_REPLAY_DATABASE_URL || env.DATABASE_URL || envFileValue(resolve(REPO, 'services/consumer-sink/.env'), 'DATABASE_URL');
-  if (!databaseUrl) throw new Error('No database URL: set DLQ_REPLAY_DATABASE_URL or DATABASE_URL in services/consumer-sink/.env');
+  const databaseUrl = env.DLQ_REPLAY_DATABASE_URL || env.DATABASE_URL || envFileValue(resolve(REPO, 'services/sink-clickhouse/.env'), 'DATABASE_URL');
+  if (!databaseUrl) throw new Error('No database URL: set DLQ_REPLAY_DATABASE_URL or DATABASE_URL in services/sink-clickhouse/.env');
   const textfile = env.DLQ_REPLAY_TEXTFILE ?? resolve(REPO, 'infra/compose/textfile/dlq_replay.prom');
   return {
     databaseUrl,

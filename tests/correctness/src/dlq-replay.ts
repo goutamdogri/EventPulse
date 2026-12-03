@@ -1,6 +1,6 @@
 // Helpers for the S3-F6 tests (dlq-replay e2e + its crash-matrix scenario): a lane of throw-away source and DLQ
-// topics with its own sink, a way to make dead letters that are fixable (an injected PERMANENT_DB error that goes
-// away when the sink restarts without it) or still poison (bytes that are not JSON), and the replay CLI as a child
+// topics with its own sink (sink-clickhouse since S4-F9), a way to make dead letters that are fixable (an injected
+// permanent ClickHouse data error, TYPE_MISMATCH, that goes away when the sink restarts without it) or still poison (bytes that are not JSON), and the replay CLI as a child
 // process (so it can be SIGKILLed at its crash point).
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -56,9 +56,12 @@ export async function producePoisonRaw(topic: string, n: number, tag = 'poison')
 
 export const logTotal = async (topic: string) => (await withAdmin((a) => a.fetchTopicOffsets(topic))).reduce((s, p) => s + Number(p.high), 0);
 
-/** The marker the sink is armed with: rows whose payload contains it fail with 22001 (PERMANENT_DB) at insert. */
+/**
+ * The marker the sink is armed with: an insert holding a row whose payload contains it fails with TYPE_MISMATCH, a
+ * permanent data error, so the sink bisects the batch down to that row and dead-letters it (PERMANENT_DB).
+ */
 export const FIXABLE = 'fixable';
-export const FIXABLE_FAULT = { DEBUG_FAULTS: 'true', FAULT_ERRORS: `consumer:before-insert=22001x*:marker=${FIXABLE}` };
+export const FIXABLE_FAULT = { DEBUG_FAULTS: 'true', FAULT_ERRORS: `raw-sink:before-insert=TYPE_MISMATCHx*:marker=${FIXABLE}` };
 
 export async function dlqLane(store: StoreProbe) {
   const id = randomUUID().slice(0, 8);
@@ -68,12 +71,12 @@ export async function dlqLane(store: StoreProbe) {
   const tenant = `replay_${id}`;
   const procs: SinkProcess[] = [];
   const startSink = async (extra: Record<string, string> = {}) => {
-    const p = spawnSink({ CONSUMER_TOPIC: source, CONSUMER_GROUP_ID: group, SINK_DLQ_TOPIC: dlq, SINK_MAX_ROWS: '100', SINK_RETRY_BASE_MS: '20', SINK_RETRY_MAX_MS: '100', DLQ_SIZE_POLL_MS: '0', ...extra });
+    const p = spawnSink({ CONSUMER_TOPIC: source, CONSUMER_GROUP_ID: group, DLQ_TOPIC: dlq, CH_BATCH_MAX_ROWS: '100', ...extra });
     procs.push(p);
     await waitReady(p);
     return p;
   };
-  const metaRows = async () => (await store.pool.query('select * from dlq_meta where dlq_topic = $1 order by id', [dlq])).rows;
+  const metaRows = () => store.dlqMeta(dlq);
 
   /**
    * Makes `fixable` dead letters (PERMANENT_DB from the injected fault) and `poison` ones (not JSON) next to `good`
@@ -96,8 +99,7 @@ export async function dlqLane(store: StoreProbe) {
   const cleanup = async () => {
     await Promise.all(procs.splice(0).map((p) => p.stop()));
     await Promise.all([source, dlq].map(deleteTopic));
-    await store.pool.query('delete from dlq_meta where dlq_topic = $1', [dlq]);
-    await store.cleanup(tenant, group);
+    await store.cleanup(tenant, { dlqTopic: dlq });
   };
   return { id, source, dlq, group, tenant, startSink, metaRows, seed, cleanup, procs };
 }

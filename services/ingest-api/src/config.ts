@@ -12,6 +12,8 @@ import { loadFaultConfig } from '@eventpulse/fault-injector';
 import type { FaultConfig } from '@eventpulse/fault-injector';
 import { IDEMPOTENCY_POLICIES } from '@eventpulse/idempotency';
 import type { IdempotencyPolicy } from '@eventpulse/idempotency';
+import { AUTH_SOURCES, parseApiKeys } from '@eventpulse/tenant-auth';
+import type { AuthSource } from '@eventpulse/tenant-auth';
 
 export const CONFIG = Symbol('CONFIG');
 
@@ -91,7 +93,9 @@ export interface IdempotencyConfig {
 
 export interface AppConfig {
   port: number;
-  apiKeys: Map<string, string>; // key -> tenant
+  apiKeys: Map<string, string>; // key -> tenant (static, AUTH_SOURCE=env or the fallback)
+  /** S4-F8 (packages/tenant-auth): env = API_KEYS only (default); postgres = api_keys (DATABASE_URL), API_KEYS as fallback. */
+  auth: { source: AuthSource; databaseUrl?: string; cacheTtlMs: number };
   bodyLimit: string;
   logEnabled: boolean;
   retryAfterS: number;
@@ -122,13 +126,10 @@ export interface AppConfig {
 
 // Called from a provider factory (not at import time) so tests can set env first.
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
-  const apiKeys = new Map<string, string>();
-  for (const pair of (env.API_KEYS ?? '').split(',').filter(Boolean)) {
-    const [key, tenant] = pair.split(':').map((s) => s.trim());
-    if (!key || !tenant) throw new Error(`Bad API_KEYS entry: "${pair}"`);
-    apiKeys.set(key, tenant);
-  }
-  if (apiKeys.size === 0) throw new Error('API_KEYS must define at least one key:tenant');
+  const apiKeys = parseApiKeys(env.API_KEYS);
+  const authSource = envEnum(env, 'AUTH_SOURCE', AUTH_SOURCES, 'env');
+  if (authSource === 'env' && apiKeys.size === 0) throw new Error('API_KEYS must define at least one key:tenant');
+  if (authSource === 'postgres' && !env.DATABASE_URL) throw new Error('AUTH_SOURCE=postgres needs DATABASE_URL (api_keys)');
 
   const acks = envInt(env, 'KAFKA_ACKS', -1);
   if (acks !== -1 && acks !== 0 && acks !== 1) throw new Error('KAFKA_ACKS must be -1, 0 or 1');
@@ -188,6 +189,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   return {
     port: envInt(env, 'PORT', 8000, 0),
     apiKeys,
+    auth: { source: authSource, databaseUrl: env.DATABASE_URL || undefined, cacheTtlMs: envInt(env, 'AUTH_CACHE_TTL_MS', 30_000, 0) },
     bodyLimit: env.BODY_LIMIT || '64kb',
     logEnabled: env.LOG_ENABLED === 'true',
     retryAfterS: envInt(env, 'RETRY_AFTER_S', 1, 0),

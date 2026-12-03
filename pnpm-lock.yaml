@@ -172,6 +172,47 @@ importers:
         specifier: ^0.16.1
         version: 0.16.1
 
+  packages/agg-queries:
+    dependencies:
+      '@eventpulse/clickhouse':
+        specifier: workspace:*
+        version: link:../clickhouse
+      '@eventpulse/windowing':
+        specifier: workspace:*
+        version: link:../windowing
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      fast-check:
+        specifier: ^4.11.0
+        version: 4.11.0
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  packages/clickhouse:
+    dependencies:
+      '@clickhouse/client':
+        specifier: ^1.25.0
+        version: 1.25.0
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      fast-check:
+        specifier: ^4.11.0
+        version: 4.11.0
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
   packages/fault-injector:
     devDependencies:
       '@types/node':
@@ -285,6 +326,74 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
 
+  packages/sink-common:
+    dependencies:
+      '@eventpulse/idempotency':
+        specifier: workspace:*
+        version: link:../idempotency
+      '@eventpulse/kafka-config':
+        specifier: workspace:*
+        version: link:../kafka-config
+      '@eventpulse/retry':
+        specifier: workspace:*
+        version: link:../retry
+      '@eventpulse/schema':
+        specifier: workspace:*
+        version: link:../schema
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      fast-check:
+        specifier: ^4.11.0
+        version: 4.11.0
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  packages/tenant-auth:
+    dependencies:
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  packages/windowing:
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      fast-check:
+        specifier: ^4.11.0
+        version: 4.11.0
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
   services/admin-api:
     dependencies:
       '@eventpulse/fault-injector':
@@ -364,97 +473,6 @@ importers:
         specifier: ^4.1.2
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
 
-  services/consumer-sink:
-    dependencies:
-      '@confluentinc/kafka-javascript':
-        specifier: 1.11.0
-        version: 1.11.0(supports-color@7.2.0)
-      '@eventpulse/fault-injector':
-        specifier: workspace:*
-        version: link:../../packages/fault-injector
-      '@eventpulse/idempotency':
-        specifier: workspace:*
-        version: link:../../packages/idempotency
-      '@eventpulse/kafka-config':
-        specifier: workspace:*
-        version: link:../../packages/kafka-config
-      '@eventpulse/retry':
-        specifier: workspace:*
-        version: link:../../packages/retry
-      '@eventpulse/schema':
-        specifier: workspace:*
-        version: link:../../packages/schema
-      '@nestjs/common':
-        specifier: ^12.4.2
-        version: 12.4.2(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@7.2.0)
-      '@nestjs/core':
-        specifier: ^12.4.2
-        version: 12.4.2(@nestjs/common@12.4.2(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@7.2.0))(@nestjs/platform-express@12.4.2)(reflect-metadata@0.2.2)(rxjs@7.8.2)
-      '@nestjs/platform-express':
-        specifier: ^12.4.2
-        version: 12.4.2(@nestjs/common@12.4.2(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@7.2.0))(@nestjs/core@12.4.2)(rxjs@7.8.2)(supports-color@7.2.0)
-      '@prometheus-io/client':
-        specifier: ^0.16.1
-        version: 0.16.1
-      pg:
-        specifier: ^8.23.1
-        version: 8.23.1
-      reflect-metadata:
-        specifier: ^0.2.2
-        version: 0.2.2
-      rxjs:
-        specifier: ^7.8.2
-        version: 7.8.2
-    devDependencies:
-      '@nestjs/cli':
-        specifier: ^12.0.12
-        version: 12.0.12(@types/node@24.19.2)(prettier@3.9.10)
-      '@nestjs/schematics':
-        specifier: ^12.0.13
-        version: 12.0.13(chokidar@5.0.0)(prettier@3.9.10)(typescript@6.0.3)
-      '@nestjs/testing':
-        specifier: ^12.4.2
-        version: 12.4.2(@nestjs/common@12.4.2(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@7.2.0))(@nestjs/core@12.4.2)(@nestjs/platform-express@12.4.2)
-      '@types/express':
-        specifier: ^5.0.6
-        version: 5.0.6
-      '@types/node':
-        specifier: ^24.19.2
-        version: 24.19.2
-      '@types/pg':
-        specifier: ^8.23.1
-        version: 8.23.1
-      '@types/supertest':
-        specifier: ^7.2.1
-        version: 7.2.1
-      dotenv:
-        specifier: ^18.0.10
-        version: 18.0.10
-      node-pg-migrate:
-        specifier: ^9.0.0
-        version: 9.0.0(@types/pg@8.23.1)(pg@8.23.1)
-      oxlint:
-        specifier: ^1.93.0
-        version: 1.93.0(oxlint-tsgolint@7.0.2006)
-      oxlint-tsgolint:
-        specifier: ^7.0.2006
-        version: 7.0.2006
-      prettier:
-        specifier: ^3.9.10
-        version: 3.9.10
-      supertest:
-        specifier: ^7.3.2
-        version: 7.3.2(supports-color@7.2.0)
-      typescript:
-        specifier: ^6.0.3
-        version: 6.0.3
-      vite:
-        specifier: ^8.3.8
-        version: 8.3.8(@types/node@24.19.2)(jiti@2.7.0)
-      vitest:
-        specifier: ^4.1.12
-        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
-
   services/ingest-api:
     dependencies:
       '@confluentinc/kafka-javascript':
@@ -472,6 +490,9 @@ importers:
       '@eventpulse/schema':
         specifier: workspace:*
         version: link:../../packages/schema
+      '@eventpulse/tenant-auth':
+        specifier: workspace:*
+        version: link:../../packages/tenant-auth
       '@nestjs/common':
         specifier: ^12.0.1
         version: 12.4.2(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@7.2.0)
@@ -493,6 +514,9 @@ importers:
       ioredis:
         specifier: ^6.1.0
         version: 6.1.0(supports-color@7.2.0)
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
       reflect-metadata:
         specifier: ^0.2.2
         version: 0.2.2
@@ -518,6 +542,9 @@ importers:
       '@types/node':
         specifier: ^24.0.0
         version: 24.19.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
       '@types/supertest':
         specifier: ^7.0.0
         version: 7.2.1
@@ -586,8 +613,179 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
 
+  services/processor:
+    dependencies:
+      '@confluentinc/kafka-javascript':
+        specifier: 1.11.0
+        version: 1.11.0(supports-color@7.2.0)
+      '@eventpulse/fault-injector':
+        specifier: workspace:*
+        version: link:../../packages/fault-injector
+      '@eventpulse/kafka-config':
+        specifier: workspace:*
+        version: link:../../packages/kafka-config
+      '@eventpulse/retry':
+        specifier: workspace:*
+        version: link:../../packages/retry
+      '@eventpulse/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
+      '@eventpulse/sink-common':
+        specifier: workspace:*
+        version: link:../../packages/sink-common
+      '@eventpulse/windowing':
+        specifier: workspace:*
+        version: link:../../packages/windowing
+      '@prometheus-io/client':
+        specifier: ^0.16.1
+        version: 0.16.1
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      fast-check:
+        specifier: ^4.11.0
+        version: 4.11.0
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  services/query-api:
+    dependencies:
+      '@eventpulse/agg-queries':
+        specifier: workspace:*
+        version: link:../../packages/agg-queries
+      '@eventpulse/clickhouse':
+        specifier: workspace:*
+        version: link:../../packages/clickhouse
+      '@eventpulse/kafka-config':
+        specifier: workspace:*
+        version: link:../../packages/kafka-config
+      '@eventpulse/tenant-auth':
+        specifier: workspace:*
+        version: link:../../packages/tenant-auth
+      '@eventpulse/windowing':
+        specifier: workspace:*
+        version: link:../../packages/windowing
+      '@nestjs/common':
+        specifier: ^12.0.1
+        version: 12.4.2(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@7.2.0)
+      '@nestjs/core':
+        specifier: ^12.0.1
+        version: 12.4.2(@nestjs/common@12.4.2(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@7.2.0))(@nestjs/platform-express@12.4.2)(reflect-metadata@0.2.2)(rxjs@7.8.2)
+      '@nestjs/platform-express':
+        specifier: ^12.0.1
+        version: 12.4.2(@nestjs/common@12.4.2(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@7.2.0))(@nestjs/core@12.4.2)(rxjs@7.8.2)(supports-color@7.2.0)
+      '@prometheus-io/client':
+        specifier: ^0.16.1
+        version: 0.16.1
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+      reflect-metadata:
+        specifier: ^0.2.2
+        version: 0.2.2
+      rxjs:
+        specifier: ^7.8.1
+        version: 7.8.2
+    devDependencies:
+      '@nestjs/cli':
+        specifier: ^12.0.0
+        version: 12.0.12(@types/node@24.19.2)(prettier@3.9.10)
+      '@nestjs/schematics':
+        specifier: ^12.0.0
+        version: 12.0.13(chokidar@5.0.0)(prettier@3.9.10)(typescript@6.0.3)
+      '@types/express':
+        specifier: ^5.0.0
+        version: 5.0.6
+      '@types/node':
+        specifier: ^24.0.0
+        version: 24.19.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      dotenv:
+        specifier: ^18.0.10
+        version: 18.0.10
+      typescript:
+        specifier: ^6.0.2
+        version: 6.0.3
+      vite:
+        specifier: ^8.0.0
+        version: 8.3.8(@types/node@24.19.2)(jiti@2.7.0)
+      vitest:
+        specifier: ^4.1.2
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  services/sink-clickhouse:
+    dependencies:
+      '@confluentinc/kafka-javascript':
+        specifier: 1.11.0
+        version: 1.11.0(supports-color@7.2.0)
+      '@eventpulse/clickhouse':
+        specifier: workspace:*
+        version: link:../../packages/clickhouse
+      '@eventpulse/fault-injector':
+        specifier: workspace:*
+        version: link:../../packages/fault-injector
+      '@eventpulse/kafka-config':
+        specifier: workspace:*
+        version: link:../../packages/kafka-config
+      '@eventpulse/retry':
+        specifier: workspace:*
+        version: link:../../packages/retry
+      '@eventpulse/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
+      '@eventpulse/sink-common':
+        specifier: workspace:*
+        version: link:../../packages/sink-common
+      '@eventpulse/windowing':
+        specifier: workspace:*
+        version: link:../../packages/windowing
+      '@prometheus-io/client':
+        specifier: ^0.16.1
+        version: 0.16.1
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@clickhouse/client':
+        specifier: ^1.25.0
+        version: 1.25.0
+      '@eventpulse/agg-queries':
+        specifier: workspace:*
+        version: link:../../packages/agg-queries
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      dotenv:
+        specifier: ^18.0.10
+        version: 18.0.10
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
   tests/correctness:
     dependencies:
+      '@eventpulse/clickhouse':
+        specifier: workspace:*
+        version: link:../../packages/clickhouse
       '@eventpulse/fault-injector':
         specifier: workspace:*
         version: link:../../packages/fault-injector
@@ -603,6 +801,9 @@ importers:
       '@eventpulse/schema':
         specifier: workspace:*
         version: link:../../packages/schema
+      '@eventpulse/sink-common':
+        specifier: workspace:*
+        version: link:../../packages/sink-common
       dotenv:
         specifier: ^18.0.10
         version: 18.0.10
@@ -626,11 +827,32 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
 
-  tools/audit:
+  tests/stream:
     dependencies:
+      '@eventpulse/agg-queries':
+        specifier: workspace:*
+        version: link:../../packages/agg-queries
+      '@eventpulse/clickhouse':
+        specifier: workspace:*
+        version: link:../../packages/clickhouse
+      '@eventpulse/fault-injector':
+        specifier: workspace:*
+        version: link:../../packages/fault-injector
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
+      '@eventpulse/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
+      '@eventpulse/tenant-auth':
+        specifier: workspace:*
+        version: link:../../packages/tenant-auth
+      '@eventpulse/windowing':
+        specifier: workspace:*
+        version: link:../../packages/windowing
+      dotenv:
+        specifier: ^18.0.10
+        version: 18.0.10
       pg:
         specifier: ^8.23.1
         version: 8.23.1
@@ -641,6 +863,94 @@ importers:
       '@types/pg':
         specifier: ^8.23.1
         version: 8.23.1
+      fast-check:
+        specifier: ^4.11.0
+        version: 4.11.0
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  tools/agg-compare:
+    dependencies:
+      '@eventpulse/agg-queries':
+        specifier: workspace:*
+        version: link:../../packages/agg-queries
+      '@eventpulse/clickhouse':
+        specifier: workspace:*
+        version: link:../../packages/clickhouse
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  tools/audit:
+    dependencies:
+      '@eventpulse/agg-queries':
+        specifier: workspace:*
+        version: link:../../packages/agg-queries
+      '@eventpulse/clickhouse':
+        specifier: workspace:*
+        version: link:../../packages/clickhouse
+      '@eventpulse/kafka-config':
+        specifier: workspace:*
+        version: link:../../packages/kafka-config
+      '@eventpulse/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
+      '@eventpulse/sink-common':
+        specifier: workspace:*
+        version: link:../../packages/sink-common
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  tools/ch-bench:
+    dependencies:
+      '@eventpulse/agg-queries':
+        specifier: workspace:*
+        version: link:../../packages/agg-queries
+      '@eventpulse/clickhouse':
+        specifier: workspace:*
+        version: link:../../packages/clickhouse
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+
+  tools/ch-migrate:
+    dependencies:
+      '@eventpulse/clickhouse':
+        specifier: workspace:*
+        version: link:../../packages/clickhouse
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -665,6 +975,9 @@ importers:
       '@eventpulse/schema':
         specifier: workspace:*
         version: link:../../packages/schema
+      '@eventpulse/sink-common':
+        specifier: workspace:*
+        version: link:../../packages/sink-common
       pg:
         specifier: ^8.23.1
         version: 8.23.1
@@ -698,6 +1011,40 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
 
+  tools/pg-migrate:
+    devDependencies:
+      dotenv:
+        specifier: ^18.0.10
+        version: 18.0.10
+      node-pg-migrate:
+        specifier: ^9.0.0
+        version: 9.0.0(@types/pg@8.23.1)(pg@8.23.1)
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+
+  tools/processor-reset:
+    dependencies:
+      '@eventpulse/kafka-config':
+        specifier: workspace:*
+        version: link:../../packages/kafka-config
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
   tools/schema-check:
     dependencies:
       '@eventpulse/schema':
@@ -713,6 +1060,25 @@ importers:
       vitest:
         specifier: ^4.1.12
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  tools/w1-bench:
+    dependencies:
+      '@eventpulse/clickhouse':
+        specifier: workspace:*
+        version: link:../../packages/clickhouse
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
 
 packages:
 
@@ -757,6 +1123,10 @@ packages:
 
   '@borewit/text-codec@0.2.3':
     resolution: {integrity: sha512-49CycTz1aAZmvFcwkeFyhud1HUmRIB5Tabf7ALV+VA4Iu85MTfz2cUwzPagMFAdVBvrWdkCxG67I30tUwwpKsw==}
+
+  '@clickhouse/client@1.25.0':
+    resolution: {integrity: sha512-sxoCDlA8iOEGpGrJzl9SeNvG7II6e5kSeo0JI4Mru2QhwhjydWuDEE55ryZg3vIJ0CSJ1bhn9+Xtnuvf1BZT/w==}
+    engines: {node: '>=20'}
 
   '@colors/colors@1.5.0':
     resolution: {integrity: sha512-ooWCrlZP11i8GImSjTHYHLkvFDP48nS4+204nGb1RiX/WXYHmJA2III9/e2DWVabCESdW7hBAEzHRqUn9OUVvQ==}
@@ -2853,6 +3223,8 @@ snapshots:
   '@bcoe/v8-coverage@1.0.2': {}
 
   '@borewit/text-codec@0.2.3': {}
+
+  '@clickhouse/client@1.25.0': {}
 
   '@colors/colors@1.5.0':
     optional: true

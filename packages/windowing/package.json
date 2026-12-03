@@ -1,0 +1,27 @@
+{
+  "name": "@eventpulse/windowing",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 4: pure event-time windowing (value extraction now; windows, aggregates, watermarks and timers in later steps). No I/O.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "fast-check": "^4.11.0",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

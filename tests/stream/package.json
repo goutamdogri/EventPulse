@@ -1,0 +1,34 @@
+{
+  "name": "@eventpulse/stream-tests",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 4 stream and analytics suite: Path A vs the SQL reference (S4-F7), later golden, property, late-data, dedup, sink and recovery tests of the processor.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "pretest": "pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build",
+    "test": "vitest run",
+    "pretest:e2e": "pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build && pnpm --filter @eventpulse/sink-clickhouse --filter @eventpulse/processor --filter @eventpulse/ingest-api --filter @eventpulse/query-api build",
+    "test:e2e": "vitest run --config ./vitest.config.e2e.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "gen-fixture": "node src/gen-fixture.ts"
+  },
+  "dependencies": {
+    "@eventpulse/agg-queries": "workspace:*",
+    "@eventpulse/clickhouse": "workspace:*",
+    "@eventpulse/fault-injector": "workspace:*",
+    "@eventpulse/kafka-config": "workspace:*",
+    "@eventpulse/schema": "workspace:*",
+    "@eventpulse/tenant-auth": "workspace:*",
+    "@eventpulse/windowing": "workspace:*",
+    "dotenv": "^18.0.10",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "@types/pg": "^8.23.1",
+    "fast-check": "^4.11.0",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}
