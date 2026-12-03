@@ -1,9 +1,10 @@
 import { UnauthorizedException } from '@nestjs/common';
+import { StaticKeyResolver } from '@eventpulse/tenant-auth';
 import { ApiKeyGuard } from './api-key.guard.js';
 
 const ctx = (headers: any, req: any = { headers }) => ({ switchToHttp: () => ({ getRequest: () => req }) }) as any;
 
-const guard = new ApiKeyGuard({ apiKeys: new Map([['k1', 't1']]) });
+const guard = new ApiKeyGuard(new StaticKeyResolver(new Map([['k1', 't1']])));
 
 describe('ApiKeyGuard', () => {
   it('sets tenantId for a valid key', async () => {

@@ -49,5 +49,55 @@
     "lost": 0,
     "order_violations": 0,
     "measured_at": "2026-12-03T07:33:22.776Z"
+  },
+  "cache_invalidation_limits": {
+    "changes": 8,
+    "lag_ms": [
+      65,
+      45,
+      88,
+      24,
+      66,
+      23,
+      23,
+      23
+    ],
+    "p50_ms": 24,
+    "max_ms": 88,
+    "target_ms": 2000,
+    "invalidator": {
+      "flush_ready-start": 1,
+      "flush_ready": 1,
+      "limits_applied": 8
+    },
+    "measured_at": "2026-12-03T13:41:05.683Z"
+  },
+  "cache_invalidation_api_key_revoke": {
+    "revokes": 3,
+    "lag_ms": [
+      25,
+      24,
+      24
+    ],
+    "max_ms": 25,
+    "target_ms": 2000,
+    "measured_at": "2026-12-03T13:41:09.667Z"
+  },
+  "cache_invalidation_lost": {
+    "ttl_ms": 3000,
+    "jitter": 0.2,
+    "bound_ms": 3600,
+    "stale_served_until_ms": 3500,
+    "fresh_after_ms": 3522,
+    "poll_ms": 3515,
+    "measured_at": "2026-12-03T13:41:13.815Z"
+  },
+  "cache_invalidation_hit_ratio": {
+    "requests": 500,
+    "l1_hit_ratio": 1,
+    "origin_loads": 0,
+    "same_unknown_key_200x_origin_loads": 1,
+    "distinct_unknown_keys_200_origin_loads": 200,
+    "measured_at": "2026-12-03T13:41:15.099Z"
   }
 }

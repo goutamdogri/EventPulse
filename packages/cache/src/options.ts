@@ -5,9 +5,13 @@ export interface Clock {
 }
 export const systemClock: Clock = { now: () => Date.now() };
 
-/** What the origin returns: the value and its version (null = the key does not exist; negative cached). */
+/**
+ * What the origin returns: the value and its version. `null`, or `value: null`, = the key does not exist (negative
+ * cached for negativeTtlMs). A negative answer WITH a version (a revoked API key: its tenant's version) passes the
+ * version guard after the invalidation that caused it; a bare `null` has version 0.
+ */
 export interface Loaded<T> {
-  value: T;
+  value: T | null;
   version: number;
 }
 

@@ -155,6 +155,16 @@ describe('CacheAside read path', () => {
     expect(o.state.calls).toEqual(['ghost', 'ghost']);
   });
 
+  it('a negative answer with a version passes the version guard (revoked key after its invalidation)', async () => {
+    const l2 = new MemoryL2();
+    const c = cache(async () => ({ value: null, version: 7 }), {}, { l2 });
+    await c.invalidate('k', 7);
+    expect(await c.get('k')).toBeNull();
+    expect((await c.peek('k')).l1).toMatchObject({ neg: true, ver: 7 });
+    expect(JSON.parse(l2.data.get('cfg:k')!.v)).toMatchObject({ neg: 1, ver: 7 });
+    expect(c.stats().counters.origin_not_found).toBe(1);
+  });
+
   it('L1 stays bounded under a flood of random keys (penetration)', async () => {
     const o = origin({ missing: new Set() });
     const c = cache(async (k) => (o.state.calls.push(k), null), { l1: { maxEntries: 100, ttlMs: 60_000 } });

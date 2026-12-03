@@ -1,0 +1,37 @@
+{
+  "name": "@eventpulse/config-invalidator",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 5 (S5-F5): config.changed -> cache invalidation on every API node (own consumer group, gap flush), and TenantCaches: the pool, redis-cache client, cfg / key caches and resolver an API node wires.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "pnpm --filter @eventpulse/kafka-config --filter @eventpulse/outbox --filter @eventpulse/cache --filter @eventpulse/redis --filter @eventpulse/schema --filter @eventpulse/tenant-auth --filter @eventpulse/tenant-config build && tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@eventpulse/cache": "workspace:*",
+    "@eventpulse/kafka-config": "workspace:*",
+    "@eventpulse/outbox": "workspace:*",
+    "@prometheus-io/client": "^0.16.1",
+    "@eventpulse/redis": "workspace:*",
+    "@eventpulse/schema": "workspace:*",
+    "@eventpulse/tenant-auth": "workspace:*",
+    "@eventpulse/tenant-config": "workspace:*",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12",
+    "@types/pg": "^8.23.1"
+  }
+}

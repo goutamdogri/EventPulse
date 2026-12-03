@@ -2,12 +2,27 @@
   "name": "@eventpulse/tenant-config",
   "version": "0.0.1",
   "private": true,
-  "description": "Stage 5 (S5-F1, S5-F5, S5-F6): a tenant's effective limits (defaults included) and its config snapshot as one SQL read; step 2b adds the cache.",
+  "description": "Stage 5 (S5-F1, S5-F5, S5-F6): a tenant's effective limits (defaults included) and its config snapshot as one SQL read; and the cfg:{tenant} cache over it (step 2b: TTL 5 min +- 20 %, negative 30 s, lost-invalidation bound 6 min).",
   "license": "UNLICENSED",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
-  "scripts": { "build": "tsc -p tsconfig.json", "test": "vitest run" },
-  "devDependencies": { "@types/node": "^24.19.2", "typescript": "^6.0.3", "vitest": "^4.1.12" }
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "pnpm --filter @eventpulse/cache build && tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  },
+  "dependencies": {
+    "@eventpulse/cache": "workspace:*"
+  }
 }

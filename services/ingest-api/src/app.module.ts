@@ -7,6 +7,7 @@ import { HealthModule } from './health/health.module.js';
 import { IdempotencyModule } from './idempotency/idempotency.module.js';
 import { SchemaModule } from './schema/schema.module.js';
 import { ObservabilityModule } from './observability/observability.module.js';
+import { TenantCacheModule } from './tenant-cache/tenant-cache.module.js';
 
 @Module({
   imports: [
@@ -14,6 +15,7 @@ import { ObservabilityModule } from './observability/observability.module.js';
     MetricsCoreModule,
     KafkaModule,
     IdempotencyModule,
+    TenantCacheModule,
     SchemaModule,
     ObservabilityModule,
     HealthModule,

@@ -7,6 +7,7 @@ import {
 import type { Response } from 'express';
 import { CanonicalJsonError, IdempotencyUnavailableError, InvalidIdempotencyKeyError } from '@eventpulse/idempotency';
 import { AvroEncodeError } from '@eventpulse/schema';
+import { CacheOriginError, CacheOverloadError } from '@eventpulse/cache';
 import { IdempotencyInProgressError, IdempotencyKeyReusedError } from '../idempotency/errors.js';
 import { SchemaUnavailableError } from '../schema/schema.service.js';
 import { KafkaUnavailableError, OverloadedError } from '../kafka/errors.js';
@@ -69,7 +70,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
       err instanceof KafkaUnavailableError ||
       err instanceof BatcherClosedError ||
       err instanceof IdempotencyUnavailableError ||
-      err instanceof SchemaUnavailableError
+      err instanceof SchemaUnavailableError ||
+      err instanceof CacheOriginError ||
+      err instanceof CacheOverloadError
     ) {
       const reason =
         err instanceof OverloadedError
@@ -80,7 +83,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
               ? 'idempotency_unavailable'
               : err instanceof SchemaUnavailableError
                 ? 'schema_unavailable'
-                : 'kafka_unavailable';
+                : err instanceof CacheOriginError || err instanceof CacheOverloadError
+                  ? 'tenant_store_unavailable' // S5-F5: API keys / tenant config not loadable and no stale copy
+                  : 'kafka_unavailable';
       this.m.count503(reason);
       return res
         .status(503)

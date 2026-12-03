@@ -164,6 +164,23 @@ export class OutboxLane {
     return p;
   }
 
+  /**
+   * ingest-api reading tenant config and API keys through the cache (S5-F5): AUTH_SOURCE=postgres, invalidated by
+   * this lane's config.changed topic. KAFKA_TOPIC must be a throw-away events topic (never events.raw).
+   */
+  ingest(env: Record<string, string> & { KAFKA_TOPIC: string }): NodeProcess {
+    const p = spawnService('ingest-api', 'ingest-api', {
+      DATABASE_URL: process.env.DATABASE_URL!,
+      AUTH_SOURCE: 'postgres',
+      CONFIG_TOPIC: this.topic,
+      REDIS_URL: process.env.TEST_REDIS_URL ?? 'redis://localhost:6379/15',
+      IDEM_KEY_PREFIX: `ci${randomUUID().slice(0, 6)}`,
+      ...env,
+    });
+    this.procs.push(p);
+    return p;
+  }
+
   async put(admin: NodeProcess, config: Record<string, unknown>, ifMatch?: string, tenant = this.tenant): Promise<{ status: number | 'network_error'; body?: any; etag?: string | null }> {
     try {
       const r = await fetch(admin.url(`/v1/admin/tenants/${tenant}/config`), {

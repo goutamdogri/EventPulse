@@ -14,7 +14,14 @@ import { IDEMPOTENCY_POLICIES } from '@eventpulse/idempotency';
 import type { IdempotencyPolicy } from '@eventpulse/idempotency';
 import { redisConfigFromEnv } from '@eventpulse/redis';
 import type { RedisConfig } from '@eventpulse/redis';
-import { AUTH_SOURCES, parseApiKeys } from '@eventpulse/tenant-auth';
+import { cacheConfigFromEnv } from '@eventpulse/cache';
+import type { CacheEnvConfig } from '@eventpulse/cache';
+import { invalidatorConfigFromEnv } from '@eventpulse/config-invalidator';
+import type { InvalidatorEnvConfig } from '@eventpulse/config-invalidator';
+import { AUTH_SOURCES, apiKeyCacheConfigFromEnv, parseApiKeys } from '@eventpulse/tenant-auth';
+import type { ApiKeyCacheConfig } from '@eventpulse/tenant-auth';
+import { tenantConfigCacheConfigFromEnv } from '@eventpulse/tenant-config';
+import type { TenantConfigCacheConfig } from '@eventpulse/tenant-config';
 import type { AuthSource } from '@eventpulse/tenant-auth';
 
 export const CONFIG = Symbol('CONFIG');
@@ -101,6 +108,11 @@ export interface AppConfig {
   apiKeys: Map<string, string>; // key -> tenant (static, AUTH_SOURCE=env or the fallback)
   /** S4-F8 (packages/tenant-auth): env = API_KEYS only (default); postgres = api_keys (DATABASE_URL), API_KEYS as fallback. */
   auth: { source: AuthSource; databaseUrl?: string; cacheTtlMs: number };
+  /**
+   * S5-F5 (packages/cache, packages/config-invalidator): tenant config (cfg:{tenant}) and API keys (key:{sha256})
+   * through L1 + redis-cache, invalidated by config.changed. Needs DATABASE_URL; without it only API_KEYS work.
+   */
+  cache: { shared: CacheEnvConfig; cfg: TenantConfigCacheConfig; keys: ApiKeyCacheConfig; invalidator: InvalidatorEnvConfig; pgPoolMax: number };
   bodyLimit: string;
   logEnabled: boolean;
   retryAfterS: number;
@@ -197,6 +209,13 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     port: envInt(env, 'PORT', 8000, 0),
     apiKeys,
     auth: { source: authSource, databaseUrl: env.DATABASE_URL || undefined, cacheTtlMs: envInt(env, 'AUTH_CACHE_TTL_MS', 30_000, 0) },
+    cache: {
+      shared: cacheConfigFromEnv(env),
+      cfg: tenantConfigCacheConfigFromEnv(env),
+      keys: apiKeyCacheConfigFromEnv(env),
+      invalidator: invalidatorConfigFromEnv(env),
+      pgPoolMax: envInt(env, 'CACHE_PG_POOL_MAX', 4, 1),
+    },
     bodyLimit: env.BODY_LIMIT || '64kb',
     logEnabled: env.LOG_ENABLED === 'true',
     retryAfterS: envInt(env, 'RETRY_AFTER_S', 1, 0),

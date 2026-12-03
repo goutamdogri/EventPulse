@@ -35,7 +35,7 @@ export interface Envelope {
   d: number;
 }
 
-interface L1Entry<T> {
+export interface L1Entry<T> {
   v: T | null;
   ver: number;
   exp: number;
@@ -307,7 +307,7 @@ export class CacheAside<T> {
     try {
       const loaded = await Promise.race([settled, timeout]);
       this.m?.originLoadSeconds.labels(this.name).observe((performance.now() - t0) / 1000);
-      this.originOutcome(loaded === null ? 'not_found' : 'found');
+      this.originOutcome(loaded === null || loaded.value === null ? 'not_found' : 'found');
       return { loaded, d: Math.max(0, this.clock.now() - c0) };
     } catch (e) {
       if (e instanceof CacheOriginError) {
@@ -324,9 +324,9 @@ export class CacheAside<T> {
   /** Cache what was loaded unless an invalidation it does not include happened meanwhile. Returns the value. */
   private async populate(key: string, loaded: Loaded<T> | null, d: number, snap: GuardSnapshot): Promise<T | null> {
     const now = this.clock.now();
-    const neg = loaded === null;
-    const ver = loaded?.version ?? 0;
     const value = loaded?.value ?? null;
+    const neg = value === null;
+    const ver = loaded?.version ?? 0;
     const l2Ttl = jittered(neg ? this.o.negativeTtlMs : this.o.ttlMs, this.o.jitter, this.random);
     const entry: L1Entry<T> = { v: value, ver, exp: now + l2Ttl, neg, d };
     if (!this.accepts(key, ver, snap)) {

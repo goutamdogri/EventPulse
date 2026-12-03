@@ -380,11 +380,25 @@ get(key): Promise<T | null>; invalidate(key, minVersion?): Promise<void>; peek(k
 - Hit ratio under a steady k6 smoke recorded in the test report (`docs/generated/test-reports/cache-*.json`).
 - Penetration: 10 000 random API keys -> origin queries bounded by negative cache + single-flight (assert < 10 001 and L1 size <= maxEntries).
 
+### 2b.6 Implementation notes (where the build differs from the plan above)
+
+- **`TenantConfig` is the step-1 `TenantSnapshot`** (`loadTenantSnapshot`, `SNAPSHOT_SQL`), not a second loader; it also carries `configVersion`. `createTenantConfigCache` / `createApiKeyCache` build the two `CacheAside`s; `CFG_STALE_MAX_AGE_MS` (15 min) is its own knob.
+- **The wiring lives in a new `packages/config-invalidator`**, not in `tenant-config`: `ConfigInvalidator` plus `TenantCaches` (pool, redis-cache client, both caches, resolver, invalidator), so ingest-api, query-api and later the notifier wire it identically. `tenant-config` stays free of Kafka.
+- **API keys are versioned too:** the loader returns the tenant's `config_version`; a revoked key is a negative entry *with* that version (`Loaded.value` may be `null`, a 2a change), so the event's version guards it. No stale serving and no refresh-ahead for keys: Postgres down -> 503, never a revoked key accepted past its TTL.
+- **The consumer never commits** and starts at latest; L1 is flushed at start and on the first caught-up probe (closes the assignment window), and after a gap > `CFG_INVAL_MAX_GAP_MS`, measured by a probe that compares positions with the topic's high watermarks (`GapTracker`).
+- **Undecodable events** (registry down) fall back to the Kafka key + `version` header for `cfg`; the key cache drops its L1.
+- **`kind=endpoint` invalidates `cfg` as well** (endpoint ids are in the snapshot).
+- **Debug endpoints:** `GET /debug/cache` (stats + invalidator + `lostInvalidationBoundMs`), `GET /debug/cache?key=`, and on ingest-api `GET /debug/tenant-config/:tenant` (the config as served; used by the e2e test). Cache errors map to 503 `tenant_store_unavailable` in both services.
+- **`AUTH_CACHE_TTL_MS=0` still means "no caching"** (L1 and L2 off; the query-api scoping e2e relies on it). **`ConfigInvalidator.stop()` waits at most 250 ms** for the consumer to leave its throw-away group, so ingest-api still drains on SIGTERM well under 1.5 s.
+- **query-api now needs Kafka and the Schema Registry** (its invalidator), `KAFKA_BROKERS` / `SCHEMA_REGISTRY_URL`; without them it serves with the TTL bound and retries.
+- **Tests:** e2e `tests/correctness/test/cache-invalidation.e2e-spec.ts` (limits within 2 s: max 88 ms; revoke -> 401: max 25 ms; lost invalidation with TTL 3 s: new value at 3.52 s, bound 3.6 s; hit ratio 1.0 on a warm tenant; one unknown key 200x = 1 origin query). Numbers go to `docs/generated/outbox-measurements.json` (`cache_invalidation_*`), not a separate k6 report: the k6 hit-ratio run is experiment R6. The 10 000-random-key penetration test is a unit test in `tenant-auth` (origin queries = distinct keys, L1 <= maxEntries).
+- **`docs/failure-policy.md` is created here** (step 6 was planned to create it) with the two rows plus the `config.changed` row; step 6 completes it.
+
 ### Done when
 
-- [ ] Tenant config and API keys are read through L1 -> L2 -> Postgres with jitter, negative caching and single-flight.
-- [ ] Invalidation on `config.changed` visible within the target; staleness bound documented with the number.
-- [ ] `docs/cache-design.md`, ADR 0017, failure-policy rows written.
+- [x] Tenant config and API keys are read through L1 -> L2 -> Postgres with jitter, negative caching and single-flight.
+- [x] Invalidation on `config.changed` visible within the target; staleness bound documented with the number (6 min config, 36 s API keys).
+- [x] `docs/cache-design.md`, ADR 0017, failure-policy rows written.
 
 ---
 
