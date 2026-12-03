@@ -21,7 +21,8 @@ const DOC = resolve(REPO, 'docs/delivery-guarantees.md');
 const REPORTS = resolve(REPO, 'docs/generated/test-reports');
 const MATRIX = resolve(REPO, 'docs/generated/crash-matrix.json');
 export const POINTS_FILE = resolve(REPO, 'packages/fault-injector/src/points.ts');
-export const REQUIRED_SUITES = ['consumer-sink-e2e', 'ingest-api-e2e', 'correctness'];
+// S4-F9: consumer-sink-e2e was replaced by sink-clickhouse-e2e (the G2 storage-key tests moved there).
+export const REQUIRED_SUITES = ['sink-clickhouse-e2e', 'ingest-api-e2e', 'correctness'];
 
 function check(): number {
   if (!existsSync(DOC)) {

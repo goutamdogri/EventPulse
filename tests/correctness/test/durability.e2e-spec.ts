@@ -1,5 +1,6 @@
 // G1 durability (S3-F9): after a 202 (acks=all, min.insync.replicas=2, RF=3) the event is not lost, even when the
-// API, the consumer and one broker are killed (SIGKILL / docker kill) around it.
+// API, the sink and one broker are killed (SIGKILL / docker kill) around it. S4-F9: the sink is sink-clickhouse, and
+// "stored" means present in ClickHouse events_raw under FINAL.
 // This file KILLS AND RESTARTS a shared broker container (ep-kafka2): don't run it during a benchmark.
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -37,13 +38,13 @@ describe('G1 durability', () => {
     await store.end();
   });
 
-  it(`[G1.durability] ${N} events, a broker killed mid-run, then the API and the consumer SIGKILLed: every 202 is stored after restart`, async () => {
+  it(`[G1.durability] ${N} events, a broker killed mid-run, then the API and the sink SIGKILLed: every 202 is stored after restart`, async () => {
     const topic = await createTopic(6); // RF 3, min.insync.replicas 2
     const tenant = `durable_${randomUUID().slice(0, 8)}`;
     const group = `durability-${randomUUID().slice(0, 8)}`;
     const apiKey = `k_${randomUUID()}`;
     const api = spawnApi({ KAFKA_TOPIC: topic, API_KEYS: `${apiKey}:${tenant}`, IDEM_KEY_PREFIX: `du${randomUUID().slice(0, 6)}` });
-    const sinkEnv = { CONSUMER_TOPIC: topic, CONSUMER_GROUP_ID: group, SINK_MAX_ROWS: '100' };
+    const sinkEnv = { CONSUMER_TOPIC: topic, CONSUMER_GROUP_ID: group, CH_BATCH_MAX_ROWS: '100' };
     let sink: SinkProcess = spawnSink(sinkEnv);
     let brokerDown = false;
     try {
@@ -84,7 +85,7 @@ describe('G1 durability', () => {
       brokerDown = false;
       sink = spawnSink(sinkEnv);
       await waitReady(sink);
-      const count = async () => Number((await store.pool.query('select count(*) from events where tenant_id = $1 and event_id = any($2)', [tenant, acked])).rows[0].count);
+      const count = () => store.countIds(tenant, acked);
       await waitFor(async () => (await count()) === acked.length, 120_000, 'every acknowledged event stored');
       await sleep(500);
       const fp = await store.fingerprint(tenant);
@@ -95,7 +96,7 @@ describe('G1 durability', () => {
       if (brokerDown) await brokerBack(topic).catch(() => undefined);
       await Promise.all([api.stop(), sink.stop()]);
       await deleteTopic(topic);
-      await store.cleanup(tenant, group);
+      await store.cleanup(tenant);
     }
   });
 });

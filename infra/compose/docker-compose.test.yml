@@ -10,9 +10,9 @@ x-monitoring-cpus: &monitoring-cpus "5,11"
 
 services:
   # Toxiproxy sits between a service and a dependency so tests and experiments can cut it off or slow it down.
-  #   consumer-sink / ingest-api -> localhost:15434 (proxy "pg")    -> postgres:5432   (B3, S2-F3/F4 e2e tests)
+  #   ingest-api                 -> localhost:15434 (proxy "pg")    -> postgres:5432   (B3; Stage 2/3 sink tests until S4-F9)
   #   ingest-api                 -> localhost:16379 (proxy "redis") -> redis:6379      (Stage 3: C5, S3-F1 e2e tests)
-  #   ingest-api / consumer-sink -> localhost:18081 (proxy "registry") -> host:8081    (Stage 3: C11, S3-F7 e2e tests;
+  #   ingest-api / sink-clickhouse -> localhost:18081 (proxy "registry") -> host:8081    (Stage 3: C11, S3-F7 e2e tests;
   #                                 the registry runs in the Kafka compose project, so it is reached through the host)
   #   sink-clickhouse            -> localhost:18123 (proxy "ch")    -> clickhouse:8123 (Stage 4: W9, S4-F1 e2e tests)
   # The proxies are created through the HTTP API on :8474 by `make toxiproxy` (idempotent; recreating this

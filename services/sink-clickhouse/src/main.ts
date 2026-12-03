@@ -111,6 +111,20 @@ async function pollLag() {
 }
 const lagTimer = cfg.lagPollMs > 0 ? setInterval(() => void pollLag(), cfg.lagPollMs) : undefined;
 
+// ep_dlq_size / ep_dlq_oldest_unreplayed_age_seconds (S4-F9: consumer-sink exported them until it was retired).
+const dlqStore = pool ? new DlqMetaStore(pool) : undefined;
+async function pollDlqSize() {
+  try {
+    const s = await dlqStore!.sizes();
+    metrics.dlqSize.set(s.unreplayed);
+    metrics.dlqOldest.set(s.oldestAgeS ?? 0);
+  } catch {
+    /* Postgres unreachable: keep the last values */
+  }
+}
+const dlqSizeTimer = dlqStore && cfg.dlqSizePollMs > 0 ? setInterval(() => void pollDlqSize(), cfg.dlqSizePollMs) : undefined;
+if (dlqSizeTimer) void pollDlqSize();
+
 function json(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'content-type': 'application/json' });
   res.end(JSON.stringify(body));
@@ -146,6 +160,8 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     const raw = roles.get('raw');
     return json(res, 200, {
       roles: cfg.roles,
+      // S4-F9: tools/audit uses it to tell a restarted process (its counters reset) from one that ran the whole run.
+      uptime_s: Math.round(process.uptime()),
       ...byRole,
       // step 1 shape (raw role), kept for its tools and tests
       dedup: raw ? { query_id_prefix: raw.dedup.prefix, ...raw.dedup.totals } : null,
@@ -181,6 +197,7 @@ async function shutdown(signal: string) {
   console.log(`[sink-clickhouse] ${signal}: flushing buffered batches`);
   clearInterval(pingTimer);
   if (lagTimer) clearInterval(lagTimer);
+  if (dlqSizeTimer) clearInterval(dlqSizeTimer);
   server.close();
   await Promise.all(
     runtimes().map(async (r) => {

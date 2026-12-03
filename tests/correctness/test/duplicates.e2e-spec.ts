@@ -1,9 +1,15 @@
-// S3-F3: duplicates are counted and visible at every layer, never silently swallowed.
+// S3-F3: duplicates are counted and visible at every layer, never silently swallowed (S4-F9: storage is ClickHouse).
 //
-// A real pipeline on throw-away topics and the TEST database: ingest-api (child process, Redis db 15) ->
-// Kafka -> consumer-sink (child process). Each test checks that the copies it creates show up in exactly the
-// counter of the layer that stopped them, and the last two run the real audit (tools/audit) against this
-// isolated pipeline and require the unexplained difference (check J) to be 0.
+// A real pipeline on throw-away topics and the TEST databases: ingest-api (child process, Redis db 15) -> Kafka ->
+// sink-clickhouse (child process) -> events_raw. Where each kind of copy stops, and where it is counted:
+//   - the same request again (same key):  stopped at the API (ep_idem_requests_total{result="replayed"}), never in Kafka
+//   - a re-read batch (same boundaries):   dropped by ClickHouse (dedup token), counted by the sink
+//                                          (ep_ch_sink_rows_deduplicated_total, /debug/stats dedup.rows)
+//   - any other copy in the log:           stored, then collapsed by the ReplacingMergeTree merge; visible as rows as
+//                                          stored minus rows under FINAL until then; counted by the audit (check G,
+//                                          from the log) and never in the answer of a correct (FINAL) query
+// The last two tests run the real audit (tools/audit) against this isolated pipeline and require the unexplained
+// difference (check J) to be 0.
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync } from 'node:fs';
@@ -19,6 +25,7 @@ import {
   fullyCommitted,
   produceFixed,
   resetGroupOffsets,
+  rawStats,
   sleep,
   spawnSink,
   waitFor,
@@ -57,12 +64,12 @@ describe('S3-F3 duplicates are counted at the layer that stopped them', () => {
     return statuses;
   };
   const drained = () => waitFor(async () => fullyCommitted(group, topic), 60_000, 'sink drained');
-  const sinkStats = async () => sink.stats();
+  const sinkEnv = () => ({ CONSUMER_TOPIC: topic, CONSUMER_GROUP_ID: group, DLQ_TOPIC: dlqTopic, CH_BATCH_MAX_ROWS: '100' });
 
   beforeAll(async () => {
     topic = await createTopic(6);
     dlqTopic = await createTopic(3);
-    sink = spawnSink({ CONSUMER_TOPIC: topic, CONSUMER_GROUP_ID: group, SINK_DLQ_TOPIC: dlqTopic, SINK_MAX_ROWS: '100' });
+    sink = spawnSink(sinkEnv());
     await waitReady(sink);
   }, 120_000);
 
@@ -70,7 +77,7 @@ describe('S3-F3 duplicates are counted at the layer that stopped them', () => {
     await Promise.all([...apis.map((a) => a.stop()), sink?.stop()]);
     await deleteTopic(topic);
     await deleteTopic(dlqTopic);
-    await store.cleanup(tenant, group);
+    await store.cleanup(tenant, { dlqTopic });
     await store.end();
   });
 
@@ -82,65 +89,84 @@ describe('S3-F3 duplicates are counted at the layer that stopped them', () => {
     }
     await drained();
     const a = await api.stats();
-    const s = await sinkStats();
+    const s = await rawStats(sink);
     expect(await logTotal(topic)).toBe(N);
     expect(a.idempotency.by_result).toMatchObject({ new: N, replayed: 2 * N });
-    expect(s).toMatchObject({ inserted: N, duplicates: 0 });
+    expect(s).toMatchObject({ rowsWritten: N, deadLetters: 0 });
+    expect(s.dedup.rows).toBe(0);
     expect(await store.countTenant(tenant)).toBe(N);
+    expect(await store.storedCopies(tenant)).toBe(N); // nothing reached storage twice
     await api.stop();
   });
 
-  it('[G9.redelivered] API dedup off: the same N twice more reach Kafka (3N) and are counted at the sink as redelivered (2N)', async () => {
-    const before = await store.fingerprint(tenant);
+  it('[G9.redelivered] API dedup off: the same N twice more reach Kafka (3N); one row per event under FINAL, the event unchanged; the 2N copies are visible until merged, then gone', async () => {
+    // A resend through the API is a new request: the same event with a LATER received_at. ClickHouse keeps the copy
+    // inserted last, so only received_at may move (to one of the resends' request times); the event itself may not.
+    const before = await store.fingerprint(tenant, { receivedAt: false });
+    const t0 = Date.now();
     const api = await startApi({ IDEM_ENABLED: 'false' });
     for (let round = 0; round < 2; round++) expect(await sendAll(api, events)).toEqual({ '202': N });
     await drained();
-    const s = await sinkStats();
     expect(await logTotal(topic)).toBe(3 * N);
     expect((await api.stats()).idempotency.by_result.disabled).toBe(2 * N);
-    expect(s.duplicates_by_cause).toEqual({ reprocessed: 0, redelivered: 2 * N, unknown: 0 });
-    expect(s.conflicting_duplicates).toBe(0);
-    expect(await store.fingerprint(tenant)).toEqual(before); // storage unchanged
+    expect((await rawStats(sink)).rowsWritten).toBe(3 * N); // every copy reached the sink (new offsets, new batches)
+    expect(await store.fingerprint(tenant, { receivedAt: false })).toEqual(before); // what a correct query sees: the same events
+    for (const r of await store.rows(tenant)) expect(r.received_at.getTime()).toBeLessThanOrEqual(Date.now()); // a real request time
+    expect((await store.rows(tenant)).some((r) => r.received_at.getTime() >= t0 - 5)).toBe(true); // the later copies won
+    const copies = (await store.storedCopies(tenant)) - N;
+    expect(copies).toBeGreaterThanOrEqual(0);
+    expect(copies).toBeLessThanOrEqual(2 * N);
+    await store.optimize();
+    expect(await store.storedCopies(tenant)).toBe(N); // collapsed by the merge
+    console.info(`[G9.redelivered] 2N = ${2 * N} copies in the log: ${copies} still stored as copies before the merge, 0 after`);
     await api.stop();
   });
 
-  it('[G9.reprocessed] the log consumed again from the start: counted as reprocessed, not redelivered', async () => {
-    const before = await store.fingerprint(tenant);
+  it('[G9.reprocessed] the log consumed again from the start: every record written again; dropped by token or collapsed, storage under FINAL unchanged', async () => {
+    // The log holds the copies of G9.redelivered (other received_at): compare the events, not which copy won.
+    const before = await store.fingerprint(tenant, { receivedAt: false });
     await sink.stop();
     await resetGroupOffsets(group, topic, 'earliest');
-    sink = spawnSink({ CONSUMER_TOPIC: topic, CONSUMER_GROUP_ID: group, SINK_DLQ_TOPIC: dlqTopic, SINK_MAX_ROWS: '100' });
+    sink = spawnSink(sinkEnv());
     await waitReady(sink);
-    await waitFor(async () => (await sinkStats()).consumed >= 3 * N && (await fullyCommitted(group, topic)), 60_000, 'replayed');
-    const s = await sinkStats();
-    expect(s.duplicates_by_cause).toEqual({ reprocessed: 3 * N, redelivered: 0, unknown: 0 });
-    expect(s.reprocessed_messages).toBe(3 * N);
-    expect(await store.fingerprint(tenant)).toEqual(before);
+    await waitFor(async () => (await rawStats(sink)).rowsWritten >= 3 * N && (await fullyCommitted(group, topic)), 60_000, 'replayed');
+    await sleep(2500); // query_log is flushed every 2 s
+    const s = await rawStats(sink);
+    expect(s.rowsWritten).toBe(3 * N);
+    // The live run was cut into batches by time, the re-read backlog by size: some batches match (dropped, counted),
+    // the others are stored as copies. Either way: never more stored copies than records re-read.
+    const copies = (await store.storedCopies(tenant)) - N;
+    expect(s.dedup.rows + copies).toBeLessThanOrEqual(3 * N);
+    expect(await store.fingerprint(tenant, { receivedAt: false })).toEqual(before);
+    await store.optimize();
+    expect(await store.storedCopies(tenant)).toBe(N);
+    console.info(`[G9.reprocessed] ${3 * N} records re-read: ${s.dedup.rows} dropped by their token (${s.dedup.blocks} blocks), ${copies} stored as copies until the merge`);
   });
 
-  it('[G9.conflict] same (tenant, event_id) with other content: counted as a conflict, stored row untouched', async () => {
-    const before = await store.fingerprint(tenant);
+  it('[G9.conflict] same (tenant, event_id) with other content: still one row under FINAL; the later copy wins (last write wins, documented)', async () => {
     const changed = { ...events[0], payload: { i: 'changed' } };
     await produceFixed(topic, tenant, [changed]);
-    await waitFor(async () => (await sinkStats()).conflicting_duplicates === 1, 30_000, 'conflict counted');
-    const m = await (await fetch(`http://localhost:${sink.port}/metrics`)).text();
-    expect(m).toMatch(/ep_sink_conflicting_duplicates_total 1/);
-    expect(await store.fingerprint(tenant)).toEqual(before);
+    await drained();
+    expect(await store.countTenant(tenant)).toBe(N);
+    const fp = await store.fingerprint(tenant);
+    expect(fp.rows).toBe(fp.distinct);
+    expect((await store.get(tenant, events[0].event_id))?.payload).toEqual({ i: 'changed' });
   });
 
-  it('[G9.metrics-present] every catalogue series exists on /metrics of both services', async () => {
+  it('[G9.metrics-present] every catalogue series exists on /metrics of the API and the sink', async () => {
     const api = await startApi();
     const am = await (await fetch(api.url('/metrics'))).text();
     for (const r of ['new', 'replayed', 'in_progress', 'payload_mismatch', 'fail_open', 'fail_closed', 'disabled']) {
       expect(am, r).toContain(`ep_idem_requests_total{result="${r}"}`);
     }
     for (const name of ['ep_idem_complete_failures_total', 'ep_idem_redis_latency_seconds', 'ep_idem_redis_errors_total']) expect(am).toContain(name);
-    const sm = await (await fetch(`http://localhost:${sink.port}/metrics`)).text();
-    for (const c of ['reprocessed', 'redelivered', 'unknown']) expect(sm, c).toContain(`ep_sink_duplicates_total{cause="${c}"}`);
-    for (const name of ['ep_sink_rows_attempted_total', 'ep_sink_rows_inserted_total', 'ep_sink_reprocessed_messages_total', 'ep_sink_conflicting_duplicates_total']) {
-      expect(sm).toContain(name);
+    const sm = await sink.metrics();
+    for (const name of ['ep_ch_sink_rows_inserted_total', 'ep_ch_sink_rows_deduplicated_total', 'ep_ch_sink_dedup_token_hits_total', 'ep_ch_sink_dlq_total', 'ep_ch_sink_consumer_lag']) {
+      expect(sm, name).toContain(`# TYPE ${name}`);
     }
-    const st = await sinkStats();
-    expect(Object.keys(st)).toEqual(expect.arrayContaining(['duplicates_by_cause', 'reprocessed_messages', 'conflicting_duplicates']));
+    const st = await rawStats(sink);
+    expect(Object.keys(st)).toEqual(expect.arrayContaining(['rowsWritten', 'deadLetters', 'dedup']));
+    expect(Object.keys(st.dedup)).toEqual(expect.arrayContaining(['blocks', 'rows']));
     await api.stop();
   });
 
@@ -155,8 +181,9 @@ describe('S3-F3 duplicates are counted at the layer that stopped them', () => {
         AUDIT_DLQ_TOPIC: dlqTopic,
         AUDIT_GROUP: group,
         AUDIT_DATABASE_URL: process.env.DATABASE_URL,
+        AUDIT_AGG: 'off', // no processor in this isolated pipeline
         API_STATS_URL: api.url('/debug/stats'),
-        CONSUMER_STATS_URLS: `http://localhost:${sink.port}/debug/stats`,
+        SINK_STATS_URLS: `http://localhost:${sink.port}/debug/stats`,
         AUDIT_RESULTS_DIR: results,
         AUDIT_DRAIN_TIMEOUT_S: '60',
         BASE_URL: api.url(''),
@@ -187,14 +214,14 @@ describe('S3-F3 duplicates are counted at the layer that stopped them', () => {
     await api.stop();
   }, 240_000);
 
-  it('[G9.audit-redelivered] audit with resends and API dedup OFF: every extra copy is accounted for at the sink (J = 0)', async () => {
+  it('[G9.audit-redelivered] audit with resends and API dedup OFF: every extra copy in the log is accounted for (J = 0)', async () => {
     const api = await startApi({ IDEM_ENABLED: 'false' });
     const a = audit(api, { RESEND_FRACTION: '0.2' });
     console.info(a.stdout);
     expect(a.exit, a.stdout).toBe(0);
     expect(a.check('D')).toMatchObject({ status: 'finding' }); // the resends are in the log
     expect(a.result.numbers.written_not_acked).toBe(a.result.numbers.resends_sent);
-    expect(a.result.numbers.dup_redelivered).toBe(a.result.numbers.resends_sent);
+    expect(a.result.numbers.extra_copies).toBe(a.result.numbers.resends_sent);
     expect(a.check('J')).toMatchObject({ status: 'ok' });
     expect(a.result.numbers.unexplained).toBe(0);
     await api.stop();

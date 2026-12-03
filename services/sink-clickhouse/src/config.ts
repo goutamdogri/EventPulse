@@ -11,7 +11,7 @@
 //   METRICS_PORT                   HTTP: /healthz /readyz /metrics /debug/stats /debug/faults (default 8030)
 //   LOG_ENABLED                    assignment / flush logs (default true)
 //
-//   --- consumer (same names as consumer-sink) ---
+//   --- consumer (the names the Stage 2-3 consumer-sink used) ---
 //   CONSUMER_TOPIC                 events.raw
 //   CONSUMER_GROUP_ID              sink-clickhouse
 //   CONSUMER_FROM_BEGINNING        true (default): a new group starts at the earliest retained record, so the
@@ -41,6 +41,7 @@
 //   SCHEMA_REGISTRY_URL / SCHEMA_REGISTRY_TIMEOUT_MS / SINK_ACCEPT_JSON (default true: Stage 2 JSON values)
 //   AGG_VALUE_FIELD                value   dotted path of the numeric payload field (packages/windowing)
 //   LAG_POLL_MS                    5000    group lag poll (0 = off)
+//   DLQ_SIZE_POLL_MS               10000   ep_dlq_size / ep_dlq_oldest_unreplayed_age_seconds from dlq_meta (0 = off)
 //   DEDUP_POLL_MS                  5000    how often dedup-token hits are read from system.query_log (0 = off)
 //
 //   CLICKHOUSE_*                   packages/clickhouse (URL, user, password, database, timeouts)
@@ -102,6 +103,7 @@ export interface SinkConfig {
   valuePath: readonly string[];
   valueField: string;
   lagPollMs: number;
+  dlqSizePollMs: number;
   dedupPollMs: number;
   kafka: KafkaClientConfig;
   clickhouse: ChConfig;
@@ -165,6 +167,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     valueField,
     valuePath: parseValuePath(valueField),
     lagPollMs: envInt(env, 'LAG_POLL_MS', 5_000, 0),
+    dlqSizePollMs: envInt(env, 'DLQ_SIZE_POLL_MS', 10_000, 0),
     dedupPollMs: envInt(env, 'DEDUP_POLL_MS', 5_000, 0),
     kafka: { ...loadKafkaClientConfig(env, 'sink-clickhouse'), logLevel: (env.KAFKA_LOG_LEVEL as KafkaClientConfig['logLevel']) || 'error' },
     clickhouse: loadChConfig(env, 'sink-clickhouse'),

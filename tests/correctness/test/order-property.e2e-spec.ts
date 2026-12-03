@@ -1,19 +1,22 @@
 // S3-F8 / G5: late and out-of-order events are stored correctly. Property tests (fast-check) against a reference
-// model: a Map keyed by (tenant_id, event_id), FIRST DELIVERED WINS.
+// model keyed by (tenant_id, event_id). S4-F9: storage is ClickHouse events_raw, read under FINAL.
 //
-// 1. The real BatchWriter against the test database, >= 1,000 runs (PROPERTY_RUNS=10000 for a nightly run): a set of
-//    events with random lateness (0 s .. 24 h), exact AND conflicting duplicates mixed in, shuffled, split into
-//    random chunks. Stored set == reference; per-tenant counts and min/max(occurred_at) == reference; counted
-//    duplicates == generated duplicates; conflicts reported == conflicting copies.
-// 2. The same idea through the whole pipeline (API -> Kafka -> sink), fewer runs (PIPELINE_PROPERTY_RUNS, 20):
-//    shuffled, late, exact resends mixed in, sent concurrently in random groups.
+// 1. The real raw-sink BatchWriter (services/sink-clickhouse) against the ClickHouse test database, >= 1,000 runs
+//    (PROPERTY_RUNS=10000 for a nightly run): a set of events with random lateness (0 s .. 24 h), exact AND conflicting
+//    duplicates mixed in, shuffled, split into random batches (each its own INSERT, no dedup token: every copy is
+//    stored and must be collapsed). Under FINAL: exactly one row per key; the stored set == the reference set; per-tenant
+//    counts and min/max(occurred_at) == reference; every row's content == one delivered copy of its key (an exact
+//    copy's content exactly). Which conflicting copy wins is NOT part of the claim (ClickHouse keeps the latest
+//    inserted; see docs/delivery-guarantees.md G2).
+// 2. The same idea through the whole pipeline (API -> Kafka -> sink-clickhouse), fewer runs (PIPELINE_PROPERTY_RUNS,
+//    20): shuffled, late, exact resends mixed in, sent concurrently in random groups.
 //
 // Each run uses its own tenants (no truncation needed); everything is deleted at the end.
 import { randomUUID } from 'node:crypto';
 import fc from 'fast-check';
-import { eventContentHash } from '@eventpulse/idempotency';
-import { BatchWriter } from '../../../services/consumer-sink/src/sink/batch-writer.js';
-import type { EventRow } from '@eventpulse/sink-common';
+import { encodeEvent } from '@eventpulse/kafka-config';
+import type { RawMessage } from '@eventpulse/sink-common';
+import { RawBatchWriter } from '../../../services/sink-clickhouse/src/raw/writer.js';
 import { StoreProbe, createTopic, deleteTopic, spawnSink, waitFor, waitReady } from '../src/harness.js';
 import type { SinkProcess } from '../src/harness.js';
 import { postEvent, spawnApi, waitApiReady } from '../src/api-process.js';
@@ -36,19 +39,10 @@ const contentKey = (e: Ev) => `${e.tenant_id}|${e.event_id}`;
 const fingerprint = (e: { type: string; occurred_at: string; received_at: string; payload: unknown }) =>
   JSON.stringify([e.type, e.occurred_at, e.received_at, e.payload]);
 
-function toRow(e: Ev, offset: number): EventRow {
-  return {
-    event_id: e.event_id,
-    tenant_id: e.tenant_id,
-    type: e.type,
-    occurred_at: e.occurred_at,
-    schema_version: 1,
-    payload: JSON.stringify(e.payload),
-    received_at: e.received_at,
-    content_hash: eventContentHash({ tenant_id: e.tenant_id, event_id: e.event_id, type: e.type, occurred_at: e.occurred_at, schema_version: 1, payload: e.payload }),
-    partition: 0,
-    offset: String(offset),
-  };
+/** The Kafka record the API would have produced for this event (JSON encoding), at this offset. */
+function toMessage(e: Ev, offset: number): RawMessage {
+  const enc = encodeEvent({ tenantId: e.tenant_id, event: { event_id: e.event_id, type: e.type, occurred_at: e.occurred_at, schema_version: 1, payload: e.payload }, receivedAt: new Date(e.received_at), requestId: 'prop', keyMode: 'event' });
+  return { partition: 0, offset: String(offset), key: enc.key, value: enc.value, headers: enc.headers };
 }
 
 /** One generated case: the delivered sequence (shuffled, with duplicates) and how it is chunked. */
@@ -97,84 +91,64 @@ const caseArb = (now: number) =>
       return { tenantIds, delivered, chunks, generatedDuplicates: copies.length };
     });
 
-/**
- * Reference model: first delivered copy of a key wins. Conflicts: a copy whose content differs from the stored
- * winner, reported once per (key, content) per chunk (what the sink's conflict check counts per write).
- */
-function reference(chunks: Ev[][]) {
-  const m = new Map<string, Ev>();
-  for (const e of chunks.flat()) if (!m.has(contentKey(e))) m.set(contentKey(e), e);
-  let conflicts = 0;
-  for (const ch of chunks) {
-    const seen = new Set<string>();
-    for (const e of ch) {
-      const k = `${contentKey(e)}|${JSON.stringify(e.payload)}`;
-      if (fingerprint(e) !== fingerprint(m.get(contentKey(e))!) && !seen.has(k)) {
-        seen.add(k);
-        conflicts++;
-      }
-    }
-  }
-  return { rows: m, conflicts };
+/** Reference model: the set of keys, and every content delivered for each key. */
+function reference(delivered: Ev[]) {
+  const m = new Map<string, Ev[]>();
+  for (const e of delivered) m.set(contentKey(e), [...(m.get(contentKey(e)) ?? []), e]);
+  return m;
 }
 
 describe('S3-F8 property: order and lateness do not change what is stored', () => {
   const store = new StoreProbe();
   const tenants: string[] = [];
   afterAll(async () => {
-    for (let i = 0; i < tenants.length; i += 500) await store.pool.query('delete from events where tenant_id = any($1)', [tenants.slice(i, i + 500)]);
+    for (let i = 0; i < tenants.length; i += 500) await store.cleanup(tenants.slice(i, i + 500));
     await store.end();
   });
 
-  it(`[G5.property] BatchWriter, ${RUNS} runs: stored set == first-wins reference; counts, min/max(occurred_at), duplicates and conflicts match`, async () => {
-    const writer = new BatchWriter(store.pool as any);
+  it(`[G5.property] raw-sink BatchWriter, ${RUNS} runs: one row per key under FINAL; stored set == reference; counts and min/max(occurred_at) match; content is a delivered copy`, async () => {
+    const writer = new RawBatchWriter({ ch: store.ch, table: 'events_raw', acceptJson: true, valuePath: ['value'] });
     const now = Date.now();
     let checkedRows = 0;
     await fc.assert(
       fc.asyncProperty(caseArb(now), async (c) => {
         tenants.push(...c.tenantIds);
-        let attempted = 0;
-        let inserted = 0;
-        let conflicts = 0;
+        let written = 0;
         let offset = 0;
         for (const ch of c.chunks) {
-          const w = await writer.writeChunk(ch.map((e) => toRow(e, offset++)));
-          attempted += w.attempted;
-          inserted += w.inserted;
-          conflicts += w.conflicts?.length ?? 0;
+          // No dedup token: every batch is its own INSERT, so every copy is stored and FINAL must collapse it.
+          const w = await writer.write(ch.map((e) => toMessage(e, offset++)), undefined);
+          written += w.rows;
+          expect(w.deadLetters.size).toBe(0);
         }
-        const ref = reference(c.chunks);
-        const stored = await store.pool.query(
-          `select tenant_id, event_id::text, type, occurred_at, received_at, payload from events where tenant_id = any($1)`,
-          [c.tenantIds],
-        );
-        // Same set, same content (first delivered wins), occurred_at/received_at to the millisecond.
-        expect(stored.rows.length).toBe(ref.rows.size);
-        for (const r of stored.rows) {
-          const want = ref.rows.get(`${r.tenant_id}|${r.event_id}`);
-          expect(want, `unexpected row ${r.tenant_id}/${r.event_id}`).toBeDefined();
-          expect(fingerprint({ type: r.type, occurred_at: r.occurred_at.toISOString(), received_at: r.received_at.toISOString(), payload: r.payload })).toBe(fingerprint(want!));
+        expect(written).toBe(c.delivered.length);
+        const ref = reference(c.delivered);
+        const stored = await store.rows(c.tenantIds);
+        // One row per key, the same set of keys.
+        expect(stored.length).toBe(ref.size);
+        for (const r of stored) {
+          const copies = ref.get(`${r.tenant_id}|${r.event_id}`);
+          expect(copies, `unexpected row ${r.tenant_id}/${r.event_id}`).toBeDefined();
+          // occurred_at / received_at to the millisecond; content == one delivered copy (the only one if all are equal).
+          const got = fingerprint({ type: r.type, occurred_at: r.occurred_at.toISOString(), received_at: r.received_at.toISOString(), payload: r.payload });
+          expect(copies!.map(fingerprint), `${r.tenant_id}/${r.event_id}`).toContain(got);
         }
         // Per tenant: count and event-time range.
-        const agg = await store.pool.query(
-          `select tenant_id, count(*)::int n, min(occurred_at) lo, max(occurred_at) hi from events where tenant_id = any($1) group by 1`,
-          [c.tenantIds],
-        );
-        for (const a of agg.rows) {
-          const mine = [...ref.rows.values()].filter((e) => e.tenant_id === a.tenant_id).map((e) => Date.parse(e.occurred_at));
-          expect(a.n).toBe(mine.length);
-          expect(a.lo.getTime()).toBe(Math.min(...mine));
-          expect(a.hi.getTime()).toBe(Math.max(...mine));
+        for (const t of c.tenantIds) {
+          const mine = [...ref.values()].map((cs) => cs[0]).filter((e) => e.tenant_id === t).map((e) => Date.parse(e.occurred_at));
+          const rows = stored.filter((r) => r.tenant_id === t).map((r) => r.occurred_at.getTime());
+          expect(rows.length).toBe(mine.length);
+          if (mine.length) {
+            expect(Math.min(...rows)).toBe(Math.min(...mine));
+            expect(Math.max(...rows)).toBe(Math.max(...mine));
+          }
         }
-        // Every generated duplicate was absorbed and counted; every conflicting copy reported (never overwritten).
-        expect(attempted - inserted).toBe(c.generatedDuplicates);
-        expect(conflicts).toBe(ref.conflicts);
-        checkedRows += stored.rows.length;
+        checkedRows += stored.length;
       }),
       { numRuns: RUNS, endOnFailure: true },
     );
     expect(checkedRows).toBeGreaterThan(RUNS); // the property really looked at rows
-  }, 600_000);
+  }, 900_000);
 });
 
 describe('S3-F8 property through the pipeline (API -> Kafka -> sink)', () => {
@@ -188,7 +162,7 @@ describe('S3-F8 property through the pipeline (API -> Kafka -> sink)', () => {
   beforeAll(async () => {
     topic = await createTopic(3);
     api = spawnApi({ KAFKA_TOPIC: topic, API_KEYS: `${apiKey}:${tenant}`, IDEM_KEY_PREFIX: `pp${randomUUID().slice(0, 6)}` });
-    sink = spawnSink({ CONSUMER_TOPIC: topic, CONSUMER_GROUP_ID: `propipe-${randomUUID().slice(0, 8)}`, SINK_MAX_ROWS: '50' });
+    sink = spawnSink({ CONSUMER_TOPIC: topic, CONSUMER_GROUP_ID: `propipe-${randomUUID().slice(0, 8)}`, CH_BATCH_MAX_ROWS: '50' });
     await Promise.all([waitApiReady(api), waitReady(sink)]);
   });
   afterAll(async () => {
@@ -237,8 +211,9 @@ describe('S3-F8 property through the pipeline (API -> Kafka -> sink)', () => {
           }
           const t1 = Date.now();
           const ids = sent.map((e) => e.body.event_id);
-          await waitFor(async () => Number((await store.pool.query('select count(*) from events where tenant_id = $1 and event_id = any($2)', [tenant, ids])).rows[0].count) === ids.length, 30_000, 'pipeline stored the run');
-          const rows = (await store.pool.query('select event_id::text, occurred_at, received_at, payload from events where tenant_id = $1 and event_id = any($2)', [tenant, ids])).rows;
+          await waitFor(async () => (await store.countIds(tenant, ids)) === ids.length, 30_000, 'pipeline stored the run');
+          const rows = await store.rows(tenant, ids);
+          expect(rows).toHaveLength(ids.length); // one row per event under FINAL, resends included
           const byId = new Map(rows.map((r) => [r.event_id, r]));
           for (const e of sent) {
             const r = byId.get(e.body.event_id)!;

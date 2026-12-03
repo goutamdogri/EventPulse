@@ -1,5 +1,6 @@
 # EventPulse runtime dependencies: what the services need to run.
-#   Postgres (metadata, outbox, dlq_meta; the Stage 1-3 events table), Redis (API idempotency keys),
+#   Postgres (metadata, outbox, dlq_meta, processor checkpoints; the Stage 1-3 events table, archived by S4-F9),
+#   Redis (API idempotency keys),
 #   ClickHouse (Stage 4 analytics store).
 # Kafka, its topics and the Schema Registry are in docker-compose.kafka.yml (a separate project).
 # Observability is in docker-compose.monitoring.yml, test tooling (Toxiproxy) in docker-compose.test.yml.

@@ -10,26 +10,8 @@ scrape_configs:
     static_configs:
       - targets: ["host.docker.internal:8000"]
 
-  # Stage 2 (S2-F6): consumer-sink instances (group sink-postgres). Default METRICS_PORT is 8001; give extra
-  # instances 8002, 8003 ... A target that isn't running just shows DOWN.
-  - job_name: eventpulse-consumer-sink
-    scrape_interval: 1s
-    scrape_timeout: 1s
-    static_configs:
-      # 8004-8012 were added for K3 (up to 12 consumers in one group).
-      - targets:
-          - "host.docker.internal:8001"
-          - "host.docker.internal:8002"
-          - "host.docker.internal:8003"
-          - "host.docker.internal:8004"
-          - "host.docker.internal:8005"
-          - "host.docker.internal:8006"
-          - "host.docker.internal:8007"
-          - "host.docker.internal:8008"
-          - "host.docker.internal:8009"
-          - "host.docker.internal:8010"
-          - "host.docker.internal:8011"
-          - "host.docker.internal:8012"
+  # S4-F9: the Stage 2-3 job eventpulse-consumer-sink (consumer-sink on :8001-8012, group sink-postgres) was removed
+  # with the service. Its series stay in Prometheus until they age out; the Stage 2 / 3 dashboards read them.
 
   # Stage 3 (S3-F4): admin-api (tenant config + outbox writes) and outbox-relay instances (8021 = default, 8022 =
   # a standby or a second relay for C8). A target that isn't running just shows DOWN.

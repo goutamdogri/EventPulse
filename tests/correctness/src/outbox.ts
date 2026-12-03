@@ -11,8 +11,8 @@ import { Pool } from 'pg';
 import { ConfigChangedSerde, VersionedView, enqueue } from '@eventpulse/outbox';
 import type { ConfigChanged } from '@eventpulse/outbox';
 import { RegistryClient } from '@eventpulse/schema';
-import { createTopicNamed, deleteTopic, readTopic, sleep } from '../../../services/consumer-sink/test/process-helpers.js';
-import type { TopicRecord } from '../../../services/consumer-sink/test/process-helpers.js';
+import { createTopicNamed, deleteTopic, readTopic, sleep } from '../../../services/sink-clickhouse/test/process-helpers.js';
+import type { TopicRecord } from '../../../services/sink-clickhouse/test/process-helpers.js';
 
 export const ADMIN_KEY = 'correctness-admin-key-0123456789';
 

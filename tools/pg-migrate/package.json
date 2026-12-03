@@ -1,0 +1,21 @@
+{
+  "name": "@eventpulse/pg-migrate",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Postgres migrations (db/migrations, node-pg-migrate). Moved out of consumer-sink when it was retired (S4-F9). DATABASE_URL comes from the environment, else services/sink-clickhouse/.env (.env.test for the test database).",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "migrate": "dotenv run -f ../../services/sink-clickhouse/.env -- node-pg-migrate -m ../../db/migrations -j sql",
+    "migrate:up": "pnpm migrate up",
+    "migrate:down": "pnpm migrate down 1",
+    "migrate:new": "pnpm migrate create",
+    "migrate:test": "dotenv run -f ../../services/sink-clickhouse/.env.test -- node-pg-migrate -m ../../db/migrations -j sql up",
+    "migrate:test:down": "dotenv run -f ../../services/sink-clickhouse/.env.test -- node-pg-migrate -m ../../db/migrations -j sql down 1"
+  },
+  "devDependencies": {
+    "dotenv": "^18.0.10",
+    "node-pg-migrate": "^9.0.0",
+    "pg": "^8.23.1"
+  }
+}

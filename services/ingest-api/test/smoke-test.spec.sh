@@ -13,4 +13,5 @@ curl -i -X POST $B/v1/events -H "$K" -H 'content-type: application/json' -d '{"e
 curl -i $B/healthz; curl -i $B/readyz; curl -s $B/debug/stats | jq
 curl -s $B/metrics | grep -E '^ep_|^http_requests_total'
 
-docker exec ep-postgres psql -U eventpulse -d eventpulse -c "select * from events"
+# S4-F9: stored events are in ClickHouse events_raw (sink-clickhouse); FINAL collapses copies not merged yet.
+docker exec ep-clickhouse sh -c "clickhouse-client --user \"\$CLICKHOUSE_USER\" --password \"\$CLICKHOUSE_PASSWORD\" -d \"\${CLICKHOUSE_DB:-eventpulse}\" -q \"SELECT * FROM events_raw FINAL WHERE event_id = toUUID('$ID') FORMAT Vertical\""

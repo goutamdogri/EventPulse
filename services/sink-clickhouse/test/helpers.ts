@@ -1,6 +1,6 @@
 // e2e helpers for sink-clickhouse: run the sink as a real child process (so it can be SIGKILLed), each test with its
-// own throw-away topic, group and tenant. Topic/produce/offset helpers come from consumer-sink's e2e helpers (one
-// implementation; they move with the Postgres sink's retirement in S4-F9).
+// own throw-away topic, group and tenant. Topic/produce/offset helpers: process-helpers.ts (also used by
+// tests/correctness).
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -10,8 +10,8 @@ import { createKafka, encodeEvent, loadKafkaClientConfig } from '@eventpulse/kaf
 import { RecordSerde, RegistryClient, SUBJECT_AGGREGATES_OUT, latestSchema } from '@eventpulse/schema';
 import type { AggregateRecordV1 } from '../src/agg/decoder.js';
 
-export * from '../../consumer-sink/test/process-helpers.js';
-import { sleep, waitFor } from '../../consumer-sink/test/process-helpers.js';
+export * from './process-helpers.js';
+import { sleep, waitFor } from './process-helpers.js';
 
 let nextPort = 18900 + Math.floor(Math.random() * 400);
 

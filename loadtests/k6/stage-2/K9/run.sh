@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# HISTORICAL (S4-F9): Stage 1-2 experiment code, kept as the record of how it was run. It uses the Postgres events
+# sink (consumer-sink, table `events`), which was retired in Stage 4: the table is events_stage3_archive and the service
+# is gone. To run it again, check out the tag temp-stage-3-complete.
 # K9: Hot key and skew
 # ONE command runs everything:
 #     ./run.sh            2 key modes x 4 rates x 3 repeats = 24 measured runs, about 2.5 to 3 min each, about 65 min in total

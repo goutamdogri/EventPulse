@@ -2,7 +2,7 @@
   "name": "@eventpulse/audit",
   "version": "0.0.1",
   "private": true,
-  "description": "S2-F7 one-command audit: requests sent vs acknowledged vs Kafka offsets vs distinct Postgres rows.",
+  "description": "S2-F7 one-command audit (ClickHouse since S4-F9): requests sent vs acknowledged vs Kafka offsets vs events in ClickHouse events_raw, every committed record accounted for, Path B vs the SQL reference.",
   "license": "UNLICENSED",
   "type": "module",
   "scripts": {
@@ -11,7 +11,11 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "@eventpulse/agg-queries": "workspace:*",
+    "@eventpulse/clickhouse": "workspace:*",
     "@eventpulse/kafka-config": "workspace:*",
+    "@eventpulse/schema": "workspace:*",
+    "@eventpulse/sink-common": "workspace:*",
     "pg": "^8.23.1"
   },
   "devDependencies": {

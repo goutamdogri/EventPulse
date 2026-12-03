@@ -38,14 +38,14 @@ async function end(runId: string, header = ''): Promise<number> {
   const startPath = resolve(dir, 'audit-start.json');
   if (!existsSync(startPath)) throw new Error(`no ${startPath}: run "audit start ${runId}" first`);
   const startSnap = JSON.parse(readFileSync(startPath, 'utf8')) as Snapshot;
-  log(`audit end: run ${runId}, waiting up to ${cfg.drainTimeoutS}s for the consumer group to drain`);
+  log(`audit end: run ${runId}, waiting up to ${cfg.drainTimeoutS}s for the sink's group (${cfg.group}) to drain`);
   const drain = await waitDrained(cfg, log);
   const endSnap = await takeSnapshot(cfg);
   writeFileSync(resolve(dir, 'audit-end.json'), JSON.stringify(endSnap, null, 2));
   const k6Path = resolve(dir, 'k6-summary.json');
   const k6 = existsSync(k6Path) ? (JSON.parse(readFileSync(k6Path, 'utf8')) as K6Summary) : null;
   if (!k6) log(`  note: no ${k6Path}: the k6-based checks are skipped`);
-  const facts = await runFacts(cfg, startSnap, endSnap, runId, drain);
+  const facts = await runFacts(cfg, startSnap, endSnap, runId, drain, log);
   const result = evaluate(startSnap, endSnap, k6, facts);
   writeFileSync(resolve(dir, 'audit-result.json'), JSON.stringify({ ...result, facts, notes: [...startSnap.notes, ...endSnap.notes] }, null, 2));
   const k = k6 as (K6Summary & { duration?: string; rate?: number }) | null;

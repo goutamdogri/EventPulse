@@ -13,11 +13,11 @@
 | ADR | Decision |
 | --- | --- |
 | [0001](adr/0001-kafka-client-library.md) | Kafka client library for the Node services |
-| [0002](adr/0002-offsets-in-db-vs-key-dedup.md) | Sink idempotency by key `(tenant_id, event_id)`; offsets stay in Kafka |
+| [0002](adr/0002-offsets-in-db-vs-key-dedup.md) | Sink idempotency by key `(tenant_id, event_id)`; offsets stay in Kafka (the Postgres sink and its `sink_offsets` were retired in S4-F9; the key rule lives on in ADR 0010) |
 | [0003](adr/0003-dedup-placement.md) | Two dedup layers; correctness only in the sink |
 | [0004](adr/0004-redis-vs-postgres-idempotency.md) | Redis for the API idempotency store |
 | [0005](adr/0005-avro-vs-protobuf.md) | Avro with a Schema Registry for `events.raw` |
-| [0006](adr/0006-retry-topics-vs-in-process.md) | Retry tiers on Kafka topics, DLQ with an index |
+| [0006](adr/0006-retry-topics-vs-in-process.md) | Retry tiers on Kafka topics, DLQ with an index (retry tiers retired with consumer-sink in S4-F9; the DLQ and its index remain) |
 | [0007](adr/0007-polling-outbox-vs-cdc.md) | Transactional outbox with a polling, single-leader relay |
 | [0008](adr/0008-event-time-and-order-insensitivity.md) | Event time rules, skew bounds at the API, order-insensitive sink |
 | [0009](adr/0009-clickhouse-raw-schema.md) | ClickHouse `events_raw`: ordering key, day partitions, column types (hypotheses for W1/W7/W10) |
@@ -27,6 +27,8 @@
 
 ## Design
 
+- [Storage after Stage 4](design/storage-after-stage-4.md) (S4-F9): what lives in ClickHouse and what in Postgres, the inventory of the retired Postgres events sink, how the Stage 3 claims moved
+- [Dashboard query report: Postgres vs ClickHouse](reports/dashboard-query-report.md) (W1): the comparison that justified the retirement
 - [The event-time processor (Path B)](design/processor.md) (S4-F2 onwards): window semantics, watermarks and lateness, emission, idempotent emission and dedup, checkpoint protocol, state model
 - [Path A: aggregates from ClickHouse materialized views](design/path-a.md) (S4-F7): what it does, what it double counts, how to check it
 

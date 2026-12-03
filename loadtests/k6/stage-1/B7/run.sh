@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# HISTORICAL (S4-F9): Stage 1-2 experiment code, kept as the record of how it was run. It uses the Postgres events
+# sink (consumer-sink, table `events`), which was retired in Stage 4: the table is events_stage3_archive and the service
+# is gone. To run it again, check out the tag temp-stage-3-complete.
 # B7: Payload size (200 B, 500 B, 2 KB, 10 KB, 100 KB request bodies)
 # ONE command runs the whole experiment:
 #     ./run.sh

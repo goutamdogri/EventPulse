@@ -1,13 +1,45 @@
-// Shared harness for the correctness suite. Process control, topics and producing come from consumer-sink's
-// e2e helpers (one implementation); this file adds what the Stage 3 tests need on top: group offset resets,
-// a fingerprint of the stored data, and per-tenant counts.
+// Shared harness for the correctness suite. Topics, producing and offsets come from sink-clickhouse's e2e helpers
+// (one implementation); this file adds what the Stage 3 tests need on top: group offset resets, the sink as a child
+// process, and the read side of storage.
+//
+// S4-F9: the sink is sink-clickhouse (role raw, events.raw -> ClickHouse events_raw) and storage is read from
+// ClickHouse (src/storage.ts). Until S4-F9 both were consumer-sink and Postgres `events`.
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { createKafka, encodeEvent, loadKafkaClientConfig } from '@eventpulse/kafka-config';
+import { spawnChSink, waitChSinkReady, metricValue } from '../../../services/sink-clickhouse/test/helpers.js';
+import type { ChSinkProcess } from '../../../services/sink-clickhouse/test/helpers.js';
+import { ClickHouseStorageReader } from './storage.js';
 
-export * from '../../../services/consumer-sink/test/process-helpers.js';
+export * from '../../../services/sink-clickhouse/test/process-helpers.js';
+export { metricValue };
+export type { StorageReader, StoredEvent, Fingerprint } from './storage.js';
+
+export type SinkProcess = ChSinkProcess;
+
+/**
+ * sink-clickhouse, role raw, as a child process (dist/main.js: `pretest:e2e` builds it). Tests pass the consumer
+ * settings (CONSUMER_TOPIC, CONSUMER_GROUP_ID, DLQ_TOPIC, CH_BATCH_MAX_ROWS, ...). Defaults for tests: 200 ms flush
+ * interval, fast retries, dedup-token hits polled every 500 ms, no dead-letter path unless DLQ_TOPIC is given.
+ */
+export function spawnSink(env: Record<string, string>): SinkProcess {
+  // Without a throw-away DLQ_TOPIC the dead-letter path is off (a poison record blocks its partition): the default
+  // would be the REAL events.dlq, which tests must never touch.
+  const dlq: Record<string, string> = env.DLQ_TOPIC ? {} : { SINK_DLQ_ENABLED: 'false' };
+  return spawnChSink({ CH_FLUSH_INTERVAL_MS: '200', CH_RETRY_BASE_MS: '50', CH_RETRY_MAX_MS: '500', DEDUP_POLL_MS: '500', ...dlq, ...env });
+}
+
+export const waitReady = (p: SinkProcess, timeoutMs?: number) => waitChSinkReady(p, timeoutMs);
+
+/**
+ * The raw role's /debug/stats (rowsWritten, deadLetters, partitions, dedup { blocks, rows }, lag). The dedup-token
+ * hits are read from system.query_log first (fresh=1); query_log itself is flushed every 2 s.
+ */
+export async function rawStats(p: SinkProcess): Promise<any> {
+  return (await (await fetch(`http://localhost:${p.port}/debug/stats?fresh=1`)).json()).raw;
+}
 
 const run = promisify(execFile);
 const KAFKA_CONTAINER = process.env.KAFKA_CONTAINER ?? 'ep-kafka1';
@@ -41,50 +73,30 @@ export async function resetGroupOffsets(group: string, topic: string, to: 'earli
   }
 }
 
-export interface Fingerprint {
-  rows: number;
-  distinct: number;
-  /** md5 over every stored column that a duplicate could change, in a fixed order. */
-  md5: string;
-}
-
-export class StoreProbe {
+/**
+ * The read side of storage (ClickHouse events_raw, FINAL) plus the Postgres test database for the metadata tables
+ * (dlq_meta, outbox, tenant config): `pool`.
+ */
+export class StoreProbe extends ClickHouseStorageReader {
   readonly pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 2 });
   constructor() {
+    super();
     this.pool.on('error', () => undefined);
   }
 
-  /** Fingerprint of everything stored for a tenant. Equal fingerprints = "stored data unchanged" (S3-F2). */
-  async fingerprint(tenant: string): Promise<Fingerprint> {
-    const r = await this.pool.query(
-      `select count(*)::int as rows, count(distinct event_id)::int as distinct,
-              md5(coalesce(string_agg(
-                event_id::text || '|' || type || '|' || occurred_at::text || '|' || received_at::text || '|' ||
-                stored_at::text || '|' || schema_version::text || '|' || payload::text || '|' ||
-                encode(coalesce(content_hash, ''::bytea), 'hex'),
-                ',' order by event_id), '')) as md5
-         from events where tenant_id = $1`,
-      [tenant],
-    );
-    return r.rows[0];
+  /** Rows of dlq_meta for a throw-away DLQ topic, oldest first. */
+  async dlqMeta(dlqTopic: string): Promise<any[]> {
+    return (await this.pool.query('select * from dlq_meta where dlq_topic = $1 order by id', [dlqTopic])).rows;
   }
 
-  async countTenant(tenant: string): Promise<number> {
-    return Number((await this.pool.query('select count(*) from events where tenant_id = $1', [tenant])).rows[0].count);
+  /** Deletes the tenants' rows (ClickHouse) and, for a throw-away DLQ topic, its dlq_meta rows (Postgres). */
+  override async cleanup(tenant: string | readonly string[], opts: { dlqTopic?: string } = {}) {
+    await super.cleanup(tenant).catch(() => undefined);
+    if (opts.dlqTopic) await this.pool.query('delete from dlq_meta where dlq_topic = $1', [opts.dlqTopic]);
   }
 
-  async sinkOffsets(group: string, topic: string): Promise<Record<number, number>> {
-    const r = await this.pool.query('select partition, max_offset from sink_offsets where consumer_group = $1 and topic = $2', [group, topic]);
-    return Object.fromEntries(r.rows.map((x) => [x.partition, Number(x.max_offset)]));
-  }
-
-  async cleanup(tenant: string, group?: string) {
-    await this.pool.query('delete from events where tenant_id = $1', [tenant]);
-    if (group) await this.pool.query('delete from sink_offsets where consumer_group = $1', [group]);
-  }
-
-  end() {
-    return this.pool.end();
+  override async end() {
+    await Promise.all([super.end(), this.pool.end()]);
   }
 }
 

@@ -10,7 +10,7 @@
 #
 # Listeners (see notebook/stage-2/learning/Kafka/listeners.md for why each one exists):
 #   INTERNAL   kafkaN:19092             broker <-> broker replication, CLI tools run inside containers
-#   EXTERNAL   localhost:9092/9094/9096  clients on the host (ingest-api, consumer-sink, k6 helpers)
+#   EXTERNAL   localhost:9092/9094/9096  clients on the host (ingest-api, sink-clickhouse, processor, k6 helpers)
 #   CONTROLLER kafkaN:9093              KRaft quorum traffic only, never advertised to clients
 #
 # Resources (record these with every result): each broker gets 1 CPU and 1 GiB (512 MiB heap), all three

@@ -1,11 +1,9 @@
-// Helpers for tests that run consumer-sink as a real child process (so it can be SIGKILLed / SIGTERMed),
-// each against its own throw-away topic and consumer group.
-import { execFile, spawn } from 'node:child_process';
+// Kafka helpers shared by the e2e suites that run a sink as a real child process (sink-clickhouse, tests/correctness),
+// each against its own throw-away topic and consumer group. Moved here from consumer-sink when it was retired (S4-F9).
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
-import { Pool } from 'pg';
 import { createKafka, encodeEvent, loadKafkaClientConfig, waitTopicReady } from '@eventpulse/kafka-config';
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -95,84 +93,6 @@ export const fullyCommitted = async (groupId: string, topic: string) =>
 export const totalCommitted = async (groupId: string, topic: string) =>
   (await groupOffsets(groupId, topic)).reduce((a, p) => a + Math.max(0, p.committed), 0);
 
-export class Db {
-  readonly pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 2 });
-  constructor() {
-    // Idle clients die when a test stops Postgres; without a handler that would crash the test process.
-    this.pool.on('error', () => undefined);
-  }
-  async countRows(ids: string[]): Promise<number> {
-    return Number((await this.pool.query('select count(*) from events where event_id = any($1::uuid[])', [ids])).rows[0].count);
-  }
-  end() {
-    return this.pool.end();
-  }
-}
-
-let nextPort = 18300 + Math.floor(Math.random() * 500);
-
-export interface SinkProcess {
-  proc: ChildProcess;
-  port: number;
-  log: string[];
-  exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
-  stats(): Promise<any>;
-  /** SIGTERM and wait for the exit. */
-  stop(): Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
-}
-
-/** Starts `node dist/main.js` (run `pnpm build` first; pretest:e2e does). */
-export function spawnSink(env: Record<string, string>): SinkProcess {
-  const port = nextPort++;
-  const log: string[] = [];
-  const proc = spawn(process.execPath, ['dist/main.js'], {
-    cwd: resolve(import.meta.dirname, '..'),
-    // Retry tiers are off unless a test passes its own throw-away RETRY_TOPICS: the defaults are the REAL
-    // events.retry.* topics, which tests must never touch.
-    env: { ...process.env, LOG_ENABLED: 'true', KAFKA_LOG_LEVEL: 'error', CONSUMER_FROM_BEGINNING: 'true', METRICS_PORT: String(port), RETRY_TOPICS_ENABLED: env.RETRY_TOPICS ? 'true' : 'false', ...env },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  proc.stdout!.on('data', (d) => log.push(String(d)));
-  proc.stderr!.on('data', (d) => log.push(String(d)));
-  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((r) =>
-    proc.once('exit', (code, signal) => r({ code, signal })),
-  );
-  return {
-    proc,
-    port,
-    log,
-    exited,
-    stats: async () => (await fetch(`http://localhost:${port}/debug/stats`)).json(),
-    stop: async () => {
-      if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGTERM');
-      return exited;
-    },
-  };
-}
-
-export async function waitReady(p: SinkProcess, timeoutMs = 30_000) {
-  await waitFor(async () => {
-    try {
-      return (await fetch(`http://localhost:${p.port}/readyz`)).ok;
-    } catch {
-      return false;
-    }
-  }, timeoutMs, `sink on :${p.port} to join its group\n${p.log.join('')}`);
-}
-
-// --- Toxiproxy (ep-toxiproxy, proxy "pg": localhost:15434 -> postgres:5432) -----------------------------
-const TOXI = process.env.TOXI_URL ?? 'http://localhost:8474';
-export async function setPgProxy(enabled: boolean) {
-  const r = await fetch(`${TOXI}/proxies/pg`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled }) });
-  if (!r.ok) throw new Error(`toxiproxy: ${r.status} ${await r.text()}`);
-}
-export function databaseUrlViaProxy(): string {
-  const u = new URL(process.env.DATABASE_URL!);
-  u.hostname = 'localhost';
-  u.port = '15434';
-  return u.toString();
-}
-
 /** Create a topic and wait until it is safe to produce to (leaders + full ISR + settle, see waitTopicReady). */
 export const createTopicNamed = (topic: string, partitions: number) =>
   withAdmin(async (a) => {
@@ -215,18 +135,4 @@ export async function readTopic(topic: string, timeoutMs: number, until: (r: Top
   } finally {
     await consumer.disconnect();
   }
-}
-
-// --- The real Postgres container (ep-postgres) ------------------------------------------------------------------
-const PG_CONTAINER = process.env.PG_CONTAINER ?? 'ep-postgres';
-export const dockerPg = (action: 'stop' | 'start') => promisify(execFile)('docker', [action, PG_CONTAINER]);
-export async function waitPgReady(timeoutMs = 60_000) {
-  await waitFor(async () => {
-    try {
-      await promisify(execFile)('docker', ['exec', PG_CONTAINER, 'pg_isready', '-q']);
-      return true;
-    } catch {
-      return false;
-    }
-  }, timeoutMs, `${PG_CONTAINER} to accept connections`);
 }

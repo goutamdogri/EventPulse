@@ -180,7 +180,11 @@ export class BatchWriter<Row extends object> {
     if (letters.length === 0) return;
     if (!this.d.dlq) throw new PoisonBlockedError(letters[0].raw.partition, letters[0].raw.offset, letters[0].errorCode);
     const published = await this.d.dlq.sink.publish(letters);
+    // S4-F9: the dead-letter crash points (moved here from consumer-sink). A crash after the publish re-publishes the
+    // records after the restart (a DLQ duplicate, one dlq_meta row: its unique source key).
+    this.d.faults?.hit('dlq:after-dlq-publish-before-meta', { rows: letters.length });
     await this.d.dlq.recorder.record(published);
+    this.d.faults?.hit('dlq:after-meta-before-commit', { rows: letters.length });
     for (const l of letters) res.deadLetters.set(l.errorCode, (res.deadLetters.get(l.errorCode) ?? 0) + 1);
   }
 }

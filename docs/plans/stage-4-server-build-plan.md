@@ -862,6 +862,30 @@ Everything that reads or writes Postgres `events`: `consumer-sink` (batch writer
 | `make audit` | Reconciles ingest and ClickHouse raw and aggregates for a run |
 | Retire script on a running pipeline | Refuses with retry lag > 0. Succeeds after the drain. No event lost (audit) |
 
+### 9.6 Implementation notes (where the build differs from the plan above)
+
+- **Guarantees restated now, not in step 10:** G1 to G10 in `docs/delivery-guarantees.md` are restated for ClickHouse in this step, so `make guarantees` stays meaningful between steps 9 and 10. Three claims changed meaning with the store:
+  - **G2:** copies are collapsed by `FINAL` and the merge, and the later copy wins. A different `type` or `occurred_at` is a second row.
+  - **G6:** no retry tiers. Bad data is bisected and dead-lettered; everything else blocks its partition until it succeeds.
+  - **G9:** the sink counts token drops only. The audit accounts for the other copies from the log.
+  - Step 10 adds G11 onwards.
+- **Migration number:** `0010` was taken by `0010_api_keys.sql` (S4-F8), so the migration is `db/migrations/0011_retire_events.sql`. It also drops `sink_offsets`: only consumer-sink used it, and an emptied table would fail the allow-list. `tenant_counters` fed nothing (experiment B4 only), so it is dropped too.
+- **Allow-list:** the plan's list plus `api_keys` (S4-F8). node-pg-migrate's history table is `pgmigrations`, not `schema_migrations`. The test is `tests/correctness/test/storage-inventory.e2e-spec.ts` (it needs the migrated test database).
+- **Migrations moved** to `tools/pg-migrate`, a node-pg-migrate wrapper (`make migrate*`); `DATABASE_URL` comes from `services/sink-clickhouse/.env[.test]`. consumer-sink's e2e helpers moved to `services/sink-clickhouse/test/process-helpers.ts`. Its G2 BatchWriter tests became `services/sink-clickhouse/test/storage-keys.e2e-spec.ts`, so `REQUIRED_SUITES` lists `sink-clickhouse-e2e` instead of `consumer-sink-e2e`.
+- **Crash points:**
+  - `consumer:*` are aliases of `raw-sink:*` (`LEGACY_POINT_ALIASES`, and `LEGACY_CRASH_AT` for Stage 2's `CRASH_AT`).
+  - `retry:*` are rejected with the reason (`RETIRED_POINTS`).
+  - The `dlq:*` points stay: sink-clickhouse's dead-letter path now hits them (`raw/writer.ts`), and the matrix's dlq scenario runs on it. The consumer and retry scenarios are gone.
+- **Audit check J reads the log back.** The Stage 3 formula (committed − new rows − dead letters − redelivered − unknown) needed the sink's duplicate split, which ClickHouse cannot give: it answers an insert of a copy exactly like a new one. Instead the committed range is read from `events.raw`, decoded like the sink decodes it, and each record is looked up in `events_raw FINAL` and in `dlq_meta` (by source offset). This is exact whatever the merges did. **Check M** compares Path B with the SQL reference for the run's tenants and hours (`AUDIT_AGG=off` without a processor; the correctness tests use it).
+- **`ep_dlq_size` / `ep_dlq_oldest_unreplayed_age_seconds`** were exported only by consumer-sink. sink-clickhouse now polls them from `dlq_meta` (`DLQ_SIZE_POLL_MS`), and its `/debug/stats` has `uptime_s` for the audit.
+- **`StorageReader` method names** follow the tests' scoping (every test has its own tenant, so the tenant is the run): `countTenant`, `countIds`, `keys`, `get(tenant, eventId)` (`occurred_at`, `received_at` and `inserted_at` included), `rows`, `fingerprint`, and `storedCopies` (as stored, without `FINAL`). These stand for the plan's `countByRun`, `keysByRun` and the `occurredAt` / `receivedAt` lookups.
+- **`make up` does not bypass the drain check:** while the `events` table is not archived, `scripts/up.sh` runs `scripts/retire-pg-sink.sh` before the migrations, and refuses if the old groups are not drained. The script has a `--dry-run` mode (only the checks), and `PG_SINK_GROUP` / `PG_SINK_RETRY_GROUP` to test it on a throw-away group (done: refuses with lag 5, passes after the drain).
+- **The G5 property test** drives the raw-sink `BatchWriter` (no token, so every copy is stored) and checks one row per key under `FINAL`. The content must be one of the delivered copies, not "the first".
+- **`scripts/retire-pg-sink.sh`** (`make retire-pg-sink`, `make pg-drop-archive`): the report check, then the drain check on `sink-postgres` and `sink-postgres-retry` (lag 0 and no member), then group deletion, then 0011. The plan's tag `stage-3-complete` exists as `temp-stage-3-complete`.
+- **Not changed:**
+  - the Stage 2 and 3 Grafana dashboards (they read the old `eventpulse-consumer-sink` series, now history);
+  - kafka-init still creates `events.retry.{1,2,3}` (Stage 5 removes them).
+
 ### Done when
 
 - [ ] Every reader is ported to ClickHouse. `consumer-sink` is removed from the pipeline and the repo.

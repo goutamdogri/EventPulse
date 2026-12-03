@@ -10,13 +10,14 @@
 //                                                       40001, or a Node code such as ECONNRESET) TIMES times
 //                                                       (default 1, * = always); with a marker, only when one of
 //                                                       the items at that point contains TEXT
-//   CRASH_AT=before_parse|after_parse|after_db_commit   Stage 2 form (K5), kept: same as FAULTS=consumer:<point>@bN
+//   CRASH_AT=before_parse|after_parse|after_db_commit   Stage 2 form (K5), kept: same as FAULTS=raw-sink:<point>@bN
+//                                                       (LEGACY_CRASH_AT; consumer:* names are aliases since S4-F9)
 //   CRASH_AFTER_BATCHES=N                               with N = CRASH_AFTER_BATCHES (default 1)
 //
 // The crash is a real SIGKILL: no cleanup, no shutdown hooks, no offset commit. A line is written to stderr
 // first (synchronously) so tests can see which point fired: "[fault] CRASH_AT=<point> ... rows=<n>".
 
-import { CRASH_POINT_NAMES, LEGACY_CRASH_AT, isCrashPoint } from './points.js';
+import { CRASH_POINT_NAMES, LEGACY_CRASH_AT, LEGACY_POINT_ALIASES, RETIRED_POINTS, isCrashPoint } from './points.js';
 import type { CrashPointName } from './points.js';
 
 export interface CrashSpec {
@@ -46,6 +47,9 @@ export class FaultConfigError extends Error {
 }
 
 function point(name: string): CrashPointName {
+  const alias = LEGACY_POINT_ALIASES[name];
+  if (alias) return alias;
+  if (RETIRED_POINTS[name]) throw new FaultConfigError(`crash point "${name}" was retired: ${RETIRED_POINTS[name]}`);
   if (!isCrashPoint(name)) throw new FaultConfigError(`unknown crash point "${name}" (known: ${CRASH_POINT_NAMES.join(', ')})`);
   return name;
 }

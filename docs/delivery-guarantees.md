@@ -1,56 +1,119 @@
-# EventPulse delivery guarantees (Stage 3)
+# EventPulse delivery guarantees (Stage 3, storage moved to ClickHouse in Stage 4)
 
 This document says exactly what EventPulse promises about the events it accepts, under which conditions, how each promise is kept, and what it does **not** promise. It claims only what an automated test proves: every claim lists the tests that prove it (`[test: <id>]`, the id in the test's name). `tools/guarantee-check` fails the build when a claim has no test, a test id no longer exists, a referenced test failed or was skipped, the test reports are stale, or the crash matrix is stale, incomplete or shows any loss. See [How this is checked](#how-this-is-checked).
 
-Scope: the ingest path (`POST /v1/events` -> `events.raw` -> `consumer-sink` -> Postgres `events`), the retry tiers and DLQ, the DLQ replay tool, and tenant config change events (`admin-api` -> outbox -> `config.changed`).
+Scope: the ingest path (`POST /v1/events` -> `events.raw` -> `sink-clickhouse` -> ClickHouse `events_raw`), the dead-letter path and the DLQ replay tool, and tenant config change events (`admin-api` -> outbox -> `config.changed`). The analytics claims (windows, watermarks, Path A / Path B, the query API) are added by Stage 4 step 10 (G11 onwards).
 
-**In one sentence:** EventPulse delivers every acknowledged event **at least once** through Kafka and stores it **exactly once** in Postgres, because storage is idempotent on `(tenant_id, event_id)`. That is an exactly-once **effect** in Postgres, not exactly-once delivery ([where exactly-once stops](#where-exactly-once-stops)).
+**Stage 4 (S4-F9):** the Postgres events sink (`consumer-sink`, table `events`) was retired after the comparison in [reports/dashboard-query-report.md](reports/dashboard-query-report.md). G1 to G10 are restated for ClickHouse, and every one is proved again by tests against ClickHouse. Three claims changed meaning with the store, and the changes are written into the claims:
+- **G2:** a duplicate is no longer refused at insert. It is dropped by the batch's dedup token, or stored as a copy that a correct query (`FINAL`) never sees and a background merge removes. When two copies differ, the later one wins, not the first.
+- **G6:** the per-row retry tiers are gone. Bad data is still isolated and dead-lettered, but any other failure now holds its partition until it succeeds.
+- **G9:** the sink can count only the copies ClickHouse drops by token. The audit counts the rest from the log.
 
-Reference: [API contract](api-contract.md) · [crash matrix](generated/crash-matrix.md) · [ADRs and runbooks](README.md)
+The Stage 3 table is kept, read-only, as `events_stage3_archive` ([design/storage-after-stage-4.md](design/storage-after-stage-4.md)).
+
+**In one sentence:** EventPulse delivers every acknowledged event **at least once** through Kafka and stores it so that a correct query sees it **exactly once**: one row per `(tenant_id, event_id)` under `FINAL`, because storage is idempotent on that key (dedup token per batch, plus `ReplacingMergeTree`). That is an exactly-once **effect** for queries that read `FINAL` (or after the merge), not exactly-once delivery ([where exactly-once stops](#where-exactly-once-stops)).
+
+Reference: [API contract](api-contract.md) · [crash matrix](generated/crash-matrix.md) · [ADRs and runbooks](README.md) · [storage after Stage 4](design/storage-after-stage-4.md)
 
 ## Claims
 
 ### G1 Durability
-- Claim: after a 202, the event is not lost: it is stored in Postgres eventually, even if the API, the consumer and one Kafka broker are killed (SIGKILL) around it, and whatever point the API or consumer crashes at.
-- Conditions: the defaults: `KAFKA_ACKS=-1` (all), topic replication factor 3 with `min.insync.replicas=2`, at most one broker lost at a time, Postgres durable (no disk loss). The consumer is restarted and runs until lag 0.
-- Mechanism: the API answers 202 only after Kafka acknowledged the record on at least 2 replicas (S2-F1). The consumer commits its Kafka offset only after the Postgres transaction committed (S2-F3), so a crash anywhere re-reads uncommitted records instead of skipping them. A 503 is NOT an acknowledgement: the client retries (same `event_id`). The API's Kafka health check discards a client stuck on a dead broker's connection, so the API serves again within seconds of a broker kill (fixed in S3-F9, found by the test below).
+- Claim: after a 202, the event is not lost. It is eventually stored in ClickHouse `events_raw`, even if the API, the sink and one Kafka broker are killed (SIGKILL) around it, and whatever point the API or the sink crashes at.
+- Conditions:
+  - The defaults: `KAFKA_ACKS=-1` (all), topic replication factor 3 with `min.insync.replicas=2`, at most one broker lost at a time.
+  - ClickHouse durable: a single node, no disk loss (replication comes in Stage 5).
+  - The sink is restarted and runs until lag 0.
+- Mechanism:
+  - The API answers 202 only after Kafka acknowledged the record on at least 2 replicas (S2-F1).
+  - `sink-clickhouse` commits a batch's Kafka offset only after ClickHouse acknowledged its INSERT (S4-F1), so a crash anywhere re-reads uncommitted records instead of skipping them.
+  - A 503 is NOT an acknowledgement: the client retries (same `event_id`).
+  - The API's Kafka health check discards a client stuck on a dead broker's connection, so the API serves again within seconds of a broker kill (fixed in S3-F9, found by the test below).
 - Proved by: [test: G1.durability] [test: G2.crash-matrix]
-- Not guaranteed: an event that got a 503, 500 or no answer (retry it); events whose 202 was given with weaker settings (`KAFKA_ACKS=0/1`, see the API contract table); loss of 2 or more replicas before the data is copied further; recovery time (the crash matrix measures it, nothing bounds it).
+- Not guaranteed:
+  - an event that got a 503, 500 or no answer (retry it);
+  - events whose 202 was given with weaker settings (`KAFKA_ACKS=0/1`, see the API contract table);
+  - loss of 2 or more replicas before the data is copied further;
+  - loss of the ClickHouse node's disk (one copy until Stage 5);
+  - recovery time (the crash matrix measures it, nothing bounds it).
 
 ### G2 Storage idempotency
-- Claim: any number of deliveries of one `(tenant_id, event_id)` results in exactly one stored row; the stored row never changes once written.
-- Conditions: the primary key `(tenant_id, event_id)` on `events` (migration 0005) in place; `SINK_DEDUP` not disabled (a debug-only switch for experiment C14).
-- Mechanism: `INSERT ... ON CONFLICT (tenant_id, event_id) DO NOTHING` in the same transaction as the `sink_offsets` progress row (S3-F2). A row not inserted is a duplicate, counted by cause. Event ids are scoped by tenant.
+- Claim: any number of deliveries of one `(tenant_id, event_id)` results in exactly one row as a correct query sees it (`FINAL`, as the query API reads), and in exactly one row as stored once the background merge has run.
+  - A batch inserted again (a retry, or the same range re-read after a crash) is dropped whole by ClickHouse and stores nothing.
+- Conditions:
+  - `events_raw` is a `ReplacingMergeTree` with `event_id` in its sorting key (`clickhouse/migrations/0001_events_raw.sql`).
+  - Queries read `FINAL`.
+  - The dedup token is on (`CH_DEDUP_TOKEN`, default true; false is debug-only, for W8), and the re-inserted batch is among the last 1000 inserts (`non_replicated_deduplication_window`).
+- Mechanism (ADR 0010):
+  - Each batch carries an insert dedup token (`topic@id:partition:first-last`). After a crash, a backlog is cut into the same batches again, so the token matches and the block is dropped.
+  - Any other copy (other batch boundaries, a resend, a replay) has the same sorting key, so `FINAL` collapses it at read time and the merge removes it.
+  - Event ids are scoped by tenant: the tenant is part of the key.
 - Proved by: [test: G2.same-chunk-twice] [test: G2.tenant-scope] [test: G2.conflict] [test: G2.crash-matrix] [test: G9.reprocessed]
-- Not guaranteed: which copy wins if two copies of one key differ in content: the first committed wins, the others are counted as conflicts (`ep_sink_conflicting_duplicates_total`) and never overwrite it (a client bug: the API rejects it within its window, G8).
+- Not guaranteed:
+  - What a plain query (without `FINAL`) sees before the merge: copies are counted twice until then, and ClickHouse decides when to merge.
+  - Which copy wins when two copies of one key differ in content: the LATER inserted one (`inserted_at` is the version). Stage 3's Postgres kept the first.
+  - Which `received_at` a resent event keeps. A resend through the API that passes its dedup (`IDEM_ENABLED=false`, Redis down with the open policy, or after `IDEM_TTL_S`) is a new request with a later `received_at`. The stored row keeps the event (`type`, `occurred_at`, payload) and the `received_at` of the copy inserted last. A replay of the SAME record (an offset reset, a DLQ replay) carries the original `received_at` (G3, G5).
+  - A reused `event_id` with a different `type` or `occurred_at`: another sorting key, so it is stored as a second row. This is a client bug the API rejects within its window (G8).
 
 ### G3 Replay safety
-- Claim: replaying any range of `events.raw`, any number of times, or replaying dead letters with the DLQ tool, does not change stored data: the stored set and its content are byte-for-byte the same, and every replayed record is a counted duplicate.
+- Claim: replaying any range of `events.raw` any number of times, or replaying dead letters with the DLQ tool, does not change what a correct query sees: the stored set and its content under `FINAL` are byte-for-byte the same.
+  - Every replayed record is either dropped by its batch token (counted by the sink) or stored as a copy that the merge removes.
 - Conditions: G2's conditions; the records are still in the topic (retention 24 h for `events.raw`, 7 days for `events.dlq`).
-- Mechanism: G2's key. The DLQ tool re-injects the original bytes and headers (original `received_at` included), marks a dead letter only after Kafka acknowledged it, and a re-run after a crash only replays what was not marked.
+- Mechanism:
+  - G2's key and token.
+  - The DLQ tool re-injects the original bytes and headers, the original `received_at` included.
+  - It marks a dead letter only after Kafka acknowledged it, and a re-run after a crash replays only what was not marked.
 - Proved by: [test: G3.triple-replay] [test: G3.range-replay] [test: G3.replay-twice] [test: G3.replay-crash] [test: G2.crash-matrix]
-- Not guaranteed: replaying data that retention already deleted; replaying with a newer consumer whose parsing changed meaning (schema evolution is governed separately, G10).
+- Not guaranteed: replaying data that retention already deleted; replaying with a newer sink whose parsing changed meaning (schema evolution is governed separately, G10).
 
 ### G4 Ordering
-- Claim: events with the same Kafka key (the tenant, `KAFKA_KEY_MODE=tenant`) are in one partition of `events.raw`, in the order the API acknowledged them. There is no order across keys. A record that went through a retry tier is stored after later events of the same key.
-- Conditions: the client sends a key's next event after the previous one's 202 (concurrent requests have no defined order); the idempotent producer (on by default) so a broker retry cannot reorder a batch; the partition count of `events.raw` is not changed.
-- Mechanism: key = tenant, one partition per key, idempotent producer with ordered in-flight requests. Storage does not depend on arrival order (G5), which is why the retry tiers may store late.
+- Claim: events with the same Kafka key (the tenant, `KAFKA_KEY_MODE=tenant`) are in one partition of `events.raw`, in the order the API acknowledged them. There is no order across keys.
+  - Storage does not depend on order: an event stored after newer ones (a retried batch, a replay) is stored exactly the same.
+- Conditions:
+  - The client sends a key's next event after the previous one's 202 (concurrent requests have no defined order).
+  - The idempotent producer is on (the default), so a broker retry cannot reorder a batch.
+  - The partition count of `events.raw` is not changed.
+- Mechanism: key = tenant, one partition per key, idempotent producer with ordered in-flight requests. Storage is a set keyed by `(tenant_id, type, occurred_at, event_id)`; no write depends on arrival order (G5).
 - Proved by: [test: G4.per-key-order] [test: G5.retry-late]
-- Not guaranteed: global ordering; ordering of events sent concurrently; order of rows in Postgres (query by `occurred_at`); order with `KAFKA_KEY_MODE=event`.
+- Not guaranteed:
+  - global ordering;
+  - ordering of events sent concurrently;
+  - order of rows in ClickHouse (they are sorted by the key; query by `occurred_at`);
+  - order with `KAFKA_KEY_MODE=event`.
 
 ### G5 Late and out-of-order data
 - Claim: events are stored correctly whatever their lateness or arrival order (shuffled, minutes to a day late, retried after newer events, replayed from the DLQ months later), keeping `occurred_at` exactly (UTC, milliseconds) and the original server `received_at`.
-- Conditions: `occurred_at` is an RFC 3339 time with a zone, within the clock-skew bounds checked at the API against `received_at`: at most `OCCURRED_AT_MAX_FUTURE_S` (300 s) ahead and `OCCURRED_AT_MAX_PAST_DAYS` (365 days) behind; otherwise 422 (`occurred_at_in_future` / `occurred_at_too_old`) or 400 (no zone).
-- Mechanism: set semantics of G2 (no write depends on order: review in ADR 0008); `received_at` set by the API and carried inside the record; bounds only at the API, never at the sink (S3-F8).
+- Conditions: `occurred_at` is an RFC 3339 time with a zone, within the clock-skew bounds checked at the API against `received_at`:
+  - at most `OCCURRED_AT_MAX_FUTURE_S` (300 s) ahead, or 422 `occurred_at_in_future`;
+  - at most `OCCURRED_AT_MAX_PAST_DAYS` (365 days) behind, or 422 `occurred_at_too_old`;
+  - without a zone: 400.
+- Mechanism:
+  - The set semantics of G2 (review in ADR 0008).
+  - A late event lands in its own day's partition of `events_raw`.
+  - `received_at` is set by the API and carried inside the record.
+  - The bounds are checked only at the API, never at the sink (S3-F8).
 - Proved by: [test: G5.property] [test: G5.property-pipeline] [test: G5.reorder-late] [test: G5.retry-late] [test: G5.replay-late] [test: G5.skew]
-- Not guaranteed: sub-millisecond precision (extra digits are truncated, documented); what "late" means for queries and aggregates (the analytics layer's job, later stages); events outside the skew bounds.
+- Not guaranteed:
+  - sub-millisecond precision (extra digits are truncated, documented);
+  - what "late" means for aggregates (the processor's watermark and allowed lateness, S4-F3);
+  - events outside the skew bounds.
 
 ### G6 Failure handling
-- Claim: a failing record cannot block its partition indefinitely and is never silently dropped: it is retried within limits (retry tiers with `not_before`), then quarantined in `events.dlq` with full metadata and one `dlq_meta` row, and can be replayed safely. A dependency outage (Postgres, registry) pauses the partition instead of dead-lettering, and nothing is lost.
-- Conditions: retry tiers enabled (default), the DLQ topic writable; the classifier puts the error in the right class (a misclassification is experiment C9).
-- Mechanism: one classifier, four actions (dead-letter, isolate then dead-letter, retry tier, block); bisection isolates a bad row among good ones; tiers at 5 s / 60 s / 10 min with jitter and a rate limit; DLQ publish, then `dlq_meta`, then offset commit (S3-F5); the replay tool with dry run, pre-check and loop guard (S3-F6).
-- Proved by: [test: G6.transient-recovers] [test: G6.never-recovers] [test: G6.permanent] [test: G6.poison-in-batch] [test: G6.outage] [test: G6.rate-limit] [test: G6.replay-dry-run] [test: G6.replay-execute] [test: G6.replay-filters] [test: G6.replay-loop-guard] [test: G6.dlq-reindex] [test: G2.crash-matrix]
-- Not guaranteed: how long a record stays in flight (up to about 11 minutes through all tiers); that a dead letter is published only once (a crash republishes it, counted, one `dlq_meta` row); keeping dead letters beyond the DLQ topic's 7-day retention unless replayed or exported.
+- Claim: a failing record is never silently dropped or skipped.
+  - Bad data (an undecodable record, or a row ClickHouse rejects as data) is isolated by bisecting its batch and quarantined in `events.dlq` with full metadata and one `dlq_meta` row. The rest of the batch is stored, and the dead letter can be replayed safely.
+  - Every other failure (ClickHouse or the registry down or slow, an unknown error) pauses only that partition and retries the SAME batch with the SAME token until it succeeds. It is never dead-lettered, never skipped, and nothing is lost.
+- Conditions:
+  - The DLQ topic and `dlq_meta` (Postgres) are writable, with `SINK_DLQ_ENABLED=true` (the default; false makes a poison record block its partition).
+  - The ClickHouse error classifier puts the error in the right class (`packages/clickhouse` `classifyChError`).
+- Mechanism (S4-F1; S3-F5 and S3-F6 for the DLQ path and the replay tool):
+  - Three classes: permanent data errors are bisected and dead-lettered; retryable and config errors block the partition and are retried with backoff and jitter.
+  - Dead letter: publish to `events.dlq`, then `dlq_meta`, then commit the offset.
+  - The replay tool has a dry run, a pre-check and a loop guard.
+- Proved by: [test: G6.transient-recovers] [test: G6.never-recovers] [test: G6.permanent] [test: G6.poison-in-batch] [test: G6.outage] [test: G6.replay-dry-run] [test: G6.replay-execute] [test: G6.replay-filters] [test: G6.replay-loop-guard] [test: G6.dlq-reindex] [test: G2.crash-matrix]
+- Not guaranteed:
+  - How long a retryable failure holds its partition: until the cause is fixed, while the lag grows. Alert on `ep_ch_sink_consumer_lag` and `ep_ch_sink_retries_total`.
+  - Stage 3's per-row retry tiers (`events.retry.{1,2,3}`, bounded in-flight time) were retired with `consumer-sink`.
+  - That a dead letter is published only once: a crash republishes it, and the unique source key keeps one `dlq_meta` row.
+  - Keeping dead letters beyond the DLQ topic's 7-day retention, unless they are replayed or exported.
 
 ### G7 Config change events
 - Claim: a tenant config change is published to `config.changed` at least once if and only if its transaction committed. A rejected or rolled-back change (412, 400, error, crash before commit) is never published. A consumer applying by version (`applyIfNewer`) ends on the latest config despite duplicates and reordering.
@@ -67,14 +130,25 @@ Reference: [API contract](api-contract.md) · [crash matrix](generated/crash-mat
 - Not guaranteed: API dedup after `IDEM_TTL_S`, after Redis data loss, or while Redis is down with the open policy (G2 still holds in all three); a second copy when the API dies between produce and complete (the crash matrix shows it, G2 absorbs it).
 
 ### G9 Duplicate visibility
-- Claim: every duplicate dropped is counted at the layer that dropped it (API: replayed / in progress / key reused; sink: by cause reprocessed, redelivered, unknown; conflicts), and the audit reconciles a run to an unexplained difference of 0.
-- Conditions: the counters of the processes involved are complete for the run (a restarted process resets its counters; the audit then reports best effort).
-- Mechanism: per-layer metrics (`ep_idem_requests_total`, `ep_sink_duplicates_total{cause}`, ...) and `make audit` check J: committed - new rows - new dead letters - redelivered - unknown = 0 (S3-F3).
+- Claim: every duplicate is visible at the layer that stopped it, and the audit reconciles a run to an unexplained difference of 0.
+  - **API:** replayed, in progress, key reused.
+  - **Sink:** rows ClickHouse dropped by their batch token.
+  - **Storage:** copies not merged yet, visible as rows as stored minus rows under `FINAL`.
+  - **Audit:** every record the sink's group committed is read back from the log and found as a stored first copy, an extra copy (conflicting content counted), or a dead letter.
+- Conditions:
+  - For the sink's counters: the process ran the whole run (a restarted process resets them; the audit then reports best effort).
+  - For the audit: the run's committed range is still in the topic.
+- Mechanism:
+  - Per-layer metrics: `ep_idem_requests_total`, `ep_ch_sink_rows_deduplicated_total`, `ep_ch_sink_dedup_token_hits_total`.
+  - `make audit` (S3-F3, ported in S4-F9) runs check J, `committed = first copies stored + extra copies + dead-lettered + missing`, with missing = 0. Each record is looked up by key in `events_raw FINAL` and by source offset in `dlq_meta`, so the merges cannot change the answer.
+  - Check G reports where each duplicate was absorbed.
 - Proved by: [test: G9.replay-api] [test: G9.redelivered] [test: G9.reprocessed] [test: G9.conflict] [test: G9.metrics-present] [test: G9.audit-resend] [test: G9.audit-redelivered]
-- Not guaranteed: an exact split between "reprocessed" and "redelivered" for a duplicate whose first copy came from another consumer group (it shows as unknown).
+- Not guaranteed:
+  - A live count of the copies ClickHouse stores: it answers such an insert exactly like a new one. They are counted by the audit from the log, and visible as stored minus `FINAL` until the merge.
+  - The Stage 3 split of sink duplicates into "reprocessed" and "redelivered".
 
 ### G10 Schema compatibility
-- Claim: every value on `events.raw` is Avro with a registered schema id, and no schema change that breaks a reader or a writer can be registered: the whole history of each subject is checked under `FULL_TRANSITIVE`, in CI. A record with an unknown schema id is dead-lettered, a registry outage never is.
+- Claim: every value on `events.raw` is Avro with a registered schema id, and no schema change that breaks a reader or a writer can be registered: the whole history of each subject is checked under `FULL_TRANSITIVE`, in CI. A record with an unknown schema id is dead-lettered by the sink; a registry outage never is (the partition pauses).
 - Conditions: schemas registered by the deploy step (`make schemas`), never by the services; the CI `schema-check` job passes.
 - Mechanism: Confluent wire format, own registry client, producer looks its id up once, consumer prefetches writer schemas (S3-F7); `tools/schema-check` with compatible and incompatible fixtures.
 - Proved by: [test: G10.history] [test: G10.fixtures] [test: G10.avro-e2e] [test: G10.unknown-id] [test: G10.registry-down-producer] [test: G10.registry-down-startup] [test: G10.registry-down-consumer]
@@ -87,29 +161,33 @@ Each of these is out of scope on purpose, with the reason:
 - **Global ordering** across tenants or partitions: one partition per key is what scales (G4).
 - **Exactly-once delivery** anywhere: duplicates travel and are absorbed or counted ([where exactly-once stops](#where-exactly-once-stops)).
 - **API dedup beyond the Redis window, after Redis loss, or with `IDEM_FAILURE_POLICY=open` while Redis is down:** storage dedup still holds (G2); the API layer is an optimization that reduces duplicate traffic.
-- **Visibility latency:** an accepted event is visible in Postgres *eventually*. The target (5 s, `ep_event_freshness_seconds`) is a measured objective, not a guarantee: a slow or down database grows the lag without losing data.
+- **Visibility latency:** an accepted event is visible in ClickHouse *eventually*. The sink's batching (`CH_FLUSH_INTERVAL_MS`, 1 s) and the target (`ep_ch_sink_ingest_to_stored_seconds`, end to end `ep_freshness_seconds`, S4-F8) are measured objectives, not guarantees: a slow or down ClickHouse grows the lag without losing data.
 - **Ordering of `config.changed` with `RELAY_MODE=multi`** (G7), and exactly-once publishing of it.
 - **Durability under weaker settings** (`KAFKA_ACKS=0/1`, `min.insync.replicas=1`) or with two replicas lost at once.
-- **Retention:** nothing is kept in Kafka beyond the topics' retention (24 h `events.raw`, 7 days `events.dlq` and the retry tiers); Postgres is the system of record.
+- **Retention:** nothing is kept in Kafka beyond the topics' retention (24 h `events.raw`, 7 days `events.dlq`). ClickHouse `events_raw` is the system of record for events, on one node until Stage 5.
 - **Anything without a test in this document.**
 
 ## Where exactly-once stops
 
 - **Kafka's idempotent producer** (on by default) removes duplicates caused by the producer's *own* retries to a broker, within one producer session. It does not help when the API crashes after producing and the client retries (a new request), or when a new producer instance sends again.
-- **Kafka transactions** would make read-process-write *inside Kafka* atomic (consume, produce, commit offsets together). They cannot include the Postgres write, so they would not make the sink exactly-once; EventPulse does not use them.
-- **What EventPulse gives:** at-least-once delivery end to end (a 202 means acknowledged by Kafka on 2 replicas; offsets are committed only after the database commit), plus idempotent storage on `(tenant_id, event_id)`. Result: an **exactly-once effect in Postgres**, and nothing more. Downstream consumers of `events.raw`, `events.dlq` and `config.changed` see duplicates and must be idempotent themselves (dedup on `event_id`, or apply by version).
+- **Kafka transactions** would make read-process-write *inside Kafka* atomic (consume, produce, commit offsets together). They cannot include the ClickHouse insert, so they would not make the sink exactly-once; EventPulse does not use them.
+- **What EventPulse gives:**
+  - at-least-once delivery end to end: a 202 means acknowledged by Kafka on 2 replicas, and offsets are committed only after ClickHouse acknowledged the insert;
+  - plus idempotent storage on `(tenant_id, event_id)`: a token per batch, and `ReplacingMergeTree` read with `FINAL`.
+- **Result:** an **exactly-once effect for queries that read `FINAL`** (and, after the merge, in the table itself), and nothing more.
+- **Downstream consumers** of `events.raw`, `events.dlq` and `config.changed` see duplicates and must be idempotent themselves (dedup on `event_id`, or apply by version).
 
 ## Crash matrix
 
-The generated table [generated/crash-matrix.md](generated/crash-matrix.md) (data: [generated/crash-matrix.json](generated/crash-matrix.json)) has one row per named crash point (`packages/fault-injector/src/points.ts`): consumer, API, retry tier, DLQ, replay tool, outbox relay and admin API. For each: the process is SIGKILLed at that exact point, restarted, and the pipeline is run to the end; the row records duplicates produced, records processed again, stored twice (must be 0), lost (must be 0) and recovery time. Its header carries the run date and commit. It is regenerated by every `make correctness` and is part of `[test: G2.crash-matrix]`; `guarantee-check` fails if it is older than the last change to the list of crash points, misses a point, or shows a loss or a double store.
+The generated table [generated/crash-matrix.md](generated/crash-matrix.md) (data: [generated/crash-matrix.json](generated/crash-matrix.json)) has one row per named crash point (`packages/fault-injector/src/points.ts`): API, dead-letter path, replay tool, outbox relay, admin API, and (Stage 4) the raw sink, the aggregate sink and the processor. The Postgres sink's `consumer:*` and the retry tiers' `retry:*` points were retired with them in S4-F9 (old names map to `raw-sink:*`). For each: the process is SIGKILLed at that exact point, restarted, and the pipeline is run to the end; the row records duplicates produced, records processed again, stored twice as a correct (`FINAL`) query sees it (must be 0), lost (must be 0) and recovery time. Its header carries the run date and commit. It is regenerated by every `make correctness` and is part of `[test: G2.crash-matrix]`; `guarantee-check` fails if it is older than the last change to the list of crash points, misses a point, or shows a loss or a double store.
 
 ## How this is checked
 
 | Where | What runs | Result |
 | --- | --- | --- |
-| Locally, `make test-e2e` | consumer-sink and ingest-api e2e suites (Kafka, Postgres test database, Redis) | `docs/generated/test-reports/{consumer-sink-e2e,ingest-api-e2e}.json` |
-| Locally, `make correctness` | the correctness suite: crash matrix, replays, retry and DLQ, DLQ replay tool, outbox, event time, durability, ordering | `docs/generated/test-reports/correctness.json`, `docs/generated/crash-matrix.{md,json}` |
-| Locally or CI, `make guarantees` | `tools/guarantee-check` | fails on any problem listed at the top |
+| Locally, `make test-e2e` | ingest-api, sink-clickhouse (G2 storage keys) and query-api e2e suites (Kafka, Postgres and ClickHouse test databases, Redis) | `docs/generated/test-reports/{ingest-api-e2e,sink-clickhouse-e2e,query-api-e2e}.json` |
+| Locally, `make correctness` | the correctness suite against ClickHouse: crash matrix, replays, failure handling and DLQ, DLQ replay tool, outbox, event time, durability, ordering, storage inventory | `docs/generated/test-reports/correctness.json`, `docs/generated/crash-matrix.{md,json}` |
+| Locally or CI, `make guarantees` | `scripts/check-no-pg-events.sh` (no SQL on the retired Postgres `events` table), then `tools/guarantee-check` | fails on any problem listed at the top |
 | CI, job `guarantees` | `make guarantees` on the committed files | blocks the merge |
 
-Each stamped report records the commit and a hash of every source and test file it ran against. In CI the checker recomputes that hash from the checkout: if any source or test file changed after the suites ran (for example a test id was renamed), the report is stale and the job fails until the suites are run again and their reports committed. The infrastructure-heavy suites are not run in CI (they need the Kafka cluster, Redis, the registry and Postgres); the committed reports are the evidence, and the hash makes them impossible to reuse for other code.
+Each stamped report records the commit and a hash of every source and test file it ran against. In CI the checker recomputes that hash from the checkout: if any source or test file changed after the suites ran (for example a test id was renamed), the report is stale and the job fails until the suites are run again and their reports committed. The infrastructure-heavy suites are not run in CI (they need the Kafka cluster, Redis, the registry, Postgres and ClickHouse); the committed reports are the evidence, and the hash makes them impossible to reuse for other code.

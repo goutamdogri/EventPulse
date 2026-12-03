@@ -11,7 +11,7 @@ COMPOSE_RUNTIME := docker compose -f infra/compose/docker-compose.runtime.yml
 # runtime services. Expanded only when a recipe uses it.
 group_services = $(shell cd infra/compose && comm -23 <(docker compose -f docker-compose.runtime.yml -f docker-compose.$(1).yml config --services | sort) <(docker compose -f docker-compose.runtime.yml config --services | sort))
 COMPOSE_KAFKA := docker compose -f infra/compose/docker-compose.kafka.yml
-SINK          := pnpm --filter @eventpulse/consumer-sink
+PGMIGRATE     := pnpm --filter @eventpulse/pg-migrate
 API           := pnpm --filter @eventpulse/ingest-api
 ADMIN         := pnpm --filter @eventpulse/admin-api
 RELAY         := pnpm --filter @eventpulse/outbox-relay
@@ -37,17 +37,22 @@ help: ## List targets
 	@awk 'BEGIN {FS = ":.*## "} /^# ---/ {printf "\n%s\n", substr($$0, 7)} /^[a-z0-9-]+:.*## / {printf "  make %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 # --- Pipeline ---
-.PHONY: up down lag audit reset
-up: ## Whole pipeline: containers (ClickHouse too), topics, migrations, schemas, tenants, build, consumer-sink, ingest-api, admin-api, outbox-relay, sink-clickhouse, processor
+.PHONY: up down lag audit reset retire-pg-sink pg-drop-archive
+up: ## Whole pipeline: containers (ClickHouse too), topics, migrations, schemas, tenants, build, ingest-api, admin-api, outbox-relay, sink-clickhouse, processor, query-api
 	scripts/up.sh
-down: ## Stop the six services gracefully (containers keep running)
+down: ## Stop the services gracefully (containers keep running)
 	scripts/down.sh
-lag: ## Consumer group lag per partition
-	scripts/lag.sh
-audit: ## Load + reconciliation: make audit RATE=500 DURATION=30s [RUN=a1b2c3d4] [RESEND=0.1]
-	RATE=$(or $(RATE),200) DURATION=$(or $(DURATION),30s) $(if $(RUN),RUN_ID=$(RUN)) $(if $(RESEND),RESEND_FRACTION=$(RESEND)) scripts/audit.sh run
-reset: ## DESTRUCTIVE clean slate: truncate events, recreate topics, delete the group (asks first)
+lag: ## Consumer group lag per partition (default group sink-clickhouse; GROUP=processor ...)
+	scripts/lag.sh $(if $(GROUP),--group $(GROUP))
+audit: ## Load + reconciliation against ClickHouse (+ Path B vs reference): make audit RATE=500 DURATION=30s [RUN=a1b2c3d4] [RESEND=0.1] [AGG=off]
+	@pnpm --filter @eventpulse/kafka-config --filter @eventpulse/clickhouse --filter @eventpulse/schema --filter @eventpulse/sink-common --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null
+	RATE=$(or $(RATE),200) DURATION=$(or $(DURATION),30s) $(if $(RUN),RUN_ID=$(RUN)) $(if $(RESEND),RESEND_FRACTION=$(RESEND)) $(if $(AGG),AUDIT_AGG=$(AGG)) scripts/audit.sh run
+reset: ## DESTRUCTIVE clean slate: empty events_raw and the aggregates, recreate topics, delete the groups (asks first)
 	scripts/reset.sh
+retire-pg-sink: ## S4-F9 one-off: drain the Postgres sink's groups, delete them, apply 0011 (events -> events_stage3_archive) [ARGS=--force]
+	scripts/retire-pg-sink.sh $(ARGS)
+pg-drop-archive: ## DESTRUCTIVE: drop events_stage3_archive (the Stage 1-3 events table, kept after S4-F9; asks first)
+	scripts/retire-pg-sink.sh --drop-archive
 
 # --- Infrastructure ---
 .PHONY: infra-up infra-down runtime-up monitoring-up monitoring-down test-infra-up test-infra-down kafka-up kafka-down toxiproxy
@@ -142,17 +147,17 @@ path-a-backfill: ## One-off: copy events_raw rows older than the Path A views in
 	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null
 	$(CH_ENV) tools/agg-compare/src/cli.ts backfill-path-a
 
-# --- Database (db/migrations, run through consumer-sink, which owns the events table) ---
+# --- Database (db/migrations, through tools/pg-migrate; DATABASE_URL of services/sink-clickhouse/.env[.test]) ---
 .PHONY: migrate migrate-down migrate-test migrate-new
-migrate: ## Apply pending migrations to the dev database (services/consumer-sink/.env)
-	$(SINK) migrate:up
+migrate: ## Apply pending migrations to the dev database (services/sink-clickhouse/.env)
+	$(PGMIGRATE) migrate:up
 migrate-down: ## Roll back the LAST migration on the dev database
-	$(SINK) migrate:down
-migrate-test: ## Apply pending migrations to the test database (services/consumer-sink/.env.test)
-	$(SINK) migrate:test
+	$(PGMIGRATE) migrate:down
+migrate-test: ## Apply pending migrations to the test database (services/sink-clickhouse/.env.test)
+	$(PGMIGRATE) migrate:test
 migrate-new: ## New migration file: make migrate-new NAME=add_something
 	@test -n "$(NAME)" || { echo "usage: make migrate-new NAME=add_something"; exit 2; }
-	$(SINK) migrate:new $(NAME)
+	$(PGMIGRATE) migrate:new $(NAME)
 
 # --- Schemas (S3-F7: schemas/, tools/schema-check, Schema Registry on :8081) ---
 .PHONY: schemas schema-check schema-check-against schema-fixtures
@@ -204,33 +209,28 @@ outbox: ## Outbox backlog, oldest unpublished age, relay leader (from the relay'
 	@curl -sf localhost:8021/debug/stats | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(JSON.stringify({leader:j.is_leader,backlog:j.backlog,published:j.relay.published,republished:j.relay.republished,failed_cycles:j.relay.failedCycles,last_error:j.relay.lastError},null,2))})' || echo "outbox-relay not reachable on :8021"
 
 # --- Build and run single services ---
-.PHONY: build api-start api-start-pinned consumer-start consumer-start-pinned
-build: ## Build the shared packages and the six services
-	$(API) build && $(SINK) build && $(ADMIN) build && $(RELAY) build && $(CHSINK) build && $(PROC) build
+.PHONY: build api-start api-start-pinned
+build: ## Build the shared packages and the services
+	$(API) build && $(ADMIN) build && $(RELAY) build && $(CHSINK) build && $(PROC) build && $(QAPI) build
 api-start: ## ingest-api on :8000 (services/ingest-api/.env), foreground
 	$(API) start:prod
 api-start-pinned: ## Same, pinned with taskset to SERVER_CPUS (default 0,6)
 	$(API) start:pinned
-consumer-start: ## consumer-sink on :8001 (services/consumer-sink/.env), foreground
-	$(SINK) start:prod
-consumer-start-pinned: ## Same, pinned with taskset to CONSUMER_CPUS (default 0,6)
-	$(SINK) start:pinned
 
 # --- Tests ---
 .PHONY: test test-e2e test-e2e-ch stream correctness crash-matrix test-all guarantees
 test: ## Unit tests of every package, service, tool and the correctness suite (no infrastructure)
 	pnpm --filter "./packages/*" build >/dev/null
 	pnpm $(UNIT_PACKAGES) --workspace-concurrency=1 test
-test-e2e: toxiproxy migrate-test ch-migrate-test ## Service e2e suites (Kafka + test databases): consumer-sink, ingest-api, sink-clickhouse, query-api; writes their test reports
+test-e2e: toxiproxy migrate-test ch-migrate-test ## Service e2e suites (Kafka + test databases): ingest-api, sink-clickhouse, query-api; writes their test reports
 	@mkdir -p $(REPORT_TMP)
-	$(SINK) test:e2e $(call json_report,consumer-sink-e2e); $(call stamp,consumer-sink-e2e)
 	$(API) test:e2e $(call json_report,ingest-api-e2e); $(call stamp,ingest-api-e2e)
 	$(CHSINK) test:e2e $(call json_report,sink-clickhouse-e2e); $(call stamp,sink-clickhouse-e2e)
 	$(QAPI) test:e2e $(call json_report,query-api-e2e); $(call stamp,query-api-e2e)
 test-e2e-query: migrate-test ch-migrate-test ## Only the query-api e2e suite (S4-F8: scoping, row policy, correctness, pagination); writes its report
 	@mkdir -p $(REPORT_TMP)
 	$(QAPI) test:e2e $(call json_report,query-api-e2e); $(call stamp,query-api-e2e)
-test-e2e-ch: toxiproxy migrate-test ch-migrate-test ## Only the sink-clickhouse e2e suite (S4-F1); writes its test report
+test-e2e-ch: toxiproxy migrate-test ch-migrate-test ## Only the sink-clickhouse e2e suite (S4-F1, G2 storage keys); writes its test report
 	@mkdir -p $(REPORT_TMP)
 	$(CHSINK) test:e2e $(call json_report,sink-clickhouse-e2e); $(call stamp,sink-clickhouse-e2e)
 stream: migrate-test ch-migrate-test ## Stage 4 stream suite (tests/stream: Path A vs the SQL reference, later the processor); writes its report
@@ -239,9 +239,10 @@ stream: migrate-test ch-migrate-test ## Stage 4 stream suite (tests/stream: Path
 correctness: toxiproxy migrate-test ch-migrate-test ## Correctness suite (crash matrix, replay, retry, DLQ replay, outbox, time, G1/G4): regenerates the matrix + report
 	@mkdir -p $(REPORT_TMP)
 	$(CORRECTNESS) test:e2e $(call json_report,correctness); $(call stamp,correctness)
-crash-matrix: toxiproxy migrate-test ch-migrate-test ## Only the crash matrix; one point: make crash-matrix ONLY=consumer:after-db-commit
+crash-matrix: toxiproxy migrate-test ch-migrate-test ## Only the crash matrix; one point: make crash-matrix ONLY=raw-sink:after-insert-before-commit
 	$(if $(ONLY),CRASH_MATRIX_ONLY=$(ONLY)) $(CORRECTNESS) crash-matrix
 test-all: test test-e2e stream correctness guarantees ## Everything above, in order
-guarantees: ## Every claim of docs/delivery-guarantees.md proved by a passing, current test; crash matrix complete (what CI runs)
+guarantees: ## Every claim of docs/delivery-guarantees.md proved by a passing, current test; crash matrix complete; no Postgres events outside the archive (what CI runs)
 	pnpm --filter @eventpulse/fault-injector build >/dev/null
+	scripts/check-no-pg-events.sh
 	$(GCHECK) check

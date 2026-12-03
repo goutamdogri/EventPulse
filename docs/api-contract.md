@@ -1,6 +1,6 @@
 # EventPulse Ingest API Contract
 
-*Current as of Stage 4 step 8 (S3-F1: idempotent ingest, S3-F7: Avro on events.raw, S3-F8: time fields, S3-F4: tenant config admin API, S4-F8: the query API and freshness). Each stage that changes a guarantee updates this file.*
+*Current as of Stage 4 step 9 (S3-F1: idempotent ingest, S3-F7: Avro on events.raw, S3-F8: time fields, S3-F4: tenant config admin API, S4-F8: the query API and freshness, S4-F9: events stored in ClickHouse only). Each stage that changes a guarantee updates this file.*
 
 ## `POST /v1/events`
 
@@ -89,8 +89,8 @@ What the differences between the three times mean:
 
 | Difference | Meaning | Metrics |
 | --- | --- | --- |
-| `received_at - occurred_at` | lateness of the client: offline buffering, a mobile app sending hours later | `ep_event_lateness_seconds` at the API, `ep_sink_lateness_seconds` at the sink |
-| `stored_at - received_at` | delay of the pipeline | `ep_event_freshness_seconds` |
+| `received_at - occurred_at` | lateness of the client: offline buffering, a mobile app sending hours later | `ep_event_lateness_seconds` at the API (`ep_sink_lateness_seconds` at the sink until S4-F9; in storage: `received_at - occurred_at` of `events_raw`) |
+| `inserted_at - received_at` (ClickHouse `events_raw`; `stored_at` in the Stage 1-3 Postgres table) | delay of the pipeline | `ep_ch_sink_ingest_to_stored_seconds` (`ep_event_freshness_seconds` until S4-F9) |
 
 ### Clock-skew bounds (422)
 
@@ -136,8 +136,8 @@ If the server runs with weaker settings for an experiment, 202 promises less:
 
 ### What 202 no longer promises
 
-- **The event is not necessarily queryable yet.** It reaches Postgres later, when the `sink-postgres` consumer group processes it (S2-F2). Visibility is **eventual**.
-- Target: visible in Postgres within **5 seconds** of the 202 under normal load. This is tracked as end-to-end freshness (`stored_at - received_at`, metric `ep_event_freshness_seconds`) from S2-F2/S2-F6 on. During a database outage or slow database, ingestion keeps accepting events and the delay grows (consumer lag).
+- **The event is not necessarily queryable yet.** It reaches ClickHouse `events_raw` later, when the `sink-clickhouse` consumer group stores it (S4-F1; until S4-F9 the `sink-postgres` group stored it in Postgres). Visibility is **eventual**.
+- Target: visible within **5 seconds** of the 202 under normal load. The raw layer's freshness is `inserted_at - received_at` (metric `ep_ch_sink_ingest_to_stored_seconds`); the end-to-end freshness through the query API is defined in the query API section (S4-F8). During a ClickHouse outage or slowdown, ingestion keeps accepting events and the delay grows (consumer lag).
 - **No ordering guarantee across tenants.** Events of one tenant go to one partition (key = `tenant_id`), so they keep their append order in the log; this is not yet carried through to queries.
 - **Deduplication has two layers.** The API dedups within the window (above). Whatever gets past it is absorbed at the sink: the key is `(tenant_id, event_id)` (`ON CONFLICT (tenant_id, event_id) DO NOTHING`), so ids are scoped to your tenant, the first stored copy wins, and a resend with **different content** under the same id that reaches the sink (window expired, Redis lost) is ignored and counted as a conflict.
 

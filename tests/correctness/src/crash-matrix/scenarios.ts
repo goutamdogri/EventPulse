@@ -12,8 +12,7 @@ import {
   produceFixed,
   deleteTopic,
   fullyCommitted,
-  groupOffsets,
-  produceEvents,
+  rawStats,
   sleep,
   spawnSink,
   totalCommitted,
@@ -33,59 +32,16 @@ import { metricValue as promValue, produceGolden, readTopic as readStreamTopic, 
 
 export type Scenario = (point: CrashPointInfo, store: StoreProbe) => Promise<CrashResult>;
 
-/** Consumer: N events over 6 partitions, chunks of CHUNK rows, crash on the 4th batch (batch 1 is committed). */
-export const CONSUMER_N = 5000;
-export const CONSUMER_CHUNK = 500;
-
-async function consumerScenario(point: CrashPointInfo, store: StoreProbe): Promise<CrashResult> {
-  const topic = await createTopic(6);
-  const group = `crash-matrix-${randomUUID()}`;
-  const tenant = `crash_${randomUUID().slice(0, 8)}`;
-  const procs: SinkProcess[] = [];
-  try {
-    await produceEvents(topic, CONSUMER_N, { tenant });
-    const common = { CONSUMER_TOPIC: topic, CONSUMER_GROUP_ID: group, SINK_MAX_ROWS: String(CONSUMER_CHUNK), CONSUMER_SESSION_TIMEOUT_MS: '10000' };
-
-    const crashing = spawnSink({ ...common, DEBUG_FAULTS: 'true', FAULTS: `${point.name}@b4` });
-    procs.push(crashing);
-    const exit = await Promise.race([crashing.exited, sleep(60_000).then(() => null)]);
-    const crashed = exit?.signal === 'SIGKILL' && crashing.log.join('').includes(`CRASH_AT=${point.name}`);
-    if (!crashed) throw new Error(`${point.name}: process did not crash there (exit ${JSON.stringify(exit)})\n${crashing.log.join('').slice(-3000)}`);
-    const storedAtCrash = await store.countTenant(tenant);
-    const committedAtCrash = await totalCommitted(group, topic);
-
-    const t0 = Date.now();
-    const recovered = spawnSink(common);
-    procs.push(recovered);
-    await waitFor(async () => (await store.countTenant(tenant)) >= CONSUMER_N && (await fullyCommitted(group, topic)), 90_000, `${point.name}: recovery`);
-    const recoveryMs = Date.now() - t0;
-    await sleep(300);
-    const st = await recovered.stats();
-
-    const fp = await store.fingerprint(tenant);
-    const inLog = (await withAdmin((a) => a.fetchTopicOffsets(topic))).reduce((s, p) => s + Number(p.high), 0);
-    return {
-      point: point.name,
-      component: point.component,
-      description: point.description,
-      sent: CONSUMER_N,
-      duplicatesProduced: inLog - CONSUMER_N,
-      storedAtCrash,
-      committedAtCrash,
-      duplicatesProcessed: st.duplicates,
-      duplicatesStored: fp.rows - fp.distinct,
-      lost: CONSUMER_N - fp.distinct,
-      recoveryMs,
-      crashed,
-    };
-  } catch (e) {
-    const offsets = await groupOffsets(group, topic).catch(() => null);
-    throw new Error(`${(e as Error).message}\noffsets=${JSON.stringify(offsets)}\nlog=${procs.at(-1)?.log.join('').slice(-2000)}`);
-  } finally {
-    await Promise.all(procs.map((p) => p.stop()));
-    await deleteTopic(topic);
-    await store.cleanup(tenant, group);
-  }
+/**
+ * Duplicates the raw sink absorbed for a tenant: rows ClickHouse dropped by their batch token (counted by the sink,
+ * query_log runs ~2 s behind) plus copies stored and not merged yet (rows as stored - rows under FINAL). S4-F9: the
+ * "processed again" column of the matrix for every scenario that ends in events_raw.
+ */
+async function absorbed(store: StoreProbe, tenant: string, sink: SinkProcess): Promise<{ dropped: number; copies: number }> {
+  await sleep(2500);
+  const dropped = (await rawStats(sink)).dedup.rows as number;
+  const copies = (await store.storedCopies(tenant)) - (await store.countTenant(tenant));
+  return { dropped, copies };
 }
 
 /**
@@ -158,11 +114,10 @@ async function apiScenario(point: CrashPointInfo, store: StoreProbe): Promise<Cr
     }
     if (!crashed) throw new Error(`${point.name}: the api never crashed`);
 
-    const sink = spawnSink({ CONSUMER_TOPIC: topic, CONSUMER_GROUP_ID: group, SINK_MAX_ROWS: '100' });
+    const sink = spawnSink({ CONSUMER_TOPIC: topic, CONSUMER_GROUP_ID: group, CH_BATCH_MAX_ROWS: '100' });
     sinks.push(sink);
     await waitFor(async () => (await store.countTenant(tenant)) >= API_N && (await fullyCommitted(group, topic)), 90_000, `${point.name}: sink drained`);
-    await sleep(300);
-    const st = await sink.stats();
+    const ab = await absorbed(store, tenant, sink);
     const fp = await store.fingerprint(tenant);
     return {
       point: point.name,
@@ -172,56 +127,39 @@ async function apiScenario(point: CrashPointInfo, store: StoreProbe): Promise<Cr
       duplicatesProduced: (await logTotal(topic)) - API_N,
       storedAtCrash: answeredAtCrash,
       committedAtCrash: inKafkaAtCrash,
-      duplicatesProcessed: st.duplicates,
+      duplicatesProcessed: ab.dropped + ab.copies,
       duplicatesStored: fp.rows - fp.distinct,
       lost: API_N - fp.distinct,
       recoveryMs,
       crashed,
-      notes: `client: ${seen.networkErrors} network error, ${seen.s409}x 409, ${seen.replayed}x replayed 202`,
+      notes: `client: ${seen.networkErrors} network error, ${seen.s409}x 409, ${seen.replayed}x replayed 202; sink: ${ab.copies} copy(ies) stored until the merge, ${ab.dropped} dropped by token`,
     };
   } finally {
     await Promise.all([...apis.map((p) => p.stop()), ...sinks.map((p) => p.stop())]);
     await deleteTopic(topic);
-    await store.cleanup(tenant, group);
+    await store.cleanup(tenant);
   }
 }
 
 const logTotal = async (topic: string) => (await withAdmin((a) => a.fetchTopicOffsets(topic))).reduce((s, p) => s + Number(p.high), 0);
 
-// --- Retry tiers and DLQ (S3-F5) ---------------------------------------------------------------------------------
-// One sink process (main + retry-tier consumer), throw-away source, tier and DLQ topics. The crashing process is
-// armed with the point; the restarted one runs without any fault, so every record ends up stored (or dead-lettered).
+// --- Dead letters (S3-F5; S4-F9: sink-clickhouse's dead-letter path) ---------------------------------------------
+// One sink process, throw-away source and DLQ topics. Healthy events plus DLQ_POISON records that are not JSON; the
+// crashing process dies at the point on its first dead letter; the restarted one runs without any fault, so every
+// event ends up stored and every poison record dead-lettered (one dlq_meta row each, however often it was published).
 
-const RETRY_N = 300;
-const RETRY_MARKED = 10;
+const DLQ_N = 300;
 const DLQ_POISON = 5;
 
-async function retryLane() {
+async function dlqLaneTopics() {
   const source = await createTopic(3);
-  const tiers = await Promise.all([1, 2, 3].map((n) => createTopicNamed(`${source}-retry-${n}`, 3)));
   const dlq = await createTopicNamed(`${source}-dlq`, 1);
   const id = randomUUID().slice(0, 8);
   const group = `crash-matrix-${id}`;
-  const env = {
-    CONSUMER_TOPIC: source,
-    CONSUMER_GROUP_ID: group,
-    SINK_DLQ_TOPIC: dlq,
-    RETRY_TOPICS: tiers.join(','),
-    RETRY_TIER_DELAYS_MS: '500,500,500',
-    SINK_MAX_ROWS: '100',
-    SINK_RETRY_BASE_MS: '20',
-    SINK_RETRY_MAX_MS: '100',
-    CONSUMER_SESSION_TIMEOUT_MS: '10000',
-  };
-  const cleanup = () => Promise.all([source, ...tiers, dlq].map(deleteTopic));
-  return { source, tiers, dlq, group, retryGroup: `${group}-retry`, env, tenant: `crash_${id}`, cleanup };
+  const env = { CONSUMER_TOPIC: source, CONSUMER_GROUP_ID: group, DLQ_TOPIC: dlq, CH_BATCH_MAX_ROWS: '100', CONSUMER_SESSION_TIMEOUT_MS: '10000' };
+  const cleanup = () => Promise.all([source, dlq].map(deleteTopic));
+  return { source, dlq, group, env, tenant: `crash_${id}`, cleanup };
 }
-
-const sumTopics = async (ts: string[]) => {
-  let n = 0;
-  for (const t of ts) n += await logTotal(t);
-  return n;
-};
 
 /** Raw records that are not JSON (PERMANENT_PARSE -> DLQ at once), keyed so they spread over the partitions. */
 async function producePoisonRaw(topic: string, n: number) {
@@ -234,10 +172,14 @@ async function producePoisonRaw(topic: string, n: number) {
   }
 }
 
-async function crashAndRecover(point: CrashPointInfo, store: StoreProbe, lane: Awaited<ReturnType<typeof retryLane>>, crashEnv: Record<string, string>, done: () => Promise<boolean>) {
+async function dlqScenario(point: CrashPointInfo, store: StoreProbe): Promise<CrashResult> {
+  const lane = await dlqLaneTopics();
+  const metaRows = async () => (await store.dlqMeta(lane.dlq)).length;
   const procs: SinkProcess[] = [];
   try {
-    const crashing = spawnSink({ ...lane.env, DEBUG_FAULTS: 'true', ...crashEnv });
+    await produceFixed(lane.source, lane.tenant, fixedEvents(DLQ_N, 'crash-dlq'));
+    await producePoisonRaw(lane.source, DLQ_POISON);
+    const crashing = spawnSink({ ...lane.env, DEBUG_FAULTS: 'true', FAULTS: `${point.name}@1` });
     procs.push(crashing);
     const exit = await Promise.race([crashing.exited, sleep(60_000).then(() => null)]);
     const crashed = exit?.signal === 'SIGKILL' && crashing.log.join('').includes(`CRASH_AT=${point.name}`);
@@ -247,57 +189,9 @@ async function crashAndRecover(point: CrashPointInfo, store: StoreProbe, lane: A
     const t0 = Date.now();
     const recovered = spawnSink(lane.env);
     procs.push(recovered);
-    await waitFor(done, 90_000, `${point.name}: recovery`);
+    await waitFor(async () => (await store.countTenant(lane.tenant)) >= DLQ_N && (await fullyCommitted(lane.group, lane.source)) && (await metaRows()) >= DLQ_POISON, 90_000, `${point.name}: recovery`);
     const recoveryMs = Date.now() - t0;
-    await sleep(300);
-    return { crashed, storedAtCrash, committedAtCrash, recoveryMs, stats: await recovered.stats() };
-  } finally {
-    await Promise.all(procs.map((p) => p.stop()));
-  }
-}
-
-async function retryScenario(point: CrashPointInfo, store: StoreProbe): Promise<CrashResult> {
-  const lane = await retryLane();
-  try {
-    const events = fixedEvents(RETRY_N, 'crash-retry').map((e, i) => (i % (RETRY_N / RETRY_MARKED) === 0 ? { ...e, payload: { ...e.payload, tag: 'retry-me' } } : e));
-    await produceFixed(lane.source, lane.tenant, events);
-    // The main path fails the marked rows (-> tier 1); the crashing process dies at the point on its first hit.
-    const r = await crashAndRecover(point, store, lane, { FAULT_ERRORS: 'consumer:before-insert=40001x*:marker=retry-me', FAULTS: `${point.name}@1` }, async () => {
-      if ((await store.countTenant(lane.tenant)) < RETRY_N || !(await fullyCommitted(lane.group, lane.source))) return false;
-      for (const t of lane.tiers) if (!(await fullyCommitted(lane.retryGroup, t))) return false;
-      return true;
-    });
-    const fp = await store.fingerprint(lane.tenant);
-    return {
-      point: point.name,
-      component: point.component,
-      description: point.description,
-      sent: RETRY_N,
-      duplicatesProduced: (await logTotal(lane.source)) - RETRY_N,
-      storedAtCrash: r.storedAtCrash,
-      committedAtCrash: r.committedAtCrash,
-      duplicatesProcessed: r.stats.duplicates,
-      duplicatesStored: fp.rows - fp.distinct,
-      lost: RETRY_N - fp.distinct,
-      recoveryMs: r.recoveryMs,
-      crashed: r.crashed,
-      notes: `retry-tier records ${await sumTopics(lane.tiers)} for ${RETRY_MARKED} marked rows, DLQ ${await logTotal(lane.dlq)}`,
-    };
-  } finally {
-    await lane.cleanup();
-    await store.cleanup(lane.tenant, lane.group);
-  }
-}
-
-async function dlqScenario(point: CrashPointInfo, store: StoreProbe): Promise<CrashResult> {
-  const lane = await retryLane();
-  const metaRows = async () => Number((await store.pool.query('select count(*) from dlq_meta where dlq_topic = $1', [lane.dlq])).rows[0].count);
-  try {
-    await produceFixed(lane.source, lane.tenant, fixedEvents(RETRY_N, 'crash-dlq'));
-    await producePoisonRaw(lane.source, DLQ_POISON);
-    const r = await crashAndRecover(point, store, lane, { FAULTS: `${point.name}@1` }, async () =>
-      (await store.countTenant(lane.tenant)) >= RETRY_N && (await fullyCommitted(lane.group, lane.source)) && (await metaRows()) >= DLQ_POISON,
-    );
+    const ab = await absorbed(store, lane.tenant, recovered);
     const fp = await store.fingerprint(lane.tenant);
     const dlqRecords = await logTotal(lane.dlq);
     const meta = await metaRows();
@@ -306,21 +200,22 @@ async function dlqScenario(point: CrashPointInfo, store: StoreProbe): Promise<Cr
       point: point.name,
       component: point.component,
       description: point.description,
-      sent: RETRY_N + DLQ_POISON,
+      sent: DLQ_N + DLQ_POISON,
       duplicatesProduced: dlqRecords - DLQ_POISON, // dead letters published twice (re-read after the crash)
-      storedAtCrash: r.storedAtCrash,
-      committedAtCrash: r.committedAtCrash,
-      duplicatesProcessed: r.stats.duplicates,
+      storedAtCrash,
+      committedAtCrash,
+      duplicatesProcessed: ab.dropped + ab.copies,
       duplicatesStored: fp.rows - fp.distinct,
-      lost: RETRY_N - fp.distinct,
-      recoveryMs: r.recoveryMs,
-      crashed: r.crashed,
-      notes: `DLQ records ${dlqRecords}, dlq_meta rows ${meta} (one per poison record), DLQ duplicates counted ${r.stats.dlq_duplicates}`,
+      lost: DLQ_N - fp.distinct,
+      recoveryMs,
+      crashed,
+      notes: `DLQ records ${dlqRecords}, dlq_meta rows ${meta} (one per poison record); events re-inserted: ${ab.dropped} dropped by token, ${ab.copies} stored until the merge`,
     };
   } finally {
+    for (const p of procs) if (p.proc.exitCode === null && p.proc.signalCode === null) p.proc.kill('SIGKILL');
+    await Promise.all(procs.map((p) => p.exited));
     await lane.cleanup();
-    await store.pool.query('delete from dlq_meta where dlq_topic = $1', [lane.dlq]);
-    await store.cleanup(lane.tenant, lane.group);
+    await store.cleanup(lane.tenant, { dlqTopic: lane.dlq });
   }
 }
 
@@ -344,7 +239,7 @@ async function replayScenario(point: CrashPointInfo, store: StoreProbe): Promise
     const crashing = await runReplayCli(args, { DEBUG_FAULTS: 'true', FAULTS: `${point.name}@${REPLAY_CRASH_AT}` });
     const crashed = crashing.signal === 'SIGKILL' && crashing.stderr.includes(`CRASH_AT=${point.name}`);
     if (!crashed) throw new Error(`${point.name}: replay did not crash there (code ${crashing.code}, signal ${crashing.signal})\n${crashing.stderr.slice(-2000)}`);
-    const marked = async () => Number((await store.pool.query('select count(*) from dlq_meta where dlq_topic = $1 and replayed_at is not null', [lane.dlq])).rows[0].count);
+    const marked = async () => (await lane.metaRows()).filter((r) => r.replayed_at !== null).length;
     const markedAtCrash = await marked();
     const storedAtCrash = await store.countTenant(lane.tenant);
 
@@ -353,11 +248,10 @@ async function replayScenario(point: CrashPointInfo, store: StoreProbe): Promise
     if (again.code !== 0) throw new Error(`${point.name}: re-run failed (${again.code})\n${again.stderr.slice(-2000)}`);
     await waitFor(async () => (await store.countTenant(lane.tenant)) >= REPLAY_N + REPLAY_GOOD && (await marked()) === REPLAY_N && (await fullyCommitted(lane.group, lane.source)), 60_000, `${point.name}: recovery`);
     const recoveryMs = Date.now() - t0;
-    await sleep(300);
-    const st = await sink.stats();
+    const ab = await absorbed(store, lane.tenant, sink);
     const fp = await store.fingerprint(lane.tenant);
     const replayedRecords = (await logTotal(lane.source)) - inLogBefore;
-    const twice = Number((await store.pool.query('select count(*) from dlq_meta where dlq_topic = $1 and replay_count <> 1', [lane.dlq])).rows[0].count);
+    const twice = (await lane.metaRows()).filter((r) => r.replay_count !== 1).length;
     if (twice !== 0) throw new Error(`${point.name}: ${twice} dlq_meta row(s) not marked exactly once`);
     return {
       point: point.name,
@@ -367,7 +261,7 @@ async function replayScenario(point: CrashPointInfo, store: StoreProbe): Promise
       duplicatesProduced: replayedRecords - REPLAY_N, // the record produced before the crash but not marked
       storedAtCrash,
       committedAtCrash: markedAtCrash, // replay: dead letters marked as replayed when the tool died
-      duplicatesProcessed: st.duplicates,
+      duplicatesProcessed: ab.dropped + ab.copies,
       duplicatesStored: fp.rows - fp.distinct,
       lost: REPLAY_N + REPLAY_GOOD - fp.distinct,
       recoveryMs,
@@ -698,9 +592,7 @@ async function readCheckpoint(processorId: string): Promise<{ checkpointId: numb
 }
 
 export const SCENARIOS: Readonly<Record<string, Scenario>> = {
-  consumer: consumerScenario,
   api: apiScenario,
-  retry: retryScenario,
   dlq: dlqScenario,
   replay: replayScenario,
   relay: relayScenario,

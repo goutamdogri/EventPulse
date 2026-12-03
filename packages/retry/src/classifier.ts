@@ -91,7 +91,7 @@ export class Classifier {
 export const DEFAULT_CLASSIFIER = new Classifier();
 export const classifyError = (e: unknown) => DEFAULT_CLASSIFIER.classify(e);
 
-/** A parse error code (consumer-sink parse.ts) -> its class. */
+/** A parse error code (packages/sink-common parse.ts) -> its class. */
 export const classifyParseCode = (code: string): ErrorClass =>
   code === 'unknown_schema_id' || code === 'incompatible_schema' ? 'PERMANENT_SCHEMA' : 'PERMANENT_PARSE';
 

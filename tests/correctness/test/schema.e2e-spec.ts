@@ -1,7 +1,7 @@
 // S3-F7: every event on events.raw uses a registered Avro schema; incompatible changes are rejected.
 //
 // Against the real Schema Registry (localhost:8081, `make schemas` registered events.raw-value) and a real pipeline
-// on throw-away topics and the test database. Registry outages go through Toxiproxy (proxy "registry",
+// on throw-away topics and the test databases (S4-F9: the sink is sink-clickhouse, rows are read from ClickHouse). Registry outages go through Toxiproxy (proxy "registry",
 // localhost:18081, `make toxiproxy`).
 import { randomUUID } from 'node:crypto';
 import { RegistryClient, decodeWire, encodeWire, loadSubjects, schemasDir, subjectSpec } from '@eventpulse/schema';
@@ -14,6 +14,7 @@ import {
   deleteTopic,
   fixedEvents,
   fullyCommitted,
+  metricValue,
   produceFixed,
   readTopic,
   sleep,
@@ -82,7 +83,7 @@ describe('S3-F7 pipeline: Avro on events.raw (API -> Kafka -> sink)', () => {
     return a;
   };
   const startSink = async (env: Record<string, string> = {}) => {
-    const s = spawnSink({ CONSUMER_TOPIC: topic, CONSUMER_GROUP_ID: group, SINK_DLQ_TOPIC: dlqTopic, SINK_MAX_ROWS: '100', ...env });
+    const s = spawnSink({ CONSUMER_TOPIC: topic, CONSUMER_GROUP_ID: group, DLQ_TOPIC: dlqTopic, CH_BATCH_MAX_ROWS: '100', ...env });
     sinks.push(s);
     await waitReady(s);
     return s;
@@ -101,7 +102,7 @@ describe('S3-F7 pipeline: Avro on events.raw (API -> Kafka -> sink)', () => {
     await Promise.all([...apis.map((a) => a.stop()), ...sinks.map((s) => s.stop())]);
     await deleteTopic(topic);
     await deleteTopic(dlqTopic);
-    await store.cleanup(tenant, group);
+    await store.cleanup(tenant, { dlqTopic });
     await store.end();
   });
 
@@ -121,10 +122,9 @@ describe('S3-F7 pipeline: Avro on events.raw (API -> Kafka -> sink)', () => {
 
     const sink = await startSink();
     await waitFor(async () => (await store.countTenant(tenant)) === 150 && (await fullyCommitted(group, topic)), 60_000, '150 rows');
-    const st = await sink.stats();
-    expect(st.schema.ids_in_use).toEqual([registeredId]);
-    expect(st.schema.deserialize_failures).toEqual({});
-    const row = (await store.pool.query(`select payload, schema_version, received_at from events where tenant_id = $1 and type = 'schema.e2e' and payload->>'i' = '7'`, [tenant])).rows[0];
+    expect(metricValue(await sink.metrics(), 'ep_ch_sink_dlq_total')).toBe(0); // every record decoded (Avro and JSON)
+    expect(await store.dlqMeta(dlqTopic)).toEqual([]);
+    const row = (await store.rows(tenant)).find((r) => r.type === 'schema.e2e' && (r.payload as any)?.i === 7);
     expect(row).toMatchObject({ payload: { i: 7, note: 'é' }, schema_version: 1 });
   });
 
@@ -137,8 +137,7 @@ describe('S3-F7 pipeline: Avro on events.raw (API -> Kafka -> sink)', () => {
     const api = apis[0];
     expect((await postEvent(api, apiKey, ev(1000))).status).toBe(202); // a good record after it
     await waitFor(async () => (await store.countTenant(tenant)) === 151 && (await fullyCommitted(group, topic)), 60_000, 'good record stored after the bad one');
-    const st = await sinks[0].stats();
-    expect(st.schema.deserialize_failures).toEqual({ unknown_schema_id: 1 });
+    expect(metricValue(await sinks[0].metrics(), 'ep_ch_sink_dlq_total', { reason: 'unknown_schema_id' })).toBe(1);
     const dlqAfter = (await withAdmin((a) => a.fetchTopicOffsets(dlqTopic))).reduce((s, p) => s + Number(p.high), 0);
     expect(dlqAfter - dlqBefore).toBe(1);
     const dl = (await readTopic(dlqTopic, 15_000, (r) => r.length >= 1)).at(-1)!;
@@ -193,12 +192,13 @@ describe('S3-F7 pipeline: Avro on events.raw (API -> Kafka -> sink)', () => {
     for (let i = 0; i < 30; i++) expect((await postEvent(api, apiKey, ev(4000 + i))).status).toBe(202);
     await setRegistryProxy(false);
     try {
-      const sink = await startSink({ SCHEMA_REGISTRY_URL: VIA_PROXY, SCHEMA_REGISTRY_TIMEOUT_MS: '500', SINK_PAUSE_MS: '1000' });
-      await waitFor(async () => (await sink.stats()).schema.registry_unavailable > 0, 30_000, 'registry failure seen');
+      const sink = await startSink({ SCHEMA_REGISTRY_URL: VIA_PROXY, SCHEMA_REGISTRY_TIMEOUT_MS: '500', CH_RETRY_MAX_MS: '1000' });
+      const registryRetries = async () => metricValue(await sink.metrics(), 'ep_ch_sink_retries_total', { error: 'RegistryUnavailableError' });
+      await waitFor(async () => (await registryRetries()) > 0, 30_000, 'registry failure seen');
       await sleep(2_000);
       expect(await store.countTenant(tenant)).toBe(rowsBefore);
       expect((await withAdmin((a) => a.fetchTopicOffsets(dlqTopic))).reduce((s, p) => s + Number(p.high), 0)).toBe(dlqBefore);
-      expect((await sink.stats()).chunk_failures_by_reason.registry_unavailable).toBeGreaterThan(0);
+      expect(metricValue(await sink.metrics(), 'ep_ch_sink_paused_partitions')).toBeGreaterThan(0); // paused, not dead-lettered
       await setRegistryProxy(true);
       await waitFor(async () => (await store.countTenant(tenant)) === rowsBefore + 30 && (await fullyCommitted(group, topic)), 60_000, 'stored after the registry came back');
       expect((await withAdmin((a) => a.fetchTopicOffsets(dlqTopic))).reduce((s, p) => s + Number(p.high), 0)).toBe(dlqBefore);

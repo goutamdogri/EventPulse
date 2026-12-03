@@ -23,6 +23,8 @@ export class SinkMetrics {
   readonly rebalances: Counter;
   readonly aggRowsByKind: Counter;
   readonly aggVisibilityLag: Histogram;
+  readonly dlqSize: Gauge;
+  readonly dlqOldest: Gauge;
 
   constructor() {
     collectDefaultMetrics({ register: this.registry });
@@ -66,6 +68,9 @@ export class SinkMetrics {
       buckets: [0.05, 0.1, 0.25, 0.5, 1, 2, 3, 5, 10, 30, 60, 300, 1800],
       registers,
     });
+    // S4-F9: moved here from consumer-sink (the DLQ runbook's trigger). Polled from dlq_meta every DLQ_SIZE_POLL_MS.
+    this.dlqSize = new Gauge({ name: 'ep_dlq_size', help: 'Dead-lettered source records not replayed yet (dlq_meta, every sink and role).', registers });
+    this.dlqOldest = new Gauge({ name: 'ep_dlq_oldest_unreplayed_age_seconds', help: 'Age of the oldest dead letter not replayed yet (0 when none).', registers });
     this.rebalances = new Counter({ name: 'ep_ch_sink_rebalances_total', help: 'Partition assignments and revocations.', labelNames: ['role', 'kind'], registers });
     this.aggRowsByKind = new Counter({ name: 'ep_ch_sink_agg_rows_by_kind_total', help: 'Path B rows inserted by the agg role, by emission kind (early, final, late_update) and table.', labelNames: ['kind', 'table'], registers });
     this.aggVisibilityLag = new Histogram({
