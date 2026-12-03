@@ -41,6 +41,30 @@ export class MemoryTokenBucket {
     return [allowed, Math.floor(tokens / U), retry, Math.ceil((cap - tokens) / rate)];
   }
 
+  /**
+   * The twin of lease.lua: take min(want, whole tokens available) from the bucket. Returns { granted, remaining,
+   * retryMs (until the rest of `need` is there; 0 when granted >= need), resetMs, refillMs (until the rest of
+   * `want` is there; 0 when granted = want) }.
+   */
+  lease(key: string, p: TokenParams, want: number, need: number, nowIn: number): [granted: number, remaining: number, retryMs: number, resetMs: number, refillMs: number] {
+    let now = nowIn;
+    const rate = p.rateMilli;
+    const cap = p.burst * U;
+    const fillMs = Math.ceil(cap / rate);
+    const s = this.store.get(key, now);
+    let tokens = s ? s.t : cap;
+    const ts = s ? s.ts : now;
+    if (now < ts) now = ts;
+    const elapsed = now - ts;
+    tokens = elapsed >= fillMs ? cap : Math.min(cap, tokens + elapsed * rate);
+    const granted = Math.min(want, Math.floor(tokens / U));
+    tokens -= granted * U;
+    const retry = granted < need ? Math.ceil(((need - granted) * U - tokens) / rate) : 0;
+    const refill = granted < want ? Math.ceil(((want - granted) * U - tokens) / rate) : 0;
+    this.store.set(key, { t: tokens, ts: now }, now + fillMs * 2, now);
+    return [granted, Math.floor(tokens / U), retry, Math.ceil((cap - tokens) / rate), refill];
+  }
+
   /** Current micro-token balance (tests). */
   peek(key: string, now: number) {
     return this.store.get(key, now);

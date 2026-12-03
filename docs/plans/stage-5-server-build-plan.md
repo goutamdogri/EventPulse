@@ -495,10 +495,21 @@ ADR `0015-redis-vs-in-process-limiter.md`: direct Redis check vs lease vs local-
 - Integration: 3 lease limiters (simulated nodes) sharing one bucket -> aggregate allowed within `rate*T + burst + nodes*LEASE_SIZE`; Redis calls ≈ requests / LEASE_SIZE.
 - Bench smoke in CI: harness runs 5 s per algorithm and produces valid JSON.
 
+### 3b.5 Implementation notes (where the build differs from the plan above)
+
+- **`lease.lua` also returns `refill_ms`** (until the rest of `want` is back). After any short lease the node waits for a whole lease before calling again (denying locally meanwhile), so a saturated tenant costs one call per lease, not one per refilled token: in the 3-node integration test calls went from 4 008 to 410 for the same ~1 100 admitted. The price: Retry-After in lease mode = when this node leases again (<= one lease's refill time), not the exact token time.
+- **`want = max(size, cost - balance)`**, partial grants are kept; the over-admission bound is therefore `nodes x (LEASE_SIZE + maxCost - 1)` (= `nodes x LEASE_SIZE` for cost 1).
+- **Single-flight without an attempt cap:** waiters re-check the balance after each lease until decided (every lease grants >= 1 or schedules the refill); a first version capped at 3 passes and wrongly denied under 50-way concurrency.
+- **`LeaseSource` interface:** `RedisLeaseSource` (lease.lua, optional test variant) and `MemoryLeaseSource` (`MemoryTokenBucket.lease`, the twin) for unit and property tests; the twin matches lease.lua on 5 000 random sequences interleaved with direct calls.
+- **Env:** `LIMITER_MODE` (direct | lease), `LEASE_SIZE` or `LEASE_TARGET_MS` + `LEASE_NODES`, `LEASE_TTL_MS` (`leaseConfigFromEnv`); wiring into ingest is step 4.
+- **Bench:** accuracy is measured against two exact oracles replayed on the client send times (sliding log AND token bucket: the token bucket legitimately admits its burst again after idle time); commands per request count script-internal commands too (INFO commandstats); it also reports schedule lag (bench health); runs start on a wall-clock second so `boundary` hits the windows. `--nodes` simulates lease nodes. Client timestamps are uncertain near window edges by the request latency (documented; the exact log shows 64 vs 50 in the boundary run).
+- **Smoke runs kept:** `docs/generated/limiter-bench/lb20261203143747-bursty.json`, `lb20261203143845-boundary.json` (cited in ADR 0014, 0015 and docs/design/limiter.md). CI smoke = `make limiter-bench-smoke` (1 s per limiter, report validated), not 5 s.
+- **Tests:** ratelimit 36 unit (9 lease incl. a fast-check bound over 1-4 nodes) + 25 integration; limiter-bench 9 unit + 1 smoke.
+
 ### Done when
 
-- [ ] `tools/limiter-bench` produces accuracy, cost, memory and latency per algorithm.
-- [ ] Lease limiter implements the same interface, bound documented and tested.
+- [x] `tools/limiter-bench` produces accuracy, cost, memory and latency per algorithm.
+- [x] Lease limiter implements the same interface, bound documented and tested.
 
 ---
 

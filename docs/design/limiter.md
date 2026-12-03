@@ -118,13 +118,82 @@ denied when `count + c > limit`. It can pass once the `(count + c − limit)`-th
   `maxKeys` (100 000), so a flood of tenants cannot grow memory without limit. It is used as the oracle, in the
   property tests, as the local fallback (step 6), and as the local balance of the lease limiter (step 3b).
 
+## The lease (two-level) limiter (step 3b)
+
+`LeaseLimiter` takes blocks of tokens from the **same** bucket (`lease.lua`, key `rl:tb:{tenant}`, the same integer
+math) and spends them in process. The decision is in [ADR 0015](../adr/0015-redis-vs-in-process-limiter.md).
+
+```
+consume(t, spec, cost)
+  local balance >= cost                     allowed, no Redis call
+  the last lease was short, refill due at X denied, Retry-After X - now, no Redis call
+  otherwise                                 lease.lua: want = max(LEASE_SIZE, cost - balance) <= burst
+                                            granted = min(want, whole tokens available); a partial grant is kept
+                                            refill_ms = when the rest of `want` will be there -> X
+                                            single-flight per tenant: waiters re-check the balance after the call
+```
+
+- **Size:** `LEASE_SIZE` (default 10), or adaptive with `LEASE_TARGET_MS` and `LEASE_NODES`: the size is
+  ceil(observed local rate × target), clamped to [1, burst / nodes]. The rate is an EWMA with tau 1 s.
+- **Expiry:** tokens unused after `LEASE_TTL_MS` (1 s) are dropped and never returned (`ep_ratelimit_lease_expired_tokens_total`).
+- **Waiting for a whole lease** after a short grant is what keeps a saturated tenant at one Redis call per lease
+  instead of one per refilled token. In the integration test (3 nodes at full speed) this took the calls from 4 008
+  down to 410 for the same ~1 100 admitted tokens.
+- **Bounds:**
+  - over-admission in any interval: `rate × T + burst + nodes × (LEASE_SIZE + maxCost − 1)`, tested by fast-check
+    with 1–4 nodes and against real Redis with 3 nodes;
+  - under-admission: tokens of a dead node, or expired unused ones, are lost until the bucket refills;
+  - Retry-After is when this node leases again, at most one lease's refill time.
+
+## The benchmark harness (`tools/limiter-bench`)
+
+`make limiter-bench ARGS="--algorithms fixed,sliding,token,sliding-log,lease --pattern bursty --tenants 100 --duration 30s --concurrency 64"`
+replays one deterministic arrival schedule through each limiter in turn, against Redis database 15 by default. It
+writes `docs/generated/limiter-bench/<run>-<pattern>.json` and prints a Markdown table.
+
+| Measure | How |
+| --- | --- |
+| Accuracy | admitted vs two exact in-memory oracles replayed on the same send times: a sliding log (limit = rate per 1 s) and a token bucket (rate, burst); the most one tenant got in any 1 s |
+| Redis cost | `INFO commandstats` delta per request: script calls, and every command including those run inside scripts |
+| Memory | `MEMORY USAGE` of the keys of up to 50 tenants (`SCAN` by hash tag), average per tenant |
+| Latency | `consume()` p50 / p99 / p999, client side |
+| Redis CPU | `INFO cpu` delta, ms per 1000 requests |
+| Bench health | how late requests left versus the schedule (p50 / p99) |
+
+Patterns:
+
+| Pattern | Traffic |
+| --- | --- |
+| `steady` | `factor` × rate per tenant (default 2) |
+| `bursty` | 1 s on at twice that, 1 s off |
+| `boundary` | `rate` requests in the last ms of each 1 s window and `rate` in the first ms of the next |
+| `zipf` | Poisson arrivals, tenant shares ∝ 1 / (i + 1)^1.1 |
+
+Smoke runs from step 3b (rate 50/s, burst 50):
+
+| Run | token | fixed | sliding | sliding-log | lease |
+| --- | --- | --- | --- | --- | --- |
+| bursty, 100 tenants: admitted / script calls per request / bytes per tenant | 49 500 / 1 / 112 | 25 038 / 1 / 94 | 25 000 / 1 / 96 | 25 000 / 1 / 1 712 | 48 320 / 0.105 / 112 |
+| boundary, 20 tenants: admitted / max in 1 s | 8 999 / 99 | 9 000 / **100** (the 2×) | 5 000 / 50 | 7 112 / 64* | 9 000 / 100 |
+
+\* Client-side timestamps. Around a window edge, a request's time is uncertain by up to its latency, so even the
+exact log can look above 50 here.
+
+The token bucket admits about twice the sliding log in `bursty`. That is by design: `burst` (50) is spent again after
+every idle second. The sliding window counter under-admits in `boundary` (5 000 vs the log's 7 112), because its
+"evenly spread" assumption fails when traffic is bunched at window edges.
+
 ## Metrics
 
 | Metric | Labels |
 | --- | --- |
 | `ep_ratelimit_script_duration_seconds` | `algorithm` |
 | `ep_ratelimit_redis_calls_total` | `algorithm`, `outcome` (`ok` or `error`) |
-| `ep_ratelimit_decisions_total` | `algorithm`, `decision` (`allowed`, `denied` or `impossible`) |
+| `ep_ratelimit_decisions_total` | `algorithm` (incl. `lease`), `decision` (`allowed`, `denied` or `impossible`) |
+| `ep_ratelimit_lease_requests_total` | `outcome` (`full`, `partial`, `empty` or `error`) |
+| `ep_ratelimit_lease_granted_tokens_total` | — |
+| `ep_ratelimit_lease_local_hits_total` | `decision` |
+| `ep_ratelimit_lease_expired_tokens_total` | — |
 
 ## Tests
 

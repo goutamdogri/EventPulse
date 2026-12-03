@@ -2,7 +2,7 @@
   "name": "@eventpulse/ratelimit",
   "version": "0.0.1",
   "private": true,
-  "description": "Stage 5 (S5-F2): one RateLimiter interface, four algorithms (token bucket, fixed window, sliding window counter, sliding log) as atomic Redis Lua scripts using Redis TIME, plus in-memory twins with identical integer math (oracle, property tests, local fallback).",
+  "description": "Stage 5 (S5-F2): one RateLimiter interface, four algorithms (token bucket, fixed window, sliding window counter, sliding log) as atomic Redis Lua scripts using Redis TIME, plus in-memory twins with identical integer math (oracle, property tests, local fallback); the lease (two-level) limiter over the same token bucket (step 3b).",
   "license": "UNLICENSED",
   "type": "module",
   "main": "./dist/index.js",

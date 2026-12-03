@@ -4,20 +4,21 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { ScriptDef } from '@eventpulse/redis';
-import type { Algorithm } from './types.js';
+import type { LimiterKind } from './types.js';
 
 const LUA_DIR = resolve(import.meta.dirname, '../lua');
 
-export const SCRIPT_FILES: Record<Algorithm, { file: string; numberOfKeys: number }> = {
+export const SCRIPT_FILES: Record<LimiterKind, { file: string; numberOfKeys: number }> = {
   token: { file: 'token_bucket', numberOfKeys: 1 },
   fixed: { file: 'fixed_window', numberOfKeys: 1 },
   sliding: { file: 'sliding_window', numberOfKeys: 1 },
   'sliding-log': { file: 'sliding_log', numberOfKeys: 2 },
+  lease: { file: 'lease', numberOfKeys: 1 },
 };
 
 const cache = new Map<string, string>();
 
-export function luaSource(algorithm: Algorithm, variant: 'prod' | 'test' = 'prod'): string {
+export function luaSource(algorithm: LimiterKind, variant: 'prod' | 'test' = 'prod'): string {
   const k = `${algorithm}:${variant}`;
   let s = cache.get(k);
   if (s === undefined) {
@@ -28,6 +29,6 @@ export function luaSource(algorithm: Algorithm, variant: 'prod' | 'test' = 'prod
   return s;
 }
 
-export function scriptDef(algorithm: Algorithm, variant: 'prod' | 'test' = 'prod'): ScriptDef {
+export function scriptDef(algorithm: LimiterKind, variant: 'prod' | 'test' = 'prod'): ScriptDef {
   return { lua: luaSource(algorithm, variant), numberOfKeys: SCRIPT_FILES[algorithm].numberOfKeys };
 }

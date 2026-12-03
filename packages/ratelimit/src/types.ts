@@ -1,8 +1,10 @@
 // The limiter interface (S5-F2): every algorithm, Redis-backed or in-memory, is a drop-in RateLimiter.
 
 export const ALGORITHMS = ['token', 'fixed', 'sliding', 'sliding-log'] as const;
-/** 'lease' (the two-level limiter) arrives in step 3b. */
+/** The bucket algorithms (LIMITER_ALGORITHM). */
 export type Algorithm = (typeof ALGORITHMS)[number];
+/** What a RateLimiter reports: a bucket algorithm, or 'lease' (the two-level token-bucket limiter, step 3b). */
+export type LimiterKind = Algorithm | 'lease';
 
 /**
  * A tenant's limit. Token bucket: refill ratePerS, capacity burst. Window algorithms: limit per window =
@@ -31,7 +33,7 @@ export interface Decision {
 }
 
 export interface RateLimiter {
-  readonly algorithm: Algorithm;
+  readonly algorithm: LimiterKind;
   /** Spend `cost` (default 1) units of `key` (the tenant). Throws on a bad spec / cost or a Redis error. */
   consume(key: string, spec: LimitSpec, cost?: number): Promise<Decision>;
   close(): Promise<void>;

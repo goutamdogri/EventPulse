@@ -1,0 +1,282 @@
+{
+  "run": "lb20261203143747",
+  "startedAt": "2026-12-03T14:37:47.267Z",
+  "options": {
+    "algorithms": [
+      "token",
+      "fixed",
+      "sliding",
+      "sliding-log",
+      "lease"
+    ],
+    "pattern": "bursty",
+    "tenants": 100,
+    "durationMs": 10000,
+    "concurrency": 64,
+    "ratePerS": 50,
+    "burst": 50,
+    "factor": 2,
+    "seed": 1,
+    "nodes": 3,
+    "leaseSize": 10,
+    "leaseTtlMs": 1000,
+    "runId": "lb20261203143747"
+  },
+  "redis": {
+    "version": "7.4.2",
+    "target": "localhost:6379/15"
+  },
+  "results": [
+    {
+      "algorithm": "token",
+      "requests": 99998,
+      "durationMs": 9001,
+      "accuracy": {
+        "admitted": 49500,
+        "idealSlidingLog": 25000,
+        "idealTokenBucket": 49500,
+        "errorVsSlidingLog": 0.98,
+        "errorVsTokenBucket": 0,
+        "maxIn1s": 99,
+        "maxOverAdmission1s": 49
+      },
+      "redis": {
+        "scriptsPerRequest": 1,
+        "commandsPerRequest": 5.001,
+        "cpuMsPer1kRequests": 19.533,
+        "byCommand": {
+          "evalsha": 99998,
+          "replconf": 9,
+          "hmget": 99998,
+          "slowlog|len": 9,
+          "slowlog|get": 9,
+          "hset": 99998,
+          "pexpire": 99998,
+          "config|get": 9,
+          "publish": 14,
+          "time": 99998,
+          "latency|histogram": 9,
+          "latency|latest": 9
+        }
+      },
+      "memory": {
+        "bytesPerTenant": 112,
+        "keysPerTenant": 1,
+        "sampled": 50
+      },
+      "latencyMs": {
+        "p50": 0.443,
+        "p99": 2.238,
+        "p999": 4.625,
+        "max": 6.248
+      },
+      "scheduleLagMs": {
+        "p50": 0,
+        "p99": 2
+      }
+    },
+    {
+      "algorithm": "fixed",
+      "requests": 99998,
+      "durationMs": 9001,
+      "accuracy": {
+        "admitted": 25038,
+        "idealSlidingLog": 25000,
+        "idealTokenBucket": 49500,
+        "errorVsSlidingLog": 0.0015,
+        "errorVsTokenBucket": -0.4942,
+        "maxIn1s": 51,
+        "maxOverAdmission1s": 1
+      },
+      "redis": {
+        "scriptsPerRequest": 1,
+        "commandsPerRequest": 3.256,
+        "cpuMsPer1kRequests": 13.81,
+        "byCommand": {
+          "evalsha": 99998,
+          "replconf": 9,
+          "slowlog|len": 9,
+          "slowlog|get": 9,
+          "pexpire": 538,
+          "config|get": 9,
+          "incrby": 25038,
+          "publish": 13,
+          "time": 99998,
+          "latency|histogram": 9,
+          "latency|latest": 9,
+          "get": 99998
+        }
+      },
+      "memory": {
+        "bytesPerTenant": 94,
+        "keysPerTenant": 1,
+        "sampled": 50
+      },
+      "latencyMs": {
+        "p50": 0.315,
+        "p99": 1.677,
+        "p999": 5.279,
+        "max": 9.381
+      },
+      "scheduleLagMs": {
+        "p50": 0,
+        "p99": 2
+      }
+    },
+    {
+      "algorithm": "sliding",
+      "requests": 99998,
+      "durationMs": 9001,
+      "accuracy": {
+        "admitted": 25000,
+        "idealSlidingLog": 25000,
+        "idealTokenBucket": 49500,
+        "errorVsSlidingLog": 0,
+        "errorVsTokenBucket": -0.4949,
+        "maxIn1s": 50,
+        "maxOverAdmission1s": 0
+      },
+      "redis": {
+        "scriptsPerRequest": 1,
+        "commandsPerRequest": 3.501,
+        "cpuMsPer1kRequests": 15.755,
+        "byCommand": {
+          "evalsha": 99998,
+          "replconf": 9,
+          "slowlog|len": 9,
+          "slowlog|get": 9,
+          "pexpire": 25000,
+          "config|get": 9,
+          "incrby": 25000,
+          "publish": 12,
+          "mget": 99998,
+          "time": 99998,
+          "latency|histogram": 9,
+          "latency|latest": 9
+        }
+      },
+      "memory": {
+        "bytesPerTenant": 96,
+        "keysPerTenant": 1,
+        "sampled": 50
+      },
+      "latencyMs": {
+        "p50": 0.343,
+        "p99": 1.711,
+        "p999": 3.539,
+        "max": 5.578
+      },
+      "scheduleLagMs": {
+        "p50": 0,
+        "p99": 2
+      }
+    },
+    {
+      "algorithm": "sliding-log",
+      "requests": 99998,
+      "durationMs": 9001,
+      "accuracy": {
+        "admitted": 25000,
+        "idealSlidingLog": 25000,
+        "idealTokenBucket": 49500,
+        "errorVsSlidingLog": 0,
+        "errorVsTokenBucket": -0.4949,
+        "maxIn1s": 50,
+        "maxOverAdmission1s": 0
+      },
+      "redis": {
+        "scriptsPerRequest": 1,
+        "commandsPerRequest": 6.751,
+        "cpuMsPer1kRequests": 19.674,
+        "byCommand": {
+          "evalsha": 99998,
+          "replconf": 9,
+          "zcard": 99998,
+          "slowlog|len": 9,
+          "slowlog|get": 9,
+          "pexpire": 50000,
+          "config|get": 9,
+          "zremrangebyscore": 99998,
+          "incrby": 25000,
+          "publish": 15,
+          "time": 99998,
+          "zrange": 174996,
+          "latency|histogram": 9,
+          "latency|latest": 9,
+          "zadd": 25000
+        }
+      },
+      "memory": {
+        "bytesPerTenant": 1712,
+        "keysPerTenant": 2,
+        "sampled": 50
+      },
+      "latencyMs": {
+        "p50": 0.432,
+        "p99": 2.091,
+        "p999": 4.411,
+        "max": 4.787
+      },
+      "scheduleLagMs": {
+        "p50": 0,
+        "p99": 2
+      }
+    },
+    {
+      "algorithm": "lease",
+      "requests": 99998,
+      "durationMs": 9001,
+      "accuracy": {
+        "admitted": 48320,
+        "idealSlidingLog": 25000,
+        "idealTokenBucket": 49500,
+        "errorVsSlidingLog": 0.9328,
+        "errorVsTokenBucket": -0.0238,
+        "maxIn1s": 99,
+        "maxOverAdmission1s": 49
+      },
+      "redis": {
+        "scriptsPerRequest": 0.105,
+        "commandsPerRequest": 0.525,
+        "cpuMsPer1kRequests": 4.909,
+        "byCommand": {
+          "evalsha": 10490,
+          "replconf": 9,
+          "hmget": 10490,
+          "slowlog|len": 9,
+          "slowlog|get": 9,
+          "hset": 10490,
+          "pexpire": 10490,
+          "config|get": 9,
+          "publish": 12,
+          "time": 10490,
+          "latency|histogram": 9,
+          "latency|latest": 9
+        }
+      },
+      "memory": {
+        "bytesPerTenant": 112,
+        "keysPerTenant": 1,
+        "sampled": 50
+      },
+      "latencyMs": {
+        "p50": 0.001,
+        "p99": 0.497,
+        "p999": 2.015,
+        "max": 3.489
+      },
+      "scheduleLagMs": {
+        "p50": 0,
+        "p99": 2
+      },
+      "lease": {
+        "requests": 99999,
+        "leaseCalls": 10491,
+        "granted": 48789,
+        "localHits": 48321,
+        "localDenials": 51678,
+        "expired": 375
+      }
+    }
+  ]
+}

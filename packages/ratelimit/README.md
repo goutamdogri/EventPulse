@@ -27,11 +27,28 @@ if (!d.allowed) reply(d.retryAfterMs < 0 ? 413 : 429, { retryAfterMs: d.retryAft
 - The test variant (`new RedisLimiter(alg, redis, { testClock })`, `consumeAt`) takes the time as an argument. It is
   for tests only.
 
+## Lease limiter (step 3b)
+
+```ts
+const lim = new LeaseLimiter({ source: new RedisLeaseSource(redis), size: 10, ttlMs: 1_000 }); // LIMITER_MODE=lease
+```
+
+Spends blocks leased from the same `rl:tb:{tenant}` bucket (`lua/lease.lua`) locally, with one lease call in flight
+per tenant. After a short lease it waits until a whole lease has refilled. Unused tokens expire after
+`LEASE_TTL_MS` and are not returned. `leaseConfigFromEnv`: `LIMITER_MODE` (direct | lease), `LEASE_SIZE` (10) or
+`LEASE_TARGET_MS` + `LEASE_NODES`, `LEASE_TTL_MS` (1000). Over-admission bound:
+`nodes × (LEASE_SIZE + maxCost − 1)` beyond `rate × T + burst`
+([ADR 0015](../../docs/adr/0015-redis-vs-in-process-limiter.md)). `MemoryLeaseSource` (the twin) is for tests.
+
 Metrics: `ep_ratelimit_script_duration_seconds{algorithm}`, `ep_ratelimit_redis_calls_total{algorithm,outcome}`,
-`ep_ratelimit_decisions_total{algorithm,decision}`.
+`ep_ratelimit_decisions_total{algorithm,decision}`, `ep_ratelimit_lease_requests_total{outcome}`,
+`ep_ratelimit_lease_granted_tokens_total`, `ep_ratelimit_lease_local_hits_total{decision}`,
+`ep_ratelimit_lease_expired_tokens_total`.
 
 Tests:
 
 - `pnpm test` runs the unit tests: the shared scenarios on the memory backend, plus fast-check properties.
 - `make ratelimit-test-int` runs against Redis database 15: the scenarios on the Lua scripts, the Lua-vs-memory oracle
   (10 000 sequences per algorithm), 100 × 50 concurrent clients on one bucket, key expiry, and argument validation.
+  It also runs `lease.lua` against its twin (5 000 sequences, mixed with direct calls on the same bucket) and 3 lease
+  nodes on one bucket in real time.

@@ -91,7 +91,7 @@ toxiproxy: ## Create the Toxiproxy proxies if missing: "pg" (:15434), "redis" (:
 	$(call toxi_proxy,webhook,18090,host.docker.internal:8090)
 
 # --- Redis (Stage 5 step 0: "ep-main" = primary + replica + 3 Sentinels; redis-cache = config cache L2) ---
-.PHONY: redis-cli redis-sentinel-info redis-failover redis-failback redis-cache-cli redis-bench redis-test-int cache-test-int cache-e2e ratelimit-test-int
+.PHONY: redis-cli redis-sentinel-info redis-failover redis-failback redis-cache-cli redis-bench redis-test-int cache-test-int cache-e2e ratelimit-test-int limiter-bench limiter-bench-smoke
 redis-cli: ## redis-cli on the CURRENT primary of ep-main (asks Sentinel; ARGS="info replication" for one command)
 	scripts/redis.sh cli $(ARGS)
 redis-sentinel-info: ## Primary of ep-main, replica link and offset, what each of the 3 sentinels believes
@@ -113,6 +113,12 @@ cache-e2e: migrate-test ## Config cache end to end (S5-F5): admin-api + relay + 
 ratelimit-test-int: ## packages/ratelimit integration tests (S5-F2): Lua scripts vs in-memory oracle, 100x50 concurrency, expiry (Redis db 15)
 	pnpm --filter @eventpulse/ratelimit build >/dev/null
 	pnpm --filter @eventpulse/ratelimit test:integration
+limiter-bench: ## Limiter benchmark (S5-F2): make limiter-bench ARGS="--algorithms fixed,sliding,token,sliding-log,lease --pattern bursty --tenants 100 --duration 30s --concurrency 64" -> docs/generated/limiter-bench/
+	pnpm --filter @eventpulse/ratelimit build >/dev/null
+	node tools/limiter-bench/src/cli.ts $(ARGS)
+limiter-bench-smoke: ## Bench smoke: every limiter 1 s against Redis db 15, the report is valid JSON (CI)
+	pnpm --filter @eventpulse/ratelimit build >/dev/null
+	pnpm --filter @eventpulse/limiter-bench test:integration
 redis-test-int: ## packages/redis integration tests against the running Sentinel group (forces failovers, then fails back)
 	pnpm --filter @eventpulse/redis build >/dev/null
 	pnpm --filter @eventpulse/redis test:integration

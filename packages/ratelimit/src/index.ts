@@ -7,3 +7,4 @@ export { luaSource, scriptDef, SCRIPT_FILES } from './lua.js';
 export { MemoryFixedWindow, MemorySlidingLog, MemorySlidingWindow, MemoryTokenBucket } from './memory/algorithms.js';
 export type { Raw } from './memory/algorithms.js';
 export { ExpiringMap } from './memory/state.js';
+export * from './lease.js';

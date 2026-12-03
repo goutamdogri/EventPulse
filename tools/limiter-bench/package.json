@@ -1,0 +1,24 @@
+{
+  "name": "@eventpulse/limiter-bench",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 5 (S5-F2, step 3b): limiter benchmark harness. Replays deterministic traffic patterns (steady, bursty, boundary, zipf) through each limiter against the main Redis and measures accuracy vs exact oracles, Redis commands per request, memory per tenant, added latency and Redis CPU -> docs/generated/limiter-bench/<run>.json.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "bench": "node src/cli.ts",
+    "pretest": "pnpm --filter @eventpulse/ratelimit build",
+    "test": "vitest run",
+    "test:integration": "vitest run --config ./vitest.config.integration.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@eventpulse/ratelimit": "workspace:*",
+    "@eventpulse/redis": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

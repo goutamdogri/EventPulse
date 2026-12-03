@@ -6,6 +6,10 @@ export class LimiterMetrics {
   readonly scriptSeconds: Histogram<string>;
   readonly redisCalls: Counter<string>;
   readonly decisions: Counter<string>;
+  readonly leaseRequests: Counter<string>;
+  readonly leaseGranted: Counter<string>;
+  readonly leaseLocalHits: Counter<string>;
+  readonly leaseExpired: Counter<string>;
 
   constructor(registry: Registry) {
     const registers = [registry];
@@ -28,6 +32,10 @@ export class LimiterMetrics {
       labelNames: ['algorithm', 'decision'],
       registers,
     });
+    this.leaseRequests = new Counter({ name: 'ep_ratelimit_lease_requests_total', help: 'Lease calls to Redis (lease.lua), by outcome: full | partial | empty | error.', labelNames: ['outcome'], registers });
+    this.leaseGranted = new Counter({ name: 'ep_ratelimit_lease_granted_tokens_total', help: 'Tokens taken from the shared buckets by this node.', registers });
+    this.leaseLocalHits = new Counter({ name: 'ep_ratelimit_lease_local_hits_total', help: 'Requests decided from the local balance (no Redis call): allowed, or denied while the bucket is known empty.', labelNames: ['decision'], registers });
+    this.leaseExpired = new Counter({ name: 'ep_ratelimit_lease_expired_tokens_total', help: 'Leased tokens dropped unused after LEASE_TTL_MS (never returned to the bucket: this under-admits).', registers });
   }
 }
 

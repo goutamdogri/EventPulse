@@ -23,6 +23,19 @@ interchangeable algorithms behind one interface. We also built a fourth, the sli
 | Redis work per request | 1 script: HMGET + HSET + PEXPIRE | GET (+ INCRBY) | MGET (+ INCRBY + PEXPIRE) | ZREMRANGEBYSCORE + ZCARD + ZADD × cost |
 | Retry-After | exact closed form | window end | exact closed form | exact (oldest entry) |
 
+### Measured (step 3b, `make limiter-bench`, rate 50/s, burst 50)
+
+| | token | fixed | sliding | sliding-log |
+| --- | --- | --- | --- | --- |
+| Redis commands per request (inside scripts too) | 5.0 | 3.3 | 3.5 | 6.8 |
+| Memory per tenant | 112 B | 94–184 B | 96–187 B | 1 712 B |
+| Redis CPU per 1000 requests | 19.5 ms | 13.8 ms | 15.8 ms | 19.7 ms |
+| Most admitted in 1 s at a window edge (boundary pattern, limit 50) | 99 (burst + rate, by design) | **100** | 50 | 64 (client time skew) |
+
+The other algorithms are 20–30 % cheaper in Redis CPU, but none of them models the burst. The cost of the token
+bucket stays small: about 50 000 checks per Redis core-second. Reports: `docs/generated/limiter-bench/`;
+[ADR 0015](0015-redis-vs-in-process-limiter.md) covers direct vs lease.
+
 ## Decision
 
 1. **Token bucket for ingest** (`LIMITER_ALGORITHM=token`, the default). It is the only option whose two parameters
