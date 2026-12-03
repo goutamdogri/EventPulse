@@ -551,10 +551,23 @@ ADR 0014 completed: placement (before body parse), algorithm (token bucket), key
 - **Multi-node test** (`tests/isolation/multi-node.e2e-spec.ts`): 3 ingest nodes, one tenant at `rate=100/s, burst=100`, offered 500/s for 20 s across nodes -> aggregate accepted rate within ±5 % of 100/s (+ burst).
 - Lease mode multi-node: within the documented lease bound.
 
+### 4.6 Implementation notes (where the build differs from the plan above)
+
+- **One express middleware** (`limits.middleware.ts`) does steps 1-4; `perRequestJson` replaces `useBodyParser` (the JSON parser with `limit = min(req.maxPayloadBytes, BODY_LIMIT)`, parsers cached per limit). 401 / 413 / 429 bodies are written by the middleware (`error: unauthorized | payload_too_large | rate_limited`); step 5 owns the final 429 shape and `RateLimit-*`.
+- **Key** is the limiter's own `rl:tb:{tenant}` (shared with the lease limiter), not `rl:{tenant}`.
+- **Unknown tenant -> 401 only with `AUTH_SOURCE=postgres`.** With env keys there is no tenant store and every tenant gets `DEFAULT_TENANT_LIMITS`.
+- **Limiter errors fail open** (counted `ep_ingest_limiter_errors_total`, log at most every 5 s) until step 6; tenant-store errors go to the exception filter (503).
+- **Limiter Redis:** its own hot-profile client on `REDIS_URL` (ep-main), lazy (never connects) when `RATE_LIMIT_ENABLED=false`. Config validation: lease mode requires `LIMITER_ALGORITHM=token`.
+- **Metrics:** `ep_ingest_limit_check_duration_seconds{outcome}`, `ep_ingest_payload_rejected_total{tenant,by=header|stream}`, plus `ep_ingest_limiter_errors_total`.
+- **Existing suites run with `RATE_LIMIT_ENABLED=false`** (ingest `test/setup-env.ts`, correctness `spawnApi` and `OutboxLane.ingest`): they flood one tenant on purpose (Kafka-down 503s, shutdown drain). The limiter is opted in by its own tests.
+- **`tests/isolation`** created now (step 7 extends it); it reuses the correctness lane helpers by relative import. `make ratelimit-e2e` runs the single-node e2e (`tests/correctness/test/rate-limit.e2e-spec.ts`) and the multi-node test. `make api-multi N=3` / `api-multi-stop`: background nodes on :8000-8002 (no LB; Prometheus scrapes all three).
+- **Measured:** burst of 30 -> 20 accepted; limit raise / lower enforced in 0.05-0.44 s over three runs; 3 nodes direct 2 099 admitted in 20 s = 99.96/s after the burst (about 700 per node); lease (size 10) 2 096 (ideal 2 100, bound 2 130) with 809 lease calls (`docs/generated/outbox-measurements.json`, `rate_limit_*`).
+- **Tests:** ingest-api 138 unit (13 limits middleware incl. parser spy, 413 by header and chunked stream, 401, disabled, fail-open; 1 guard skip), 34 e2e unchanged; 3 rate-limit e2e; 2 multi-node.
+
 ### Done when
 
-- [ ] Every ingest request is checked against the tenant's Postgres-stored limits by the Redis Lua token bucket, before the body is parsed.
-- [ ] Max payload enforced per tenant; multi-node test passes.
+- [x] Every ingest request is checked against the tenant's Postgres-stored limits by the Redis Lua token bucket, before the body is parsed.
+- [x] Max payload enforced per tenant; multi-node test passes.
 
 ---
 

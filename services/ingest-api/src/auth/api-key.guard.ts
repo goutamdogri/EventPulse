@@ -13,6 +13,9 @@ export class ApiKeyGuard implements CanActivate {
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const req = ctx.switchToHttp().getRequest();
+    // S5-F1: POST /v1/events was already authenticated by the limits middleware (before the body was read).
+    // Only server code sets req.tenantId; a client cannot (it is not a header or a body field).
+    if (typeof req.tenantId === 'string' && req.tenantId) return true;
     try {
       req.tenantId = await authenticate(this.resolver, req.headers['authorization']); // never from the body
     } catch (e) {

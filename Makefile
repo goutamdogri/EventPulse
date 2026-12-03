@@ -91,7 +91,7 @@ toxiproxy: ## Create the Toxiproxy proxies if missing: "pg" (:15434), "redis" (:
 	$(call toxi_proxy,webhook,18090,host.docker.internal:8090)
 
 # --- Redis (Stage 5 step 0: "ep-main" = primary + replica + 3 Sentinels; redis-cache = config cache L2) ---
-.PHONY: redis-cli redis-sentinel-info redis-failover redis-failback redis-cache-cli redis-bench redis-test-int cache-test-int cache-e2e ratelimit-test-int limiter-bench limiter-bench-smoke
+.PHONY: redis-cli redis-sentinel-info redis-failover redis-failback redis-cache-cli redis-bench redis-test-int cache-test-int cache-e2e ratelimit-e2e ratelimit-test-int limiter-bench limiter-bench-smoke
 redis-cli: ## redis-cli on the CURRENT primary of ep-main (asks Sentinel; ARGS="info replication" for one command)
 	scripts/redis.sh cli $(ARGS)
 redis-sentinel-info: ## Primary of ep-main, replica link and offset, what each of the 3 sentinels believes
@@ -110,6 +110,10 @@ cache-test-int: toxiproxy ## packages/cache integration tests (S5-F5): redis-cac
 cache-e2e: migrate-test ## Config cache end to end (S5-F5): admin-api + relay + ingest-api; invalidation lag, revoke -> 401, lost-invalidation bound, hit ratio
 	pnpm --filter @eventpulse/correctness-tests pretest:e2e >/dev/null
 	cd tests/correctness && npx vitest run --config ./vitest.config.e2e.ts test/cache-invalidation.e2e-spec.ts
+ratelimit-e2e: migrate-test ## Ingest rate limit end to end (S5-F1): admin-api + relay + ingest-api; 20 of 30, limits change, 413; then 3 nodes direct + lease (tests/isolation)
+	pnpm --filter @eventpulse/correctness-tests pretest:e2e >/dev/null
+	cd tests/correctness && npx vitest run --config ./vitest.config.e2e.ts test/rate-limit.e2e-spec.ts
+	cd tests/isolation && npx vitest run --config ./vitest.config.e2e.ts test/multi-node.e2e-spec.ts
 ratelimit-test-int: ## packages/ratelimit integration tests (S5-F2): Lua scripts vs in-memory oracle, 100x50 concurrency, expiry (Redis db 15)
 	pnpm --filter @eventpulse/ratelimit build >/dev/null
 	pnpm --filter @eventpulse/ratelimit test:integration
@@ -248,13 +252,22 @@ outbox: ## Outbox backlog, oldest unpublished age, relay leader (from the relay'
 	@curl -sf localhost:8021/debug/stats | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(JSON.stringify({leader:j.is_leader,backlog:j.backlog,published:j.relay.published,republished:j.relay.republished,failed_cycles:j.relay.failedCycles,last_error:j.relay.lastError},null,2))})' || echo "outbox-relay not reachable on :8021"
 
 # --- Build and run single services ---
-.PHONY: build api-start api-start-pinned
+.PHONY: build api-start api-start-pinned api-multi api-multi-stop
 build: ## Build the shared packages and the services
 	$(API) build && $(ADMIN) build && $(RELAY) build && $(CHSINK) build && $(PROC) build && $(QAPI) build
 api-start: ## ingest-api on :8000 (services/ingest-api/.env), foreground
 	$(API) start:prod
 api-start-pinned: ## Same, pinned with taskset to SERVER_CPUS (default 0,6)
 	$(API) start:pinned
+N ?= 3
+api-multi: ## S5-F1: N ingest-api nodes (default 3) on :8000.. in the background, sharing the Redis buckets; logs .run/api-multi/; make api-multi-stop
+	@mkdir -p .run/api-multi
+	@for i in $$(seq 0 $$(($(N) - 1))); do port=$$((8000 + i)); \
+	  (cd services/ingest-api && PORT=$$port nohup node --env-file=.env dist/main.js > ../../.run/api-multi/$$port.log 2>&1 & echo $$! > ../../.run/api-multi/$$port.pid); \
+	  echo "ingest-api :$$port pid $$(cat .run/api-multi/$$port.pid), log .run/api-multi/$$port.log"; done
+	@echo "no load balancer: clients round-robin over http://localhost:8000 .. :$$((8000 + $(N) - 1))"
+api-multi-stop: ## Stop the nodes started by api-multi (SIGTERM, graceful drain)
+	@for f in .run/api-multi/*.pid; do [ -f "$$f" ] || continue; kill -TERM $$(cat $$f) 2>/dev/null && echo "stopped $$(basename $$f .pid)"; done; true
 
 # --- Tests ---
 .PHONY: test test-e2e test-e2e-ch stream stream-test stream-e2e correctness crash-matrix test-all guarantees

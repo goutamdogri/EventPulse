@@ -1,0 +1,18 @@
+{
+  "name": "@eventpulse/isolation-tests",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 5 multi-tenant isolation suite: multi-node rate limiting (S5-F1, step 4); noisy-neighbor tests come in step 7.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "pretest:e2e": "pnpm --filter @eventpulse/ingest-api --filter @eventpulse/admin-api --filter @eventpulse/outbox-relay build",
+    "test:e2e": "vitest run --config ./vitest.config.e2e.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

@@ -27,6 +27,9 @@ if (!d.allowed) reply(d.retryAfterMs < 0 ? 413 : 429, { retryAfterMs: d.retryAft
 - The test variant (`new RedisLimiter(alg, redis, { testClock })`, `consumeAt`) takes the time as an argument. It is
   for tests only.
 
+Used at ingest (step 4) by `services/ingest-api/src/limits/`: before the body is parsed, cost 1 per request
+(`RATE_LIMIT_ENABLED`, `LIMITER_ALGORITHM`, `LIMITER_MODE`; ADR 0014 placement).
+
 ## Lease limiter (step 3b)
 
 ```ts

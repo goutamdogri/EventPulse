@@ -175,6 +175,7 @@ export class OutboxLane {
       CONFIG_TOPIC: this.topic,
       REDIS_URL: process.env.TEST_REDIS_URL ?? 'redis://localhost:6379/15',
       IDEM_KEY_PREFIX: `ci${randomUUID().slice(0, 6)}`,
+      RATE_LIMIT_ENABLED: 'false', // opt in per test (rate-limit.e2e-spec.ts)
       ...env,
     });
     this.procs.push(p);

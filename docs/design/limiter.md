@@ -183,6 +183,45 @@ The token bucket admits about twice the sliding log in `bursty`. That is by desi
 every idle second. The sliding window counter under-admits in `boundary` (5 000 vs the log's 7 112), because its
 "evenly spread" assumption fails when traffic is bunched at window edges.
 
+## At ingest (step 4, S5-F1)
+
+`services/ingest-api/src/limits/`. An express middleware registered in `bootstrap.ts` after the metrics middleware and
+before the JSON body parser, for `POST /v1/events` only:
+
+```
+metrics -> limits middleware ------------------------------------------------> per-request JSON parser -> Nest (guard, pipes, controller)
+             1. authenticate (Bearer key -> KeyResolver, cached)    401
+             2. limits = tenantConfig(tenant).limits (cfg cache)    401 unknown tenant (AUTH_SOURCE=postgres); store down -> 503
+             3. Content-Length > min(max_payload_bytes, BODY_LIMIT) 413, Connection: close, nothing read
+             4. limiter.consume(tenant, {rate_per_s, burst}), cost 1 429 + Retry-After
+```
+
+- **Before the body is parsed.** A denied request costs one key lookup (cached), one config lookup (cached) and one
+  Lua call; its body is never read or parsed. A chunked body (no `Content-Length`) gets the tenant's limit as the
+  body parser's `limit` (`perRequestJson`), so it is cut off with 413 while streaming.
+- **Authenticate once.** The middleware sets `req.tenantId`; `ApiKeyGuard` sees it and does not resolve the key again.
+  Other routes still authenticate in the guard.
+- **Key:** `rl:tb:{tenant}` in `ep-main` (`REDIS_URL`, `noeviction`), through the limiter's own hot-profile client.
+  All nodes share it, so the limit is per tenant, not per node (multi-node test below). The hash tag keeps a tenant's
+  keys on one slot if Redis is ever clustered.
+- **Cost model:** every request that passes authentication and the payload cap costs 1 token, whatever its outcome
+  afterwards: a 400 (validation), a 409/422 or an idempotent replay (`Idempotent-Replayed: true`) also spend a token.
+  Checking idempotency first would need the body. 401 and 413 cost nothing (they are refused before the bucket).
+- **Limits come from Postgres** (`tenant_limits`, written by the admin API, step 1) through the tenant config cache
+  (step 2b); a change reaches every node through `config.changed` (0.05-0.44 s measured, target 2 s). Without a tenant
+  store (`AUTH_SOURCE=env`) every tenant gets `DEFAULT_TENANT_LIMITS` (100/s, burst 200, 64 KiB).
+- **`RATE_LIMIT_ENABLED=false`** skips only the bucket; the payload cap stays (it is part of the same requirement).
+- **Limiter errors fail open for now** (counted in `ep_ingest_limiter_errors_total`, logged at most every 5 s). Step 6
+  replaces this with the failure policy (ADR 0016).
+- `LIMITER_ALGORITHM` and `LIMITER_MODE` / `LEASE_*` select the limiter (ADR 0014, 0015); lease mode requires `token`.
+
+Metrics: `ep_ingest_limit_check_duration_seconds{outcome}` (the whole middleware; `allowed`, `rate_limited`,
+`payload_too_large`, `unauthorized`, `store_error`, `limiter_error`, `disabled`),
+`ep_ingest_payload_rejected_total{tenant,by}`, `ep_ingest_limiter_errors_total`. Per-tenant allow/deny counters and
+the `RateLimit-*` headers are step 5.
+
+`make api-multi N=3` starts three nodes on :8000-8002 (no load balancer: clients round-robin); `make api-multi-stop`.
+
 ## Metrics
 
 | Metric | Labels |
@@ -216,3 +255,12 @@ every idle second. The sliding window counter under-admits in `boundary` (5 000 
 - Key expiry.
 - The production script ignores a time argument.
 - Arguments are validated inside the script.
+
+**Ingest e2e** (`make ratelimit-e2e`):
+
+- `tests/correctness/test/rate-limit.e2e-spec.ts` (admin API + relay + ingest-api, `AUTH_SOURCE=postgres`): rate 10,
+  burst 20, a burst of 30 gives exactly 20 x 202; 1 s later about 10 more; `max_payload_bytes` 413; raising and
+  lowering the limit through the admin API is enforced within the invalidation target (0.05-0.44 s over three runs).
+- `tests/isolation/test/multi-node.e2e-spec.ts`: 3 nodes, one tenant at 100/s burst 100, 500/s offered for 20 s.
+  Direct: 2 099 admitted = 99.96/s after the burst, about 700 per node. Lease (size 10): 2 096 admitted (ideal 2 100,
+  bound 2 130) with 809 lease calls.

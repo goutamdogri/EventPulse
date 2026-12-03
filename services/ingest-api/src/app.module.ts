@@ -8,6 +8,7 @@ import { IdempotencyModule } from './idempotency/idempotency.module.js';
 import { SchemaModule } from './schema/schema.module.js';
 import { ObservabilityModule } from './observability/observability.module.js';
 import { TenantCacheModule } from './tenant-cache/tenant-cache.module.js';
+import { LimitsModule } from './limits/limits.module.js';
 
 @Module({
   imports: [
@@ -16,6 +17,7 @@ import { TenantCacheModule } from './tenant-cache/tenant-cache.module.js';
     KafkaModule,
     IdempotencyModule,
     TenantCacheModule,
+    LimitsModule,
     SchemaModule,
     ObservabilityModule,
     HealthModule,

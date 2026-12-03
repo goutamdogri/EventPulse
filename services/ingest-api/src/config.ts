@@ -23,8 +23,18 @@ import type { ApiKeyCacheConfig } from '@eventpulse/tenant-auth';
 import { tenantConfigCacheConfigFromEnv } from '@eventpulse/tenant-config';
 import type { TenantConfigCacheConfig } from '@eventpulse/tenant-config';
 import type { AuthSource } from '@eventpulse/tenant-auth';
+import { leaseConfigFromEnv, limiterConfigFromEnv } from '@eventpulse/ratelimit';
+import type { Algorithm, LeaseEnvConfig } from '@eventpulse/ratelimit';
+import { parseBytes } from './limits/body-limit.js';
 
 export const CONFIG = Symbol('CONFIG');
+
+function rateLimitConfig(env: NodeJS.ProcessEnv): AppConfig['rateLimit'] {
+  const { algorithm } = limiterConfigFromEnv(env);
+  const lease = leaseConfigFromEnv(env);
+  if (lease.mode === 'lease' && algorithm !== 'token') throw new Error(`LIMITER_MODE=lease needs LIMITER_ALGORITHM=token, got ${algorithm}`);
+  return { enabled: envBool(env, 'RATE_LIMIT_ENABLED', true), algorithm, lease };
+}
 
 export const COMPRESSIONS = ['none', 'gzip', 'snappy', 'lz4', 'zstd'] as const;
 export type Compression = (typeof COMPRESSIONS)[number];
@@ -114,6 +124,13 @@ export interface AppConfig {
    */
   cache: { shared: CacheEnvConfig; cfg: TenantConfigCacheConfig; keys: ApiKeyCacheConfig; invalidator: InvalidatorEnvConfig; pgPoolMax: number };
   bodyLimit: string;
+  /** BODY_LIMIT in bytes: the hard ceiling of every tenant's max_payload_bytes. */
+  bodyLimitBytes: number;
+  /**
+   * S5-F1 (step 4): per-tenant token bucket before the body is parsed. RATE_LIMIT_ENABLED (true), LIMITER_ALGORITHM
+   * (token), LIMITER_MODE direct | lease (+ LEASE_*). Disabled = the payload cap still applies.
+   */
+  rateLimit: { enabled: boolean; algorithm: Algorithm; lease: LeaseEnvConfig };
   logEnabled: boolean;
   retryAfterS: number;
   kafka: KafkaClientConfig;
@@ -217,6 +234,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       pgPoolMax: envInt(env, 'CACHE_PG_POOL_MAX', 4, 1),
     },
     bodyLimit: env.BODY_LIMIT || '64kb',
+    bodyLimitBytes: parseBytes(env.BODY_LIMIT || '64kb'),
+    rateLimit: rateLimitConfig(env),
     logEnabled: env.LOG_ENABLED === 'true',
     retryAfterS: envInt(env, 'RETRY_AFTER_S', 1, 0),
     kafka: loadKafkaClientConfig(env, 'ingest-api'),

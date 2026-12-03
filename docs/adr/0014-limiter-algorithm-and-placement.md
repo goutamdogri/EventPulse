@@ -1,11 +1,11 @@
 # ADR 0014: Token bucket for per-tenant ingest limits, as an atomic Redis Lua script using Redis TIME
 
-- **Status:** Accepted for the algorithm (step 3a). Placement (where in the ingest path the check runs) is decided in
-  step 4. Accuracy, cost and latency numbers come from the benchmark harness in step 3b (experiment R1).
+- **Status:** Accepted: the algorithm (step 3a), its measured cost (step 3b, experiment R1 to extend) and its placement
+  at ingest (step 4).
 - **Date:** 2026-12-03
 - **Author:** Goutam Dogri
 - **Stage:** 5, requirements S5-F1 and S5-F2
-- **Affects:** `packages/ratelimit`, `services/ingest-api` (step 4), [limiter design](../design/limiter.md)
+- **Affects:** `packages/ratelimit`, `services/ingest-api` (step 4: `src/limits/`), [limiter design](../design/limiter.md)
 
 ## Context
 
@@ -50,8 +50,27 @@ bucket stays small: about 50 000 checks per Redis core-second. Reports: `docs/ge
 4. **All four algorithms stay** behind the same interface for experiment R1 and the benchmark (step 3b). The sliding
    log is the accuracy reference; it is not for production.
 
-Placement (before or after authentication and body parsing, the per-node bulkhead, and what is charged for a
-rejected request) is decided in step 4 and recorded here.
+### Placement at ingest (step 4)
+
+5. **One express middleware before the body parser**, for `POST /v1/events`: authenticate (cached key lookup) -> load
+   the tenant's limits (cached config) -> payload cap (413 by `Content-Length`, or the body parser's per-request
+   `limit` for a chunked body) -> `consume(tenant, {rate_per_s, burst})` with cost 1 -> (step 7: the per-node
+   bulkhead). A denied or oversized request is never read or parsed. Rejected alternatives:
+   - *A Nest guard or interceptor:* Nest runs after the global body parser, so every denied request would still
+     be read and parsed (and a 1 MB flood would cost its bytes).
+   - *Before authentication (by IP or by key string):* the limit is per tenant, and a key string is not yet a tenant.
+     Authentication is cheap here (L1 hit) and unknown keys are 401 without touching the bucket.
+6. **Authenticate once:** the middleware sets `req.tenantId`; `ApiKeyGuard` keeps it and does not resolve again.
+7. **Key `rl:tb:{tenant}`** in `ep-main`, shared by every node: the limit is per tenant across the fleet (multi-node
+   test: 3 nodes, 99.96/s admitted against 100/s). The `{tenant}` hash tag keeps a tenant's limiter keys on one slot.
+8. **Cost model: 1 token per request that passes authentication and the payload cap**, whatever happens after it.
+   Validation failures (400), idempotency conflicts (409/422) and idempotent replays spend a token: knowing any of
+   these needs the body, and the point is to refuse before reading it. 401 and 413 cost nothing. Weighted cost (by
+   bytes or by batch size) is possible through `cost` but not used: one request = one event today.
+9. **Limits from Postgres via the config cache;** changes reach the nodes through `config.changed` (0.05-0.44 s
+   measured). With `AUTH_SOURCE=env` there is no tenant store and `DEFAULT_TENANT_LIMITS` apply.
+10. **`RATE_LIMIT_ENABLED=false` skips only the bucket;** the payload cap stays. Limiter errors fail open until the
+    failure policy (step 6, ADR 0016) decides per mode.
 
 ## Consequences
 
@@ -61,3 +80,7 @@ rejected request) is decided in step 4 and recorded here.
 - A Sentinel failover can lose the most recent writes (asynchronous replication), so a bucket may come back fuller
   than it was: at most one burst extra per failover. This is accepted; experiment R3 measures it.
 - Redis being down is handled by the failure policy (step 6, ADR 0016), not by the limiter itself.
+- Every ingest request now does one Lua call before its body is read. A denied request costs about one cached
+  lookup and one round trip; the parser and Kafka never see it.
+- A client that sends bad bodies or retries idempotent requests spends its own budget. That is intended: the limiter
+  protects the API, and these requests cost the API work.

@@ -27,7 +27,8 @@
 | 400 | Body failed validation, is not valid JSON, `Idempotency-Key` is invalid, or the event does not fit the registered schema. Nothing was written. |
 | 401 | Missing or unknown API key. Nothing was written. |
 | 409 + `Retry-After` | `reason: "idempotency_in_progress"`: a request with the same key and the same payload is still being written. Nothing new was written. Retry after `Retry-After` seconds with the same key. |
-| 413 | Body larger than `BODY_LIMIT` (rejected at the edge, Kafka never sees it), or an event larger than the batch byte cap. |
+| 413 | Body larger than the tenant's `max_payload_bytes` (S5-F1; never above `BODY_LIMIT`): by `Content-Length` before the body is read, or while a chunked body streams. Body `{ statusCode: 413, error: "payload_too_large", message, max_payload_bytes }`; the connection is closed. Also: an event larger than the batch byte cap. |
+| 429 + `Retry-After` | The tenant's rate limit (S5-F1: token bucket, `rate_per_s` + `burst` set through the admin API). Checked after authentication and before the body is read; nothing was written. Body `{ statusCode: 429, error: "rate_limited", message, retry_after_ms }`; `Retry-After` in whole seconds (at least 1). Step 5 (S5-F3) adds the `RateLimit-*` headers. |
 | 422 | `reason: "idempotency_key_reused"`: this key was already used with a **different** payload. Nothing was written. This is a client bug (a key reused for another request): do not retry, fix the key. `reason: "occurred_at_in_future"` / `"occurred_at_too_old"` (S3-F8): `occurred_at` is outside the clock-skew bounds; nothing was written and the idempotency key is NOT used, so the corrected event can be sent with the same `event_id`. Fix the client clock; do not retry as is. |
 | 500 | Unexpected error (a bug). The event **may or may not** have been written. |
 | 503 + `Retry-After` | Kafka unavailable, or the ingest queue is full. Body: `{ statusCode: 503, error, message, reason }` with `reason` = `kafka_unavailable`, `overloaded`, `shutting_down`, `idempotency_unavailable` (Redis down and `IDEM_FAILURE_POLICY=closed`) or `schema_unavailable` (the API has not found its writer schema id yet: registry unreachable at startup, or the schema is not registered). The event **may or may not** have been written (a timed-out or failed batch can be partly in the log). |
@@ -143,7 +144,7 @@ If the server runs with weaker settings for an experiment, 202 promises less:
 
 ## Retry guidance for clients
 
-- Retry on **503**, **409**, **500**, timeouts and network errors, with exponential backoff and jitter. Honor `Retry-After` when present.
+- Retry on **503**, **429**, **409**, **500**, timeouts and network errors, with exponential backoff and jitter. Honor `Retry-After` when present (for 429, waiting less only earns another 429).
 - **Always reuse the same `event_id` and the same `Idempotency-Key`** when retrying. A failed or timed-out request may still have been written to Kafka; the same key lets the API return the original result, and the same `event_id` lets the sink keep exactly one row.
 - Do not retry 400, 401, 413 or 422; they will fail the same way.
 

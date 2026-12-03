@@ -8,7 +8,7 @@ scrape_configs:
     scrape_interval: 1s
     scrape_timeout: 1s
     static_configs:
-      - targets: ["host.docker.internal:8000"]
+      - targets: ["host.docker.internal:8000", "host.docker.internal:8001", "host.docker.internal:8002"] # 8001-8002: make api-multi (S5-F1)
 
   # S4-F9: the Stage 2-3 job eventpulse-consumer-sink (consumer-sink on :8001-8012, group sink-postgres) was removed
   # with the service. Its series stay in Prometheus until they age out; the Stage 2 / 3 dashboards read them.
