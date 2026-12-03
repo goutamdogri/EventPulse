@@ -322,9 +322,23 @@ get(key): Promise<T | null>; invalidate(key, minVersion?): Promise<void>; peek(k
 - Concurrency: **1000 concurrent `get()` on a cold key -> exactly 1 origin call** (single-flight on); with `naive` -> 1000 calls.
 - Integration (real `redis-cache`): two cache instances (two "nodes") + lease -> 1 origin call total; without lease -> 1 per node. L2 killed via toxiproxy -> reads still served, origin concurrency never exceeds the cap.
 
+### 2a.5 Implementation notes (where the build differs from the plan above)
+
+- **L2 is an interface, `L2Store`** (`get`, `populate`, `invalidate`, `acquireLease`, `releaseLease`), not a raw client: `redisL2(client)` implements it with three Lua scripts through `defineScripts` (NOSCRIPT-safe), `MemoryL2` in memory for unit tests and for other packages' tests. Pass a `hot`-profile client so a dead L2 fails fast.
+- **`name` is the key prefix**: `get('acme')` on cache `cfg` uses `cfg:acme`, `ver:cfg:acme`, `lock:cfg:acme`.
+- **Remaining L2 TTL comes from the envelope's absolute `exp`**, not a pipelined `PTTL`: one round trip instead of two. It assumes node clocks within a few hundred ms (NTP); the L2 `PX` still bounds the entry. L1 gets min(its own jittered TTL, that remaining TTL).
+- **Options added:** `originQueueTimeoutMs` (slot wait before `CacheOverloadError`), `staleRetryMs` (background retry after serving stale), `pollMs` in the lease, `clock` / `random` (tests), `codec` instead of serialize/deserialize. `CACHE_DEFAULTS` holds the PRD values (jitter 0.2, negative 30 s, stale 15 min, origin cap 16, timeout 2 s).
+- **A refused populate still answers its caller** with the value it loaded (it was current when the read started); it is only not cached. `invalidate()` also drops the key's in-flight load, so later `get()`s start a fresh load instead of joining one that may read old data.
+- **Unversioned invalidation** (`invalidate(key)`) keeps in-flight loads on THIS node out of L1 (a per-key counter); only a versioned one protects L2 across nodes. Step 2b should pass a version for API keys too (the event version).
+- **`clearL1()`** (bumps an epoch, so in-flight loads stay out of L1) is there for step 2b's "gap in the invalidation stream" flush.
+- **A timed-out load keeps its origin slot until it really settles**, so `originConcurrency` bounds what the origin actually sees.
+- **Stale-while-error uses L1 only** (L2 drops expired entries by `PX`); it also covers `CacheOverloadError`.
+- **Metrics added:** `ep_cache_refresh_ahead_total{outcome}`, `ep_cache_origin_inflight`; `requests_total` has `result="negative"`; `l2_errors_total` has an `op` label.
+- **Tests:** 29 unit tests, plus 4 integration tests against redis-cache and Toxiproxy (`make cache-test-int`).
+
 ### Done when
 
-- [ ] All behaviors above implemented and covered; 1000-miss test passes with one origin read per node.
+- [x] All behaviors above implemented and covered; 1000-miss test passes with one origin read per node.
 
 ---
 
