@@ -153,7 +153,10 @@ services:
     # shared_buffers, ClickHouse's caches) instead of dropping page cache: measured in W1, it made the numbers
     # depend on the disk in a way a real database server (swap off or tiny) does not.
     memswap_limit: ${CH_MEM:-6g}
-    shm_size: 1g
+    # 2 GB: parallel VACUUM and parallel index builds put up to maintenance_work_mem (1 GB) into one dynamic shared
+    # memory segment in /dev/shm. With 1 GB, W1's VACUUM at 100M+ rows failed with "could not resize shared memory
+    # segment ... No space left on device".
+    shm_size: 2g
     ports:
       - "5435:5432"
     volumes:

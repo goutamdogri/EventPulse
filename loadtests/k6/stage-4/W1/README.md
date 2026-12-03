@@ -23,7 +23,7 @@ Both engines run in Docker with the same budget, so the comparison is about the 
 | Memory | 6 GB (CH_MEM), page cache included | 6 GB (CH_MEM), page cache included |
 | Swap | none (`memswap_limit` = `mem_limit`) | none (`memswap_limit` = `mem_limit`) |
 | Table | `eventpulse_w1.events_raw`, created `AS eventpulse.events_raw` (same columns, codecs, sorting key, day partitions, bloom filter on `event_id`) | `w1.events`, the Stage 1-3 table of `db/migrations/0002` + `0005` (payload `jsonb`, PK `(tenant_id, event_id)`, index `(tenant_id, occurred_at)`) |
-| Settings | the stack's own (`infra/compose/clickhouse/`) | set in `docker-compose.runtime.yml`, service `pg-bench`: `shared_buffers` 1.5 GB, `effective_cache_size` 4 GB, `work_mem` 64 MB, 4 parallel workers, `random_page_cost` 1.1, autovacuum off (`run.sh` vacuums after each load) |
+| Settings | the stack's own (`infra/compose/clickhouse/`) | set in `docker-compose.runtime.yml`, service `pg-bench`: `shared_buffers` 1.5 GB, `effective_cache_size` 4 GB, `work_mem` 64 MB, 4 parallel workers, `random_page_cost` 1.1, autovacuum off (`run.sh` vacuums after each load), `shm_size` 2 GB (parallel VACUUM / index builds need up to 1 GB of shared memory) |
 
 `pg-bench` is in the compose profile `w1`, so `make up` and `make infra-up` never start it. `run.sh` starts it (or `make w1-up`).
 
@@ -49,6 +49,7 @@ The variable is the **table size** (total rows), grown in place: 1M, then +9M, +
 | `COLD` | 3 | timed cold runs per query and engine; each one comes after `cold.sh` (restart the engine, `sync`, drop the OS page cache) |
 | `COLD_OS_CACHE` | 1 | 0 = cold runs only restart the engine (no sudo). Plumbing trials only |
 | `SWAP_RESET` | 1 | before each size's measurements, `swapoff -a && swapon -a` moves what a load pushed into swap back to memory. Every measure window records the host's swap-ins / -outs in `runs.tsv` (status `SWAPPED` if any) |
+| `SWAPPINESS` | 1 | `vm.swappiness` for the whole run (`sudo sysctl -w`), restored on exit. 1 = the kernel swaps only under real memory shortage, not idle memory early (default 60). Empty = leave it |
 | `MAX_SECONDS` | 300 | one engine stops its warm runs of one query after this much time (at least 5 runs) |
 | `TENANT` | `bench_0` | the generator's heaviest tenant |
 | `MIN_FREE_MEM_GB` | 8 | preflight |
@@ -60,7 +61,7 @@ Per size, `run.sh` does these steps:
 
 1. **load**
    - ClickHouse runs `clickhouse/generator/generate.sql` for the new rows. These are the S4-F8 synthetic events: 1000 skewed tenants, 21 skewed types, `occurred_at` uniform over 2026-10-29 to 2026-11-28, about 85 % of events with a value.
-   - The same new rows are copied into Postgres as TSV and `COPY`, one day at a time, ordered by `occurred_at`. Postgres' indexes are dropped before the copy and rebuilt after it, then `VACUUM (ANALYZE)` and `CHECKPOINT`.
+   - The same new rows are copied into Postgres as TSV and `COPY`, one day at a time, ordered by `occurred_at`. Postgres' indexes are dropped before the copy and rebuilt after it, then `VACUUM (ANALYZE)` and `CHECKPOINT`. The load then checks that both indexes exist, that this VACUUM is recorded, and that at least 99 % of the heap pages are all-visible. Otherwise the size is FAILED and the run stops: a later size builds on this one.
    - ClickHouse waits until no merge runs for 30 s.
 2. **sizes**: rows and disk use (`sizes.tsv`, `columns.tsv`). It fails if the row counts of the two engines differ.
 3. **run**: for each query pair, warm-up runs, then the warm runs, then one `EXPLAIN` per engine. Postgres' is `ANALYZE, BUFFERS`; ClickHouse's is `indexes = 1`. Then the cold runs, plus one cold `EXPLAIN ANALYZE` for Postgres. The tool checks that both engines gave the same answer.
@@ -194,7 +195,8 @@ make w1-chart NAME=<RESULTS_NAME>
   - `sync`, then `sudo -n sh -c 'echo 3 > /proc/sys/vm/drop_caches'`. This drops the clean page cache of the **whole host**, so other programs get slower for a moment. It loses no data.
   - Restarting ClickHouse also interrupts the pipeline's ClickHouse, which is why the pipeline is stopped first.
 - **`sudo -n swapoff -a && sudo -n swapon -a`** before each size's measurements (`SWAP_RESET=1`). Swap stays on and has the same size afterwards; it is just emptied. It is skipped when the swapped memory would not fit back into RAM with 2 GiB to spare.
-- **Nothing to restore:** no sysctl, ulimit or tc change. The containers' no-swap limit is part of `docker-compose.runtime.yml`.
+- **`sudo -n sysctl -q -w vm.swappiness=1`** at the start (`SWAPPINESS`), and back to the old value in the EXIT trap (Ctrl+C included). If the restore fails, the script prints the command to run by hand.
+- **Nothing else to restore:** no ulimit or tc change. The containers' no-swap limit is part of `docker-compose.runtime.yml`.
 
 ## 7. Analyze in Grafana
 

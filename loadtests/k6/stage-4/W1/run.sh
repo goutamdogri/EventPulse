@@ -25,6 +25,10 @@
 #                              (sudo swapoff -a && sudo swapon -a), so the queries never wait for swap-ins of pages
 #                              a load pushed out. Every measure window records the host's swap-ins / -outs in
 #                              runs.tsv; any swapping marks it SWAPPED (a discard criterion)
+#   SWAPPINESS [1]             vm.swappiness for the whole run (sudo sysctl -w), restored on exit, Ctrl+C included.
+#                              The default 60 lets the kernel swap idle memory out early, before memory is short
+#                              (W1's second run: 5 MB of desktop memory swapped out during the 1M measurements).
+#                              1 = swap only under real shortage. Empty = leave it as it is
 #   MAX_SECONDS [300]          an engine stops its warm runs of one query after this much time (min 5 runs)
 #   TENANT [bench_0]           the heaviest tenant of the generator (about 10 % of all rows)
 #   MIN_FREE_MEM_GB [8]        refuse to start below this much available memory (stop the pipeline first)
@@ -45,6 +49,7 @@ WARM=${WARM:-20}
 COLD=${COLD:-3}
 export COLD_OS_CACHE=${COLD_OS_CACHE:-1}   # exported: cold.sh reads it
 SWAP_RESET=${SWAP_RESET:-1}
+SWAPPINESS=${SWAPPINESS-1}   # "-" not ":-": SWAPPINESS= (empty) means "leave it alone"
 MAX_SECONDS=${MAX_SECONDS:-300}
 TENANT=${TENANT:-bench_0}
 MIN_FREE_MEM_GB=${MIN_FREE_MEM_GB:-8}
@@ -117,12 +122,17 @@ preflight() {
   if [ "$COLD" -gt 0 ]; then
     [ -x "$HERE/cold.sh" ] || die "cold.sh is not executable: chmod +x $HERE/cold.sh"
   fi
-  if { [ "$COLD" -gt 0 ] && [ "$COLD_OS_CACHE" = 1 ]; } || [ "$SWAP_RESET" = 1 ]; then
-    log "cold runs (drop the OS page cache) and the swap reset need root. sudo asks for YOUR password now (once):"
-    sudo -v || die "sudo refused; run with COLD=0 SWAP_RESET=0 to skip what needs it"
+  if { [ "$COLD" -gt 0 ] && [ "$COLD_OS_CACHE" = 1 ]; } || [ "$SWAP_RESET" = 1 ] || [ -n "$SWAPPINESS" ]; then
+    log "cold runs (drop the OS page cache), the swap reset and vm.swappiness need root. sudo asks for YOUR password now (once):"
+    sudo -v || die "sudo refused; run with COLD=0 SWAP_RESET=0 SWAPPINESS= to skip what needs it"
     # keep the sudo ticket fresh for the whole run (it expires after ~15 min by default); stops when run.sh ends
     ( while kill -0 $$ 2>/dev/null; do sudo -n -v 2>/dev/null; sleep 50; done ) &
     SUDO_KEEPALIVE=$!
+  fi
+  if [ -n "$SWAPPINESS" ]; then
+    ORIG_SWAPPINESS=$(cat /proc/sys/vm/swappiness)
+    sudo -n sysctl -q -w vm.swappiness="$SWAPPINESS" || die "could not set vm.swappiness"
+    log "vm.swappiness $ORIG_SWAPPINESS -> $SWAPPINESS for this run (restored on exit)"
   fi
   log "starting pg-bench (Postgres for W1, same CPU / memory limits as ClickHouse)"
   # --force-recreate: a stopped pg-bench from before a reboot or an `infra-down` still points at the old,
@@ -144,6 +154,11 @@ preflight() {
 }
 
 cleanup() {
+  # restore the kernel setting first, while the sudo ticket is still kept fresh
+  if [ -n "${ORIG_SWAPPINESS:-}" ]; then
+    sudo -n sysctl -q -w vm.swappiness="$ORIG_SWAPPINESS" && log "vm.swappiness restored to $ORIG_SWAPPINESS" \
+      || log "WARNING could not restore vm.swappiness: run sudo sysctl -w vm.swappiness=$ORIG_SWAPPINESS"
+  fi
   [ -n "${SUDO_KEEPALIVE:-}" ] && kill "$SUDO_KEEPALIVE" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -184,11 +199,13 @@ load_size() {
   t0=$(chq -q "SELECT toString(now64(3))")
   log "$label: ClickHouse generates $add rows"
   local s=$SECONDS
-  chq --database "$CH_DB" --param_n="$add" < clickhouse/generator/generate.sql
+  # `|| return 1` on every step: this function is called as `load_size ... || st=FAILED`, and bash switches
+  # `set -e` off inside a function called that way, so without it a failed step is printed and then ignored
+  chq --database "$CH_DB" --param_n="$add" < clickhouse/generator/generate.sql || return 1
   echo -e "$label\tch_generate\t$(( SECONDS - s ))" >> "$OUT/load.tsv"
 
   log "$label: copying the same rows into Postgres, day by day (indexes dropped first: building them once at the end is much faster than updating them row by row)"
-  pgq -c "ALTER TABLE events DROP CONSTRAINT IF EXISTS events_pkey" -c "DROP INDEX IF EXISTS events_tenant_time_idx"
+  pgq -c "ALTER TABLE events DROP CONSTRAINT IF EXISTS events_pkey" -c "DROP INDEX IF EXISTS events_tenant_time_idx" || return 1
   s=$SECONDS
   for d in $(seq 0 29); do
     day=$(date -u -d "$DAY0 + $d day" +%F)
@@ -198,7 +215,8 @@ load_size() {
             WHERE inserted_at >= toDateTime64('$t0', 3, 'UTC') AND toDate(occurred_at) = '$day'
             ORDER BY occurred_at
             FORMAT TSV" \
-      | pgq -c "COPY events (event_id, tenant_id, type, occurred_at, received_at, schema_version, payload) FROM STDIN"
+      | pgq -c "COPY events (event_id, tenant_id, type, occurred_at, received_at, schema_version, payload) FROM STDIN" \
+      || return 1
     printf '.'
   done
   echo
@@ -206,13 +224,25 @@ load_size() {
 
   log "$label: Postgres primary key, index, VACUUM ANALYZE"
   s=$SECONDS
-  pgq -c "ALTER TABLE events ADD PRIMARY KEY (tenant_id, event_id)"
-  pgq -c "CREATE INDEX events_tenant_time_idx ON events (tenant_id, occurred_at)"
+  pgq -c "ALTER TABLE events ADD PRIMARY KEY (tenant_id, event_id)" || return 1
+  pgq -c "CREATE INDEX events_tenant_time_idx ON events (tenant_id, occurred_at)" || return 1
   echo -e "$label\tpg_index\t$(( SECONDS - s ))" >> "$OUT/load.tsv"
   s=$SECONDS
   # VACUUM sets the visibility map (index-only scans need it) and ANALYZE the planner statistics: what autovacuum
   # would do on its own some time after a load. CHECKPOINT writes the dirty pages so the queries do not pay for it.
-  pgq -c "VACUUM (ANALYZE) events" -c "CHECKPOINT"
+  local tv; tv=$(pgq -At -c "SELECT now()")
+  pgq -c "VACUUM (ANALYZE) events" -c "CHECKPOINT" || return 1
+  # Check that the vacuum really happened: both indexes exist, this VACUUM is recorded, and the visibility map says
+  # (almost) every page is all-visible (relallvisible / relpages). Without that, index-only scans must visit the
+  # heap for every row (W1's first runs: VACUUM failed at 100M+ and Q1 did 40k heap fetches at 300M).
+  local check
+  check=$(pgq -At -F ' ' -c "SELECT (SELECT count(*) FROM pg_index WHERE indrelid = 'events'::regclass),
+      (SELECT coalesce(last_vacuum >= '$tv', false) FROM pg_stat_user_tables WHERE relname = 'events'),
+      (SELECT round(relallvisible::numeric / greatest(relpages, 1), 4) FROM pg_class WHERE relname = 'events')")
+  log "$label: Postgres indexes / vacuumed / all-visible share: $check"
+  read -r nidx vacuumed visible <<<"$check"
+  [ "$nidx" = 2 ] && [ "$vacuumed" = t ] && awk -v v="$visible" 'BEGIN { exit !(v >= 0.99) }' \
+    || { log "$label: Postgres is not indexed and vacuumed as planned"; return 1; }
   echo -e "$label\tpg_vacuum\t$(( SECONDS - s ))" >> "$OUT/load.tsv"
 
   log "$label: waiting for ClickHouse merges to settle (at most ${MERGE_WAIT_S} s)"
@@ -262,7 +292,7 @@ record_env() {
       echo "$c limits: $(docker inspect -f 'cpus={{.HostConfig.NanoCpus}} cpuset={{.HostConfig.CpusetCpus}} memory={{.HostConfig.Memory}} memory+swap={{.HostConfig.MemorySwap}}' "$c")"
     done
     echo "postgres settings:"
-    pgq -At -F '=' -c "SELECT name, setting || coalesce(unit, '') FROM pg_settings WHERE name IN ('shared_buffers','effective_cache_size','work_mem','max_parallel_workers_per_gather','random_page_cost','jit','effective_io_concurrency') ORDER BY name" | sed 's/^/  /'
+    pgq -At -F '=' -c "SELECT name, current_setting(name) FROM pg_settings WHERE name IN ('shared_buffers','effective_cache_size','work_mem','max_parallel_workers_per_gather','random_page_cost','jit','effective_io_concurrency') ORDER BY name" | sed 's/^/  /'
     echo "clickhouse settings:"
     chq -q "SELECT name || '=' || value FROM system.settings WHERE name IN ('max_threads','max_memory_usage','use_uncompressed_cache','use_query_cache') ORDER BY name" | sed 's/^/  /'
   } > "$OUT/env.txt"
