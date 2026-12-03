@@ -1,0 +1,994 @@
+# Stage 5 Server Build Plan: Rate Limiting, Caching, and the Rule Engine
+
+*Source: `PRDs/EventPulse Stage 5 Rate Limiting, Caching, and the Rule Engine.md`. Scope: build the application server for Stage 5 so that all ten functional requirements, S5-F1 to S5-F10, are delivered: per-tenant limits enforced at ingest by a Redis Lua token bucket, a common limiter interface with three interchangeable algorithms and a benchmark harness, the 429 contract, a configurable limiter failure policy, a cache-aside layer for tenant and API key config, the admin API for limits, rules and endpoints (transaction + outbox), the rule engine, the idempotent notifier, SSRF protection and payload signing, and the multi-tenant isolation bound. The break-it experiments R1 to R14 are out of scope. This plan only makes sure the server exposes the knobs, crash points and metrics those experiments will need (Appendix B).*
+
+---
+
+## 0. How to use this plan
+
+- There are **ten requirements and fourteen build steps** (plus Step 0 for shared infrastructure and a close-out step). Each requirement is owned by exactly one step or by one group of sub-steps (`2a`/`2b`, `3a`/`3b`, `8a`/`8b`, `9a`/`9b`/`9c`). The owning step(s) deliver the requirement *completely*: migrations, schemas, code, config, metrics, tests and docs. A later step may *reuse* or *extend* something built earlier; when it does, that is listed in its own "Extends" line.
+- Steps are **ordered by dependency, not by requirement number**. The order follows section 6 of the PRD: config and admin API first, then the cache, then the limiter (algorithms, integration, contract, failure policy), then isolation, then the rule engine, then the notifier and its security.
+- Every step ends with a **"Done when"** checklist. Don't start the next step until every box is ticked.
+- Commit at the end of each step, same style as Stages 3 and 4 (for example `S5-F2: limiter interface, fixed/sliding/token-bucket, property tests`).
+- Run the step's own unit, integration and e2e suites per step. Run `make test-all` and `make guarantees` **once, in the close-out step**, not per step.
+- Never write a guarantee before the test that proves it passes. The close-out step writes the Stage 5 guarantees last, only from passing tests.
+
+| Step | Requirement | One-line summary |
+| --- | --- | --- |
+| 0 | (foundations) | Redis primary + replica + 3 Sentinels, a separate LRU `redis-cache`, `packages/redis` (ioredis, Sentinel, natMap, tight timeouts), toxiproxy proxies, new ports, topic/group names, Stage 5 dashboard folder |
+| 1 | S5-F6 | Admin API for limits, rules, webhook endpoints and API keys; Postgres tables; every write is a transaction + outbox row; `config.changed` v2 (kind + entity id + tenant version) |
+| 2a | S5-F5 | `packages/cache`: L1 in-process LRU + L2 Redis, TTL jitter, negative caching, single-flight, optional cross-node lease, stale-while-revalidate, refresh-ahead, origin concurrency cap, version-guarded populate |
+| 2b | S5-F5 | Tenant config (`cfg:{tenant}`) and API key (`key:{hash}`) lookups in ingest-api and query-api served through the cache; `config.changed` invalidation consumer per node; staleness bound measured and documented |
+| 3a | S5-F2 | `packages/ratelimit`: the `RateLimiter` interface, fixed window, sliding window counter, token bucket (all Redis Lua, Redis `TIME`), sliding log as the exact reference, in-memory twins; unit, property, concurrency and boundary tests |
+| 3b | S5-F2 | Benchmark harness `tools/limiter-bench` (accuracy, Redis commands/request, memory/tenant, latency) and the two-level **lease** limiter |
+| 4 | S5-F1 | Per-tenant limits (rate, burst, max payload) from the cache enforced at ingest by the Redis token bucket, as an Express middleware before body parsing; multi-node test |
+| 5 | S5-F3 | 429 + `Retry-After` (+ `RateLimit-*`), 413 for payload, 503 kept for load shedding; per-tenant counters in Prometheus and Redis; admin usage endpoint; API contract and client guidance |
+| 6 | S5-F4 | Limiter failure policy `open \| closed \| local`, hot-path timeout, Redis breaker, local fallback limiter, Sentinel failover handling, `docs/failure-policy.md` |
+| 7 | S5-F10 | Isolation: cheap early rejection, per-tenant in-flight bulkhead, per-tenant latency metrics, `loadtests/k6/multi-tenant.js`, `tests/isolation` automated noisy-neighbor test against the stated 20% bound |
+| 8a | S5-F7 | `packages/rules`: rule model and parser, metric extraction from aggregates, conditions (threshold, rate of change, absence), the alert state machine with `for_windows`, hysteresis and event-time cooldown |
+| 8b | S5-F7 | `services/rule-engine`: consumes `aggregates.out`, assembles per-partition sub-aggregates into tenant windows, evaluation watermark, rule reload on `config.changed`, Redis eval state + Postgres `alerts`, replay- and restart-safe |
+| 9a | S5-F8 | Actions through the outbox: alert transition and its action row in ONE transaction, idempotency key `rule_id:alert_id:transition`, `actions.pending` Avro contract, per-tenant outbound action rate limit |
+| 9b | S5-F8 | `services/notifier` core + `tools/webhook-sim`: consume actions, deliver webhooks with timeouts and response caps, `action_log` dedup so one idempotency key is delivered effectively once |
+| 9c | S5-F8 | Notifier resilience: retry tiers with backoff + jitter, per-endpoint circuit breakers, per-endpoint and per-tenant concurrency caps (bulkheads), `actions.dlq` + `dlq_meta` + `dlq-replay` support |
+| 10 | S5-F9 | `packages/ssrf-guard` (validate at registration AND at connect time, DNS-rebinding safe, redirects re-validated, audit log) and HMAC payload signing with per-endpoint secrets and rotation |
+| 11 | (close-out) | Delivery guarantees G19+, failure-policy table complete, ADR index, crash matrix regenerated, `make test-all`, `make guarantees`, tag `stage-5-complete` |
+
+### Target repo layout after Stage 5
+
+```
+infra/compose/docker-compose.runtime.yml        # redis (primary), redis-replica, redis-sentinel-1..3, redis-cache (step 0)
+infra/compose/redis/                            # sentinel.conf template, replica.conf (step 0)
+infra/compose/docker-compose.kafka.yml          # + actions.pending, actions.retry.1..3, actions.dlq (9a, 9c)
+infra/observability/dashboards/stage-5/         # limiter, cache, isolation, rule-engine, notifier dashboards (per step)
+db/migrations/0012_tenant_limits.sql            # tenant_limits, tenants.config_version (step 1)
+db/migrations/0013_rules_endpoints.sql          # rules, webhook_endpoints (step 1)
+db/migrations/0014_alerts.sql                   # alerts, alert_transitions, rule_engine_offsets (step 8b)
+db/migrations/0015_actions.sql                  # actions (UNIQUE idempotency_key) (step 9a)
+db/migrations/0016_action_log.sql               # action_log, endpoint_breaker_state (9b, 9c)
+db/migrations/0017_webhook_security.sql         # webhook_security_audit, endpoint secret rotation columns (step 10)
+schemas/config/v2.avsc                          # config.changed + kind, entity_id, tenant_version (step 1)
+schemas/actions/v1.avsc                         # actions.pending-value (step 9a)
+packages/redis/                                 # ioredis factory: standalone | sentinel, natMap, timeouts, RTT metrics (0)
+packages/cache/                                 # cache-aside, L1/L2, single-flight, jitter, negative, lease (2a)
+packages/tenant-config/                         # TenantConfig type, origin loader, cache wiring, invalidation consumer (2b)
+packages/ratelimit/                             # interface, fixed, sliding, token-bucket, sliding-log, lease, local, lua/ (3a, 3b, 6)
+packages/rules/                                 # rule model, parser, metrics, conditions, state machine (8a)
+packages/ssrf-guard/                            # URL + IP validation, safe lookup, audit (10)
+packages/webhook-signing/                       # HMAC sign/verify, secret encryption (10)
+services/ingest-api/src/limits/                 # early middleware: auth -> payload cap -> limiter -> bulkhead (4, 5, 6, 7)
+services/admin-api/src/{limits,rules,endpoints,api-keys,usage}/   # (1, 5, 10)
+services/rule-engine/                           # consumer, assembler, evaluator, state store, tx writer (8b, 9a)
+services/notifier/                              # workers, delivery, breaker, caps, retry router, dlq (9b, 9c, 10)
+tools/webhook-sim/                              # controllable endpoint: ok, 4xx, 5xx, slow, hang, flaky, redirect, big (9b)
+tools/limiter-bench/                            # algorithm benchmark harness (3b)
+loadtests/k6/multi-tenant.js                    # N normal tenants + one flood tenant (7)
+tests/isolation/                                # automated noisy-neighbor test (7)
+tests/rules/                                    # replay / restart / flapping suites for rule engine + notifier (8b, 9a, 9c)
+docs/failure-policy.md  docs/cache-design.md  docs/rule-engine.md  docs/webhook-security.md
+docs/adr/0014..0020-*.md
+```
+
+Notes:
+
+- New Node services follow the `outbox-relay` / `processor` shape: plain `node:http`, `/healthz`, `/readyz`, `/metrics`, `/debug/stats`, `/debug/faults`. Ports: rule-engine `:8060`, notifier `:8070`, webhook-sim `:8090`.
+- All new topics, groups and header names go in `packages/kafka-config/src/topics.ts`. All new crash points go in `packages/fault-injector/src/points.ts` and each one gets a crash-matrix scenario (already enforced by the build).
+- PRD says `services/notifier/(... ssrf-guard)`. The guard is a **package** instead, because the admin API must run the same validation at registration time. Recorded in step 10.
+
+### Cross-cutting decisions made up front (each recorded in the step that owns it)
+
+| Decision | Choice | Why | Owner |
+| --- | --- | --- | --- |
+| Two Redis deployments | `redis` group (primary + replica + Sentinel, `noeviction`) for idempotency keys, limiter buckets and rule eval state; separate `redis-cache` (single node, `allkeys-lru`) for cache L2 | Limiter and idempotency keys must never be evicted silently; cache keys must be. One `maxmemory-policy` cannot serve both | 0 |
+| Tenant config version | `tenants.config_version` bumped by **every** admin write for that tenant (config, limits, rule, endpoint, API key) in the same transaction | One monotonic number for the whole cached `cfg:{tenant}` snapshot; cache populate and invalidation compare against it | 1 |
+| Time in limiters | Redis `TIME` inside every Lua script; an optional `now_ms` argument accepted **only** when the script is loaded in test mode | PRD; R12 | 3a |
+| Limiter placement | Express middleware registered **before** the JSON body parser: bearer key -> tenant (cache) -> `Content-Length` vs `max_payload_bytes` -> limiter -> per-tenant in-flight bulkhead | A rejected request must not pay for body read, JSON parse, validation, Avro or logging | 4, 7 |
+| Idempotent replay vs tokens | The limiter runs before the idempotency check, so a replayed request also spends a token | Cheaper and protects Redis/Kafka equally; documented in the API contract | 5 |
+| Rule evaluation input | Only **closed** windows: a tenant window is evaluated once the rule engine's evaluation watermark passes `window_end + RULE_EVAL_GRACE_MS`; later `late_update` records are counted, not re-evaluated | Evaluating early records would make transitions depend on emission timing, breaking replay determinism | 8b |
+| Cooldown clock | Event time (window end), never wall clock | Same input stream -> same transitions on replay | 8a |
+| Alert identity | `alert_id = <rule_id>:<window_start of the first breaching window>` (one episode); idempotency key `rule_id:alert_id:transition` | Deterministic from data, so replays and restarts derive the same key | 8a, 9a |
+| Notifier retries | Retry tier topics `actions.retry.1..3` using `packages/retry` router, then `actions.dlq`; an endpoint failure is **record-level transient**, never "block" | One dead endpoint must not pause a partition that carries other tenants' actions | 9c |
+
+---
+
+## Step 0: Foundations (infrastructure shared by every step)
+
+**Purpose:** the PRD prerequisites table (Redis primary + replica + Sentinel, `ioredis`, toxiproxy, `redis-cli`, `redis-benchmark`). No requirement is delivered here; every later step depends on it.
+
+### 0.1 Redis topology (`infra/compose/docker-compose.runtime.yml`, `infra/compose/redis/`)
+
+- Keep `redis` (`ep-redis`, 7.4.x, `noeviction`, no persistence) as the **initial primary**. Add `redis-replica` (`replicaof redis 6379`, same memory limits) and `redis-sentinel-1..3` (`sentinel monitor ep-main redis 6379 2`, `down-after-milliseconds 3000`, `failover-timeout 10000`, `parallel-syncs 1`). Sentinel config is rendered into a writable volume at start (Sentinel rewrites its file).
+- Ports: primary `6379`, replica `6380`, sentinels `26379-26381`.
+- Add `redis-cache` (`ep-redis-cache`, `maxmemory 256mb`, `maxmemory-policy allkeys-lru`, `maxmemory-samples 10`, port `6390`). Comment block: why it is separate (decision table).
+- Healthchecks for all; `redis_exporter` gets the replica and the cache as extra targets in `prometheus-config.yml`.
+- Tests keep database 15 on both groups.
+
+### 0.2 `packages/redis`
+
+- `createRedis(cfg)` returns an `ioredis` client for `REDIS_MODE=standalone|sentinel`:
+  - Sentinel: `sentinels` from `REDIS_SENTINELS=host:port,...`, `name=REDIS_SENTINEL_NAME (ep-main)`, `natMap` from `REDIS_NAT_MAP=redis:6379=localhost:6379,redis-replica:6379=localhost:6380` so services running on the host can follow a failover to container addresses. `REDIS_VIA_TOXIPROXY=1` maps the primary to the toxiproxy port instead (R3/R4).
+  - Hot-path profile (`profile: 'hot'`): `commandTimeout` from config, `maxRetriesPerRequest: 0`, `enableOfflineQueue: false`, `autoResendUnfulfilledCommands: false`. Background profile keeps ioredis defaults.
+- `defineScripts(client, scripts)` loads Lua via `defineCommand` (EVALSHA with automatic NOSCRIPT fallback, which matters after a failover to a replica that never saw `SCRIPT LOAD`).
+- Metrics helpers: `ep_redis_command_duration_seconds{client,command}`, `ep_redis_errors_total{client,kind=timeout|conn|other}`, `ep_redis_role_changes_total{client}` (on `+switch-master`).
+- Migrate `ingest-api`'s idempotency Redis client to this factory (behavior unchanged; existing e2e tests must still pass).
+
+### 0.3 Toxiproxy, ports, names
+
+- `make toxiproxy`: add proxies `redis-cache` (`:16390 -> redis-cache:6390`) and `webhook` (`:18090 -> host.docker.internal:8090`, for slow/cut webhook tests).
+- `packages/kafka-config/src/topics.ts`: reserve `TOPIC_ACTIONS_PENDING='actions.pending'`, `TOPICS_ACTIONS_RETRY`, `TOPIC_ACTIONS_DLQ='actions.dlq'`, `GROUP_RULE_ENGINE='rule-engine'`, `GROUP_NOTIFIER='notifier'`, `GROUP_NOTIFIER_RETRY_PREFIX`, `CONFIG_GROUP_PREFIX='cfg-inval'` (topics themselves are created in the steps that use them).
+- Makefile: `redis-cli`, `redis-sentinel-info` (`SENTINEL get-master-addr-by-name ep-main`), `redis-failover` (forces `SENTINEL failover ep-main`), `redis-cache-cli`, `redis-bench` (wraps `redis-benchmark`).
+- `infra/observability/dashboards/stage-5/` folder + provisioning entry.
+
+### 0.4 Tests
+
+- `packages/redis` unit tests: config parsing (sentinel list, natMap, profiles), hot-profile options set exactly.
+- Integration: connect via Sentinel, `make redis-failover`, client keeps working after `+switch-master` within `down-after + failover` time; scripts re-loaded on the new primary (EVALSHA works after NOSCRIPT).
+
+### Done when
+
+- [ ] `make infra-up` brings up primary, replica, 3 sentinels and `redis-cache`, all healthy; `make redis-sentinel-info` shows the primary.
+- [ ] A forced failover is followed by the client, and a Lua command succeeds on the new primary.
+- [ ] ingest-api idempotency suites pass on the new factory.
+
+---
+
+## Step 1: S5-F6 Admin API for limits, rules, endpoints (transaction + outbox)
+
+**Requirement:** an admin API to create and update rules, endpoints, and limits; writes use a transaction plus outbox.
+
+**Extends:** `services/admin-api` (tenant-config module, `admin-key.guard`, `if-match.ts`, `packages/outbox` `enqueue`), `services/outbox-relay`.
+
+### 1.1 Migrations
+
+`0012_tenant_limits.sql`:
+
+```sql
+ALTER TABLE tenants ADD COLUMN config_version bigint NOT NULL DEFAULT 0;   -- bumped by EVERY admin write of the tenant
+CREATE TABLE tenant_limits (
+  tenant_id          text PRIMARY KEY REFERENCES tenants,
+  rate_per_s         numeric(12,3) NOT NULL CHECK (rate_per_s > 0),
+  burst              integer       NOT NULL CHECK (burst >= 1),
+  max_payload_bytes  integer       NOT NULL CHECK (max_payload_bytes BETWEEN 256 AND 1048576),
+  max_inflight       integer       NOT NULL DEFAULT 64  CHECK (max_inflight >= 1),        -- step 7 bulkhead
+  action_rate_per_min integer      NOT NULL DEFAULT 60  CHECK (action_rate_per_min >= 1), -- step 9a
+  action_concurrency integer       NOT NULL DEFAULT 4   CHECK (action_concurrency >= 1),  -- step 9c
+  max_rules          integer       NOT NULL DEFAULT 100 CHECK (max_rules >= 0),
+  version            bigint        NOT NULL DEFAULT 1,
+  updated_at         timestamptz   NOT NULL DEFAULT now()
+);
+```
+
+- Tenants with no `tenant_limits` row use `DEFAULT_LIMITS` from env (documented defaults, e.g. 100/s, burst 200, 64 KiB). The existing `tenant_config.config.rate_limit_per_s` is **deprecated**: a data migration copies it into `tenant_limits.rate_per_s` (burst = 2x rate) and the DTO stops accepting it (400 with a message pointing at `/limits`).
+
+`0013_rules_endpoints.sql`:
+
+```sql
+CREATE TABLE webhook_endpoints (
+  endpoint_id   text PRIMARY KEY,                       -- 'e_' + ulid
+  tenant_id     text NOT NULL REFERENCES tenants,
+  url           text NOT NULL,
+  description   text,
+  enabled       boolean NOT NULL DEFAULT true,
+  secret_enc    bytea NOT NULL,                         -- AES-256-GCM (step 10 adds rotation columns)
+  max_concurrency integer NOT NULL DEFAULT 2 CHECK (max_concurrency BETWEEN 1 AND 32),
+  timeout_ms    integer NOT NULL DEFAULT 5000 CHECK (timeout_ms BETWEEN 100 AND 15000),
+  version       bigint NOT NULL DEFAULT 1,
+  created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
+  deleted_at timestamptz
+);
+CREATE TABLE rules (
+  rule_id     text PRIMARY KEY,                         -- 'r_' + ulid
+  tenant_id   text NOT NULL REFERENCES tenants,
+  definition  jsonb NOT NULL,                           -- validated by packages/rules (step 8a); full rule JSON
+  enabled     boolean NOT NULL DEFAULT true,
+  version     bigint NOT NULL DEFAULT 1,
+  created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
+  deleted_at  timestamptz
+);
+CREATE INDEX rules_tenant_idx ON rules (tenant_id) WHERE deleted_at IS NULL;
+CREATE INDEX endpoints_tenant_idx ON webhook_endpoints (tenant_id) WHERE deleted_at IS NULL;
+```
+
+- Soft delete for rules and endpoints (the rule engine and notifier must learn about deletes from the event and still resolve history).
+
+### 1.2 `config.changed` v2 (`schemas/config/v2.avsc`)
+
+- Add fields with defaults (FULL_TRANSITIVE stays green): `kind` (enum-as-string `tenant_config | limits | rule | endpoint | api_key`, default `tenant_config`), `entity_id` (nullable), `tenant_version` (long, default 0), `deleted` (boolean, default false).
+- `config_json` keeps the **full tenant snapshot** (config + limits + endpoint ids) for kinds `tenant_config|limits|endpoint`, and the full rule for kind `rule`. For `api_key` it carries only `{key_hash, revoked}` (never the key).
+- `packages/outbox/src/config-events.ts` grows `ConfigChanged.kind/entityId/tenantVersion/deleted`; register v2 via `make schemas-register`; `tools/schema-check` fixtures for v1-reader/v2-writer and vice versa.
+
+### 1.3 Shared write path in admin-api
+
+- `TenantWriteTx` helper (one place, every module uses it):
+  1. `BEGIN`; `SELECT ... FROM tenants WHERE tenant_id=$1 FOR UPDATE` (404 unknown tenant; serializes all writes of one tenant).
+  2. Entity-level `If-Match` check against the entity's `version` (412), reusing `if-match.ts`.
+  3. The entity write (`INSERT ... ON CONFLICT` / `UPDATE ... RETURNING version`).
+  4. `UPDATE tenants SET config_version = config_version + 1 RETURNING config_version`.
+  5. Build the event (snapshot loaded **inside** the same transaction) and `enqueue(tx, config.changed)` with headers `event_id`, `version` (= tenant_version), `kind`.
+  6. Crash point `admin:after-update-before-commit` (existing), `COMMIT`.
+- The existing tenant-config PUT is moved onto this helper (same behavior, now also bumps `config_version`).
+
+### 1.4 Endpoints (all behind `AdminKeyGuard`, JSON, `ETag: "<version>"`)
+
+| Method and path | Behavior |
+| --- | --- |
+| `GET/PUT /v1/tenants/:t/limits` | Read effective limits (row or defaults, `source: row|default`); PUT replaces the whole limits document (DTO with bounds above, `burst >= ceil(rate_per_s)` cross-field check) |
+| `POST /v1/tenants/:t/rules` | Create; body validated by `parseRule` from `packages/rules` (step 8a builds it; this step creates the package with the parser and schema only). Enforces `max_rules`, endpoint must exist, belong to the tenant and be enabled. 201 + `Location` |
+| `GET /v1/tenants/:t/rules[?enabled=]`, `GET/PUT/PATCH/DELETE /v1/tenants/:t/rules/:id` | PUT replaces the definition; PATCH only `enabled`; DELETE soft-deletes |
+| `POST /v1/tenants/:t/endpoints` | Create; URL syntax check (absolute, `https` unless `WEBHOOK_ALLOW_HTTP`), secret generated (32 random bytes, base64url), stored encrypted with `WEBHOOK_SECRET_KEY`; **the secret is returned once** in the 201 body |
+| `GET /v1/tenants/:t/endpoints`, `GET/PUT/DELETE .../endpoints/:id` | Never return the secret. DELETE refuses (409) while an enabled rule references it, unless `?force=true` (which disables those rules in the same transaction) |
+| `POST /v1/tenants/:t/api-keys`, `DELETE .../api-keys/:hash` | Issue (key returned once, stored as sha256) and revoke; emits `config.changed kind=api_key` so caches invalidate (step 2b) |
+
+- Validation errors are 400 with field paths; unknown fields rejected (`forbidNonWhitelisted`), body limit 16 KiB (32 KiB for rules).
+- Metrics: `ep_admin_writes_total{kind,outcome}`, `ep_admin_write_duration_seconds{kind}`, existing `enqueued{topic}`.
+
+### 1.5 Outbox relay
+
+- No code change expected (relay publishes any topic in the row). Verify `RELAY_TOPICS` default (all) and that `msg_key = tenant_id` keeps per-tenant order on `config.changed`.
+
+### 1.6 Docs
+
+- `services/admin-api/README.md`: the endpoint table, If-Match/ETag rules, secret-once semantics, examples with `curl`.
+- `docs/api-contract.md`: "Admin API" section.
+
+### 1.7 Tests
+
+- Unit: DTO validation tables (limits bounds, burst >= rate, rule parse errors, URL syntax), `TenantWriteTx` ordering with a fake client (lock -> check -> write -> bump -> enqueue -> commit).
+- Integration (Postgres + registry): each write creates exactly one outbox row whose decoded `tenant_version` equals `tenants.config_version`; 412 on stale If-Match; a fault at `admin:after-update-before-commit` leaves **no** entity change and **no** outbox row; concurrent PUTs on one tenant produce strictly increasing versions without gaps; `max_rules` enforced; endpoint delete with referencing rule -> 409.
+- e2e with relay: limit change appears on `config.changed` with `kind=limits` and the full snapshot.
+- Schema check: v2 is FULL_TRANSITIVE compatible.
+
+### Done when
+
+- [ ] Limits, rules, endpoints and API keys can be created/updated/deleted through the admin API, each write is one transaction with its outbox row.
+- [ ] `config.changed` v2 registered and consumed in a test; crash-before-commit test passes.
+- [ ] README and API contract updated.
+
+---
+
+## Step 2a: S5-F5 (part 1) `packages/cache`
+
+**Requirement (shared with 2b):** tenant and API key configuration served through a cache-aside layer with TTL jitter, single-flight, negative caching, and invalidation on `config.changed`.
+
+### 2a.1 API
+
+```ts
+interface CacheAsideOptions<T> {
+  name: string;                       // metric label, key prefix e.g. 'cfg'
+  l1: { maxEntries: number; ttlMs: number } | false;
+  l2?: Redis;                          // redis-cache client; absent = L1 only
+  ttlMs: number; jitter: number;       // base 300_000, 0.2 -> uniform [0.8, 1.2] * base
+  negativeTtlMs: number;               // 30_000
+  staleMaxAgeMs: number;               // serve stale while origin is failing, up to this age (failure policy)
+  refreshAhead?: { beta: number } | false;   // probabilistic early expiration (XFetch)
+  singleFlight: boolean;               // R6 knob
+  crossNodeLease?: { ttlMs: number; waitMs: number } | false;
+  originConcurrency: number;           // cap of concurrent origin loads per node (L2-down protection)
+  originTimeoutMs: number;
+  load(key: string): Promise<{ value: T; version: number } | null>;   // null = does not exist
+  serialize/deserialize;               // JSON default
+}
+get(key): Promise<T | null>; invalidate(key, minVersion?): Promise<void>; peek(key) (debug); stats()
+```
+
+- `CACHE_MODE=naive|singleflight|full` preset maps to the options (R6): naive = no single-flight, no jitter, no early refresh; full = everything.
+
+### 2a.2 Behavior
+
+- **Read path:** L1 hit (fresh) -> return. L1 miss -> L2 `GET` (with `commandTimeout`) -> on hit, fill L1 with the *remaining* L2 TTL (`PTTL`, pipelined) -> return. L2 miss -> origin via single-flight.
+- **Entry envelope:** `{ v: value | null, ver, exp, neg }` stored in L1 and L2. Negative entries store `v=null, neg=1` with `negativeTtlMs` (± jitter).
+- **Jitter:** `ttl * (1 - j + 2j * rand())`, applied independently in L1 and L2. Unit tested for bounds and spread.
+- **Single-flight:** `Map<key, Promise>`; all concurrent misses of a key in one process await one load; entry removed in `finally`. Metric `coalesced_total`.
+- **Cross-node lease (optional):** `SET lock:<key> <nodeId> NX PX ttlMs`; the winner loads; losers poll L2 every 20 ms up to `waitMs`, then load themselves (never block forever).
+- **Version-guarded populate (lost-update race):** invalidation writes `ver:<key> = minVersion` (`SET ... PX 2*ttl`). Populate uses a Lua script: write the entry only if `loaded.ver >= GET ver:<key>`. So a slow reader that loaded the old config before the invalidation cannot write it back afterwards. L1 is guarded the same way with an in-process `minVersion` map.
+- **Refresh-ahead:** XFetch: refresh in background when `now - delta * beta * ln(rand()) >= exp` (delta = last load duration), still through single-flight.
+- **Stale-while-error:** if the origin load fails or times out and an expired entry younger than `staleMaxAgeMs` exists in L1, return it, count `stale_served_total`, and schedule a retry. Otherwise throw `CacheOriginError`.
+- **L2 down:** any L2 error is counted and treated as a miss; L2 writes become best-effort; origin loads are capped by an `originConcurrency` semaphore with a queue timeout (beyond it -> `CacheOverloadError`, which callers map to 503). L2 is never on the critical path for correctness.
+- **Penetration:** negative caching for "does not exist"; L1 is bounded (`maxEntries`, LRU) so a flood of random keys cannot grow memory without bound.
+
+### 2a.3 Metrics (prefix `ep_cache_`, label `cache`)
+
+`requests_total{level=l1|l2,result=hit|miss|stale|negative}`, `origin_loads_total{outcome}`, `origin_load_duration_seconds`, `coalesced_total`, `lease_waits_total{outcome}`, `invalidations_total{source}`, `populate_rejected_stale_total`, `stale_served_total`, `l2_errors_total{kind}`, `origin_queue_depth`, `l1_entries`, `ttl_seconds` histogram (TTL distribution).
+
+### 2a.4 Tests
+
+- Unit (fake clock, fake Redis): hit/miss paths, jitter bounds over 10 000 draws, negative TTL, L1 LRU bound, stale-while-error within and beyond max age, refresh-ahead triggers before expiry, version-guarded populate rejects an older load after invalidation.
+- Concurrency: **1000 concurrent `get()` on a cold key -> exactly 1 origin call** (single-flight on); with `naive` -> 1000 calls.
+- Integration (real `redis-cache`): two cache instances (two "nodes") + lease -> 1 origin call total; without lease -> 1 per node. L2 killed via toxiproxy -> reads still served, origin concurrency never exceeds the cap.
+
+### Done when
+
+- [ ] All behaviors above implemented and covered; 1000-miss test passes with one origin read per node.
+
+---
+
+## Step 2b: S5-F5 (part 2) Config and API keys through the cache, invalidation
+
+**Extends:** `packages/tenant-auth` (replaces its private Map cache), ingest-api, query-api.
+
+### 2b.1 `packages/tenant-config`
+
+- `TenantConfig` type: `{ tenantId, version (=config_version), limits: EffectiveLimits, config: {...tenant_config}, endpointIds: string[] }`.
+- `loadTenantConfig(pool, tenantId)`: one SQL statement joining `tenants`, `tenant_config`, `tenant_limits`, endpoint ids; defaults applied for missing limits; `null` for an unknown tenant (negative cached).
+- `TenantConfigCache` = `CacheAside<TenantConfig>` with key `cfg:{tenant}`, TTL 5 min ± 20 %, negative 30 s (PRD values; env overridable: `CFG_TTL_MS`, `CFG_TTL_JITTER`, `CFG_NEG_TTL_MS`).
+- `ApiKeyCache`: key `key:{sha256}` -> `tenantId | null`, TTL `AUTH_CACHE_TTL_MS` (30 s) ± 20 %, negative 5 s. `PgKeyResolver` becomes a thin adapter over it; the static `API_KEYS` fallback stays.
+- **Limits get a shorter TTL than descriptive config?** Decision: one `cfg:{tenant}` key, TTL 5 min, because invalidation is the primary path; the staleness bound under lost invalidation is therefore **5 min x 1.2 = 6 min** (worst case). Documented as a known trade-off for R7; `CFG_TTL_MS` is the knob.
+
+### 2b.2 Invalidation consumer (`ConfigInvalidator`)
+
+- Each node consumes `config.changed` with its **own** consumer group `cfg-inval-<service>-<hostname>-<pid>` (or `assign` all partitions without a group, start at `latest` after an initial "flush all L1" on startup). Every node must see every message, because every node has its own L1.
+- On a message: kind `tenant_config|limits|endpoint` -> `invalidate('cfg:'+tenant, tenant_version)` (L1 delete + L2 `DEL` + `SET ver:`); kind `api_key` -> `invalidate('key:'+hash)`; kind `rule` -> ignored here (rule engine).
+- **Invalidation lag** metric: `now - changed_at` per message -> `ep_cache_invalidation_lag_seconds` histogram.
+- If the consumer is disconnected for more than `CFG_INVAL_MAX_GAP_MS`, flush all L1 entries on reconnect (missed messages are bounded by TTL anyway).
+- L2 delete is idempotent; N nodes deleting the same key is harmless.
+
+### 2b.3 Wiring
+
+- ingest-api: `ApiKeyGuard` uses `ApiKeyCache`; a `TenantConfigService` exposes `get(tenantId)` used by the limiter middleware (step 4). query-api: same `ApiKeyCache`.
+- notifier (step 9b) will reuse `CacheAside` for `ep:{endpoint_id}`; the same invalidator handles `kind=endpoint`.
+- `/debug/stats`: cache stats and `peek` of a key (`GET /debug/cache?key=cfg:acme`).
+- Failure-policy rows written in `docs/failure-policy.md` (file created in step 6; this step adds its two rows): **Redis cache L2 down** -> fall through to Postgres with single-flight and origin cap; **Postgres slow** -> serve stale config up to `CFG_STALE_MAX_AGE_MS` (default 15 min), then 503.
+
+### 2b.4 Docs
+
+`docs/cache-design.md`: keys, values, TTLs and jitter, negative caching, single-flight and lease, version-guarded populate, invalidation flow diagram (admin tx -> outbox -> relay -> `config.changed` -> every node), staleness bounds (normal: invalidation lag p99; lost message: TTL x 1.2), L1/L2 consistency cost, eviction policy of `redis-cache`, failure behavior. ADR `0017-cache-invalidation.md` (event-driven delete + TTL safety net vs write-through from snapshot vs short TTL only).
+
+### 2b.5 Tests
+
+- e2e (ingest-api + admin-api + relay + Redis): change a tenant's limit -> within the invalidation target (`CFG_INVALIDATION_TARGET_MS`, default 2 s) the ingest node returns the new config; revoke an API key -> 401 within the target.
+- Lost invalidation: consumer paused -> old config served until TTL expiry (use small TTL in test), then new.
+- Hit ratio under a steady k6 smoke recorded in the test report (`docs/generated/test-reports/cache-*.json`).
+- Penetration: 10 000 random API keys -> origin queries bounded by negative cache + single-flight (assert < 10 001 and L1 size <= maxEntries).
+
+### Done when
+
+- [ ] Tenant config and API keys are read through L1 -> L2 -> Postgres with jitter, negative caching and single-flight.
+- [ ] Invalidation on `config.changed` visible within the target; staleness bound documented with the number.
+- [ ] `docs/cache-design.md`, ADR 0017, failure-policy rows written.
+
+---
+
+## Step 3a: S5-F2 (part 1) Limiter interface and the three algorithms
+
+**Requirement (shared with 3b):** a common limiter interface with three interchangeable implementations (fixed window, sliding window counter, token bucket) and a benchmark harness.
+
+### 3a.1 Interface (`packages/ratelimit/src/types.ts`)
+
+```ts
+interface LimitSpec { ratePerS: number; burst: number; windowMs?: number }   // window algorithms: limit = ratePerS * windowMs/1000
+interface Decision  { allowed: boolean; remaining: number; retryAfterMs: number; limit: number; resetMs: number; source: 'redis'|'local'|'lease'|'failopen'|'failclosed' }
+interface RateLimiter {
+  readonly algorithm: 'fixed' | 'sliding' | 'token' | 'sliding-log' | 'lease';
+  consume(key: string, spec: LimitSpec, cost?: number): Promise<Decision>;
+  close(): Promise<void>;
+}
+createLimiter(kind, deps): RateLimiter    // LIMITER_ALGORITHM selects; all are drop-in replacements
+```
+
+### 3a.2 Lua scripts (`packages/ratelimit/lua/`), all atomic, all using `redis.call('TIME')`
+
+- `token_bucket.lua`: the PRD starting script, plus: argument validation, `test_now_ms` argument honored only when `ARGV[4]` is set **and** the script is the test variant (built from the same source with a flag at load time), integer-millisecond math to avoid float drift, `PEXPIRE` to `ceil(burst/rate*1000)*2`, return `{allowed, floor(tokens), retry_ms, reset_ms}`. `retry_ms = ceil((cost - tokens) * 1000 / rate)`; deny when `cost > burst` returns `retry_ms = -1` (never satisfiable -> the caller maps to 413/400, not 429).
+- `fixed_window.lua`: key `rl:fw:{t}:<floor(now/window)>`, `INCRBY`, `PEXPIRE` on first hit; deny when count > limit (and roll back with `DECRBY` so denied requests don't consume the window); `retry_ms = window_end - now`.
+- `sliding_window.lua`: two counters (current and previous window); estimate `prev * (1 - elapsed/window) + cur`; deny when `estimate + cost > limit`; `retry_ms` computed from when the weighted previous count drops enough (closed form), capped at window end.
+- `sliding_log.lua` (reference, exact, memory heavy, used by tests and R1): `ZREMRANGEBYSCORE`, `ZCARD`, `ZADD now..member` (member = `now:seq` from `INCR`), `PEXPIRE`.
+- Keys use a hash tag `{tenant}` so Stage 6 cluster mode keeps a tenant's keys on one slot.
+- Keep the scripts allocation-light (no tables in the hot path beyond `HMGET` results). Document the Redis version behavior: Redis >= 5 replicates script effects, so `TIME` inside scripts is allowed.
+
+### 3a.3 In-memory twins (`packages/ratelimit/src/memory/`)
+
+Pure TypeScript implementations of all four algorithms with an injectable clock. Used for: the local fallback (step 6), property tests (fast), and as an oracle that Lua results are compared against (same inputs and `test_now_ms` -> same decisions).
+
+### 3a.4 Metrics
+
+`ep_ratelimit_script_duration_seconds{algorithm}`, `ep_ratelimit_redis_calls_total{algorithm}`, `ep_ratelimit_decisions_total{algorithm,decision}` (the per-tenant counter lives in step 5).
+
+### 3a.5 Docs
+
+`docs/design/limiter.md` (interface, algorithms with diagrams, the 2x fixed-window boundary drawing, keys and TTLs, why Lua + `TIME`). ADR `0014-limiter-algorithm-and-placement.md` (token bucket chosen for ingest; placement decided in step 4; numbers filled from 3b).
+
+### 3a.6 Tests
+
+- **Unit** (each algorithm, Lua via `test_now_ms` and in-memory): allow, deny, refill over time, full burst then steady rate, `cost > 1`, `Retry-After` math (waiting exactly `retry_ms` then retrying is allowed; waiting `retry_ms - 1` is denied), key expiry.
+- **Lua vs in-memory oracle:** 10 000 random (time, cost) sequences give identical decisions.
+- **Property-based** (`fast-check`): for any request sequence and any interval of length T, tokens spent by the token bucket <= `rate * T + burst`; never negative tokens; sliding log never exceeds `limit` in any window.
+- **Concurrency:** 100 parallel clients x 50 requests against one real Redis bucket -> allowed total <= `burst + rate * elapsed` (+0 slack) and `tokens >= 0` at all times (read with `HGET` after).
+- **Fixed-window boundary:** burst of `limit` just before and `limit` just after a boundary -> fixed window allows `2 x limit` within `< window`; token bucket with `burst = limit` allows at most `limit + rate * Δt`.
+
+### Done when
+
+- [ ] Four Lua algorithms + in-memory twins behind one interface; `LIMITER_ALGORITHM` switches them.
+- [ ] Unit, oracle, property, concurrency and boundary tests pass.
+
+---
+
+## Step 3b: S5-F2 (part 2) Benchmark harness and the lease (two-level) limiter
+
+### 3b.1 `tools/limiter-bench`
+
+- CLI: `make limiter-bench ARGS="--algorithms fixed,sliding,token,sliding-log,lease --pattern bursty --tenants 100 --duration 30s --concurrency 64"`.
+- Traffic patterns (deterministic seeds): `steady`, `bursty` (on/off square wave), `boundary` (bursts aligned to window edges), `zipf` (hot tenants).
+- Measures per algorithm: **accuracy** (accepted vs ideal from the sliding-log oracle on the same timestamps: absolute and relative error, max over-admission in any 1 s), **Redis commands per request** (`INFO commandstats` delta / requests), **memory per tenant** (`MEMORY USAGE` sampled over keys), **added latency** p50/p99/p999 of `consume()`, Redis CPU (`INFO cpu` delta).
+- Output: `docs/generated/limiter-bench/<run>.json` + a Markdown table to stdout. The R1 report reuses it; no report is written by this step beyond a smoke run.
+
+### 3b.2 Lease limiter (`packages/ratelimit/src/lease.ts`)
+
+- Each node holds a local token balance per tenant. When the local balance is empty it calls `lease.lua`: take `min(LEASE_SIZE, available)` tokens from the shared bucket atomically (same bucket math as `token_bucket.lua`, returns granted count and retry_ms).
+- Local spends are synchronous (no Redis). Lease size adaptive option: `LEASE_SIZE` fixed or `LEASE_TARGET_MS` (lease enough for ~N ms of the node's observed rate, min 1, max `burst/nodes`).
+- Unused leased tokens expire locally after `LEASE_TTL_MS` (default 1 s) and are **not** returned (documented over-allowance bound: `nodes x LEASE_SIZE` beyond the bucket in the worst case; and tokens of a dead node are simply lost, which under-admits).
+- In-flight lease requests per tenant are single-flighted.
+- Metrics: `ep_ratelimit_lease_requests_total`, `ep_ratelimit_lease_granted_tokens_total`, `ep_ratelimit_lease_local_hits_total`, `ep_ratelimit_lease_expired_tokens_total`.
+
+### 3b.3 Docs
+
+ADR `0015-redis-vs-in-process-limiter.md`: direct Redis check vs lease vs local-only; accuracy vs Redis ops; hot-key ceiling; choice for ingest (`LIMITER_MODE=direct|lease`, default `direct`, lease recommended above a stated per-tenant rps).
+
+### 3b.4 Tests
+
+- Unit: lease accounting with fake Redis and clock; never spends more than leased; expiry; single-flight of lease calls.
+- Integration: 3 lease limiters (simulated nodes) sharing one bucket -> aggregate allowed within `rate*T + burst + nodes*LEASE_SIZE`; Redis calls ≈ requests / LEASE_SIZE.
+- Bench smoke in CI: harness runs 5 s per algorithm and produces valid JSON.
+
+### Done when
+
+- [ ] `tools/limiter-bench` produces accuracy, cost, memory and latency per algorithm.
+- [ ] Lease limiter implements the same interface, bound documented and tested.
+
+---
+
+## Step 4: S5-F1 Per-tenant token bucket at ingest
+
+**Requirement:** per-tenant limits (rate, burst, max payload) stored in Postgres and enforced at ingest by a Redis token bucket implemented as a Lua script.
+
+**Extends:** limits table (step 1), `TenantConfigCache` (2b), `packages/ratelimit` (3a/3b).
+
+### 4.1 Middleware chain (`services/ingest-api/src/limits/`)
+
+Registered in `bootstrap.ts` **after** the metrics middleware and **before** `useBodyParser`, only for `POST /v1/events`:
+
+1. **Authenticate early:** `bearerKey` -> `ApiKeyCache` -> `req.tenantId` (401 here; the Nest `ApiKeyGuard` then sees the tenant already set and does not resolve again).
+2. **Load limits:** `TenantConfigCache.get(tenant)` -> `limits`. Cache errors -> failure policy (step 6); unknown tenant -> 401.
+3. **Payload cap:** `Content-Length` > `max_payload_bytes` -> 413 immediately (no body read). Missing `Content-Length` (chunked) -> the body parser's `limit` is set per request to `max_payload_bytes` via a small wrapper, so the 413 still happens while streaming.
+4. **Limiter:** `limiter.consume('rl:{'+tenant+'}', {ratePerS, burst}, cost=1)` -> allowed: continue; denied: 429 (step 5 owns the response shape).
+5. **Bulkhead** (step 7).
+
+- `RATE_LIMIT_ENABLED=true|false` (default true) and `LIMITER_ALGORITHM` (default `token`), `LIMITER_MODE=direct|lease`. When disabled, steps 3 and 4 still run the payload cap (max payload is part of the same requirement) but skip the bucket.
+- The global `BODY_LIMIT` stays as the hard ceiling (`max_payload_bytes` can never exceed it; admin validation enforces it).
+
+### 4.2 Multi-node
+
+- Bucket state lives only in Redis, so N ingest nodes share it. `make api-multi N=3` starts three ingest-api processes on `:8000-8002` behind the existing LB config (or `nginx` round-robin from Stage 1 if present; otherwise k6 round-robins).
+
+### 4.3 Metrics
+
+`ep_ingest_limit_check_duration_seconds` (whole middleware), `ep_ingest_payload_rejected_total{tenant}`; per-tenant allow/deny counters are step 5.
+
+### 4.4 Docs
+
+ADR 0014 completed: placement (before body parse), algorithm (token bucket), key design, cost model.
+
+### 4.5 Tests
+
+- Unit: middleware order (a denied request never reaches the body parser: spy), 413 by header and by streamed body, unknown key 401, disabled mode.
+- e2e: tenant with `rate=10, burst=20` -> a burst of 30 requests yields exactly 20 accepted; after 1 s, ~10 more; limits changed via admin API take effect within the invalidation target.
+- **Multi-node test** (`tests/isolation/multi-node.e2e-spec.ts`): 3 ingest nodes, one tenant at `rate=100/s, burst=100`, offered 500/s for 20 s across nodes -> aggregate accepted rate within ±5 % of 100/s (+ burst).
+- Lease mode multi-node: within the documented lease bound.
+
+### Done when
+
+- [ ] Every ingest request is checked against the tenant's Postgres-stored limits by the Redis Lua token bucket, before the body is parsed.
+- [ ] Max payload enforced per tenant; multi-node test passes.
+
+---
+
+## Step 5: S5-F3 429 contract and per-tenant denial counting
+
+**Requirement:** denied requests return 429 with `Retry-After` and are counted per tenant.
+
+### 5.1 Response contract
+
+- 429 body: `{ "error": "rate_limited", "message": "...", "retry_after_ms": n, "limit": {"rate_per_s": r, "burst": b} }`.
+- Headers on 429: `Retry-After: <ceil(retry_after_ms/1000), min 1>` (delta-seconds), `RateLimit-Limit`, `RateLimit-Remaining: 0`, `RateLimit-Reset` (seconds), `RateLimit-Policy: "<burst>;w=<burst/rate>"` (IETF draft names). Allowed responses also carry `RateLimit-Remaining` (cheap; from the decision).
+- **Distinguish:** 429 = policy about a tenant; 503 + `Retry-After` = load shedding / dependency failure (existing Kafka breaker, fail-closed limiter in step 6, cache overload). 413 = payload. The exceptions filter maps each to its own `error` code.
+- Denied path is cheap: no JSON parsing, no per-request log line (sampled: 1 in `DENY_LOG_SAMPLE` + one line per tenant per second at most), response body pre-serialized per tenant limits.
+
+### 5.2 Counting per tenant
+
+- Prometheus: `ep_ratelimit_requests_total{tenant,decision=allowed|denied}`, `ep_ratelimit_denied_total{tenant,reason=rate|payload|inflight}`. Tenant label cardinality bounded: only authenticated tenants reach the limiter, and `TENANT_LABEL_MAX` (default 500) folds the rest into `__other__`.
+- Durable usage counters in Redis (async, fire-and-forget, pipelined per 100 ms): `HINCRBY usage:{tenant}:<yyyymmdd> allowed|denied|payload n`, TTL 35 days.
+- Admin API `GET /v1/tenants/:t/usage?from=&to=` reads those hashes (daily allowed/denied), so "counted per tenant" is queryable without Prometheus.
+
+### 5.3 Client contract and docs
+
+- `docs/api-contract.md`: 429 vs 503 vs 413 semantics, headers, "idempotent replays also spend tokens", the client rule: **honor `Retry-After`, add jitter (full jitter up to 1 s), cap retries, never retry 413**. Includes a reference retry snippet for the SDK recommendation (R14 later measures it).
+- `loadtests/k6/lib/retry-after.js`: a helper that honors `Retry-After` with jitter (used by step 7 and later by R14).
+
+### 5.4 Tests
+
+- Unit: header math (retry_ms 1 -> `Retry-After: 1`; 1500 -> 2), body shape, counters incremented with the right labels, label folding.
+- e2e: exhausted bucket -> 429 with all headers; waiting `Retry-After` seconds then retrying succeeds; usage endpoint shows the denied count; Kafka-down path still returns 503 (not 429).
+
+### Done when
+
+- [ ] 429 + `Retry-After` (+ RateLimit headers) on every denial; 503 and 413 distinct.
+- [ ] Per-tenant counts in Prometheus and in the admin usage endpoint; API contract updated.
+
+---
+
+## Step 6: S5-F4 Limiter failure policy
+
+**Requirement:** a documented, configurable failure policy for the limiter (fail open, fail closed, local fallback).
+
+### 6.1 Policy engine (`packages/ratelimit/src/resilient.ts`)
+
+`ResilientLimiter` wraps the Redis limiter:
+
+- **Timeout budget:** `LIMITER_TIMEOUT_MS` (default 5 ms, the hot-path budget) via the `hot` Redis profile `commandTimeout`; no retries.
+- **Breaker:** reuse `services/ingest-api/src/kafka/breaker.ts` (moved to `packages/retry/src/breaker.ts` so the notifier can share it): opens after `LIMITER_BREAKER_FAILURES` (5) consecutive failures or > 50 % errors in 10 s; half-open probe every `LIMITER_BREAKER_PROBE_MS` (1 s). While open, Redis is not called at all (no timeout paid per request).
+- **Policies** (`LIMITER_FAILURE_POLICY=open|closed|local`, overridable per limiter instance so the ingest limiter and the notifier's outbound action limiter can differ):
+  - `open`: allow; `source=failopen`.
+  - `closed`: reject with **503** + `Retry-After: LIMITER_FAILCLOSED_RETRY_S` (it is load shedding/dependency failure, not tenant policy).
+  - `local`: in-memory token bucket per tenant with `rate * LIMITER_LOCAL_FRACTION`, `burst * fraction` (default fraction = `1 / LIMITER_EXPECTED_NODES`, default nodes 3); state discarded when Redis recovers.
+- **Defaults (decided and justified in ADR 0016):** ingest limiter = `local` (keeps protection without making Redis a hard dependency of ingest); rule-engine outbound action limiter (step 9a) = `open` (an alert must never be dropped because Redis is down; the notifier's per-tenant concurrency caps from step 9c still bound the blast radius).
+- **Failover awareness:** on `+switch-master` count `ep_ratelimit_failovers_total`; buckets may reset after promotion (async replication) and allow one extra burst; documented, measured in R3.
+- Readiness: the limiter's Redis does **not** fail `/readyz` under `open`/`local`; under `closed` it does (so the LB drains the node instead of returning 503s).
+
+### 6.2 Metrics
+
+`ep_ratelimit_fallback_total{policy,reason=timeout|conn|breaker_open}`, `ep_ratelimit_breaker_state{limiter}` (0/1/2), `ep_ratelimit_redis_rtt_seconds`, `ep_ratelimit_decisions_total{source}`.
+
+### 6.3 `docs/failure-policy.md` (created here)
+
+The PRD table with columns Dependency / Failure / Policy / Rationale / Measured effect, all rows present: Redis (limiter) slow or down (this step), Redis cache L2 down and Postgres slow (rows from step 2b), webhook endpoint down or slow (step 9c fills), Kafka `config.changed` lagging (TTL bound from 2b). "Measured effect" columns hold the test numbers now and are refined by experiments. ADR `0016-limiter-failure-policy.md`.
+
+### 6.4 Tests
+
+- Unit: each policy with a fake Redis that times out / refuses; breaker transitions; local fallback fraction math.
+- e2e via toxiproxy `redis`: latency 50 ms with 5 ms timeout -> requests stay fast, `fallback_total{reason=timeout}` grows, decisions come from local; Redis cut -> `open` accepts all, `closed` returns 503 and `/readyz` false, `local` enforces the fraction; recovery -> breaker closes, decisions from Redis again.
+- Sentinel failover under load (`make redis-failover` during a 20 s run): no request fails under `local`; time to normal recorded in the test report.
+
+### Done when
+
+- [ ] Three policies selectable by config, timeout + breaker in front of Redis, defaults justified.
+- [ ] `docs/failure-policy.md` exists with every PRD row; ADR 0016 written; toxiproxy tests pass.
+
+---
+
+## Step 7: S5-F10 Multi-tenant isolation
+
+**Requirement:** during a flood from one tenant, other tenants' ingest p99 stays within a stated bound of baseline (hypothesis: 20 %).
+
+### 7.1 What the server adds for isolation (beyond the limiter)
+
+- **Cheap early rejection** is already guaranteed by step 4's ordering; this step adds a micro-benchmark asserting the cost of a denied request (`ep_ingest_limit_check_duration_seconds` p99 for denials < 0.5 ms locally) and makes sure the denied path allocates nothing per request beyond the response.
+- **Per-tenant in-flight bulkhead:** a local semaphore per tenant (`limits.max_inflight`). A tenant whose requests are slow (e.g. Kafka backpressure on its partition) cannot occupy all of the node's in-flight capacity / micro-batcher queue. Over the cap -> 429 `reason=inflight` with `Retry-After: 1`.
+- **Global node guard:** `INGEST_MAX_INFLIGHT` (node-wide) -> 503 load shedding when exceeded (protects the node itself; distinct from tenant policy).
+- **Per-tenant fairness in the producer queue (optional knob, default off):** the micro-batcher already bounds its queue; record per-tenant queue share as a metric so a flood that passes the limiter is visible.
+- **Per-tenant latency metric:** `ep_http_request_duration_seconds{route,tenant,status_class}` with bounded tenant labels (same folding as step 5). This is the number the isolation bound is stated on.
+
+### 7.2 Load harness `loadtests/k6/multi-tenant.js`
+
+- Scenarios: `normal` (N tenants, default 5, each at `NORMAL_RPS`, constant-arrival-rate), `flood` (one tenant at `FLOOD_MULTIPLIER` x its limit, default 50, start/stop times configurable), optional `big_payload` and `high_cardinality` variants for the same flood tenant (within its rate). Every request tagged `tenant`; thresholds per tenant; `handleSummary` writes per-tenant p50/p95/p99 and status counts to JSON.
+- Clients use the `retry-after.js` helper only when `HONOR_RETRY_AFTER=1`.
+- Tenants and API keys seeded by `scripts/seed-isolation-tenants.sh` through the admin API.
+
+### 7.3 Automated test `tests/isolation/`
+
+- `noisy-neighbor.e2e-spec.ts` orchestrates three phases against a running stack: **baseline** (normal tenants only), **flood with limits off** (`RATE_LIMIT_ENABLED=false`, documents the before), **flood with limits on**. Each phase 60 s (short mode 20 s for CI).
+- Pass condition: for every normal tenant, `p99(flood, limits on) <= p99(baseline) * (1 + ISOLATION_BOUND)` with `ISOLATION_BOUND=0.20`; plus normal tenants see zero 429s and zero 5xx; flood tenant's accepted rate ≈ its limit.
+- Records per-tenant p99, 429 rates, API CPU (from `/metrics` `process_cpu_seconds_total`), Redis CPU, Kafka lag per partition into `docs/generated/test-reports/isolation.json` (the R2 report and the demo charts later reuse this file).
+- The before/after numbers are what "isolation achieved" is claimed on; never declared without them.
+
+### 7.4 Docs
+
+`docs/design/isolation.md`: the bound and how it is measured (per-tenant p99 at the client), what is protected (ingest CPU, Kafka, Redis) and what is not yet (huge payloads within rate are capped by max payload; high key cardinality is not limited in Stage 5 and is listed as a known gap for R2).
+
+### 7.5 Tests
+
+- Unit: bulkhead semaphore (acquire/release on finish, error, and client abort).
+- The isolation test above (also runnable as `make isolation-test [SHORT=1]`).
+
+### Done when
+
+- [ ] Bulkheads and per-tenant latency metrics in place; harness and automated test exist.
+- [ ] The automated test passes the 20 % bound with limits on, and the limits-off phase is recorded for comparison.
+
+---
+
+## Step 8a: S5-F7 (part 1) `packages/rules`: rule model and alert state machine
+
+**Requirement (shared with 8b):** a rule engine consuming `aggregates.out`, evaluating rules with duration, hysteresis, and cooldown.
+
+### 8a.1 Rule model (`packages/rules/src/model.ts`, JSON schema in `schemas/rules/rule.schema.json`)
+
+```json
+{
+  "rule_id": "r_123", "tenant_id": "t1", "name": "orders failing",
+  "metric": "count | sum | min | max | avg",
+  "event_type": "order.failed",
+  "window": "1m | 1h | 5m_s1m",
+  "condition": { "op": "> | >= | < | <= | rate_of_change_pct_gt | rate_of_change_pct_lt | absent",
+                 "value": 100, "clear_value": 80 },
+  "for_windows": 2, "clear_windows": 1, "cooldown_s": 300,
+  "action": { "type": "webhook", "endpoint_id": "e_9" },
+  "severity": "warning | critical"
+}
+```
+
+- `parseRule(json)` -> typed `Rule` or a list of field errors (used by admin-api in step 1). Rules: `for_windows 1..60`, `cooldown_s 0..86400`, `clear_value` must be on the "safe" side of `value` (for `>` it must be `<= value`), `absent` needs `metric=count`, window must be one the processor emits.
+- `clear_value` default = `value` (no hysteresis). `clear_windows` default 1.
+
+### 8a.2 Metric extraction (`metric.ts`)
+
+From a **tenant window** (sum of sub-aggregates over `src_partition`): `count = Σcnt`, `sum = Σsum_value`, `min = min(min_value)`, `max = max(max_value)`, `avg = Σsum / Σvalue_cnt` (null if `value_cnt = 0`). A window with no aggregate at all is `count=0, sum=0, min/max/avg=null` (this is what makes absence rules work).
+
+### 8a.3 Conditions (`condition.ts`)
+
+`breached(rule, value, prevValue)`: threshold ops; `rate_of_change_pct_*` compares to the previous evaluated window (`prev = 0` or null -> not breached, documented); `absent` breached when `count == 0`. `cleared(rule, value)` uses `clear_value` (hysteresis). `null` value -> neither breached nor cleared (state held), except `absent`.
+
+### 8a.4 State machine (`state-machine.ts`, pure)
+
+```
+state: OK | PENDING | FIRING | RESOLVED
+fields: breachStreak, clearStreak, lastWindowStart, prevValue, episodeId (alert_id), transitionSeq, cooldownUntil (event time), lastFiredAt
+step(state, rule, window) -> { next, transitions: Transition[] }   // windows MUST be fed in ascending window_start
+```
+
+| From | Input | To | Transition emitted |
+| --- | --- | --- | --- |
+| OK / RESOLVED | breached | PENDING (streak 1, `alert_id = rule_id:window_start`) | `PENDING` (internal, no action) |
+| PENDING | breached, streak reaches `for_windows`, `window_end >= cooldownUntil` | FIRING | `FIRING` (action) |
+| PENDING | breached, streak reaches `for_windows`, still in cooldown | PENDING (held) | none, counted `suppressed_cooldown` |
+| PENDING | not breached | OK | `PENDING_CANCELLED` (internal) |
+| FIRING | cleared for `clear_windows` consecutive windows | RESOLVED, `cooldownUntil = window_end + cooldown_s` | `RESOLVED` (action) |
+| FIRING | between `clear_value` and `value` (hysteresis band) | FIRING | none (clearStreak reset) |
+| any | `window_start <= lastWindowStart` | unchanged | none (replay / duplicate: `suppressed_duplicate`) |
+| FIRING | rule disabled / deleted | RESOLVED | `RESOLVED` with `reason=rule_disabled` |
+
+- `for_windows = 1` goes OK -> FIRING in one step (still records PENDING internally for history).
+- Gaps: missing windows between `lastWindowStart` and the current one are fed as empty windows by the caller (8b), so streak semantics are "consecutive windows", not "consecutive aggregates".
+- Every transition carries `{rule_id, alert_id, transition, seq, window_start, window_end, value, threshold}`; `seq` increments per alert episode.
+
+### 8a.5 Docs
+
+`docs/rule-engine.md`: rule model, state diagram (Mermaid), hysteresis and cooldown semantics in event time, gap handling, the idempotency key scheme (completed in 9a). ADR `0018-rule-evaluation-and-idempotency.md`.
+
+### 8a.6 Tests
+
+- Unit (table-driven): every row of the transition table; `for_windows` 1/2/5; hysteresis band; cooldown suppression and expiry; rate of change with prev 0/null; absence; replayed window ignored.
+- Property: for any value sequence, feeding it twice (second time as replay) yields the same transitions as once; FIRING and RESOLVED strictly alternate per rule; no FIRING inside cooldown.
+- **Flapping test:** values oscillating ±1 around the threshold for 100 windows -> with `for_windows=1, clear_value=value` many transitions; with `for_windows=2, clear_value=value*0.8` -> at most 1 FIRING/RESOLVED pair.
+
+### Done when
+
+- [ ] Parser, metrics, conditions and state machine are pure, fully unit and property tested.
+- [ ] admin-api uses `parseRule` for validation.
+
+---
+
+## Step 8b: S5-F7 (part 2) `services/rule-engine`
+
+### 8b.1 Migration `0014_alerts.sql`
+
+```sql
+CREATE TABLE alerts (                       -- one row per (rule, alert key): the authoritative eval state
+  rule_id text NOT NULL, tenant_id text NOT NULL, alert_key text NOT NULL DEFAULT '',
+  state text NOT NULL CHECK (state IN ('OK','PENDING','FIRING','RESOLVED')),
+  alert_id text,                            -- current/last episode
+  breach_streak int NOT NULL DEFAULT 0, clear_streak int NOT NULL DEFAULT 0,
+  prev_value double precision, last_window_start timestamptz, cooldown_until timestamptz,
+  transition_seq int NOT NULL DEFAULT 0, rule_version bigint NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (rule_id, alert_key)
+);
+CREATE TABLE alert_transitions (            -- history; UNIQUE makes a replayed transition a no-op
+  rule_id text NOT NULL, alert_id text NOT NULL, seq int NOT NULL, transition text NOT NULL,
+  tenant_id text NOT NULL, window_start timestamptz NOT NULL, window_end timestamptz NOT NULL,
+  value double precision, threshold double precision, created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (rule_id, alert_id, seq)
+);
+```
+
+### 8b.2 Consumption and ownership
+
+- Consumes `aggregates.out` (Avro `schemas/aggregates/v1.avsc`). Because one tenant window is spread over several output keys (`src_partition` is in the key), one instance must see **all** partitions: the engine `assign`s every partition and holds a Postgres advisory lock (`pg_try_advisory_lock(hashtext('rule-engine'))`) like the outbox relay; standbys wait. Leader gauge `ep_rule_engine_is_leader`. Scaling past one leader is a Stage 6 item (documented).
+- Offsets stored in Postgres `rule_engine_offsets(partition, next_offset)` and committed **only up to the lowest offset still needed by an unevaluated window** (per-partition low-water tracking). After a crash the engine re-reads from there and rebuilds its in-memory assembly.
+
+### 8b.3 Window assembly and evaluation watermark
+
+- `Assembler`: map `(tenant, type, window, window_start)` -> `{ subAggs: Map<src_partition, latest-by-version record> }`. Replace a sub-aggregate only if `version` is higher (idempotent, as the Avro doc requires).
+- **Evaluation watermark** = min over assigned partitions of the latest `watermark_ms` seen on that partition, ignoring partitions idle for `RULE_IDLE_PARTITION_MS`. A window is **closed** when `evalWatermark >= window_end + RULE_EVAL_GRACE_MS` (default 5 s). The freshness prober tenant `__probe` keeps the watermark moving when tenants are quiet (absence rules depend on it; documented).
+- On close: for each enabled rule of that tenant that matches `(event_type, window)`, feed the state machine every window from `last_window_start + size` to this one (empty windows for gaps), in order.
+- `late_update` records for an already-evaluated window: counted `ep_rule_late_updates_total`, not re-evaluated.
+- Assembly memory bounded (`RULE_MAX_OPEN_WINDOWS`), metric `open_windows`.
+
+### 8b.4 State storage
+
+- **Postgres `alerts` is authoritative.** A row is written only when a state field changes (in OK with no breach nothing is written), inside the per-window transaction (9a adds the outbox insert to the same transaction): `UPDATE alerts SET ... WHERE rule_id=$1 AND alert_key=$2 AND transition_seq=$expected` (optimistic; 0 rows -> reload and re-evaluate, which makes a concurrent/replayed update a no-op).
+- **Redis (ephemeral)** mirrors eval state at `alert:{tenant}:{rule_id}` (hash) for fast reads by the admin API (`GET /v1/tenants/:t/alerts`) and dashboards; rebuilt from Postgres on start or on miss. Losing Redis loses nothing.
+
+### 8b.5 Rule reload
+
+- Loads all enabled rules at start (indexed by `tenant -> (event_type, window) -> rules[]`).
+- Consumes `config.changed` (own group `rule-engine-config`); `kind=rule` -> reload that rule by id (`version` guard). Disable/delete while FIRING -> state machine emits RESOLVED `reason=rule_disabled`. Definition changed -> keep the state, new threshold from the next window; window/metric/event_type changed -> reset to OK (emitting RESOLVED if FIRING).
+- Periodic full reload every `RULE_FULL_RELOAD_MS` (5 min) as the safety net for lost events.
+
+### 8b.6 Crash points and metrics
+
+- Points (+ matrix scenarios): `rule-engine:after-eval-before-tx`, `rule-engine:after-tx-before-offset`, `rule-engine:after-offset`.
+- Metrics (prefix `ep_rule_`): `evaluations_total{outcome}`, `evaluation_lag_seconds` (window end -> evaluation; and watermark -> evaluation), `transitions_total{type}`, `suppressed_total{reason=duplicate|cooldown}`, `late_updates_total`, `open_windows`, `rules_loaded`, `eval_watermark_ms`, `reloads_total{source}`.
+- `/debug/stats`: open windows, watermark per partition, rules loaded, leader.
+
+### 8b.7 Tests (`tests/rules/`)
+
+- Integration: a scripted `aggregates.out` stream (early + final + late, two src partitions) -> windows assembled correctly, evaluated once, transitions match the state-machine golden.
+- **Replay:** reset offsets and replay the same stream -> zero new rows in `alert_transitions`, `suppressed_total{reason=duplicate}` > 0.
+- **Restart mid-stream:** crash at each new crash point -> after restart the transition set equals the uninterrupted run.
+- Rule reload: disable a FIRING rule -> one RESOLVED.
+- Absence rule fires when a tenant stops sending while `__probe` keeps the watermark moving.
+
+### Done when
+
+- [ ] Rule engine consumes `aggregates.out`, evaluates closed windows with duration, hysteresis and cooldown.
+- [ ] Replay and restart tests show no duplicate transitions; `docs/rule-engine.md` complete for evaluation.
+
+---
+
+## Step 9a: S5-F8 (part 1) Actions through the outbox
+
+**Requirement (shared with 9b, 9c):** alert state transitions create actions through the outbox; an idempotent notifier delivers webhooks with retries, circuit breakers, per-endpoint and per-tenant concurrency caps, and DLQ.
+
+### 9a.1 Migration `0015_actions.sql`
+
+```sql
+CREATE TABLE actions (
+  action_id text PRIMARY KEY,                 -- ulid
+  idempotency_key text NOT NULL UNIQUE,       -- rule_id:alert_id:transition  (+ ':'||seq for repeated RESOLVED of reopened episodes)
+  tenant_id text NOT NULL, rule_id text NOT NULL, alert_id text NOT NULL, transition text NOT NULL,
+  endpoint_id text NOT NULL, payload jsonb NOT NULL,
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','delivered','dlq','suppressed')),
+  created_at timestamptz NOT NULL DEFAULT now(), delivered_at timestamptz
+);
+```
+
+### 9a.2 One transaction per transition (rule-engine `TxWriter`)
+
+```
+BEGIN
+  UPDATE alerts ... WHERE transition_seq = expected           (8b)
+  INSERT INTO alert_transitions ... ON CONFLICT DO NOTHING    (8b)
+  if transition IN (FIRING, RESOLVED):
+    INSERT INTO actions (...) ON CONFLICT (idempotency_key) DO NOTHING RETURNING action_id
+    if inserted: enqueue(tx, actions.pending, key = endpoint_id, payload = Avro action)
+  rule-engine:after-tx-before-commit (crash point)
+COMMIT
+```
+
+- A replayed transition hits `ON CONFLICT DO NOTHING` -> no action row, no outbox row: **one logical action per transition**.
+- `actions.pending` keyed by `endpoint_id` (per-endpoint ordering; FIRING before RESOLVED of one episode unless a retry reorders them, see 9c).
+
+### 9a.3 Contract `schemas/actions/v1.avsc`
+
+`action_id, idempotency_key, tenant_id, rule_id, rule_version, alert_id, transition, seq, severity, endpoint_id, window {start,end}, value, threshold, created_at`. Webhook JSON body (built by the notifier) mirrors it with `"type": "alert.firing" | "alert.resolved"`.
+
+### 9a.4 Per-tenant outbound action rate limit (alert storms, R11)
+
+- Before enqueueing, `ResilientLimiter.consume('act:{tenant}', {ratePerS: action_rate_per_min/60, burst: action_rate_per_min})`. Over the limit: the action row is still written with `status='suppressed'` (never silently lost), counted `ep_rule_actions_suppressed_total{tenant,reason=rate}`, and a single "storm" summary action per tenant per minute is enqueued instead (idempotency key `storm:<tenant>:<minute>`).
+- Failure policy for this limiter: `open` (step 6 default). Failing closed would mean dropping or suppressing alerts whenever Redis is down, which is not acceptable; the notifier's per-tenant concurrency caps (9c) still bound a storm. Recorded as its own row in `docs/failure-policy.md`.
+- Crash point `rule-engine:after-tx-before-commit` (+ matrix scenario) added with this transaction.
+- Topic creation: `actions.pending` (partitions = 6, RF 3) in kafka-init. Relay already publishes any topic.
+
+### 9a.5 Tests
+
+- Integration: FIRING transition -> exactly one `actions` row and one outbox row; replay -> none extra; crash at `rule-engine:after-tx-before-commit` -> neither alert change nor action persisted, re-evaluation after restart produces exactly one.
+- Alert storm unit/integration: 1000 rules firing in one window for one tenant -> actions enqueued <= burst, rest `suppressed`, one storm summary; another tenant unaffected.
+
+### Done when
+
+- [ ] Transitions create actions only through the outbox, in the same transaction, with a stable idempotency key.
+- [ ] Per-tenant action rate limit and storm summary in place.
+
+---
+
+## Step 9b: S5-F8 (part 2) Notifier core and webhook simulator
+
+### 9b.1 `tools/webhook-sim` (`:8090`)
+
+- Plain `node:http`. Per-path or per-header modes, switchable at runtime via `POST /_control {mode, ...}`: `ok`, `status:<code>`, `slow:<ms>`, `hang`, `flaky:<p>`, `fail-n:<n>` (fail n times then succeed), `redirect:<url>`, `big:<bytes>`, `reset` (destroy socket), `retry-after:<s>`.
+- Records every delivery (`GET /_received`) with headers, body, signature verification result (step 10) and **dedup by `Idempotency-Key`** (reports duplicates and effective deliveries separately).
+- `make webhook-sim`.
+
+### 9b.2 Migration `0016_action_log.sql` (part)
+
+```sql
+CREATE TABLE action_log (
+  idempotency_key text PRIMARY KEY,
+  action_id text NOT NULL, endpoint_id text NOT NULL, tenant_id text NOT NULL,
+  status text NOT NULL CHECK (status IN ('delivering','delivered','failed','dlq')),
+  attempts int NOT NULL DEFAULT 0, last_status_code int, last_error text,
+  first_attempt_at timestamptz, delivered_at timestamptz, updated_at timestamptz NOT NULL DEFAULT now()
+);
+```
+
+### 9b.3 `services/notifier` (`:8070`)
+
+- Consumer group `notifier` on `actions.pending`, manual commits, at-least-once.
+- Per action:
+  1. `action_log` lookup: `delivered` -> skip and commit (`ep_notifier_duplicates_suppressed_total`); otherwise `INSERT ... ON CONFLICT DO UPDATE SET attempts = attempts + 1, status='delivering'`.
+  2. Load the endpoint through `CacheAside` (`ep:{endpoint_id}`, invalidated by `config.changed kind=endpoint`); disabled/deleted endpoint -> `dlq` reason `endpoint_disabled`.
+  3. Deliver: `POST` JSON, headers `Content-Type`, `User-Agent: EventPulse-Webhooks/1`, `Idempotency-Key: <idempotency_key>`, `X-EventPulse-Delivery: <action_id>`, `X-EventPulse-Attempt: n`. HTTP client: `undici` `Agent` per endpoint with `connect.timeout` (`WEBHOOK_CONNECT_TIMEOUT_MS` 2 s), `headersTimeout`/`bodyTimeout` from the endpoint's `timeout_ms`, overall `AbortSignal.timeout`, response body read capped at `WEBHOOK_MAX_RESPONSE_BYTES` (64 KiB, then abort), redirects **not followed automatically** (step 10 follows them with re-validation).
+  4. Classify: 2xx success; 408/429/5xx/timeout/connection errors transient (honor `Retry-After` on 429/503); other 4xx permanent; 410 permanent + endpoint auto-disabled after `ENDPOINT_GONE_DISABLE` hits (admin event emitted through outbox).
+  5. Success -> `action_log.status='delivered'`, `actions.status='delivered'`, commit offset. Transient/permanent paths are completed in 9c (in this step: transient -> retry in-process up to 3 times, permanent -> mark `failed`).
+- Crash points (+ matrix scenarios): `notifier:after-deliver-before-mark`, `notifier:after-mark-before-commit`. After `after-deliver-before-mark` the action is delivered again on restart: the receiver dedups with `Idempotency-Key` (documented: **at-least-once delivery, one effective delivery per key**).
+- Metrics (prefix `ep_notifier_`): `attempts_total{endpoint,outcome}`, `delivery_duration_seconds{endpoint}`, `delivery_latency_seconds` (transition `created_at` -> 2xx; the PRD "condition met to webhook received"), `duplicates_suppressed_total`, `inflight{endpoint}`. Endpoint label bounded (`ENDPOINT_LABEL_MAX`).
+
+### 9b.4 Tests (`tests/rules/notifier-*.e2e-spec.ts`)
+
+- Success; transient then success (`fail-n:2`); permanent 400 -> failed, no retry; timeout via `hang` -> aborted at `timeout_ms`; big response -> aborted at cap, still counted by status code; duplicate delivery of the same action (same message produced twice) -> one effective delivery at the sim.
+- Crash at each notifier point -> sim's effective deliveries per key = 1.
+
+### Done when
+
+- [ ] Notifier delivers actions with timeouts, response caps and `Idempotency-Key`; `action_log` dedups.
+- [ ] Webhook simulator supports every mode the PRD lists.
+
+---
+
+## Step 9c: S5-F8 (part 3) Retries, circuit breakers, concurrency caps, DLQ
+
+### 9c.1 Retry tiers
+
+- Topics `actions.retry.1..3` (delays `ACTION_RETRY_DELAYS_MS=10000,60000,300000`, full jitter) and `actions.dlq`, created by kafka-init.
+- Router: `packages/retry` `route()` with a notifier classifier mapping: transient -> `retry_tier` (attempt < N) else `dlq`; permanent -> `dlq`; `Retry-After` from the endpoint raises `not_before` if larger.
+- Retry consumers (one group per tier, `notifier-retry-1..3`) pause until `not_before`, then deliver through the same path. Original action, attempts and first failure time survive tiers (existing retry headers).
+- Max age: `ACTION_MAX_AGE_MS` (default 24 h); older -> DLQ `expired`.
+
+### 9c.2 Circuit breaker per endpoint
+
+- Shared breaker from `packages/retry/src/breaker.ts` (moved in step 6), keyed by `endpoint_id`: open after `BREAKER_FAILURES` (5) consecutive transient failures or > 50 % failures over `BREAKER_WINDOW_MS`; half-open after `BREAKER_OPEN_MS` (30 s, doubling to 5 min) with **one** probe.
+- While open: actions for that endpoint are not attempted; they go straight to the next retry tier with `not_before = breaker.halfOpenAt` **without consuming an attempt** (`deferred_breaker`), bounded by max age.
+- State mirrored to Postgres `endpoint_breaker_state` (in `0016`) every change so all notifier instances and the admin API (`GET /v1/tenants/:t/endpoints/:id/health`) see it; each instance keeps its own live breaker (documented: per-instance breakers, shared view).
+
+### 9c.3 Bulkheads: concurrency caps
+
+- Per-endpoint semaphore (`webhook_endpoints.max_concurrency`) and per-tenant semaphore (`tenant_limits.action_concurrency`), plus a global worker pool `NOTIFIER_WORKERS` (default 32).
+- Consumption never blocks a partition on a full semaphore: the consumer reads with `eachBatch`, starts deliveries up to the caps, and an action whose endpoint/tenant is at its cap is **deferred** to `actions.retry.1` with a short `not_before` (`CAP_DEFER_MS`, 1 s, not an attempt). Offsets are committed in order once all earlier actions of the partition are done or deferred (in-order commit tracker).
+- Result: a hung endpoint can hold at most `max_concurrency` workers; other tenants' deliveries keep flowing (R10 hypothesis).
+
+### 9c.4 DLQ
+
+- `actions.dlq` with the original bytes and `dlq.*` headers (reuse `packages/sink-common` `DlqPublisher` + `DlqMetaStore`, `source_group = notifier`, error class/code/message, attempts). `actions.status='dlq'`, `action_log.status='dlq'`.
+- `tools/dlq-replay` gains `--source-topic actions.dlq`: replays into `actions.pending` (the idempotency key is unchanged, so a replay after a manual fix delivers once; an already-delivered key is skipped).
+- Metrics: `ep_notifier_retry_total{tier}`, `ep_notifier_dlq_total{reason}`, `ep_notifier_dlq_size`, `ep_notifier_dlq_oldest_age_seconds`, `ep_notifier_breaker_state{endpoint}`, `ep_notifier_breaker_transitions_total{to}`, `ep_notifier_deferred_total{reason=breaker|endpoint_cap|tenant_cap}`.
+- `docs/failure-policy.md` row "Webhook endpoint down or slow" filled; ADR `0019-notifier-retries-breakers-bulkheads.md`; `docs/rule-engine.md` "Delivery semantics" section (at-least-once, stable idempotency key, ordering caveat: a RESOLVED can overtake a retried FIRING; payload carries `seq` so receivers can order).
+
+### 9c.5 Tests
+
+- The PRD notifier matrix: success; transient then success (lands on tier 1 then delivered); permanent -> DLQ entry with class; timeout -> retry tiers; circuit open (`status:503` endpoint) -> breaker opens after 5, further actions deferred without attempts, half-open probe closes it after sim switched to `ok`; duplicate delivery of the same action -> one effective delivery per idempotency key.
+- Bulkhead test: one tenant's endpoint in `hang` mode + 3 healthy tenants -> healthy tenants' delivery latency p99 within 2x of baseline, hung endpoint inflight never exceeds its cap.
+- DLQ replay -> delivered once; replay of an already-delivered key -> skipped.
+
+### Done when
+
+- [ ] Retry tiers with backoff and jitter, per-endpoint breakers, per-endpoint and per-tenant caps, DLQ and replay all working and tested.
+- [ ] Failure-policy webhook row, ADR 0019 and delivery semantics written.
+
+---
+
+## Step 10: S5-F9 SSRF validation and payload signing
+
+**Requirement:** webhook URLs validated against SSRF; payloads signed.
+
+### 10.1 `packages/ssrf-guard`
+
+- `validateUrl(url)`: WHATWG parse; scheme `https` only (`http` only when `WEBHOOK_ALLOW_HTTP=true`, dev); no userinfo; port in `WEBHOOK_ALLOWED_PORTS` (default `443,8443`); hostname length and charset; reject IP literals in any encoding that normalizes to a blocked range (decimal `2130706433`, octal, hex, short forms are normalized by the URL parser then checked).
+- `isBlockedIp(ip)` (IPv4 and IPv6, via `ipaddr.js`): `0.0.0.0/8, 10/8, 100.64/10, 127/8, 169.254/16 (incl. 169.254.169.254), 172.16/12, 192.0.0/24, 192.0.2/24, 192.88.99/24, 192.168/16, 198.18/15, 198.51.100/24, 203.0.113/24, 224/4, 240/4, 255.255.255.255`; `::/128, ::1, fc00::/7, fe80::/10, ff00::/8, 2001:db8::/32, 64:ff9b::/96` (check embedded v4), `::ffff:0:0/96` (check mapped v4), `fd00:ec2::254`. Extra deny list `WEBHOOK_DENY_CIDRS`; dev-only allow list `WEBHOOK_ALLOW_CIDRS` (needed to reach `webhook-sim` on loopback; **off** in the security test run).
+- `resolveAndValidate(host)`: resolve all A/AAAA; **every** address must pass (one private address rejects the host).
+- `safeLookup`: a `dns.lookup`-compatible function passed to the undici `Agent` `connect` option: resolves, validates, and connects to **that validated IP** (pinning), so a DNS answer that changes between validation and connection (rebinding) is re-checked at connect time and blocked.
+- Redirects: notifier follows at most `WEBHOOK_MAX_REDIRECTS` (default 2) manually, re-running `validateUrl` + `safeLookup` on each `Location`; `https -> http` downgrade blocked.
+- Also enforced (from 9b): total time, response size cap.
+- **Audit:** `0017_webhook_security.sql` creates `webhook_security_audit (id, at, tenant_id, endpoint_id, stage = 'register'|'connect'|'redirect', url, resolved_ips, reason)`; every block writes a row and `ep_webhook_ssrf_blocked_total{stage,reason}`, plus a structured log line.
+- The resolver is injectable for tests (fake DNS that answers public first, then 127.0.0.1).
+
+### 10.2 Where it runs
+
+- admin-api endpoint create/update: `validateUrl` + `resolveAndValidate` (400 `blocked_destination` with the reason; unresolvable host -> 400) and an audit row.
+- notifier: `safeLookup` on every connection and every redirect hop (connect stage); a block is a **permanent** failure -> DLQ `ssrf_blocked`.
+
+### 10.3 Signing (`packages/webhook-signing`)
+
+- Headers: `X-EventPulse-Timestamp: <unix s>`, `X-EventPulse-Signature: t=<ts>,v1=<hex HMAC-SHA256(secret, ts + "." + rawBody)>`; during rotation two `v1=` values (old and new secret).
+- Secrets: generated in step 1, stored AES-256-GCM encrypted with `WEBHOOK_SECRET_KEY` (32-byte key from env, key id stored for future rotation of the master key). `0017` adds `secret_next_enc`, `secret_rotated_at`.
+- Admin: `POST /v1/tenants/:t/endpoints/:id/rotate-secret` -> new secret returned once, both signed for `WEBHOOK_SECRET_OVERLAP` (24 h), then the old one is dropped (lazy, on read).
+- `verify(rawBody, header, secrets, toleranceS=300)` exported for receivers (timing-safe compare, replay window); `webhook-sim` uses it and reports `signature_valid`.
+- The body is serialized once and the same bytes are signed and sent.
+
+### 10.4 Docs
+
+`docs/webhook-security.md`: the checklist (HTTPS, blocked ranges, validation at registration AND connect time, pinning against DNS rebinding, redirect policy, time and size limits, signing scheme with receiver verification example, secret storage and rotation, audit log). ADR `0020-webhook-security.md`. `docs/api-contract.md`: webhook payload, headers, signature verification, idempotency-key dedup advice for receivers.
+
+### 10.5 Tests (security suite, `tests/rules/ssrf.e2e-spec.ts` + unit)
+
+- Unit: `isBlockedIp` table (every range, v4-mapped v6, NAT64, decimal/octal/hex literals), `validateUrl` table, signing known-answer vectors, verify rejects tampered body / old timestamp / wrong secret, rotation dual signature.
+- e2e, each **blocked and logged** (audit row + metric): registration of `https://127.0.0.1`, `https://10.0.0.5`, `https://169.254.169.254/latest/meta-data`, `https://[::1]`, a hostname resolving to `192.168.1.10`; delivery to a public-validated host whose `webhook-sim` responds with a redirect to `http://127.0.0.1:8090` (blocked at redirect stage); **DNS rebinding simulation** (fake resolver: public at registration, `127.0.0.1` at connect) blocked at connect stage.
+- e2e: delivered webhooks verify at the sim with the endpoint secret; after rotation both secrets verify during overlap.
+
+### Done when
+
+- [ ] SSRF validation at registration, connect and redirect, with audit log; DNS-rebinding test passes.
+- [ ] Every webhook is HMAC-signed with a per-endpoint secret; rotation works; security docs and ADR written.
+
+---
+
+## Step 11: Close-out (guarantees, docs, full test run, tag)
+
+Not a requirement of its own; it closes Stage 5 per the PRD exit criteria and artifacts (excluding experiment-only items).
+
+### 11.1 Delivery guarantees (`docs/delivery-guarantees.md`), each claim mapped to a passing test
+
+- **G19 Rate limit bound:** for any tenant, accepted requests over any interval T <= `rate*T + burst` (direct mode; lease mode adds `nodes x LEASE_SIZE`) -> property + multi-node tests.
+- **G20 Limit freshness:** a limit change takes effect within the invalidation target in normal operation, and within `CFG_TTL_MS x 1.2` if `config.changed` is lost -> 2b e2e.
+- **G21 Limiter failure behavior:** per policy (open/closed/local) as documented -> step 6 tests.
+- **G22 One logical action per transition:** replay and restart create no duplicate transitions or actions -> 8b/9a tests.
+- **G23 Notification delivery:** at least once with a stable `Idempotency-Key`; one effective delivery per key at a deduplicating receiver; exhausted or permanent failures land in `actions.dlq` -> 9b/9c tests.
+- **G24 Webhook destination safety:** no delivery to blocked ranges, including via redirect or DNS rebinding -> step 10 tests.
+- **G25 Isolation bound (measured):** others' p99 within 20 % of baseline during a 50x flood, with limits on -> step 7 test report.
+- "Not guaranteed" additions: bucket state may reset on Redis failover (one extra burst); high key cardinality within rate is not limited; late updates after rule evaluation do not re-evaluate; RESOLVED may overtake a retried FIRING.
+
+### 11.2 Docs and ADRs
+
+- `docs/failure-policy.md`: every row has Policy, Rationale and the measured effect from the tests.
+- ADR index in `docs/adr/README.md` (0014 to 0020). `docs/README.md` links the new design docs.
+- Service READMEs (rule-engine, notifier, webhook-sim), Makefile help, `.env.example` for every new variable.
+- Stage 5 Grafana dashboards complete: limiter (decisions per tenant, fallback, RTT), cache (hit ratio L1/L2, origin loads, invalidation lag, TTL distribution), isolation (per-tenant p99, 429 rates), rule engine (evaluations, lag, transitions, suppressed), notifier (attempts, success per endpoint, retry tiers, breaker state, DLQ size/age, delivery latency).
+- `scripts/up.sh` / `make up` starts rule-engine, notifier (and webhook-sim in dev); `make down` stops them.
+
+### 11.3 Full verification
+
+- `make test-all` (unit, integration, e2e, stream, correctness incl. crash matrix with the new points, isolation short mode).
+- `make guarantees` (tool-guarantee-check updated to know G19 to G25 and their reports).
+- Tag `stage-5-complete`.
+
+### Done when
+
+- [ ] Guarantees G19 to G25 written and proved by current passing tests; crash matrix complete.
+- [ ] Failure policy, cache design, rule engine, webhook security docs and ADRs 0014 to 0020 complete.
+- [ ] `make test-all` and `make guarantees` green; repo tagged.
+
+---
+
+## Appendix A: requirement to step coverage
+
+| Requirement | Step(s) | Key deliverables |
+| --- | --- | --- |
+| S5-F1 per-tenant limits, Redis Lua token bucket at ingest | 1 (table), 4 | `tenant_limits`, early middleware, `token_bucket.lua`, multi-node test |
+| S5-F2 limiter interface, three algorithms, benchmark harness | 3a, 3b | `packages/ratelimit`, Lua scripts, in-memory twins, `tools/limiter-bench`, lease |
+| S5-F3 429 + `Retry-After`, counted per tenant | 5 | headers, per-tenant Prometheus + Redis usage, admin usage endpoint, API contract |
+| S5-F4 limiter failure policy | 6 | `ResilientLimiter`, timeout, breaker, open/closed/local, `docs/failure-policy.md`, ADR 0016 |
+| S5-F5 cache-aside for tenant and API key config | 2a, 2b | `packages/cache`, `packages/tenant-config`, invalidator, `docs/cache-design.md`, ADR 0017 |
+| S5-F6 admin API, tx + outbox | 1 | limits/rules/endpoints/api-keys CRUD, `config.changed` v2 |
+| S5-F7 rule engine with duration, hysteresis, cooldown | 8a, 8b | `packages/rules`, `services/rule-engine`, `alerts`, replay/restart tests |
+| S5-F8 actions via outbox, idempotent notifier, retries, breakers, caps, DLQ | 9a, 9b, 9c | `actions`, `actions.pending`, notifier, webhook-sim, retry tiers, DLQ |
+| S5-F9 SSRF validation, signed payloads | 10 | `packages/ssrf-guard`, `packages/webhook-signing`, audit, rotation |
+| S5-F10 isolation bound | 7 | bulkheads, per-tenant metrics, `multi-tenant.js`, `tests/isolation` |
+
+PRD section 7 test plan rows: Unit (3a, 2a, 8a), Property-based (3a, 8a), Concurrency (3a), Multi-node (4), Fixed-window boundary (3a), Cache 1000 misses (2a, 2b), Rule engine replay/restart (8b, 9a), Notifier matrix (9b, 9c), Security (10), Isolation (7).
+
+PRD section 10 artifacts built by the server steps: failure policy document (6, 2b, 9c, 11), cache design document (2b), rule engine design (8a, 8b, 9c), webhook security checklist (10), ADRs (3a/4: 0014, 3b: 0015, 6: 0016, 2b: 0017, 8a: 0018, 9c: 0019, 10: 0020), delivery guarantees update (11). The isolation demo recording, the benchmark report and the blog post are experiment outputs (R1, R2) built on the harnesses from 3b and 7.
+
+## Appendix B: knobs exposed for the experiments (built here, used later)
+
+| Experiment | Knobs and hooks |
+| --- | --- |
+| R1 algorithm comparison | `LIMITER_ALGORITHM`, `tools/limiter-bench` patterns, sliding-log oracle |
+| R2 noisy neighbor | `RATE_LIMIT_ENABLED`, `multi-tenant.js` (`FLOOD_MULTIPLIER`, `big_payload`, `high_cardinality`), per-tenant p99 metrics, isolation report JSON |
+| R3 Redis failover | Sentinel topology, `make redis-failover`, `LIMITER_FAILURE_POLICY`, `ep_ratelimit_failovers_total` |
+| R4 Redis latency | toxiproxy `redis` via `REDIS_VIA_TOXIPROXY`, `LIMITER_TIMEOUT_MS` (0 = no timeout) |
+| R5 hot key / leasing | `LIMITER_MODE=lease`, `LEASE_SIZE`, `LEASE_TARGET_MS`, lease metrics |
+| R6 stampede | `CACHE_MODE=naive|singleflight|full`, `CFG_TTL_JITTER=0`, `/debug/cache` forced expiry (`POST /debug/cache/expire?prefix=cfg:`) |
+| R7 lost invalidation | `/debug/faults` `cfg-inval-drop` / `cfg-inval-delay-ms` on the invalidator, `CFG_TTL_MS` |
+| R8 penetration | negative cache toggle `CFG_NEG_TTL_MS=0`, `AUTH_NEG_TTL_MS=0` |
+| R9 rule duplicates / flapping | rule-engine crash points, `make rule-engine-replay` (reset offsets), `for_windows`/`clear_value` |
+| R10 webhook failures | `webhook-sim` modes, `NOTIFIER_WORKERS`, caps, breaker settings, `dlq-replay --source-topic actions.dlq` |
+| R11 alert storm | `action_rate_per_min`, `max_rules`, `tools/rules-seed` (bulk create rules through admin API) |
+| R12 clock skew | Lua `TIME` vs `LIMITER_CLOCK=app` (test-only variant that passes app time, to show the problem) |
+| R13 SSRF | `WEBHOOK_ALLOW_CIDRS` off, injectable fake resolver flag `SSRF_TEST_RESOLVER`, audit table |
+| R14 client after 429 | `loadtests/k6/lib/retry-after.js`, `HONOR_RETRY_AFTER` |
