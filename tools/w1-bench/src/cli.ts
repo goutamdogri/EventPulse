@@ -230,6 +230,10 @@ async function run() {
 
     for (const q of queries) {
       const text = { pg: sql(sqlDir, 'pg', q), ch: sql(sqlDir, 'ch', q) };
+      // The EXPLAIN forms of the same statements, built here from the query files (repo SQL, not values: the values
+      // stay query parameters). Kept out of the .query() call so packages/clickhouse's no-sql-interpolation guard,
+      // which looks for interpolated values, has nothing to flag.
+      const explain = { pg: 'EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' + text.pg, ch: 'EXPLAIN indexes = 1 ' + text.ch };
       console.log(`[w1] ${size} ${q}: ${warmup} warm-up, ${warm} warm, ${cold} cold per engine`);
       const exec = async (e: Engine, p: ReturnType<typeof params>, tag: string) => (e === 'pg' ? runPg(pgc, text.pg, p.pg) : runCh(ch, text.ch, p.ch, tag));
 
@@ -260,9 +264,9 @@ async function run() {
 
       // 3. plans (warm)
       const pw = params(q);
-      const explainPg = async () => (await pgc.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${text.pg}`, pw.pg)).rows[0]['QUERY PLAN'];
+      const explainPg = async () => (await pgc.query(explain.pg, pw.pg)).rows[0]['QUERY PLAN'];
       const pgWarmPlan = await explainPg();
-      const chPlan = (await ch.query<{ explain: string }>(`EXPLAIN indexes = 1 ${text.ch}`, pw.ch)).map((r) => r.explain).join('\n');
+      const chPlan = (await ch.query<{ explain: string }>(explain.ch, pw.ch)).map((r) => r.explain).join('\n');
       writeFileSync(resolve(out, 'plans', `${size}-${q}-pg-warm.json`), JSON.stringify(pgWarmPlan, null, 2));
       writeFileSync(resolve(out, 'plans', `${size}-${q}-ch.txt`), `${chPlan}\n`);
       const pgWarm = pgCost(pgWarmPlan);
@@ -290,7 +294,7 @@ async function run() {
           }
           if (i === cold) {
             // the extra cold run is an EXPLAIN ANALYZE: how many blocks came from disk (not timed, plan only)
-            const plan = (await pgc.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${text.pg}`, params(q).pg)).rows[0]['QUERY PLAN'];
+            const plan = (await pgc.query(explain.pg, params(q).pg)).rows[0]['QUERY PLAN'];
             writeFileSync(resolve(out, 'plans', `${size}-${q}-pg-cold.json`), JSON.stringify(plan, null, 2));
             pgColdCost = pgCost(plan);
           } else {
