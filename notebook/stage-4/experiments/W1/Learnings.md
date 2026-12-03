@@ -70,7 +70,7 @@ A point lookup by `event_id` has to check the bloom filter of every block of the
   Both mean "rows the engine had to look at". This is the number the hypothesis is about: latency should follow it.
 - **Bytes read:**
   - ClickHouse `read_bytes` is the uncompressed bytes of the columns read.
-  - Postgres is (shared hit + shared read blocks) × 8 kB: the pages it touched, from either cache.
+  - Postgres is (shared hit + shared read blocks) × 8 kB: page accesses, from either cache. An access is counted every time, so a page visited twice counts twice: it is "pages touched" only for a scan that visits each page once.
 
   They are not the same unit, because one is decompressed column bytes and the other is whole pages. Comparing the ratio between sizes is safer than comparing the two engines directly.
 - **Bytes from the OS:**
