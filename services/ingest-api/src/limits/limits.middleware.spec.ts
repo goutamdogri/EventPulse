@@ -2,7 +2,7 @@ import nodeHttp from 'node:http';
 import express from 'express';
 import request from 'supertest';
 import { Registry } from '@prometheus-io/client';
-import { MemoryLimiter } from '@eventpulse/ratelimit';
+import { LimiterUnavailableError, MemoryLimiter, ResilientLimiter, resilientConfigFromEnv } from '@eventpulse/ratelimit';
 import type { RateLimiter } from '@eventpulse/ratelimit';
 import { StaticKeyResolver } from '@eventpulse/tenant-auth';
 import { parseBytes, perRequestJson } from './body-limit.js';
@@ -42,7 +42,8 @@ function app(over: Partial<LimitsDeps> = {}, clock = { t: 1_000_000 }, tenantLab
     res.status(202).json({ ok: true });
   });
   a.post('/v1/other', (_req, res) => res.status(200).json({ other: true }));
-  a.use((err: any, _req: any, res: any, _next: any) => res.status(err.status ?? 500).json({ error: err.type ?? err.message }));
+  // Like the app's exceptions filter: LimiterUnavailableError -> 503 (named, not instanceof: the error handler is generic).
+  a.use((err: any, _req: any, res: any, _next: any) => res.status(err.status ?? (err.name === 'LimiterUnavailableError' ? 503 : 500)).json({ error: err.type ?? err.name ?? err.message }));
   return { a, parsed, handled, registry, clock };
 }
 
@@ -251,6 +252,31 @@ describe('429 contract and per-tenant counting (S5-F3)', () => {
     const off = new DenyLog(0, (l) => never.push(l));
     for (let i = 0; i < 5; i++) off.denied('t', 'rate');
     expect(never).toEqual([]);
+  });
+});
+
+describe('failure policy at ingest (S5-F4)', () => {
+  const down: RateLimiter = { algorithm: 'token', consume: async () => Promise.reject(new Error('Command timed out')), close: async () => undefined };
+
+  it('closed: the request goes to the error handler as LimiterUnavailableError (503 there), never 429, body never read', async () => {
+    const lim = new ResilientLimiter(down, { ...resilientConfigFromEnv({}, 'closed'), name: 'ingest' });
+    const { a, parsed } = app({ limiter: lim });
+    const r = await post(a, 'k1');
+    expect(r.status).toBe(503);
+    expect(r.body.error).toBe(new LimiterUnavailableError('conn', 1).name);
+    expect(parsed).toHaveLength(0);
+  });
+
+  it('open: accepted without a RateLimit-Remaining header (unknown); local: the fraction, with the header', async () => {
+    const open = app({ limiter: new ResilientLimiter(down, { ...resilientConfigFromEnv({}, 'open'), name: 'ingest' }) });
+    const r = await post(open.a, 'k1');
+    expect(r.status).toBe(202);
+    expect(r.headers['ratelimit-remaining']).toBeUndefined();
+    const local = app({ limiter: new ResilientLimiter(down, { ...resilientConfigFromEnv({}, 'local'), name: 'ingest', localFraction: 1 / 3 }) });
+    const statuses: number[] = [];
+    for (let i = 0; i < 3; i++) statuses.push((await post(local.a, 'k2')).status); // t2 burst 100 -> 33 locally
+    expect(statuses).toEqual([202, 202, 202]);
+    expect((await post(local.a, 'k2')).headers['ratelimit-remaining']).toBe('29');
   });
 });
 

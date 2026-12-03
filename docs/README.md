@@ -27,8 +27,9 @@
 | [0011](adr/0011-watermark-and-lateness-defaults.md) | Watermark defaults: 10 s out-of-orderness, 2 min lateness, 30 s idle timeout (only when caught up) |
 | [0012](adr/0012-checkpoint-store-postgres.md) | Processor checkpoints in Postgres: state blob + offset in one fenced transaction; also the watermark exchange |
 | [0013](adr/0013-path-a-vs-path-b.md) | Path B (the processor) is authoritative for the dashboard; Path A stays a comparison path |
-| [0014](adr/0014-limiter-algorithm-and-placement.md) | Token bucket for per-tenant ingest limits: one atomic Lua script with Redis `TIME`, integer math, in-memory twins (placement: step 4) |
+| [0014](adr/0014-limiter-algorithm-and-placement.md) | Token bucket for per-tenant ingest limits: one atomic Lua script with Redis `TIME`, integer math, in-memory twins; checked before the body is parsed, cost 1 |
 | [0015](adr/0015-redis-vs-in-process-limiter.md) | Direct Redis check by default; the token lease above ~2 000 req/s per tenant; never local-only |
+| [0016](adr/0016-limiter-failure-policy.md) | Limiter failure policy: 5 ms budget + breaker in front of Redis; ingest falls back to a local 1/N bucket, outbound actions fail open, `closed` = 503 |
 | [0017](adr/0017-cache-invalidation.md) | Config cache: event-driven delete on `config.changed` with a version guard, TTL (5 min ± 20 %) as the safety net |
 
 ## Design

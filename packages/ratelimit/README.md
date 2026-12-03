@@ -43,6 +43,16 @@ per tenant. After a short lease it waits until a whole lease has refilled. Unuse
 `nodes × (LEASE_SIZE + maxCost − 1)` beyond `rate × T + burst`
 ([ADR 0015](../../docs/adr/0015-redis-vs-in-process-limiter.md)). `MemoryLeaseSource` (the twin) is for tests.
 
+## Failure policy (step 6, S5-F4)
+
+```ts
+const lim = new ResilientLimiter(inner, { ...resilientConfigFromEnv(process.env, 'local'), name: 'ingest', metrics });
+```
+
+Breaker (`packages/retry`) + `LIMITER_FAILURE_POLICY` `open` | `closed` (throws `LimiterUnavailableError`) | `local`
+(an in-memory bucket at 1 / `LIMITER_EXPECTED_NODES` of the limit). The timeout is the Redis client's
+`commandTimeout` (`LIMITER_TIMEOUT_MS`, 5 ms). [ADR 0016](../../docs/adr/0016-limiter-failure-policy.md).
+
 ## Usage counters (step 5, S5-F3)
 
 `UsageRecorder` (ingest-api) adds `record(tenant, 'allowed' | 'denied' | 'payload')` to a map and flushes it every

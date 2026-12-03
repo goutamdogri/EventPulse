@@ -1,3 +1,4 @@
+import { LimiterUnavailableError } from '@eventpulse/ratelimit';
 import { AllExceptionsFilter } from './all-exceptions.filter.js';
 import { KafkaUnavailableError, OverloadedError } from '../kafka/errors.js';
 import { BatcherClosedError, MessageTooLargeError } from '../kafka/micro-batcher.js';
@@ -72,5 +73,13 @@ describe('AllExceptionsFilter (S2-F5)', () => {
     expect(r.status).toBe(500);
     expect(JSON.stringify(r.body)).not.toContain('secret');
     expect(r.headers['Retry-After']).toBeUndefined();
+  });
+
+  it('S5-F4: LimiterUnavailableError (policy closed) -> 503 limiter_unavailable with its own Retry-After', () => {
+    const r = run(new LimiterUnavailableError('timeout', 3));
+    expect(r.status).toBe(503);
+    expect(r.headers['Retry-After']).toBe('3');
+    expect(r.body).toMatchObject({ statusCode: 503, reason: 'limiter_unavailable' });
+    expect(r.m.by.limiter_unavailable).toBe(1);
   });
 });

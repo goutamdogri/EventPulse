@@ -23,8 +23,8 @@ import type { ApiKeyCacheConfig } from '@eventpulse/tenant-auth';
 import { tenantConfigCacheConfigFromEnv } from '@eventpulse/tenant-config';
 import type { TenantConfigCacheConfig } from '@eventpulse/tenant-config';
 import type { AuthSource } from '@eventpulse/tenant-auth';
-import { leaseConfigFromEnv, limiterConfigFromEnv } from '@eventpulse/ratelimit';
-import type { Algorithm, LeaseEnvConfig } from '@eventpulse/ratelimit';
+import { leaseConfigFromEnv, limiterConfigFromEnv, resilientConfigFromEnv } from '@eventpulse/ratelimit';
+import type { Algorithm, LeaseEnvConfig, ResilientConfig } from '@eventpulse/ratelimit';
 import { parseBytes } from './limits/body-limit.js';
 
 export const CONFIG = Symbol('CONFIG');
@@ -42,6 +42,8 @@ function rateLimitConfig(env: NodeJS.ProcessEnv): AppConfig['rateLimit'] {
     denyLogSample: envInt(env, 'DENY_LOG_SAMPLE', 1_000, 0),
     usage: envBool(env, 'USAGE_COUNTERS', true),
     usageFlushMs: envInt(env, 'USAGE_FLUSH_MS', 100, 10),
+    // S5-F4 (step 6): failure policy, timeout budget, breaker (ADR 0016); ingest defaults to local
+    failure: resilientConfigFromEnv(env, 'local'),
   };
 }
 
@@ -150,6 +152,7 @@ export interface AppConfig {
     /** USAGE_COUNTERS: durable per-tenant daily counters usage:{tenant}:<yyyymmdd> in REDIS_URL. */
     usage: boolean;
     usageFlushMs: number;
+    failure: ResilientConfig;
   };
   logEnabled: boolean;
   retryAfterS: number;

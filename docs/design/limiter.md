@@ -113,7 +113,7 @@ denied when `count + c > limit`. It can pass once the `(count + c − limit)`-th
 ## Backends
 
 - **Redis** (`RedisLimiter`): one `EVALSHA` per call, on a `hot`-profile client of the main Redis (`ep-main`,
-  `noeviction`: limiter keys must never be evicted). Redis errors propagate for now; the failure policy is step 6.
+  `noeviction`: limiter keys must never be evicted). Redis errors propagate to the caller; `ResilientLimiter` (step 6, below) applies the failure policy.
 - **Memory** (`MemoryLimiter`): the twins. It has the same expiry semantics (`ExpiringMap`) and is bounded by
   `maxKeys` (100 000), so a flood of tenants cannot grow memory without limit. It is used as the oracle, in the
   property tests, as the local fallback (step 6), and as the local balance of the lease limiter (step 3b).
@@ -211,8 +211,8 @@ metrics -> limits middleware ------------------------------------------------> p
   (step 2b); a change reaches every node through `config.changed` (0.05-0.44 s measured, target 2 s). Without a tenant
   store (`AUTH_SOURCE=env`) every tenant gets `DEFAULT_TENANT_LIMITS` (100/s, burst 200, 64 KiB).
 - **`RATE_LIMIT_ENABLED=false`** skips only the bucket; the payload cap stays (it is part of the same requirement).
-- **Limiter errors fail open for now** (counted in `ep_ingest_limiter_errors_total`, logged at most every 5 s). Step 6
-  replaces this with the failure policy (ADR 0016).
+- **Redis failing:** the failure policy of step 6 (below, ADR 0016). Other limiter errors (bugs) let the request through
+  and are counted in `ep_ingest_limiter_errors_total`.
 - `LIMITER_ALGORITHM` and `LIMITER_MODE` / `LEASE_*` select the limiter (ADR 0014, 0015); lease mode requires `token`.
 
 Metrics: `ep_ingest_limit_check_duration_seconds{outcome}` (the whole middleware; `allowed`, `rate_limited`,
@@ -240,13 +240,53 @@ Metrics: `ep_ingest_limit_check_duration_seconds{outcome}` (the whole middleware
 
 `make api-multi N=3` starts three nodes on :8000-8002 (no load balancer: clients round-robin); `make api-multi-stop`.
 
+## Failure policy (step 6, S5-F4)
+
+`ResilientLimiter` (`packages/ratelimit/src/resilient.ts`, [ADR 0016](../adr/0016-limiter-failure-policy.md)) wraps
+the Redis limiter (direct or lease):
+
+```
+consume -> breaker open?  yes ------------------------------------------> fallback(breaker_open)
+               | no
+               v
+           Redis (commandTimeout LIMITER_TIMEOUT_MS = 5 ms) -- error --> breaker.onFailure, fallback(timeout | conn)
+               | ok
+               v
+           breaker.onSuccess; local state dropped if we were degraded; the Redis decision
+
+fallback:  open -> allowed (source failopen)   closed -> LimiterUnavailableError (503)
+           local -> MemoryLimiter token bucket at rate x f, burst x f (f = 1 / LIMITER_EXPECTED_NODES), source local
+```
+
+- The breaker is `packages/retry` `CircuitBreaker` (moved from ingest-api's Kafka producer): consecutive failures
+  (5) or > 50 % failures in a 10 s sliding window (10 slots, at least 20 calls); one probe per
+  `LIMITER_BREAKER_PROBE_MS`.
+- The policy is set per instance: ingest `local`, the notifier's action limiter `open` (step 9a).
+- Ingest: `closed` becomes 503 `limiter_unavailable` in the exceptions filter, and `/readyz` reports the limiter
+  (Redis connected and breaker not open) only under `closed`. The limiter has its own client with the 5 ms
+  `commandTimeout`; the usage counters use a separate background client.
+- `ep_ratelimit_failovers_total{limiter}` counts Sentinel failovers the client followed.
+
+Metrics: `ep_ratelimit_fallback_total{policy,reason}`, `ep_ratelimit_breaker_state{limiter}` (0 closed, 1 half-open,
+2 open), `ep_ratelimit_redis_rtt_seconds{limiter}`, `ep_ratelimit_decisions_total{algorithm,decision,source}`,
+`ep_ratelimit_failovers_total{limiter}`.
+
+Tests: `packages/ratelimit/src/resilient.spec.ts` (each policy against a fake Redis that times out or refuses,
+breaker transitions, the error-rate rule, fraction math) and `services/ingest-api/test/limiter-failure.e2e-spec.ts`
+(Toxiproxy latency and cut for each policy, recovery, a Sentinel failover under load; numbers in ADR 0016 and
+`docs/generated/limiter-failure.json`).
+
 ## Metrics
 
 | Metric | Labels |
 | --- | --- |
 | `ep_ratelimit_script_duration_seconds` | `algorithm` |
 | `ep_ratelimit_redis_calls_total` | `algorithm`, `outcome` (`ok` or `error`) |
-| `ep_ratelimit_decisions_total` | `algorithm` (incl. `lease`), `decision` (`allowed`, `denied` or `impossible`) |
+| `ep_ratelimit_decisions_total` | `algorithm` (incl. `lease`), `decision` (`allowed`, `denied` or `impossible`), `source` (`redis`, `lease`, `local` or `failopen`) |
+| `ep_ratelimit_fallback_total` | `policy`, `reason` (`timeout`, `conn` or `breaker_open`) |
+| `ep_ratelimit_breaker_state` | `limiter` |
+| `ep_ratelimit_redis_rtt_seconds` | `limiter` |
+| `ep_ratelimit_failovers_total` | `limiter` |
 | `ep_ratelimit_lease_requests_total` | `outcome` (`full`, `partial`, `empty` or `error`) |
 | `ep_ratelimit_lease_granted_tokens_total` | — |
 | `ep_ratelimit_lease_local_hits_total` | `decision` |

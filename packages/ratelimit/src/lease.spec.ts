@@ -115,7 +115,7 @@ describe('LeaseLimiter (fake clock, in-memory bucket)', () => {
     expect(text).toMatch(/ep_ratelimit_lease_requests_total\{outcome="partial"\} 1/);
     expect(text).toMatch(/ep_ratelimit_lease_granted_tokens_total 4/);
     expect(text).toMatch(/ep_ratelimit_lease_local_hits_total\{decision="allowed"\} 4/);
-    expect(text).toMatch(/ep_ratelimit_decisions_total\{algorithm="lease",decision="denied"\} 2/);
+    expect(text).toMatch(/ep_ratelimit_decisions_total\{algorithm="lease",decision="denied",source="lease"\} 2/);
   });
 
   it('env: LIMITER_MODE, LEASE_SIZE / LEASE_TARGET_MS + LEASE_NODES, LEASE_TTL_MS', () => {

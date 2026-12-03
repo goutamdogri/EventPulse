@@ -9,7 +9,9 @@
 //   3. payload cap       Content-Length > max_payload_bytes -> 413 now, nothing read; chunked: the body parser
 //                        gets the tenant's limit (req.maxPayloadBytes) and answers 413 while streaming
 //   4. limiter           token bucket rl:tb:{tenant} (rate_per_s, burst), cost 1            429 + Retry-After
-//                        Redis failing -> let through (fail open) and count it; the policy is step 6
+//                        Redis failing -> the ResilientLimiter's policy (step 6, ADR 0016): local / open decide
+//                        here; closed throws LimiterUnavailableError -> 503 limiter_unavailable (exceptions filter).
+//                        Any other limiter error (a bug) still lets the request through and is counted.
 //
 // RATE_LIMIT_ENABLED=false skips 4 only (the payload cap is part of the same requirement).
 // S5-F3 (step 5): the 429 / 413 contract (deny-response.ts: Retry-After + RateLimit-* headers, pre-serialized
@@ -20,6 +22,7 @@ import { UnauthorizedError, authenticate } from '@eventpulse/tenant-auth';
 import type { KeyResolver } from '@eventpulse/tenant-auth';
 import { DEFAULT_TENANT_LIMITS } from '@eventpulse/tenant-config';
 import type { EffectiveLimits } from '@eventpulse/tenant-config';
+import { LimiterUnavailableError } from '@eventpulse/ratelimit';
 import type { RateLimiter } from '@eventpulse/ratelimit';
 import type { UsageField } from '@eventpulse/ratelimit';
 import type { LimitedRequest } from './body-limit.js';
@@ -108,6 +111,10 @@ export function limitsMiddleware(d: LimitsDeps) {
       try {
         decision = await d.limiter.consume(tenant, { ratePerS: limits.rate_per_s, burst: limits.burst });
       } catch (e) {
+        if (e instanceof LimiterUnavailableError) {
+          done('limiter_unavailable');
+          return next(e); // 503 + Retry-After: load shedding, not the tenant's policy
+        }
         d.metrics?.limiterErrors.inc();
         d.onLimiterError?.(e);
         passed(tenant);
@@ -121,7 +128,7 @@ export function limitsMiddleware(d: LimitsDeps) {
         done('rate_limited');
         return deny.tooMany(res, tenant, limits, decision);
       }
-      res.setHeader('RateLimit-Remaining', String(decision.remaining));
+      if (decision.remaining >= 0) res.setHeader('RateLimit-Remaining', String(decision.remaining)); // -1: fail open, unknown
       passed(tenant);
       done('allowed');
       return next();

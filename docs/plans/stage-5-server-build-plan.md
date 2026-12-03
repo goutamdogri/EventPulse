@@ -647,10 +647,21 @@ The PRD table with columns Dependency / Failure / Policy / Rationale / Measured 
 - e2e via toxiproxy `redis`: latency 50 ms with 5 ms timeout -> requests stay fast, `fallback_total{reason=timeout}` grows, decisions come from local; Redis cut -> `open` accepts all, `closed` returns 503 and `/readyz` false, `local` enforces the fraction; recovery -> breaker closes, decisions from Redis again.
 - Sentinel failover under load (`make redis-failover` during a 20 s run): no request fails under `local`; time to normal recorded in the test report.
 
+### 6.5 Implementation notes (where the build differs from the plan above)
+
+- **Breaker moved** to `packages/retry/src/breaker.ts` with an optional error-rate rule (10-slot sliding window, `minCalls` 20) and `onStateChange`; `services/ingest-api/src/kafka/breaker.ts` re-exports it, so the Kafka producer and the idempotency store are unchanged. Its spec moved with it (+3 tests).
+- **`ResilientLimiter`** wraps whatever limiter is configured (direct or lease); in lease mode the local lease balance serves first and the policy applies when a lease call fails. A `LimitSpecError` (a bug) is rethrown, no fallback, no breaker failure. `resilientConfigFromEnv(env, defaultPolicy)`: the default policy is the caller's (ingest `local`, actions `open` in 9a). Extra env beyond the plan: `LIMITER_BREAKER_ERROR_RATE` / `_WINDOW_MS` / `_MIN_CALLS`, `LIMITER_LOCAL_FRACTION` (overrides 1 / `LIMITER_EXPECTED_NODES`).
+- **Fail open** decisions have `remaining: -1` (unknown): no `RateLimit-Remaining` header. **Fail closed** is `LimiterUnavailableError` -> 503 `limiter_unavailable` in the exceptions filter (`count503`).
+- **Clients:** the limiter's hot client gets `commandTimeoutMs = LIMITER_TIMEOUT_MS` (the timeout budget) and counts `ep_ratelimit_failovers_total` from `onNodeChange`; the usage counters (step 5) moved to their own background client so their pipelines are not held to 5 ms.
+- **`/readyz`** includes `limiter: {ok, policy, redis, breaker}`; not ready only under `closed` (Redis not `ready` or breaker open). Probes: half-open counts as ready.
+- **Metrics:** `ep_ratelimit_decisions_total` gained the `source` label (redis | lease | local | failopen) instead of a second series.
+- **e2e** (`services/ingest-api/test/limiter-failure.e2e-spec.ts`, `make limiter-failure-e2e`; in-process app with `IDEM_ENABLED=false`, `USAGE_COUNTERS=false` so only the limiter uses the proxied Redis; probe 300 ms to keep it short). The failover case runs `REDIS_MODE=sentinel`, forces `SENTINEL FAILOVER` and fails back in `afterAll`. Numbers: `docs/generated/limiter-failure.json`, ADR 0016, `docs/failure-policy.md`.
+- **Tests:** retry 47 unit (breaker 9); ratelimit 49 unit (9 resilient); ingest-api 143 unit (2 policy-at-ingest, 1 filter) and 5 new e2e.
+
 ### Done when
 
-- [ ] Three policies selectable by config, timeout + breaker in front of Redis, defaults justified.
-- [ ] `docs/failure-policy.md` exists with every PRD row; ADR 0016 written; toxiproxy tests pass.
+- [x] Three policies selectable by config, timeout + breaker in front of Redis, defaults justified.
+- [x] `docs/failure-policy.md` exists with every PRD row; ADR 0016 written; toxiproxy tests pass.
 
 ---
 

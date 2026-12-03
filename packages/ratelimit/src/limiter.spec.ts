@@ -58,9 +58,9 @@ describe('factory, env, metrics', () => {
     await lim.consume('t', { ratePerS: 1, burst: 1 });
     await lim.consume('t', { ratePerS: 1, burst: 1 }, 2);
     const text = await registry.metrics();
-    expect(text).toMatch(/ep_ratelimit_decisions_total\{algorithm="token",decision="allowed"\} 1/);
-    expect(text).toMatch(/ep_ratelimit_decisions_total\{algorithm="token",decision="denied"\} 1/);
-    expect(text).toMatch(/ep_ratelimit_decisions_total\{algorithm="token",decision="impossible"\} 1/);
+    expect(text).toMatch(/ep_ratelimit_decisions_total\{algorithm="token",decision="allowed",source="local"\} 1/);
+    expect(text).toMatch(/ep_ratelimit_decisions_total\{algorithm="token",decision="denied",source="local"\} 1/);
+    expect(text).toMatch(/ep_ratelimit_decisions_total\{algorithm="token",decision="impossible",source="local"\} 1/);
   });
 });
 

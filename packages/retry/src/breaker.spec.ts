@@ -72,4 +72,42 @@ describe('CircuitBreaker', () => {
     off.forceOpen();
     expect(off.state()).toBe('closed');
   });
+
+  it('S5-F4: error-rate rule: > 50 % failures in the window (with enough calls) opens it, below does not', () => {
+    const b = new CircuitBreaker(100, 1000, () => t, { errorRate: { threshold: 0.5, windowMs: 10_000, minCalls: 10 } });
+    for (let i = 0; i < 5; i++) b.onSuccess();
+    for (let i = 0; i < 4; i++) b.onFailure(); // 4 / 9: too few calls, and below 50 %
+    expect(b.state()).toBe('closed');
+    b.onFailure(); // 5 / 10 = 50 %: not above
+    expect(b.state()).toBe('closed');
+    b.onFailure(); // 6 / 11
+    expect(b.state()).toBe('open');
+  });
+
+  it('S5-F4: the error-rate window slides: old failures age out', () => {
+    const b = new CircuitBreaker(100, 1000, () => t, { errorRate: { threshold: 0.5, windowMs: 10_000, minCalls: 4 } });
+    b.onFailure();
+    b.onFailure();
+    b.onFailure(); // 3 failures, 3 calls < minCalls
+    t = 11_000; // all aged out
+    b.onSuccess();
+    b.onSuccess();
+    b.onFailure();
+    b.onFailure(); // 2 / 4 = 50 %: not above
+    expect(b.state()).toBe('closed');
+    expect(b.errorRate()).toBe(0.5);
+  });
+
+  it('S5-F4: onStateChange reports every transition once', () => {
+    const seen: string[] = [];
+    const b = new CircuitBreaker(2, 1000, () => t, { onStateChange: (s) => seen.push(s) });
+    b.onFailure();
+    b.onFailure(); // open
+    t = 1000;
+    expect(b.tryAcquire()).toBe(true); // half-open probe
+    expect(b.tryAcquire()).toBe(false);
+    b.onSuccess(); // closed
+    expect(seen).toEqual(['open', 'half-open', 'closed']);
+  });
 });
+

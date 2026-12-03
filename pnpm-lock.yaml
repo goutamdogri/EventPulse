@@ -358,6 +358,9 @@ importers:
       '@eventpulse/redis':
         specifier: workspace:*
         version: link:../redis
+      '@eventpulse/retry':
+        specifier: workspace:*
+        version: link:../retry
       '@prometheus-io/client':
         specifier: ^0.16.1
         version: 0.16.1
@@ -672,6 +675,9 @@ importers:
       '@eventpulse/redis':
         specifier: workspace:*
         version: link:../../packages/redis
+      '@eventpulse/retry':
+        specifier: workspace:*
+        version: link:../../packages/retry
       '@eventpulse/schema':
         specifier: workspace:*
         version: link:../../packages/schema

@@ -91,7 +91,7 @@ toxiproxy: ## Create the Toxiproxy proxies if missing: "pg" (:15434), "redis" (:
 	$(call toxi_proxy,webhook,18090,host.docker.internal:8090)
 
 # --- Redis (Stage 5 step 0: "ep-main" = primary + replica + 3 Sentinels; redis-cache = config cache L2) ---
-.PHONY: redis-cli redis-sentinel-info redis-failover redis-failback redis-cache-cli redis-bench redis-test-int cache-test-int cache-e2e ratelimit-e2e ratelimit-test-int limiter-bench limiter-bench-smoke
+.PHONY: redis-cli redis-sentinel-info redis-failover redis-failback redis-cache-cli redis-bench redis-test-int cache-test-int cache-e2e ratelimit-e2e limiter-failure-e2e ratelimit-test-int limiter-bench limiter-bench-smoke
 redis-cli: ## redis-cli on the CURRENT primary of ep-main (asks Sentinel; ARGS="info replication" for one command)
 	scripts/redis.sh cli $(ARGS)
 redis-sentinel-info: ## Primary of ep-main, replica link and offset, what each of the 3 sentinels believes
@@ -114,6 +114,9 @@ ratelimit-e2e: migrate-test ## Ingest rate limit end to end (S5-F1): admin-api +
 	pnpm --filter @eventpulse/correctness-tests pretest:e2e >/dev/null
 	cd tests/correctness && npx vitest run --config ./vitest.config.e2e.ts test/rate-limit.e2e-spec.ts
 	cd tests/isolation && npx vitest run --config ./vitest.config.e2e.ts test/multi-node.e2e-spec.ts
+limiter-failure-e2e: toxiproxy ## Limiter failure policy (S5-F4): Toxiproxy latency / cut per policy, recovery, a Sentinel failover under load (fails back after) -> docs/generated/limiter-failure.json
+	pnpm --filter @eventpulse/ingest-api build >/dev/null
+	cd services/ingest-api && npx vitest run --config ./vitest.config.e2e.ts test/limiter-failure.e2e-spec.ts
 ratelimit-test-int: ## packages/ratelimit integration tests (S5-F2): Lua scripts vs in-memory oracle, 100x50 concurrency, expiry (Redis db 15)
 	pnpm --filter @eventpulse/ratelimit build >/dev/null
 	pnpm --filter @eventpulse/ratelimit test:integration

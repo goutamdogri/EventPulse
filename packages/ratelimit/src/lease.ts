@@ -208,7 +208,7 @@ export class LeaseLimiter implements RateLimiter {
   }
 
   private decide(allowed: boolean, remaining: number, retryAfterMs: number, limit: number, resetMs: number, label?: 'impossible'): Decision {
-    this.o.metrics?.decisions.labels('lease', label ?? (allowed ? 'allowed' : 'denied')).inc();
+    this.o.metrics?.decisions.labels('lease', label ?? (allowed ? 'allowed' : 'denied'), 'lease').inc();
     return { allowed, remaining, retryAfterMs, limit, resetMs, source: 'lease' };
   }
 

@@ -8,6 +8,7 @@ import type { Response } from 'express';
 import { CanonicalJsonError, IdempotencyUnavailableError, InvalidIdempotencyKeyError } from '@eventpulse/idempotency';
 import { AvroEncodeError } from '@eventpulse/schema';
 import { CacheOriginError, CacheOverloadError } from '@eventpulse/cache';
+import { LimiterUnavailableError } from '@eventpulse/ratelimit';
 import { IdempotencyInProgressError, IdempotencyKeyReusedError } from '../idempotency/errors.js';
 import { SchemaUnavailableError } from '../schema/schema.service.js';
 import { KafkaUnavailableError, OverloadedError } from '../kafka/errors.js';
@@ -65,6 +66,15 @@ export class AllExceptionsFilter implements ExceptionFilter {
     // fault, never retryable, so 413 like the edge limit, not 500.
     if (err instanceof MessageTooLargeError) {
       return res.status(413).json({ statusCode: 413, error: 'payload_too_large', message: err.message, reason: 'batch_byte_cap' });
+    }
+    // S5-F4: LIMITER_FAILURE_POLICY=closed and the limiter's Redis did not answer: 503, never 429 (not the tenant's
+    // fault), with its own Retry-After (LIMITER_FAILCLOSED_RETRY_S).
+    if (err instanceof LimiterUnavailableError) {
+      this.m.count503('limiter_unavailable');
+      return res
+        .status(503)
+        .set('Retry-After', String(err.retryAfterS))
+        .json({ statusCode: 503, error: 'Service Unavailable', message: err.message, reason: 'limiter_unavailable' });
     }
     // Kafka unavailable, ingest queue full, or the instance is shutting down (SIGTERM drain in progress):
     // 503 + Retry-After. The client retries with the same event_id (another instance, or this one restarted).

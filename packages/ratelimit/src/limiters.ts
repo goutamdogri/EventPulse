@@ -78,7 +78,7 @@ export class RedisLimiter implements RateLimiter {
     m?.scriptSeconds.labels(this.algorithm).observe((performance.now() - t0) / 1000);
     m?.redisCalls.labels(this.algorithm, 'ok').inc();
     const d = toDecision(raw, limit, 'redis');
-    m?.decisions.labels(this.algorithm, decisionLabel(d.allowed, d.retryAfterMs)).inc();
+    m?.decisions.labels(this.algorithm, decisionLabel(d.allowed, d.retryAfterMs), 'redis').inc();
     return d;
   }
 
@@ -131,7 +131,7 @@ export class MemoryLimiter implements RateLimiter {
       limit = p.limit;
     }
     const d = toDecision(raw, limit, this.o.source ?? 'local');
-    this.o.metrics?.decisions.labels(this.algorithm, decisionLabel(d.allowed, d.retryAfterMs)).inc();
+    this.o.metrics?.decisions.labels(this.algorithm, decisionLabel(d.allowed, d.retryAfterMs), d.source).inc();
     return d;
   }
 

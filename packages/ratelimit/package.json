@@ -13,14 +13,18 @@
       "default": "./dist/index.js"
     }
   },
-  "files": ["dist", "lua"],
+  "files": [
+    "dist",
+    "lua"
+  ],
   "scripts": {
-    "build": "pnpm --filter @eventpulse/redis build && tsc -p tsconfig.json",
+    "build": "pnpm --filter @eventpulse/redis --filter @eventpulse/retry build && tsc -p tsconfig.json",
     "test": "vitest run",
     "test:integration": "vitest run --config ./vitest.config.integration.ts"
   },
   "dependencies": {
     "@eventpulse/redis": "workspace:*",
+    "@eventpulse/retry": "workspace:*",
     "@prometheus-io/client": "^0.16.1",
     "ioredis": "^6.1.0"
   },

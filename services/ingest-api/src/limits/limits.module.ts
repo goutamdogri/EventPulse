@@ -1,12 +1,15 @@
 // S5-F1 (step 4) wiring: the limiter (its own hot Redis client on "ep-main", the same REDIS_* settings as the
 // idempotency store; limiter keys must never be evicted) and the limits middleware that bootstrap.ts installs
 // before the body parser.
+// S5-F4 (step 6): the limiter is wrapped in ResilientLimiter (timeout budget LIMITER_TIMEOUT_MS as the client's
+// commandTimeout, breaker, LIMITER_FAILURE_POLICY = local by default, ADR 0016). The usage counters use their own
+// background client, so their pipelines are not held to the 5 ms budget.
 import { Global, Inject, Injectable, Logger, Module } from '@nestjs/common';
 import type { OnApplicationShutdown } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { Registry } from '@prometheus-io/client';
 import { RedisMetrics, closeRedis, createRedis } from '@eventpulse/redis';
-import { LeaseLimiter, LimiterMetrics, RedisLeaseSource, UsageRecorder, createLimiter } from '@eventpulse/ratelimit';
+import { LeaseLimiter, LimiterMetrics, RedisLeaseSource, ResilientLimiter, UsageRecorder, createLimiter } from '@eventpulse/ratelimit';
 import type { RateLimiter } from '@eventpulse/ratelimit';
 import type { TenantCaches } from '@eventpulse/config-invalidator';
 import { CONFIG } from '../config.js';
@@ -22,27 +25,41 @@ export const RATE_LIMITER = Symbol('RATE_LIMITER');
 export const LIMITS_MIDDLEWARE = Symbol('LIMITS_MIDDLEWARE');
 export const USAGE_RECORDER = Symbol('USAGE_RECORDER');
 export const LIMITS_HOOKS = Symbol('LIMITS_HOOKS');
+export const USAGE_REDIS = Symbol('USAGE_REDIS');
+export const LIMITER_READINESS = Symbol('LIMITER_READINESS');
+
+/**
+ * /readyz: under LIMITER_FAILURE_POLICY=closed a node whose limiter Redis is down would answer every request with
+ * 503, so it reports not ready (the LB drains it). Under open / local the node still serves: always ready.
+ */
+export interface LimiterReadiness {
+  check(): { ok: boolean; policy: string; redis: string; breaker: string };
+}
 
 /** For the body parser (bootstrap.ts): a 413 found while streaming counts like the 413 by header. */
 export interface LimitsHooks {
   streamTooLarge(req: LimitedRequest): void;
 }
 
-export function createRateLimiter(cfg: AppConfig, redis: Redis, metrics: LimiterMetrics): RateLimiter {
+export function createRateLimiter(cfg: AppConfig, redis: Redis, metrics: LimiterMetrics): ResilientLimiter {
   const r = cfg.rateLimit;
-  if (r.lease.mode === 'lease') return new LeaseLimiter({ source: new RedisLeaseSource(redis), size: r.lease.size, ttlMs: r.lease.ttlMs, metrics });
-  return createLimiter(r.algorithm, { backend: 'redis', redis, metrics });
+  const inner: RateLimiter =
+    r.lease.mode === 'lease'
+      ? new LeaseLimiter({ source: new RedisLeaseSource(redis), size: r.lease.size, ttlMs: r.lease.ttlMs, metrics })
+      : createLimiter(r.algorithm, { backend: 'redis', redis, metrics });
+  return new ResilientLimiter(inner, { ...r.failure, name: 'ingest', metrics });
 }
 
 @Injectable()
 class LimiterLifecycle implements OnApplicationShutdown {
   constructor(
     @Inject(LIMITER_REDIS) private readonly redis: Redis,
+    @Inject(USAGE_REDIS) private readonly usageRedis: Redis,
     @Inject(USAGE_RECORDER) private readonly usage: UsageRecorder | null,
   ) {}
   async onApplicationShutdown() {
     await this.usage?.stop(); // last flush before the client closes
-    await closeRedis(this.redis);
+    await Promise.all([closeRedis(this.redis), closeRedis(this.usageRedis)]);
   }
 }
 
@@ -51,9 +68,31 @@ class LimiterLifecycle implements OnApplicationShutdown {
   providers: [
     {
       provide: LIMITER_REDIS,
+      inject: [CONFIG, RedisMetrics, LimiterMetrics],
+      useFactory: (cfg: AppConfig, m: RedisMetrics, lm: LimiterMetrics) => {
+        const log = new Logger('Limiter');
+        // The timeout budget: LIMITER_TIMEOUT_MS as this client's commandTimeout (hot profile: no retries, no queue).
+        const redisCfg = { ...cfg.idempotency.redis, commandTimeoutMs: cfg.rateLimit.failure.timeoutMs };
+        const c = createRedis(redisCfg, {
+          profile: 'hot',
+          name: 'limiter',
+          metrics: m,
+          log,
+          lazyConnect: !cfg.rateLimit.enabled,
+          onNodeChange: (from, to) => {
+            lm.failovers.labels('ingest').inc();
+            log.warn(`limiter Redis failed over ${from} -> ${to}: buckets may come back fuller (at most one burst)`);
+          },
+        });
+        c.on('error', () => undefined);
+        return c;
+      },
+    },
+    {
+      provide: USAGE_REDIS,
       inject: [CONFIG, RedisMetrics],
       useFactory: (cfg: AppConfig, m: RedisMetrics) => {
-        const c = createRedis(cfg.idempotency.redis, { profile: 'hot', name: 'limiter', metrics: m, log: new Logger('Limiter'), lazyConnect: !cfg.rateLimit.enabled && !cfg.rateLimit.usage });
+        const c = createRedis(cfg.idempotency.redis, { profile: 'background', name: 'usage', metrics: m, log: new Logger('Usage'), lazyConnect: !cfg.rateLimit.usage });
         c.on('error', () => undefined);
         return c;
       },
@@ -62,7 +101,7 @@ class LimiterLifecycle implements OnApplicationShutdown {
     { provide: LimitMetrics, inject: [Registry, CONFIG], useFactory: (r: Registry, cfg: AppConfig) => new LimitMetrics(r, cfg.rateLimit.tenantLabelMax) },
     {
       provide: USAGE_RECORDER,
-      inject: [CONFIG, LIMITER_REDIS, LimitMetrics],
+      inject: [CONFIG, USAGE_REDIS, LimitMetrics],
       useFactory: (cfg: AppConfig, redis: Redis, m: LimitMetrics) => {
         if (!cfg.rateLimit.usage) return null;
         const log = new Logger('Usage');
@@ -121,8 +160,20 @@ class LimiterLifecycle implements OnApplicationShutdown {
         });
       },
     },
+    {
+      provide: LIMITER_READINESS,
+      inject: [CONFIG, LIMITER_REDIS, RATE_LIMITER],
+      useFactory: (cfg: AppConfig, redis: Redis, lim: ResilientLimiter): LimiterReadiness => ({
+        check: () => {
+          const breaker = lim.breaker.state();
+          const policy = cfg.rateLimit.enabled ? lim.policy : 'disabled';
+          const ok = policy !== 'closed' || (redis.status === 'ready' && breaker !== 'open');
+          return { ok, policy, redis: redis.status, breaker };
+        },
+      }),
+    },
     LimiterLifecycle,
   ],
-  exports: [RATE_LIMITER, LIMITS_MIDDLEWARE, LimitMetrics, LIMITS_HOOKS, USAGE_RECORDER],
+  exports: [RATE_LIMITER, LIMITS_MIDDLEWARE, LimitMetrics, LIMITS_HOOKS, USAGE_RECORDER, LIMITER_READINESS],
 })
 export class LimitsModule {}

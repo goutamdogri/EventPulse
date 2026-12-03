@@ -5,7 +5,7 @@
 import { Counter, Histogram } from '@prometheus-io/client';
 import type { Registry } from '@prometheus-io/client';
 
-export type LimitOutcome = 'allowed' | 'rate_limited' | 'payload_too_large' | 'unauthorized' | 'store_error' | 'limiter_error' | 'disabled';
+export type LimitOutcome = 'allowed' | 'rate_limited' | 'payload_too_large' | 'unauthorized' | 'store_error' | 'limiter_error' | 'limiter_unavailable' | 'disabled';
 /** inflight: the per-node bulkhead (step 7). */
 export type DenyReason = 'rate' | 'payload' | 'inflight';
 
@@ -52,7 +52,7 @@ export class LimitMetrics {
     });
     this.limiterErrors = new Counter({
       name: 'ep_ingest_limiter_errors_total',
-      help: 'Limiter calls that failed (Redis down / slow): the request was let through (fail open until the step-6 policy).',
+      help: 'Limiter errors outside the failure policy (a bug, not Redis: the policy handles those): the request was let through.',
       registers,
     });
     this.requests = new Counter({
