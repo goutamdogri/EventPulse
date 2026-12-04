@@ -10,6 +10,7 @@
 //
 // The invalidator starts in the background and retries: a node whose consumer is not running yet still serves, with
 // the TTL as the staleness bound, and its first caught-up probe flushes L1.
+import { createPool } from '@eventpulse/pg';
 import pg from 'pg';
 import type { Registry } from '@prometheus-io/client';
 import { CacheMetrics, redisL2 } from '@eventpulse/cache';
@@ -66,8 +67,8 @@ export class TenantCaches {
 
   constructor(private readonly o: TenantCachesOptions) {
     if (o.databaseUrl) {
-      this.pool = new pg.Pool({ connectionString: o.databaseUrl, max: o.pgPoolMax ?? 4, application_name: `${o.service}-cache` });
-      this.pool.on('error', () => undefined);
+      // S6-F3: the cache origin goes through PgBouncer like every other request path.
+      this.pool = createPool({ url: o.databaseUrl, name: `${o.service}-cache`, max: o.pgPoolMax ?? 4, onIdleError: () => undefined });
     }
     const metrics = new CacheMetrics(o.registry);
     if (this.pool && o.shared.l2 === 'redis') {

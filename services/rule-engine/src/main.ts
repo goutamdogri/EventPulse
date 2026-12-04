@@ -12,7 +12,7 @@
 // exits the process (a supervisor restarts it as a standby; the new leader re-reads from the saved offsets).
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import pg from 'pg';
+import { createPool } from '@eventpulse/pg';
 import { FaultConfigError, FaultInjector, describeCrash } from '@eventpulse/fault-injector';
 import { ConfigChangedSerde } from '@eventpulse/outbox';
 import { closeRedis, createRedis } from '@eventpulse/redis';
@@ -32,8 +32,7 @@ const log = (s: string) => {
 };
 const faults = new FaultInjector(cfg.faults);
 const metrics = new EngineMetrics();
-const pool = new pg.Pool({ connectionString: cfg.databaseUrl, max: 4, connectionTimeoutMillis: 3_000, idleTimeoutMillis: 30_000, application_name: 'rule-engine' });
-pool.on('error', (e) => console.error('[pg idle client error]', e.message));
+const pool = createPool({ url: cfg.databaseUrl, name: 'rule-engine', max: 4 }); // S6-F3: PgBouncer, transaction pool
 const store = new RuleStore(pool, cfg.topic, (id, why) => console.error(`[rule-engine] rule ${id} does not parse (${why}): not evaluated`));
 const registry = new RegistryClient({ url: cfg.registryUrl, timeoutMs: 3_000 });
 const serde = new RecordSerde<AggregateRecord>(registry, { subject: SUBJECT_AGGREGATES_OUT, schema: latestSchema(SUBJECT_AGGREGATES_OUT).parsed });
@@ -61,7 +60,7 @@ const engine = new RuleEngine(cfg, {
   log,
 });
 let stopping = false;
-const lock = new LeaderLock(cfg.databaseUrl, cfg.lockName, (why) => {
+const lock = new LeaderLock(cfg.databaseUrlSession, cfg.lockName, (why) => {
   console.error(`[rule-engine] lost leadership (${why}): exiting`);
   process.exit(1);
 });

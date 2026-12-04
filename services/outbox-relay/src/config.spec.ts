@@ -23,4 +23,11 @@ describe('outbox-relay config', () => {
     expect(() => loadConfig({ ...base, FAULTS: 'relay:before-publish' })).toThrow(/DEBUG_FAULTS/);
     expect(loadConfig({ ...base, DEBUG_FAULTS: 'true', FAULTS: 'relay:after-publish-before-mark@b2' }).faults.crashes).toHaveLength(1);
   });
+
+  it('S6-F3: the session URL (leader lock, LISTEN) is <db>_session behind PgBouncer, the URL itself when direct, or explicit', () => {
+    expect(loadConfig(base).databaseUrlSession).toBe(base.DATABASE_URL);
+    const viaBouncer = { DATABASE_URL: 'postgres://u:p@localhost:6432/eventpulse' };
+    expect(loadConfig(viaBouncer).databaseUrlSession).toBe('postgres://u:p@localhost:6432/eventpulse_session');
+    expect(loadConfig({ ...viaBouncer, DATABASE_URL_SESSION: 'postgres://u:p@localhost:5434/eventpulse' }).databaseUrlSession).toBe('postgres://u:p@localhost:5434/eventpulse');
+  });
 });

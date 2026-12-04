@@ -14,18 +14,19 @@
     }
   },
   "scripts": {
-    "build": "pnpm --filter @eventpulse/kafka-config --filter @eventpulse/outbox --filter @eventpulse/cache --filter @eventpulse/redis --filter @eventpulse/schema --filter @eventpulse/tenant-auth --filter @eventpulse/tenant-config build && tsc -p tsconfig.json",
+    "build": "pnpm --filter @eventpulse/pg --filter @eventpulse/kafka-config --filter @eventpulse/outbox --filter @eventpulse/cache --filter @eventpulse/redis --filter @eventpulse/schema --filter @eventpulse/tenant-auth --filter @eventpulse/tenant-config build && tsc -p tsconfig.json",
     "test": "vitest run"
   },
   "dependencies": {
     "@eventpulse/cache": "workspace:*",
     "@eventpulse/kafka-config": "workspace:*",
     "@eventpulse/outbox": "workspace:*",
-    "@prometheus-io/client": "^0.16.1",
+    "@eventpulse/pg": "workspace:*",
     "@eventpulse/redis": "workspace:*",
     "@eventpulse/schema": "workspace:*",
     "@eventpulse/tenant-auth": "workspace:*",
     "@eventpulse/tenant-config": "workspace:*",
+    "@prometheus-io/client": "^0.16.1",
     "pg": "^8.23.1"
   },
   "devDependencies": {

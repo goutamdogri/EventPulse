@@ -5,7 +5,7 @@ like the Stage 1-5 JSONs (Grafana provisions only `ui-dashboards/`):
 
 | Dashboard | Step |
 | --- | --- |
-| `pgbouncer.json` | 1 |
+| `pgbouncer.json` (generate.py) | 1 |
 | `replica.json` | 2a, 2b |
 | `partitions.json` | 3b |
 | `ring.json` (Redis rings) | 5a |

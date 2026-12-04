@@ -26,3 +26,4 @@ design docs around it, is in [docs/README.md](../README.md).
 | [0018](0018-rule-evaluation-and-idempotency.md) | Rules evaluate closed windows in event time with a pure per-rule state machine; actions keyed by (rule_id, alert_id, transition) |
 | [0019](0019-notifier-retries-breakers-bulkheads.md) | Notifier failures through retry topics and a DLQ; per-endpoint breakers (deferral without attempts); caps that defer, never block |
 | [0020](0020-webhook-security.md) | Webhook SSRF checks at registration, connect (pinned lookup) and every redirect; HMAC-signed payloads, rotating secrets |
+| [0021](0021-pgbouncer-transaction-mode.md) | PgBouncer in transaction mode for all request traffic; a `<db>_session` pool only for leader locks and LISTEN; no startup parameters, `SET LOCAL` only |

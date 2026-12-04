@@ -112,6 +112,13 @@ scrape_configs:
       - target_label: job
         replacement: redis
 
+  # Stage 6 (step 1, S6-F3): PgBouncer through pgbouncer-exporter (pools, waiting clients, server connections).
+  - job_name: pgbouncer
+    scrape_interval: 5s
+    scrape_timeout: 4s
+    static_configs:
+      - targets: ["pgbouncer-exporter:9127"]
+
   # Stage 6 (step 0): the Stage 6 Postgres instances through postgres-exporter-stage6 in multi-target mode.
   # instance = the database ("pg-shard-2:5432/eventpulse"); the core database stays on job "postgres".
   - job_name: postgres-stage6

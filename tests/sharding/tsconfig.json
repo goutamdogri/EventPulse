@@ -16,6 +16,7 @@
   },
   "include": [
     "vitest.config.int.ts",
+    "vitest.config.ts",
     "src",
     "test"
   ]

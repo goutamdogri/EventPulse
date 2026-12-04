@@ -81,7 +81,7 @@ define toxi_proxy
 	         -d '{"name":"$(1)","listen":"0.0.0.0:$(2)","upstream":"$(3)","enabled":true}' >/dev/null \
 	       && echo 'toxiproxy: proxy "$(1)" created'; }
 endef
-toxiproxy: ## Create the Toxiproxy proxies if missing: "pg" (:15434), "redis" (:16379), "redis-replica" (:16380), "redis-cache" (:16390), "registry" (:18081), "ch" (:18123), "webhook" (:18090); Stage 6: "pg-directory" (:15437), "pg-shard-2..4" (:15442-4), "redis-rl-1..4" (:16401-4), "redis-cache-1..3" (:16411-3)
+toxiproxy: ## Create the Toxiproxy proxies if missing: "pg" (:15434), "redis" (:16379), "redis-replica" (:16380), "redis-cache" (:16390), "registry" (:18081), "ch" (:18123), "webhook" (:18090); Stage 6: "pg-directory" (:15437), "pgbouncer" (:16432), "pg-shard-2..4" (:15442-4), "redis-rl-1..4" (:16401-4), "redis-cache-1..3" (:16411-3)
 	$(call toxi_proxy,pg,15434,postgres:5432)
 	$(call toxi_proxy,redis,16379,redis:6379)
 	$(call toxi_proxy,redis-replica,16380,redis-replica:6379)
@@ -90,6 +90,7 @@ toxiproxy: ## Create the Toxiproxy proxies if missing: "pg" (:15434), "redis" (:
 	$(call toxi_proxy,ch,18123,clickhouse:8123)
 	$(call toxi_proxy,webhook,18090,host.docker.internal:8090)
 	$(call toxi_proxy,pg-directory,15437,pg-directory:5432)
+	$(call toxi_proxy,pgbouncer,16432,pgbouncer:6432)
 	$(call toxi_proxy,pg-shard-2,15442,pg-shard-2:5432)
 	$(call toxi_proxy,pg-shard-3,15443,pg-shard-3:5432)
 	$(call toxi_proxy,pg-shard-4,15444,pg-shard-4:5432)
@@ -226,7 +227,7 @@ path-a-backfill: ## One-off: copy events_raw rows older than the Path A views in
 	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null
 	$(CH_ENV) tools/agg-compare/src/cli.ts backfill-path-a
 
-# --- Database (db/migrations, through tools/pg-migrate; DATABASE_URL of services/sink-clickhouse/.env[.test]) ---
+# --- Database (db/migrations, through tools/pg-migrate; DATABASE_URL_DIRECT of services/sink-clickhouse/.env[.test]: Postgres itself, never PgBouncer) ---
 .PHONY: migrate migrate-down migrate-test migrate-new
 migrate: ## Apply pending migrations to the dev database (services/sink-clickhouse/.env)
 	$(PGMIGRATE) migrate:up
@@ -241,7 +242,7 @@ migrate-new: ## New migration file: make migrate-new NAME=add_something
 # --- Stage 6 data layer (docs/plans/stage-6-server-build-plan.md) ---
 # Three migration sets: core (db/migrations, the targets above), shards (db/shard-migrations, EVERY tenant shard:
 # s1 = core :5434, s2..s4 :5442-5444) and directory (db/directory-migrations, pg-directory :5437).
-.PHONY: migrate-all migrate-all-test migrate-shards migrate-shards-test migrate-directory migrate-directory-test migrate-status psql-core psql-directory psql-shard redis-ring-cli shard-parity-test prom-rules-check
+.PHONY: migrate-all migrate-all-test migrate-shards migrate-shards-test migrate-directory migrate-directory-test migrate-status psql-core psql-directory psql-shard redis-ring-cli shard-parity-test sharding-int pgbouncer-admin pgbouncer-pools prom-rules-check
 migrate-all: migrate migrate-shards migrate-directory ## Every dev database: core, then every shard, then the directory
 migrate-all-test: migrate-test migrate-shards-test migrate-directory-test ## Every TEST database (eventpulse_test, directory_test)
 migrate-shards: ## db/shard-migrations on every dev shard (s1 = core records the baseline without running it)
@@ -266,7 +267,15 @@ redis-ring-cli: ## redis-cli on a ring node: make redis-ring-cli NODE=rl-2 PORT=
 	@test -n "$(NODE)" -a -n "$(PORT)" || { echo "usage: make redis-ring-cli NODE=rl-2 PORT=6402"; exit 2; }
 	docker exec -it ep-redis-$(NODE) redis-cli -p $(PORT) $(ARGS)
 shard-parity-test: ## Every shard's tenant schema identical (test databases; make migrate-shards-test first)
-	pnpm --filter @eventpulse/sharding-tests test:int
+	pnpm --filter @eventpulse/sharding-tests test:int test/schema-parity.int-spec.ts
+sharding-int: toxiproxy migrate-test migrate-shards-test ## Stage 6 integration suites (tests/sharding): shard schema parity, PgBouncer compatibility (S6-F3); writes the sharding-int report
+	@mkdir -p $(REPORT_TMP)
+	pnpm --filter @eventpulse/pg build >/dev/null
+	pnpm --filter @eventpulse/sharding-tests test:int $(call json_report,sharding-int); $(call stamp,sharding-int)
+pgbouncer-admin: ## PgBouncer admin console (:6432/pgbouncer): make pgbouncer-admin [ARGS="SHOW POOLS"] (SHOW CLIENTS|SERVERS|STATS|CONFIG, RELOAD, PAUSE db)
+	docker exec -it ep-pgbouncer sh -c 'PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1 -p 6432 -U "$$POSTGRES_USER" pgbouncer $(if $(ARGS),-c "$(ARGS)")'
+pgbouncer-pools: ## PgBouncer pools at a glance: clients active/waiting, server connections per database
+	@docker exec ep-pgbouncer sh -c 'PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1 -p 6432 -U "$$POSTGRES_USER" pgbouncer -c "SHOW POOLS"'
 prom-rules-check: ## promtool check rules on infra/compose/prometheus/rules (inside the Prometheus container)
 	docker exec ep-prometheus sh -c 'promtool check rules /etc/prometheus/rules/*.yml'
 
@@ -375,9 +384,10 @@ stage5-unit: ## Stage 5 unit tables that prove guarantees (G19 limiter propertie
 	pnpm --filter @eventpulse/ratelimit --filter @eventpulse/ssrf-guard build >/dev/null
 	pnpm --filter @eventpulse/ratelimit test $(call json_report,ratelimit-unit); $(call stamp,ratelimit-unit)
 	pnpm --filter @eventpulse/ssrf-guard test $(call json_report,ssrf-guard-unit); $(call stamp,ssrf-guard-unit)
-test-all: test stream-test stage5-unit test-e2e stream-e2e correctness ## Everything above, in order (Stage 5: + rules-e2e, isolation-e2e SHORT=1), then guarantees
+test-all: test stream-test stage5-unit test-e2e stream-e2e correctness ## Everything above, in order (Stage 5: + rules-e2e, isolation-e2e SHORT=1; Stage 6: + sharding-int), then guarantees
 	$(MAKE) rules-e2e
 	$(MAKE) isolation-e2e SHORT=1
+	$(MAKE) sharding-int
 	$(MAKE) guarantees
 guarantees: ## Every claim of docs/delivery-guarantees.md proved by a passing, current test; crash matrix complete; no Postgres events outside the archive (what CI runs)
 	pnpm --filter @eventpulse/fault-injector build >/dev/null

@@ -196,7 +196,11 @@ export class RuleStore {
   }
 }
 
-/** The single active engine: a session-level advisory lock on a dedicated connection. Losing it = exit. */
+/**
+ * The single active engine: a session-level advisory lock on a dedicated connection. Losing it = exit.
+ * S6-F3: databaseUrl must give a SESSION (PgBouncer <db>_session, or Postgres directly): under transaction pooling the
+ * lock would be taken on a shared server connection and outlive (or never belong to) this client.
+ */
 export class LeaderLock {
   private client: pg.Client | null = null;
   leader = false;

@@ -1,6 +1,8 @@
 // rule-engine env (S5-F7, step 8b).
 //
-//   DATABASE_URL               rules (read), alerts / alert_transitions / rule_engine_offsets (written)
+//   DATABASE_URL               rules (read), alerts / alert_transitions / rule_engine_offsets (written); through
+//                              PgBouncer (transaction mode) since S6-F3
+//   DATABASE_URL_SESSION       the leader lock's session (default: <db>_session when DATABASE_URL is PgBouncer)
 //   PORT                       HTTP: /healthz /readyz /metrics /debug/stats /debug/faults (default 8060)
 //   RULE_TOPIC / RULE_GROUP_ID aggregates.out / rule-engine (the leader holds every partition: one group member)
 //   CONFIG_TOPIC / RULE_CONFIG_GROUP_ID   config.changed / rule-engine-config (kind=rule -> reload that rule)
@@ -29,10 +31,13 @@ import { loadFaultConfig } from '@eventpulse/fault-injector';
 import type { FaultConfig } from '@eventpulse/fault-injector';
 import { TOPIC_CONFIG_CHANGED } from '@eventpulse/outbox';
 import { redisConfigFromEnv } from '@eventpulse/redis';
+import { pgUrlsFromEnv } from '@eventpulse/pg';
 import type { RedisConfig } from '@eventpulse/redis';
 
 export interface EngineConfig {
   databaseUrl: string;
+  /** S6-F3: the leader advisory lock needs a session (PgBouncer <db>_session or Postgres directly). */
+  databaseUrlSession: string;
   port: number;
   topic: string;
   groupId: string;
@@ -61,10 +66,10 @@ export interface EngineConfig {
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): EngineConfig {
-  const databaseUrl = env.DATABASE_URL;
-  if (!databaseUrl) throw new Error('DATABASE_URL is required');
+  const { url: databaseUrl, sessionUrl: databaseUrlSession } = pgUrlsFromEnv(env as NodeJS.ProcessEnv);
   return {
     databaseUrl,
+    databaseUrlSession,
     port: envInt(env, 'PORT', 8060, 0),
     topic: env.RULE_TOPIC || TOPIC_AGGREGATES_OUT,
     groupId: env.RULE_GROUP_ID || GROUP_RULE_ENGINE,

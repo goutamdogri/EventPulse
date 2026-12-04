@@ -236,14 +236,29 @@ stats_users = pgbouncer_stats
 
 ### 1.6 Implementation notes (where the build differs from the plan above)
 
-*(fill in while building)*
+- **Image and version.** `edoburu/pgbouncer:v1.26.1-p0` (PgBouncer 1.26.1), started with our own entrypoint (`infra/compose/pgbouncer/entrypoint.sh`) that renders `pgbouncer.ini` (`@@APP_USER@@` -> `POSTGRES_USER`) and a plain-password auth file into `/tmp` from the environment; nothing secret is committed. Exporter `prometheuscommunity/pgbouncer-exporter:v0.12.1` (:9127), Prometheus job `pgbouncer`; toxiproxy proxy `pgbouncer` (:16432).
+- **Twenty database entries**, not five: every database (core, directory, shards 2-4) has a dev and a test database, and each gets a transaction entry and a `_session` entry (`eventpulse`, `eventpulse_session`, `eventpulse_test`, `eventpulse_test_session`, `directory...`, `shard2...`). Sizes per entry are in `docs/postgres-notes.md` ("Sizing").
+- **`server_reset_query = DISCARD ALL` was a real bug in the first config.** The draft set it empty (as the plan's sketch did). In session mode PgBouncer reuses the server connection when a client disconnects, so a crashed relay's leader lock (and its LISTEN) would have stayed held on the pooled connection forever. It only runs for session pools (`server_reset_query_always = 0`). Proven by the session-pool test (the leader's client is destroyed, the standby gets the lock) and by the outbox e2e kill test.
+- **`application_name_add_host = 0`:** with 1, PgBouncer appends the client address to the server's `application_name`, which breaks `tests/stream/test/checkpoint-atomicity.e2e-spec.ts` (it finds the backend to kill by exact name).
+- **Statement timeout: not `ALTER ROLE`.** The role is the shared superuser that migrations use too, so a role-level default would also cut long migrations (step 3a converts tables). Instead: `SET LOCAL statement_timeout` in transactions (`withTx` / `beginTx`; admin-api's `TenantWriteService`), a client-side `query_timeout` for single statements (admin-api `PG_STATEMENT_TIMEOUT_MS`), and PgBouncer `query_timeout = 30` as the server-side backstop. Admin-api reads therefore lose the server-side 5 s cancel (the client stops waiting at 5 s, the server stops at 30 s), recorded in ADR 0021.
+- **Startup parameters are refused, not ignored:** `ignore_startup_parameters = extra_float_digits` only, so a client that sends `statement_timeout` fails at connect (tested) instead of silently running without it.
+- **Named prepared statements are not stripped.** PgBouncer 1.26 handles them (`max_prepared_statements = 200`, tested with 40 interleaved executions across 8 clients; with 0 they fail with `prepared statement "ep_probe" does not exist`, also tested). `PG_PROTOCOL_PREPARED` and the name-stripping factory were dropped; nothing in the code uses named statements today.
+- **Session URL is derived:** `packages/pg` `deriveSessionUrl` turns `...:6432/<db>` into `...:6432/<db>_session` when `DATABASE_URL_SESSION` is not set, and leaves a direct Postgres URL as it is. So the test harnesses that spawn the relay and the rule engine needed no change.
+- **Migrations go direct:** core migrations use `node-pg-migrate -d DATABASE_URL_DIRECT` (new variable in `services/sink-clickhouse/.env[.test]` and the examples); node-pg-migrate's session advisory lock would leak through a transaction pool. The Stage 6 runner already uses the direct ports.
+- **Env files.** The local (gitignored) `.env` / `.env.test` of admin-api, ingest-api, outbox-relay, processor, query-api and sink-clickhouse now point `DATABASE_URL` at `:6432`; the committed `.env.example` files say so in a comment. rule-engine and notifier have no local `.env` (make up skips them); their examples carry the same comment.
+- **Tools stay as they are.** dlq-replay, processor-reset and audit build their own pools; they work through either URL and are not "services". The lint covers `services/*/src` and `packages/*/src`.
+- **Pool metrics** (`ep_pg_pool_clients{pool,state}`, `ep_pg_pool_max`) are wired in outbox-relay (request + session pools); other services get them when they next touch their metrics (the factory is ready).
+- **Lint** is a unit test (`tests/sharding/test/pgbouncer-lint.spec.ts`, part of `make test`): no `new Pool` outside `packages/pg`, no timeout/`options` connection parameters, no session `SET`/`RESET`, session advisory locks and LISTEN only in the relay and the rule-engine store (and those take a session pool/URL), no temp tables or `WITH HOLD` cursors.
+- **Make targets:** `sharding-int` (all `tests/sharding` integration suites, stamped report `sharding-int`; added to `test-all`; it becomes a required suite in the close-out), `pgbouncer-admin [ARGS=]`, `pgbouncer-pools`; `shard-parity-test` now runs only the parity file.
+- **Flake seen, not explained:** the notifier e2e `[G23.matrix]` failed twice through PgBouncer (assertion on the `failed_topic` of the timeout dead letter), then passed four times through PgBouncer (alone and in the full rules suite: 21/21) and twice directly. Nothing in that path touches Postgres session state; watch it in the close-out `make test-all`.
+- Dashboard: `infra/observability/dashboards/stage-6/pgbouncer.json`, generated by `stage-6/generate.py` (reuses the Stage 5 renderer).
 
 ### Done when
 
-- [ ] Every service's `DATABASE_URL` goes through PgBouncer; `SHOW CLIENTS` shows every service; direct connections to `:5434` only from migrations and admin tools.
-- [ ] Compatibility table complete with every issue hit; lint test green.
-- [ ] PgBouncer integration suite and all Postgres-backed e2e suites green.
-- [ ] PgBouncer dashboard (pools, waiting clients, server connections) in `stage-6/`.
+- [x] Every service's `DATABASE_URL` goes through PgBouncer; `SHOW CLIENTS` shows every running service (admin-api, ingest-api-cache, outbox-relay + its 2 session clients, processor, sink-clickhouse under `make up`); Postgres' own `pg_stat_activity` shows only PgBouncer's address apart from the exporter and psql.
+- [x] Compatibility table complete with every issue hit (`docs/postgres-notes.md`); lint test green (7).
+- [x] PgBouncer integration suite green (9, `make sharding-int`) and the Postgres-backed suites green through PgBouncer: admin-api integration 16, outbox + cache invalidation + storage inventory 19, rules (rule engine, notifier, webhook security) 21, processor checkpoint integration 6, stream checkpoint atomicity + recovery 12; unit suites of every touched package green.
+- [x] PgBouncer dashboard (pools, waiting clients, server connections, service pools) in `stage-6/`.
 
 ---
 

@@ -170,6 +170,14 @@ export class PollingRelay {
     private readonly faults: RelayFaults,
     private readonly observer: RelayObserver = {},
     private readonly log: (line: string) => void = () => undefined,
+    /**
+     * S6-F3: the pool the leader lock and LISTEN come from. Both need a SESSION: under PgBouncer transaction pooling
+     * a session advisory lock taken on `pool` lands on a server connection other clients then share (the lock leaks
+     * and the "SELECT 1" liveness check proves nothing), and LISTEN stops receiving once the server connection goes
+     * back to the pool. Pass a pool built from the session URL (PgBouncer <db>_session); defaults to `pool` for a
+     * direct Postgres URL.
+     */
+    private readonly sessionPool: Pool = pool,
   ) {
     this.stats = { mode: opts.mode, leader: false, cycles: 0, published: 0, republished: 0, failedCycles: 0, consecutiveFailures: 0, lastError: null, retentionDeleted: 0 };
   }
@@ -275,7 +283,7 @@ export class PollingRelay {
       }
     }
     try {
-      const c = await this.pool.connect();
+      const c = await this.sessionPool.connect();
       const got = (await c.query('SELECT pg_try_advisory_lock($1) AS ok', [this.opts.lockKey])).rows[0].ok === true;
       if (!got) {
         c.release();
@@ -323,7 +331,7 @@ export class PollingRelay {
 
   private async startListening() {
     try {
-      const c = await this.pool.connect();
+      const c = await this.sessionPool.connect();
       c.on('notification', () => {
         this.notified = true;
         this.wake?.();

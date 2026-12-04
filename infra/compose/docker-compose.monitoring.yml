@@ -123,6 +123,21 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # Stage 6 (step 1, S6-F3): PgBouncer pools and stats (SHOW POOLS / STATS / DATABASES) for Prometheus:
+  # pgbouncer_pools_client_waiting_connections, pgbouncer_pools_server_active_connections, pgbouncer_stats_* ...
+  pgbouncer-exporter:
+    image: prometheuscommunity/pgbouncer-exporter:v0.12.1
+    container_name: ep-pgbouncer-exporter
+    cpuset: *monitoring-cpus
+    command:
+      - --pgBouncer.connectionString=postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@pgbouncer:6432/pgbouncer?sslmode=disable
+    ports:
+      - "9127:9127"       # curl localhost:9127/metrics
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+    restart: unless-stopped
+
   # Redis memory, keys, ops and latency for Prometheus (Stage 3: Redis memory per million keys, C14).
   redis-exporter:
     image: oliver006/redis_exporter:v1.67.0

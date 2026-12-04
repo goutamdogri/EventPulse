@@ -7,7 +7,7 @@
 //   GET|POST|DELETE /debug/faults   fault injector (only with DEBUG_FAULTS=true)
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import pg from 'pg';
+import { createPool } from '@eventpulse/pg';
 import { CacheAside } from '@eventpulse/cache';
 import { FaultConfigError, FaultInjector, describeCrash } from '@eventpulse/fault-injector';
 import { createKafka } from '@eventpulse/kafka-config';
@@ -28,7 +28,7 @@ const log = (s: string) => {
 };
 const faults = new FaultInjector(cfg.faults);
 const metrics = new NotifierMetrics(cfg.endpointLabelMax);
-const pool = new pg.Pool({ connectionString: cfg.databaseUrl, max: 16, connectionTimeoutMillis: 3_000, idleTimeoutMillis: 30_000, application_name: 'notifier' });
+const pool = createPool({ url: cfg.databaseUrl, name: 'notifier', max: 16 }); // S6-F3: PgBouncer, transaction pool
 pool.on('error', (e) => console.error('[pg idle client error]', e.message));
 const registry = new RegistryClient({ url: cfg.registryUrl, timeoutMs: 3_000 });
 const serde = new RecordSerde<ActionRecord>(registry, { subject: SUBJECT_ACTIONS_PENDING, schema: latestSchema(SUBJECT_ACTIONS_PENDING).parsed });

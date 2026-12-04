@@ -13,7 +13,7 @@
 // REVOKE_CHECKPOINT_TIMEOUT_MS). A fatal error (corrupt checkpoint, refused config change) exits with code 1.
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import pg from 'pg';
+import { createPool } from '@eventpulse/pg';
 import { EventSerde, RegistryClient, latestSchema } from '@eventpulse/schema';
 import { DlqMetaStore, DlqPublisher } from '@eventpulse/sink-common';
 import { loadConfig } from './config.js';
@@ -29,7 +29,7 @@ const log = (s: string) => {
   if (cfg.logEnabled) console.log(s);
 };
 const metrics = new ProcessorMetrics();
-const pool = cfg.databaseUrl ? new pg.Pool({ connectionString: cfg.databaseUrl, max: 4, connectionTimeoutMillis: 3_000, idleTimeoutMillis: 30_000, application_name: `processor:${cfg.processorId}`.slice(0, 63) }) : undefined;
+const pool = cfg.databaseUrl ? createPool({ url: cfg.databaseUrl, name: `processor:${cfg.processorId}`, max: 4 }) : undefined; // S6-F3: PgBouncer
 pool?.on('error', (e) => console.error('[pg idle client error]', e.message));
 const dlqPublisher = cfg.dlq.enabled ? new DlqPublisher(cfg.kafka, cfg.dlq.topic, { sourceTopic: cfg.consumer.topic, groupId: cfg.consumer.groupId }) : undefined;
 const reader = latestSchema(cfg.schema.subject);

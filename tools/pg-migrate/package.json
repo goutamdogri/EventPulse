@@ -2,7 +2,7 @@
   "name": "@eventpulse/pg-migrate",
   "version": "0.0.1",
   "private": true,
-  "description": "Postgres migrations (node-pg-migrate). core: db/migrations on the core database (DATABASE_URL from the environment, else services/sink-clickhouse/.env, .env.test for the test database). Stage 6: shards (db/shard-migrations, every tenant shard) and directory (db/directory-migrations, pg-directory) through src/cli.ts.",
+  "description": "Postgres migrations (node-pg-migrate). core: db/migrations on the core database (DATABASE_URL_DIRECT, Postgres itself and never PgBouncer, from the environment, else services/sink-clickhouse/.env, .env.test for the test database). Stage 6: shards (db/shard-migrations, every tenant shard) and directory (db/directory-migrations, pg-directory) through src/cli.ts.",
   "license": "UNLICENSED",
   "type": "module",
   "exports": {
@@ -10,12 +10,12 @@
     "./package.json": "./package.json"
   },
   "scripts": {
-    "migrate": "dotenv run -f ../../services/sink-clickhouse/.env -- node-pg-migrate -m ../../db/migrations -j sql",
+    "migrate": "dotenv run -f ../../services/sink-clickhouse/.env -- node-pg-migrate -d DATABASE_URL_DIRECT -m ../../db/migrations -j sql",
     "migrate:up": "pnpm migrate up",
     "migrate:down": "pnpm migrate down 1",
     "migrate:new": "pnpm migrate create",
-    "migrate:test": "dotenv run -f ../../services/sink-clickhouse/.env.test -- node-pg-migrate -m ../../db/migrations -j sql up",
-    "migrate:test:down": "dotenv run -f ../../services/sink-clickhouse/.env.test -- node-pg-migrate -m ../../db/migrations -j sql down 1",
+    "migrate:test": "dotenv run -f ../../services/sink-clickhouse/.env.test -- node-pg-migrate -d DATABASE_URL_DIRECT -m ../../db/migrations -j sql up",
+    "migrate:test:down": "dotenv run -f ../../services/sink-clickhouse/.env.test -- node-pg-migrate -d DATABASE_URL_DIRECT -m ../../db/migrations -j sql down 1",
     "migrate:shards": "node --env-file-if-exists=../../infra/compose/.env src/cli.ts shards up",
     "migrate:shards:test": "node --env-file-if-exists=../../infra/compose/.env src/cli.ts shards up --env test",
     "migrate:shards:status": "node --env-file-if-exists=../../infra/compose/.env src/cli.ts shards status",

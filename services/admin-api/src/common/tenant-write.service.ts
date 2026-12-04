@@ -14,6 +14,7 @@
 // Either the change and all its outbox rows commit, or nothing does: nothing is published for a rolled-back change,
 // and a committed one is published (at least once) by services/outbox-relay. Every event carries the tenant's full
 // snapshot at its version, so a consumer that applies "if version > mine" never needs an earlier event.
+import { beginTx } from '@eventpulse/pg';
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
@@ -73,7 +74,7 @@ export class TenantWriteService {
     const events: EmittedEvent[] = [];
     let broken = false;
     try {
-      await c.query('BEGIN');
+      await beginTx(c, { statementTimeoutMs: this.cfg.pgStatementTimeoutMs || undefined }); // S6-F3: SET LOCAL, never a session SET
       const locked = await c.query(LOCK_TENANT_SQL, [tenantId]);
       if (locked.rowCount === 0) throw new NotFoundException(`unknown tenant ${tenantId}`);
       const result = await fn({ tx: c, tenantId, emit: async (e) => this.emit(c, tenantId, e, events) });

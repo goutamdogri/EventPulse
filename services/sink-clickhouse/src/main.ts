@@ -9,7 +9,7 @@
 // Shutdown (SIGTERM/SIGINT): stop the flush timer, flush every buffered batch and commit, leave the group.
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import pg from 'pg';
+import { createPool } from '@eventpulse/pg';
 import { Ch } from '@eventpulse/clickhouse';
 import { FaultConfigError, FaultInjector, describeCrash, describeError } from '@eventpulse/fault-injector';
 import { DlqMetaStore, DlqPublisher } from '@eventpulse/sink-common';
@@ -34,7 +34,7 @@ const faults = new FaultInjector(cfg.faults);
 const metrics = new SinkMetrics();
 const ch = new Ch(cfg.clickhouse);
 
-const pool = cfg.databaseUrl ? new pg.Pool({ connectionString: cfg.databaseUrl, max: 2, connectionTimeoutMillis: 3_000, idleTimeoutMillis: 30_000, application_name: 'sink-clickhouse' }) : undefined;
+const pool = cfg.databaseUrl ? createPool({ url: cfg.databaseUrl, name: 'sink-clickhouse', max: 2 }) : undefined; // S6-F3: PgBouncer
 pool?.on('error', (e) => console.error('[pg idle client error]', e.message));
 const registry = new RegistryClient({ url: cfg.schema.registryUrl, timeoutMs: cfg.schema.registryTimeoutMs });
 const insertSettings = cfg.batch.asyncInsert ? ({ async_insert: 1, wait_for_async_insert: 1 } as const) : undefined;

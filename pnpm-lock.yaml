@@ -246,6 +246,9 @@ importers:
       '@eventpulse/outbox':
         specifier: workspace:*
         version: link:../outbox
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../pg
       '@eventpulse/redis':
         specifier: workspace:*
         version: link:../redis
@@ -336,6 +339,28 @@ importers:
       '@eventpulse/schema':
         specifier: workspace:*
         version: link:../schema
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  packages/pg:
+    dependencies:
+      '@prometheus-io/client':
+        specifier: ^0.16.1
+        version: 0.16.1
       pg:
         specifier: ^8.23.1
         version: 8.23.1
@@ -582,6 +607,9 @@ importers:
       '@eventpulse/outbox':
         specifier: workspace:*
         version: link:../../packages/outbox
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
       '@eventpulse/ratelimit':
         specifier: workspace:*
         version: link:../../packages/ratelimit
@@ -812,6 +840,9 @@ importers:
       '@eventpulse/outbox':
         specifier: workspace:*
         version: link:../../packages/outbox
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
       '@eventpulse/retry':
         specifier: workspace:*
         version: link:../../packages/retry
@@ -867,6 +898,9 @@ importers:
       '@eventpulse/outbox':
         specifier: workspace:*
         version: link:../../packages/outbox
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
       '@eventpulse/retry':
         specifier: workspace:*
         version: link:../../packages/retry
@@ -901,6 +935,9 @@ importers:
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
       '@eventpulse/retry':
         specifier: workspace:*
         version: link:../../packages/retry
@@ -1020,6 +1057,9 @@ importers:
       '@eventpulse/outbox':
         specifier: workspace:*
         version: link:../../packages/outbox
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
       '@eventpulse/ratelimit':
         specifier: workspace:*
         version: link:../../packages/ratelimit
@@ -1081,6 +1121,9 @@ importers:
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
       '@eventpulse/retry':
         specifier: workspace:*
         version: link:../../packages/retry
@@ -1221,6 +1264,9 @@ importers:
 
   tests/sharding:
     dependencies:
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
       '@eventpulse/pg-migrate':
         specifier: workspace:*
         version: link:../../tools/pg-migrate

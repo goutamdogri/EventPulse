@@ -6,7 +6,7 @@
   "license": "UNLICENSED",
   "type": "module",
   "scripts": {
-    "build": "pnpm --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/outbox --filter @eventpulse/cache --filter @eventpulse/tenant-config --filter @eventpulse/sink-common --filter @eventpulse/webhook-signing --filter @eventpulse/ssrf-guard build && tsc -p tsconfig.json",
+    "build": "pnpm --filter @eventpulse/pg --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/outbox --filter @eventpulse/cache --filter @eventpulse/tenant-config --filter @eventpulse/sink-common --filter @eventpulse/webhook-signing --filter @eventpulse/ssrf-guard build && tsc -p tsconfig.json",
     "start:prod": "node --env-file=.env dist/main.js",
     "pretest": "pnpm --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/outbox --filter @eventpulse/cache --filter @eventpulse/tenant-config --filter @eventpulse/sink-common --filter @eventpulse/webhook-signing --filter @eventpulse/ssrf-guard build",
     "test": "vitest run",
@@ -17,6 +17,7 @@
     "@eventpulse/fault-injector": "workspace:*",
     "@eventpulse/kafka-config": "workspace:*",
     "@eventpulse/outbox": "workspace:*",
+    "@eventpulse/pg": "workspace:*",
     "@eventpulse/retry": "workspace:*",
     "@eventpulse/schema": "workspace:*",
     "@eventpulse/sink-common": "workspace:*",

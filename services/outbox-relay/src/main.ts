@@ -11,7 +11,7 @@
 // over at once), disconnect.
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import pg from 'pg';
+import { PgPoolMetrics, createPool } from '@eventpulse/pg';
 import { FaultConfigError, FaultInjector } from '@eventpulse/fault-injector';
 import { createKafka } from '@eventpulse/kafka-config';
 import { PollingRelay } from '@eventpulse/outbox';
@@ -26,8 +26,10 @@ const log = (s: string) => {
 };
 const faults = new FaultInjector(cfg.faults);
 const metrics = new RelayMetrics();
-const pool = new pg.Pool({ connectionString: cfg.databaseUrl, max: 4, connectionTimeoutMillis: 3_000, idleTimeoutMillis: 30_000, application_name: 'outbox-relay' });
-pool.on('error', (e) => console.error('[pg idle client error]', e.message));
+// S6-F3: request traffic through PgBouncer (transaction pool); the leader lock and LISTEN need a session.
+const pgMetrics = new PgPoolMetrics(metrics.registry);
+const pool = pgMetrics.track('outbox-relay', createPool({ url: cfg.databaseUrl, name: 'outbox-relay', max: 4 }));
+const sessionPool = pgMetrics.track('outbox-relay:session', createPool({ url: cfg.databaseUrlSession, name: 'outbox-relay', kind: 'session', max: 2 }));
 
 const kafkaProducer = createKafka(cfg.kafka).producer({
   kafkaJS: { acks: -1, idempotent: true, allowAutoTopicCreation: false },
@@ -41,7 +43,7 @@ const producer: RelayProducer = {
   },
 };
 
-const relay = new PollingRelay(pool, producer, cfg.relay, faults, metrics, (l) => console.error(l));
+const relay = new PollingRelay(pool, producer, cfg.relay, faults, metrics, (l) => console.error(l), sessionPool);
 metrics.leadership(relay.isLeader);
 
 let lastBacklog: { unpublished: number; oldestAgeS: number | null } | null = null;

@@ -1,7 +1,10 @@
 // outbox-relay env (S3-F4).
 //
 //   OUTBOX_RELAY_ENABLED       false = the process serves /healthz and /metrics but publishes nothing (default true)
-//   DATABASE_URL               Postgres with the outbox table (same database as admin-api)
+//   DATABASE_URL               Postgres with the outbox table (same database as admin-api); through PgBouncer
+//                              (transaction mode) since S6-F3
+//   DATABASE_URL_SESSION       session pool for the leader lock and LISTEN (default: DATABASE_URL with
+//                              <db>_session when DATABASE_URL is PgBouncer, else DATABASE_URL; packages/pg)
 //   PORT                       HTTP: /healthz /readyz /metrics /debug/stats /debug/faults (default 8021)
 //   RELAY_MODE                 single (default: one active relay, pg advisory lock) | multi (no lock: C8 only)
 //   RELAY_LOCK_KEY             advisory lock key of the single active relay
@@ -23,10 +26,13 @@ import { loadFaultConfig } from '@eventpulse/fault-injector';
 import type { FaultConfig } from '@eventpulse/fault-injector';
 import { DEFAULT_RELAY_OPTIONS, RELAY_MODES } from '@eventpulse/outbox';
 import type { RelayOptions } from '@eventpulse/outbox';
+import { pgUrlsFromEnv } from '@eventpulse/pg';
 
 export interface RelayConfig {
   enabled: boolean;
   databaseUrl: string;
+  /** S6-F3: session pool (leader advisory lock, LISTEN). */
+  databaseUrlSession: string;
   port: number;
   relay: RelayOptions;
   kafka: KafkaClientConfig;
@@ -37,8 +43,7 @@ export interface RelayConfig {
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): RelayConfig {
-  const databaseUrl = env.DATABASE_URL;
-  if (!databaseUrl) throw new Error('DATABASE_URL is required');
+  const { url: databaseUrl, sessionUrl: databaseUrlSession } = pgUrlsFromEnv(env as NodeJS.ProcessEnv);
   const d = DEFAULT_RELAY_OPTIONS;
   const relay: RelayOptions = {
     batchSize: envInt(env, 'RELAY_BATCH_SIZE', d.batchSize, 1),
@@ -59,6 +64,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   return {
     enabled: envBool(env, 'OUTBOX_RELAY_ENABLED', true),
     databaseUrl,
+    databaseUrlSession,
     port: envInt(env, 'PORT', 8021, 0),
     relay,
     kafka: { ...loadKafkaClientConfig(env, 'outbox-relay'), logLevel: (env.KAFKA_LOG_LEVEL as KafkaClientConfig['logLevel']) || 'error' },
