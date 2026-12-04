@@ -1,9 +1,9 @@
 {
   "suite": "processor-int",
-  "generatedAt": "2026-12-03T07:06:15.294Z",
-  "commit": "40c509fb",
+  "generatedAt": "2026-12-04T09:27:11.328Z",
+  "commit": "80a85134",
   "dirty": true,
-  "sourceHash": "591e2d369457132a141e9a7e10ed09f5ffd4fd12631487f8ae9a3df888761eb6",
+  "sourceHash": "6069522a11b071c7c294008d78854e2b41715968950f815ff91bdc0bb552545b",
   "success": true,
   "numTotalTests": 6,
   "tests": [

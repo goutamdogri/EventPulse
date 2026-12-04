@@ -1,6 +1,7 @@
 // The error format of every EventPulse API: { statusCode, error, message, reason? } (docs/api-contract.md).
 import { ArgumentsHost, Catch, ExceptionFilter, HttpException } from '@nestjs/common';
 import type { Response } from 'express';
+import { CacheOriginError, CacheOverloadError } from '@eventpulse/cache';
 import { chErrorName } from '@eventpulse/clickhouse';
 import { BadRequest } from '../query/range.js';
 
@@ -10,6 +11,11 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const res = host.switchToHttp().getResponse<Response>();
     if (err instanceof HttpException) return res.status(err.getStatus()).json(err.getResponse());
     if (err instanceof BadRequest) return res.status(400).json({ statusCode: 400, error: 'Bad Request', message: err.message });
+    // S5-F5: the API key store (Postgres through the cache) failed and no cached answer exists. Before the
+    // ClickHouse checks: a pg ECONNREFUSED is not the analytics store.
+    if (err instanceof CacheOriginError || err instanceof CacheOverloadError) {
+      return res.status(503).set('Retry-After', '1').json({ statusCode: 503, error: 'Service Unavailable', message: 'the API key store is unavailable', reason: 'tenant_store_unavailable' });
+    }
     const name = err?.code !== undefined || err?.type !== undefined ? chErrorName(err) : '';
     // ClickHouse limits of the query_api profile: the query was too expensive, not the server broken.
     if (name === 'TIMEOUT_EXCEEDED') return res.status(504).json({ statusCode: 504, error: 'Gateway Timeout', message: 'the query took longer than QUERY_MAX_EXECUTION_S', reason: 'query_timeout' });

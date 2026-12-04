@@ -4,16 +4,16 @@
     "messages": 1000,
     "republished_after_kill": 0,
     "order_violations": 0,
-    "published_by_standby": 658,
-    "measured_at": "2026-12-03T07:30:56.830Z"
+    "published_by_standby": 613,
+    "measured_at": "2026-12-04T09:56:20.662Z"
   },
   "multi_mode_ordering": {
     "changes": 1000,
     "messages": 1000,
     "order_violations": 0,
     "published_per_relay": [
-      495,
-      505
+      500,
+      500
     ],
     "consumer": {
       "applied": 1000,
@@ -21,33 +21,148 @@
       "stale": 0
     },
     "final_version": 1000,
-    "measured_at": "2026-12-03T07:31:08.174Z"
+    "measured_at": "2026-12-04T09:56:29.775Z"
   },
   "publish_latency_listen": {
     "changes": 100,
-    "p50_ms": 7.1,
-    "p99_ms": 43.3,
-    "max_ms": 46.3,
+    "p50_ms": 4.7,
+    "p99_ms": 45.1,
+    "max_ms": 54.4,
     "note": "created_at is the transaction start of the change, published_at the transaction start of the publishing cycle",
-    "measured_at": "2026-12-03T07:31:16.532Z"
+    "measured_at": "2026-12-04T09:56:37.950Z"
   },
   "publish_latency_poll_200ms": {
     "changes": 100,
-    "p50_ms": 115.1,
-    "p99_ms": 217.1,
-    "max_ms": 229,
+    "p50_ms": 114.8,
+    "p99_ms": 221.2,
+    "max_ms": 235.9,
     "note": "created_at is the transaction start of the change, published_at the transaction start of the publishing cycle",
-    "measured_at": "2026-12-03T07:31:21.664Z"
+    "measured_at": "2026-12-04T09:56:42.918Z"
   },
   "kafka_down_30s": {
-    "changes": 715,
-    "backlog_max": 660,
+    "changes": 730,
+    "backlog_max": 675,
     "oldest_age_max_s": 29.8,
-    "failed_cycles": 10,
+    "failed_cycles": 9,
     "drain_ms_after_brokers_healthy": 7,
     "republished": 0,
     "lost": 0,
     "order_violations": 0,
-    "measured_at": "2026-12-03T07:33:22.776Z"
+    "measured_at": "2026-12-04T10:00:02.923Z"
+  },
+  "cache_invalidation_limits": {
+    "changes": 8,
+    "lag_ms": [
+      67,
+      25,
+      25,
+      24,
+      24,
+      23,
+      24,
+      23
+    ],
+    "p50_ms": 24,
+    "max_ms": 67,
+    "target_ms": 2000,
+    "invalidator": {
+      "flush_ready-start": 1,
+      "flush_ready": 1,
+      "limits_applied": 8
+    },
+    "measured_at": "2026-12-04T10:03:44.267Z"
+  },
+  "cache_invalidation_api_key_revoke": {
+    "revokes": 3,
+    "lag_ms": [
+      27,
+      26,
+      48
+    ],
+    "max_ms": 48,
+    "target_ms": 2000,
+    "measured_at": "2026-12-04T10:03:48.299Z"
+  },
+  "cache_invalidation_lost": {
+    "ttl_ms": 3000,
+    "jitter": 0.2,
+    "bound_ms": 3600,
+    "stale_served_until_ms": 2407,
+    "fresh_after_ms": 2430,
+    "poll_ms": 2423,
+    "measured_at": "2026-12-04T10:03:51.561Z"
+  },
+  "cache_invalidation_hit_ratio": {
+    "requests": 500,
+    "l1_hit_ratio": 1,
+    "origin_loads": 0,
+    "same_unknown_key_200x_origin_loads": 1,
+    "distinct_unknown_keys_200_origin_loads": 200,
+    "measured_at": "2026-12-04T10:03:52.755Z"
+  },
+  "rate_limit_ingest_burst": {
+    "burst_ms": 103,
+    "first_accepted": 20,
+    "after_1s_ms": 23,
+    "second_accepted": 10,
+    "rate": 10,
+    "burst": 20,
+    "measured_at": "2026-12-04T10:04:02.876Z"
+  },
+  "rate_limit_limits_change": {
+    "raise_lag_ms": 41,
+    "lower_lag_ms": 57,
+    "target_ms": 2000,
+    "measured_at": "2026-12-04T10:04:05.156Z"
+  },
+  "rate_limit_multi_node_direct": {
+    "nodes": 3,
+    "rate": 100,
+    "burst": 100,
+    "offered_per_s": 500,
+    "sent": 10000,
+    "accepted": 2100,
+    "denied": 7900,
+    "other": {},
+    "perNode": [
+      697,
+      689,
+      714
+    ],
+    "seconds": 19.998159592999997,
+    "scheduleLagMs": 1.883021000001463,
+    "sustained_per_s": 100.01,
+    "measured_at": "2026-12-04T10:15:34.453Z"
+  },
+  "rate_limit_multi_node_lease": {
+    "nodes": 3,
+    "rate": 100,
+    "burst": 100,
+    "lease_size": 10,
+    "offered_per_s": 500,
+    "sent": 10000,
+    "accepted": 2097,
+    "denied": 7903,
+    "other": {},
+    "perNode": [
+      700,
+      695,
+      702
+    ],
+    "seconds": 19.998753106000002,
+    "scheduleLagMs": 0.0947470000028261,
+    "ideal": 2100,
+    "bound": 2130,
+    "lease_calls": 807,
+    "admitted_per_lease_call": 2.6,
+    "measured_at": "2026-12-04T10:16:00.971Z"
+  },
+  "rate_limit_usage": {
+    "totals": {
+      "allowed": 68,
+      "denied": 124,
+      "payload": 1
+    },
+    "measured_at": "2026-12-04T10:04:06.753Z"
   }
 }

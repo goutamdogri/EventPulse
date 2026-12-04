@@ -1,0 +1,56 @@
+// ep_rule_* (S5-F7, step 8b).
+import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from '@prometheus-io/client';
+
+export class EngineMetrics {
+  readonly registry = new Registry();
+  readonly evaluations: Counter<string>;
+  readonly evaluationLag: Histogram<string>;
+  readonly transitions: Counter<string>;
+  readonly suppressed: Counter<string>;
+  readonly lateUpdates: Counter<string>;
+  readonly records: Counter<string>;
+  readonly openWindows: Gauge<string>;
+  readonly rulesLoaded: Gauge<string>;
+  readonly evalWatermark: Gauge<string>;
+  readonly reloads: Counter<string>;
+  readonly isLeader: Gauge<string>;
+  readonly ticks: Counter<string>;
+  readonly gapSkipped: Counter<string>;
+  readonly mirrorErrors: Counter<string>;
+  readonly mirrorRefreshes: Counter<string>;
+  readonly actions: Counter<string>;
+  readonly actionsSuppressed: Counter<string>;
+  private readonly tenantLabels = new Set<string>();
+
+  /** The first 500 tenants keep their label; the rest are __other__. */
+  tenant(t: string): string {
+    if (this.tenantLabels.has(t)) return t;
+    if (this.tenantLabels.size < 500) {
+      this.tenantLabels.add(t);
+      return t;
+    }
+    return '__other__';
+  }
+
+  constructor() {
+    const registers = [this.registry];
+    collectDefaultMetrics({ register: this.registry });
+    this.evaluations = new Counter({ name: 'ep_rule_evaluations_total', help: 'Windows stepped through a rule state machine (empty windows included), by outcome: ok | conflict | error.', labelNames: ['outcome'], registers });
+    this.evaluationLag = new Histogram({ name: 'ep_rule_evaluation_lag_seconds', help: 'Windows with data: wall time from the window end (basis window_end: includes the processor and the grace) or from the moment the evaluation watermark closed it (basis watermark: the engine alone) to its evaluation.', labelNames: ['basis'], buckets: [0.01, 0.05, 0.1, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 900], registers });
+    this.transitions = new Counter({ name: 'ep_rule_transitions_total', help: 'Alert transitions written (new rows of alert_transitions), by type.', labelNames: ['type'], registers });
+    this.suppressed = new Counter({ name: 'ep_rule_suppressed_total', help: 'Windows the state machine ignored (duplicate: replayed / already evaluated) or FIRINGs held (cooldown).', labelNames: ['reason'], registers });
+    this.lateUpdates = new Counter({ name: 'ep_rule_late_updates_total', help: 'aggregates.out records for a window already evaluated: not re-evaluated.', registers });
+    this.records = new Counter({ name: 'ep_rule_records_total', help: 'aggregates.out records read, by outcome: added | replaced | stale | late | full | undecodable.', labelNames: ['outcome'], registers });
+    this.openWindows = new Gauge({ name: 'ep_rule_open_windows', help: 'Tenant windows being assembled (not closed yet).', registers });
+    this.rulesLoaded = new Gauge({ name: 'ep_rule_rules_loaded', help: 'Enabled rules being evaluated.', registers });
+    this.evalWatermark = new Gauge({ name: 'ep_rule_eval_watermark_ms', help: 'The evaluation watermark (min over aggregates.out partitions of watermark_ms).', registers });
+    this.reloads = new Counter({ name: 'ep_rule_reloads_total', help: 'Rule (re)loads, by source: start | config_changed | full.', labelNames: ['source'], registers });
+    this.isLeader = new Gauge({ name: 'ep_rule_engine_is_leader', help: '1 when this process holds the rule-engine lock (evaluates); 0 = standby.', registers });
+    this.ticks = new Counter({ name: 'ep_rule_ticks_total', help: 'Evaluation ticks, by trigger: batch | timer | reload.', labelNames: ['trigger'], registers });
+    this.gapSkipped = new Counter({ name: 'ep_rule_gap_skipped_windows_total', help: 'Windows not evaluated because a rule was more than RULE_MAX_GAP_WINDOWS behind.', registers });
+    this.actions = new Counter({ name: 'ep_rule_actions_total', help: 'Action rows written with their transition (S5-F8), by status: pending (enqueued to actions.pending) | suppressed (over the tenant action rate) | storm (summary).', labelNames: ['status'], registers });
+    this.actionsSuppressed = new Counter({ name: 'ep_rule_actions_suppressed_total', help: 'Actions suppressed by the per-tenant action rate (alert storm), by tenant (folded past 500) and reason.', labelNames: ['tenant', 'reason'], registers });
+    this.mirrorRefreshes = new Counter({ name: 'ep_rule_redis_mirror_refreshes_total', help: 'Full copies of the alert states from Postgres to the Redis mirror (start + every RULE_MIRROR_REFRESH_MS).', registers });
+    this.mirrorErrors = new Counter({ name: 'ep_rule_redis_mirror_errors_total', help: 'Failed writes of the Redis mirror (ephemeral; Postgres is authoritative).', registers });
+  }
+}

@@ -37,7 +37,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
       if (status === 500) console.error('[admin-api] unhandled', e);
     }
     if (status === 503) res.setHeader('Retry-After', String(this.retryAfterS));
-    if (req.method === 'PUT' && req.path.startsWith('/v1/admin/')) this.metrics.puts.labels(resultOf(status)).inc();
+    // ep_admin_config_puts_total is the Stage 3 series of the CONFIG document only; every write kind is in
+    // ep_admin_writes_total (AdminMetrics.track).
+    if (req.method === 'PUT' && /^\/v1\/admin\/tenants\/[^/]+\/config\/?$/.test(req.path)) this.metrics.puts.labels(resultOf(status)).inc();
     if (!res.headersSent) res.status(status).json(body);
   }
 }

@@ -77,8 +77,30 @@ describe('applyIfNewer', () => {
 describe('config.changed', () => {
   const e = { eventId: randomUUID(), tenantId: 'acme', version: 3, changedAt: new Date('2026-11-28T10:00:00.123Z'), config: { rate_limit_per_s: 50, features: { a: true } } };
 
-  it('record mapping round trip', () => {
-    expect(fromConfigRecord(toConfigRecord(e))).toEqual(e);
+  // What a pre-Stage-5 writer sent decodes with the v2 defaults.
+  const v1Defaults = { kind: 'tenant_config', entityId: null, entityVersion: 0, deleted: false, entity: null, limits: {}, endpointIds: [] };
+  const full = {
+    ...e,
+    kind: 'rule',
+    entityId: 'r_01JD0000000000000000000000',
+    entityVersion: 4,
+    deleted: false,
+    entity: { rule_id: 'r_01JD0000000000000000000000', metric: 'count' },
+    limits: { rate_per_s: 100, burst: 200 },
+    endpointIds: ['e_01JD0000000000000000000000'],
+  };
+
+  it('record mapping round trip (base fields only: v2 defaults filled in)', () => {
+    expect(fromConfigRecord(toConfigRecord(e))).toEqual({ ...e, ...v1Defaults });
+  });
+
+  it('record mapping round trip (every Stage 5 field)', () => {
+    expect(fromConfigRecord(toConfigRecord(full))).toEqual(full);
+  });
+
+  it('a v1 record (no Stage 5 fields) decodes with the defaults', () => {
+    const r = toConfigRecord(e);
+    expect(fromConfigRecord({ event_id: r.event_id, tenant_id: r.tenant_id, version: r.version, changed_at: r.changed_at, config_json: r.config_json })).toEqual({ ...e, ...v1Defaults });
   });
 
   it('Avro round trip with the local schema (no registry: known writer id)', async () => {
@@ -87,7 +109,8 @@ describe('config.changed', () => {
     const b = s.encode(e);
     expect(b[0]).toBe(0);
     expect(b.readUInt32BE(1)).toBe(77);
-    expect(await s.decode(b)).toEqual(e);
+    expect(await s.decode(b)).toEqual({ ...e, ...v1Defaults });
+    expect(await s.decode(s.encode(full))).toEqual(full);
   });
 
   it('encode rejects a value that does not fit the schema', () => {

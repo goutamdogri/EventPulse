@@ -12,10 +12,40 @@ import { loadFaultConfig } from '@eventpulse/fault-injector';
 import type { FaultConfig } from '@eventpulse/fault-injector';
 import { IDEMPOTENCY_POLICIES } from '@eventpulse/idempotency';
 import type { IdempotencyPolicy } from '@eventpulse/idempotency';
-import { AUTH_SOURCES, parseApiKeys } from '@eventpulse/tenant-auth';
+import { redisConfigFromEnv } from '@eventpulse/redis';
+import type { RedisConfig } from '@eventpulse/redis';
+import { cacheConfigFromEnv } from '@eventpulse/cache';
+import type { CacheEnvConfig } from '@eventpulse/cache';
+import { invalidatorConfigFromEnv } from '@eventpulse/config-invalidator';
+import type { InvalidatorEnvConfig } from '@eventpulse/config-invalidator';
+import { AUTH_SOURCES, apiKeyCacheConfigFromEnv, parseApiKeys } from '@eventpulse/tenant-auth';
+import type { ApiKeyCacheConfig } from '@eventpulse/tenant-auth';
+import { tenantConfigCacheConfigFromEnv } from '@eventpulse/tenant-config';
+import type { TenantConfigCacheConfig } from '@eventpulse/tenant-config';
 import type { AuthSource } from '@eventpulse/tenant-auth';
+import { leaseConfigFromEnv, limiterConfigFromEnv, resilientConfigFromEnv } from '@eventpulse/ratelimit';
+import type { Algorithm, LeaseEnvConfig, ResilientConfig } from '@eventpulse/ratelimit';
+import { parseBytes } from './limits/body-limit.js';
 
 export const CONFIG = Symbol('CONFIG');
+
+function rateLimitConfig(env: NodeJS.ProcessEnv): AppConfig['rateLimit'] {
+  const { algorithm } = limiterConfigFromEnv(env);
+  const lease = leaseConfigFromEnv(env);
+  if (lease.mode === 'lease' && algorithm !== 'token') throw new Error(`LIMITER_MODE=lease needs LIMITER_ALGORITHM=token, got ${algorithm}`);
+  return {
+    enabled: envBool(env, 'RATE_LIMIT_ENABLED', true),
+    algorithm,
+    lease,
+    // S5-F3 (step 5)
+    tenantLabelMax: envInt(env, 'TENANT_LABEL_MAX', 500, 1),
+    denyLogSample: envInt(env, 'DENY_LOG_SAMPLE', 1_000, 0),
+    usage: envBool(env, 'USAGE_COUNTERS', true),
+    usageFlushMs: envInt(env, 'USAGE_FLUSH_MS', 100, 10),
+    // S5-F4 (step 6): failure policy, timeout budget, breaker (ADR 0016); ingest defaults to local
+    failure: resilientConfigFromEnv(env, 'local'),
+  };
+}
 
 export const COMPRESSIONS = ['none', 'gzip', 'snappy', 'lz4', 'zstd'] as const;
 export type Compression = (typeof COMPRESSIONS)[number];
@@ -75,6 +105,9 @@ export interface SchemaConfig {
 /** S3-F1: API idempotency (layer 1, Redis). The sink's (tenant_id, event_id) key stays the source of truth. */
 export interface IdempotencyConfig {
   enabled: boolean;
+  /** Stage 5 (packages/redis): REDIS_MODE=standalone (default, REDIS_URL) | sentinel (REDIS_SENTINELS, "ep-main"). */
+  redis: RedisConfig;
+  /** = redis.url (standalone address; kept for logs and /debug/stats). */
   redisUrl: string;
   /** Per Redis command; with enableOfflineQueue off, a dead Redis fails within this (or at once). */
   commandTimeoutMs: number;
@@ -96,7 +129,33 @@ export interface AppConfig {
   apiKeys: Map<string, string>; // key -> tenant (static, AUTH_SOURCE=env or the fallback)
   /** S4-F8 (packages/tenant-auth): env = API_KEYS only (default); postgres = api_keys (DATABASE_URL), API_KEYS as fallback. */
   auth: { source: AuthSource; databaseUrl?: string; cacheTtlMs: number };
+  /**
+   * S5-F5 (packages/cache, packages/config-invalidator): tenant config (cfg:{tenant}) and API keys (key:{sha256})
+   * through L1 + redis-cache, invalidated by config.changed. Needs DATABASE_URL; without it only API_KEYS work.
+   */
+  cache: { shared: CacheEnvConfig; cfg: TenantConfigCacheConfig; keys: ApiKeyCacheConfig; invalidator: InvalidatorEnvConfig; pgPoolMax: number };
   bodyLimit: string;
+  /** BODY_LIMIT in bytes: the hard ceiling of every tenant's max_payload_bytes. */
+  bodyLimitBytes: number;
+  /**
+   * S5-F1 (step 4): per-tenant token bucket before the body is parsed. RATE_LIMIT_ENABLED (true), LIMITER_ALGORITHM
+   * (token), LIMITER_MODE direct | lease (+ LEASE_*). Disabled = the payload cap still applies.
+   */
+  /** S5-F10 (step 7). INGEST_MAX_INFLIGHT: node-wide (0 = off); TENANT_BULKHEAD: limits.max_inflight per tenant. */
+  isolation: { maxInflight: number; tenantBulkhead: boolean };
+  rateLimit: {
+    enabled: boolean;
+    algorithm: Algorithm;
+    lease: LeaseEnvConfig;
+    /** TENANT_LABEL_MAX: distinct tenant label values per metric; the rest are __other__. */
+    tenantLabelMax: number;
+    /** DENY_LOG_SAMPLE: log 1 denial in N (0 = never), and at most one line per tenant per second. */
+    denyLogSample: number;
+    /** USAGE_COUNTERS: durable per-tenant daily counters usage:{tenant}:<yyyymmdd> in REDIS_URL. */
+    usage: boolean;
+    usageFlushMs: number;
+    failure: ResilientConfig;
+  };
   logEnabled: boolean;
   retryAfterS: number;
   kafka: KafkaClientConfig;
@@ -166,11 +225,13 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     throw new Error(`BATCH_MAX_BYTES must be <= ${MAX_BATCH_BYTES_LIMIT} (broker message.max.bytes)`);
   }
 
+  const redis = redisConfigFromEnv(env);
   const idempotency: IdempotencyConfig = {
     enabled: envBool(env, 'IDEM_ENABLED', true),
-    redisUrl: env.REDIS_URL || 'redis://localhost:6379',
-    commandTimeoutMs: envInt(env, 'REDIS_COMMAND_TIMEOUT_MS', 50, 1),
-    connectTimeoutMs: envInt(env, 'REDIS_CONNECT_TIMEOUT_MS', 1000, 1),
+    redis,
+    redisUrl: redis.url,
+    commandTimeoutMs: redis.commandTimeoutMs,
+    connectTimeoutMs: redis.connectTimeoutMs,
     ttlS: envInt(env, 'IDEM_TTL_S', 3_600, 1), // 1 h: covers client retry horizons; sizing in ADR 0004
     inflightTtlS: envInt(env, 'IDEM_INFLIGHT_TTL_S', 30, 1),
     policy: envEnum(env, 'IDEM_FAILURE_POLICY', IDEMPOTENCY_POLICIES, 'open'),
@@ -190,7 +251,17 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     port: envInt(env, 'PORT', 8000, 0),
     apiKeys,
     auth: { source: authSource, databaseUrl: env.DATABASE_URL || undefined, cacheTtlMs: envInt(env, 'AUTH_CACHE_TTL_MS', 30_000, 0) },
+    cache: {
+      shared: cacheConfigFromEnv(env),
+      cfg: tenantConfigCacheConfigFromEnv(env),
+      keys: apiKeyCacheConfigFromEnv(env),
+      invalidator: invalidatorConfigFromEnv(env),
+      pgPoolMax: envInt(env, 'CACHE_PG_POOL_MAX', 4, 1),
+    },
     bodyLimit: env.BODY_LIMIT || '64kb',
+    bodyLimitBytes: parseBytes(env.BODY_LIMIT || '64kb'),
+    rateLimit: rateLimitConfig(env),
+    isolation: { maxInflight: envInt(env, 'INGEST_MAX_INFLIGHT', 4_096, 0), tenantBulkhead: envBool(env, 'TENANT_BULKHEAD', true) },
     logEnabled: env.LOG_ENABLED === 'true',
     retryAfterS: envInt(env, 'RETRY_AFTER_S', 1, 0),
     kafka: loadKafkaClientConfig(env, 'ingest-api'),

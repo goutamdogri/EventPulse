@@ -1,0 +1,26 @@
+{
+  "name": "@eventpulse/rules",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 5 (S5-F7): the rule model and its parser (admin-api validates with it), metric extraction from tenant windows, conditions with hysteresis, and the pure alert state machine (step 8a) the rule engine runs (8b).",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "fast-check": "^4.11.0",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

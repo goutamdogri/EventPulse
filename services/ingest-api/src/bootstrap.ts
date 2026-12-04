@@ -3,6 +3,9 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppConfig, CONFIG } from './config.js';
 import { AllExceptionsFilter } from './common/all-exceptions.filter.js';
 import { MetricsService } from './observability/metrics.service.js';
+import { perRequestJson } from './limits/body-limit.js';
+import { LIMITS_HOOKS, LIMITS_MIDDLEWARE } from './limits/limits.module.js';
+import type { LimitsHooks } from './limits/limits.module.js';
 
 export function configureApp(app: NestExpressApplication) {
   const cfg = app.get<AppConfig>(CONFIG);
@@ -20,8 +23,12 @@ export function configureApp(app: NestExpressApplication) {
     });
     next();
   });
-  app.use(metrics.middleware()); // first, so it also sees 413s
-  app.useBodyParser('json', { limit: cfg.bodyLimit }); // needs { bodyParser: false } at create()
+  app.use(metrics.middleware()); // first, so it also sees 413s and 429s
+  // S5-F1: auth + tenant limits + payload cap + token bucket for POST /v1/events, BEFORE any body is read
+  app.use(app.get(LIMITS_MIDDLEWARE));
+  // JSON with a per-request limit (the tenant's max_payload_bytes, BODY_LIMIT otherwise); needs { bodyParser: false }
+  const hooks = app.get<LimitsHooks>(LIMITS_HOOKS);
+  app.use(perRequestJson(cfg.bodyLimitBytes, (req) => hooks.streamTooLarge(req)));
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
   app.useGlobalFilters(new AllExceptionsFilter(metrics, cfg.retryAfterS));
   app.enableShutdownHooks();

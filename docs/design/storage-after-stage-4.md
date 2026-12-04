@@ -31,6 +31,10 @@ Until S4-F9, a second branch ran next to the raw sink: `events.raw -> consumer-s
 | Postgres | `processor_checkpoint`, `processor_state` | offsets, watermark and window state per partition | processor | processor, tools/processor-reset | state and offset in ONE fenced transaction (S4-F5, ADR 0012) |
 | Postgres | `pgmigrations` | migration history | tools/pg-migrate | tools/pg-migrate | |
 | Postgres | `events_stage3_archive` | the Stage 1-3 `events` table, renamed by migration 0011 | nobody | nobody (history) | kept until `make pg-drop-archive`; no data was lost |
+| Postgres | `tenant_limits`, `rules`, `webhook_endpoints` | Stage 5 per-tenant limits, alert rules, webhook endpoints (secrets encrypted) | admin-api | ingest-api (config cache), rule engine, notifier | config: small, mutable, committed with its `config.changed` outbox row |
+| Postgres | `alerts`, `alert_transitions`, `rule_engine_offsets`, `actions` | Stage 5 alert state, transition history, the engine's input offsets, one row per action | rule engine | admin-api, notifier | a transition, its action, its outbox row and the offsets commit in ONE transaction (G22, ADR 0018) |
+| Postgres | `action_log`, `endpoint_breaker_state` | Stage 5 delivery dedup and state per idempotency key; breaker mirror per instance | notifier | notifier, admin-api (endpoint health) | updated in place per attempt, unique key |
+| Postgres | `webhook_security_audit` | Stage 5 blocked webhook destinations | admin-api, notifier | operators | low volume, an audit trail next to the endpoints it is about |
 
 `tests/correctness/test/storage-inventory.e2e-spec.ts` lists the Postgres tables of the migrated test database and fails on any table outside this list. `scripts/check-no-pg-events.sh` (in `make guarantees`, so in CI) fails on any SQL that names the `events` table outside the archive migration and the historical experiment code.
 

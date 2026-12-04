@@ -12,6 +12,11 @@
 //                       57P0x, registry unavailable                                               NEVER retry topic, NEVER DLQ)
 //   SYSTEMIC_CONFIG     42xxx (missing column...), 28xxx auth, 3D000, 0A, XX      block          (+ needs a human)
 //   UNKNOWN             anything else                                             retry_tier
+//   Stage 5 (S5-F8), the notifier's webhook deliveries (classified by HTTP status, not by these exception rules):
+//   PERMANENT_DELIVERY  3xx, 4xx except 408 / 429 (incl. 410 gone), expired       dlq            (at once)
+//   TRANSIENT_DELIVERY  408, 429, 5xx, timeout, connection error                  retry_tier     (tiers, then DLQ: a
+//                                                                                                 dead endpoint is
+//                                                                                                 bounded by its breaker)
 //
 // The rule that matters most (Stage 2, kept): a dependency that is DOWN never sends records to the DLQ, and since
 // Stage 3 never floods the retry topics either (C9): an outage is "block", not "retry".
@@ -26,6 +31,8 @@ export const ERROR_CLASSES = [
   'TRANSIENT_SYSTEMIC',
   'SYSTEMIC_CONFIG',
   'UNKNOWN',
+  'PERMANENT_DELIVERY',
+  'TRANSIENT_DELIVERY',
 ] as const;
 export type ErrorClass = (typeof ERROR_CLASSES)[number];
 
@@ -39,6 +46,8 @@ export const ACTION: Readonly<Record<ErrorClass, ErrorAction>> = {
   TRANSIENT_SYSTEMIC: 'block',
   SYSTEMIC_CONFIG: 'block',
   UNKNOWN: 'retry_tier',
+  PERMANENT_DELIVERY: 'dlq',
+  TRANSIENT_DELIVERY: 'retry_tier',
 };
 
 const TRANSIENT_NODE_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH']);

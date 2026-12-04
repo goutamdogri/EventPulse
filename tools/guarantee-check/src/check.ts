@@ -5,6 +5,8 @@
 //   - a referenced id matches no test in the reports
 //   - a referenced test failed, or was skipped / pending / todo (a skipped proof proves nothing)
 //   - a required test report is missing, or STALE (made from other source than the current tree)
+//   - a file in the reports folder is not a stamped report (Stage 5: a measurement file put there by mistake made
+//     the checker crash; measurements live in docs/generated/, reports in docs/generated/test-reports/)
 //   - the crash matrix is missing, stale (points.ts changed since it was generated), incomplete (a registered crash
 //     point has no row), or has a row with a crash that did not happen, lost > 0 or stored twice > 0
 import { FIELDS, parseDoc } from './doc.ts';
@@ -56,15 +58,20 @@ export interface CheckResult {
 export function checkGuarantees(i: CheckInput): CheckResult {
   const errors: string[] = [];
 
-  // Reports.
-  const bySuite = new Map(i.reports.map((r) => [r.suite, r]));
+  // Reports: anything without a suite name and a list of tests is not a stamped report.
+  const valid = i.reports.filter((r, n) => {
+    const ok = typeof r?.suite === 'string' && Array.isArray(r?.tests);
+    if (!ok) errors.push(`report #${n + 1}${typeof (r as any)?.__file === 'string' ? ` (${(r as any).__file})` : ''}: not a stamped test report (no suite / tests): measurements belong in docs/generated/, not test-reports/`);
+    return ok;
+  });
+  const bySuite = new Map(valid.map((r) => [r.suite, r]));
   for (const s of i.requiredSuites) {
     const r = bySuite.get(s);
     if (!r) errors.push(`report ${s}: missing (run it: see docs/delivery-guarantees.md "How this is checked")`);
     else if (r.sourceHash !== i.sourceHash) errors.push(`report ${s}: STALE, made at ${r.commit}${r.dirty ? '+dirty' : ''} on ${r.generatedAt} from other source than the current tree: run the suite again`);
   }
   const testsById = new Map<string, { title: string; status: string; suite: string }[]>();
-  for (const r of i.reports) {
+  for (const r of valid) {
     for (const t of r.tests) for (const id of idsOf(t.title)) (testsById.get(id) ?? testsById.set(id, []).get(id)!).push({ title: t.title, status: t.status, suite: r.suite });
   }
 

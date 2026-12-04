@@ -11,6 +11,8 @@ import { IdempotencyInProgressError, IdempotencyKeyReusedError } from '../idempo
 import { CreateEventDto } from './create-event.dto.js';
 import { SchemaService } from '../schema/schema.service.js';
 import { EventTimeMetrics } from './event-time-metrics.js';
+import { QUEUE_SHARE } from '../limits/limits.module.js';
+import type { TenantQueueShare } from '../limits/queue-share.js';
 import { OccurredAtOutOfRangeError, checkSkew, normalizeOccurredAt } from './event-time.js';
 
 const REQUEST_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -30,6 +32,7 @@ export class EventsService {
     @Inject(FAULT_INJECTOR) private readonly faults: FaultInjector,
     private readonly schema: SchemaService,
     @Optional() private readonly time?: EventTimeMetrics,
+    @Optional() @Inject(QUEUE_SHARE) private readonly queueShare?: TenantQueueShare,
   ) {}
 
   /**
@@ -107,9 +110,14 @@ export class EventsService {
       // (503) before the writer id is known, AvroEncodeError (400) for a value that does not fit the schema.
       ...(this.schema.avro ? { serialize: (env, at) => this.schema.serialize(env, at) } : {}),
     });
-    await this.batcher.enqueue({
-      message: { key: encoded.key, value: encoded.value, headers: encoded.headers },
-      sizeBytes: encoded.sizeBytes,
-    });
+    this.queueShare?.add(tenantId); // S5-F10: per-tenant share of the producer queue
+    try {
+      await this.batcher.enqueue({
+        message: { key: encoded.key, value: encoded.value, headers: encoded.headers },
+        sizeBytes: encoded.sizeBytes,
+      });
+    } finally {
+      this.queueShare?.done(tenantId);
+    }
   }
 }

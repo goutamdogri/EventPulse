@@ -2,4 +2,10 @@
 // unit tests can import it without running the CLI.
 // S3-F9: ingest-api-e2e, correctness. S4-F9: sink-clickhouse-e2e replaced consumer-sink-e2e. S4-F10: the stream suites
 // (unit + property, e2e), the processor's checkpoint integration tests and the query API.
-export const REQUIRED_SUITES = ['sink-clickhouse-e2e', 'ingest-api-e2e', 'correctness', 'stream-unit', 'stream-e2e', 'processor-int', 'query-api-e2e'];
+// S5 (step 11): G19 to G25. ingest-api-e2e (limiter failure, G21) and correctness (rate limit, cache invalidation,
+// the rule-engine and notifier crash points) already run; new: the limiter and SSRF unit tables, tests/rules (rule
+// engine, notifier, webhook security) and tests/isolation (multi-node, noisy neighbor).
+export const REQUIRED_SUITES = [
+  'sink-clickhouse-e2e', 'ingest-api-e2e', 'correctness', 'stream-unit', 'stream-e2e', 'processor-int', 'query-api-e2e',
+  'ratelimit-unit', 'ssrf-guard-unit', 'rules-e2e', 'isolation-e2e',
+];

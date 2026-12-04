@@ -194,6 +194,28 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
 
+  packages/cache:
+    dependencies:
+      '@eventpulse/redis':
+        specifier: workspace:*
+        version: link:../redis
+      '@prometheus-io/client':
+        specifier: ^0.16.1
+        version: 0.16.1
+      ioredis:
+        specifier: ^6.1.0
+        version: 6.1.0(supports-color@7.2.0)
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
   packages/clickhouse:
     dependencies:
       '@clickhouse/client':
@@ -206,6 +228,49 @@ importers:
       fast-check:
         specifier: ^4.11.0
         version: 4.11.0
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  packages/config-invalidator:
+    dependencies:
+      '@eventpulse/cache':
+        specifier: workspace:*
+        version: link:../cache
+      '@eventpulse/kafka-config':
+        specifier: workspace:*
+        version: link:../kafka-config
+      '@eventpulse/outbox':
+        specifier: workspace:*
+        version: link:../outbox
+      '@eventpulse/redis':
+        specifier: workspace:*
+        version: link:../redis
+      '@eventpulse/schema':
+        specifier: workspace:*
+        version: link:../schema
+      '@eventpulse/tenant-auth':
+        specifier: workspace:*
+        version: link:../tenant-auth
+      '@eventpulse/tenant-config':
+        specifier: workspace:*
+        version: link:../tenant-config
+      '@prometheus-io/client':
+        specifier: ^0.16.1
+        version: 0.16.1
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -288,11 +353,73 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
 
+  packages/ratelimit:
+    dependencies:
+      '@eventpulse/redis':
+        specifier: workspace:*
+        version: link:../redis
+      '@eventpulse/retry':
+        specifier: workspace:*
+        version: link:../retry
+      '@prometheus-io/client':
+        specifier: ^0.16.1
+        version: 0.16.1
+      ioredis:
+        specifier: ^6.1.0
+        version: 6.1.0(supports-color@7.2.0)
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      fast-check:
+        specifier: ^4.11.0
+        version: 4.11.0
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  packages/redis:
+    dependencies:
+      '@prometheus-io/client':
+        specifier: ^0.16.1
+        version: 0.16.1
+      ioredis:
+        specifier: ^6.1.0
+        version: 6.1.0(supports-color@7.2.0)
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
   packages/retry:
     dependencies:
       '@eventpulse/schema':
         specifier: workspace:*
         version: link:../schema
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      fast-check:
+        specifier: ^4.11.0
+        version: 4.11.0
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  packages/rules:
     devDependencies:
       '@types/node':
         specifier: ^24.19.2
@@ -360,8 +487,30 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
 
+  packages/ssrf-guard:
+    dependencies:
+      ipaddr.js:
+        specifier: 1.9.1
+        version: 1.9.1
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      undici:
+        specifier: 6.20.1
+        version: 6.20.1
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
   packages/tenant-auth:
     dependencies:
+      '@eventpulse/cache':
+        specifier: workspace:*
+        version: link:../cache
       pg:
         specifier: ^8.23.1
         version: 8.23.1
@@ -372,6 +521,34 @@ importers:
       '@types/pg':
         specifier: ^8.23.1
         version: 8.23.1
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  packages/tenant-config:
+    dependencies:
+      '@eventpulse/cache':
+        specifier: workspace:*
+        version: link:../cache
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  packages/webhook-signing:
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -405,12 +582,30 @@ importers:
       '@eventpulse/outbox':
         specifier: workspace:*
         version: link:../../packages/outbox
+      '@eventpulse/ratelimit':
+        specifier: workspace:*
+        version: link:../../packages/ratelimit
+      '@eventpulse/redis':
+        specifier: workspace:*
+        version: link:../../packages/redis
       '@eventpulse/retry':
         specifier: workspace:*
         version: link:../../packages/retry
+      '@eventpulse/rules':
+        specifier: workspace:*
+        version: link:../../packages/rules
       '@eventpulse/schema':
         specifier: workspace:*
         version: link:../../packages/schema
+      '@eventpulse/ssrf-guard':
+        specifier: workspace:*
+        version: link:../../packages/ssrf-guard
+      '@eventpulse/tenant-config':
+        specifier: workspace:*
+        version: link:../../packages/tenant-config
+      '@eventpulse/webhook-signing':
+        specifier: workspace:*
+        version: link:../../packages/webhook-signing
       '@nestjs/common':
         specifier: ^12.0.1
         version: 12.4.2(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@7.2.0)
@@ -429,6 +624,9 @@ importers:
       class-validator:
         specifier: ^0.15.1
         version: 0.15.1
+      ioredis:
+        specifier: ^6.1.0
+        version: 6.1.0(supports-color@7.2.0)
       pg:
         specifier: ^8.23.1
         version: 8.23.1
@@ -478,6 +676,12 @@ importers:
       '@confluentinc/kafka-javascript':
         specifier: 1.11.0
         version: 1.11.0(supports-color@7.2.0)
+      '@eventpulse/cache':
+        specifier: workspace:*
+        version: link:../../packages/cache
+      '@eventpulse/config-invalidator':
+        specifier: workspace:*
+        version: link:../../packages/config-invalidator
       '@eventpulse/fault-injector':
         specifier: workspace:*
         version: link:../../packages/fault-injector
@@ -487,12 +691,24 @@ importers:
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
+      '@eventpulse/ratelimit':
+        specifier: workspace:*
+        version: link:../../packages/ratelimit
+      '@eventpulse/redis':
+        specifier: workspace:*
+        version: link:../../packages/redis
+      '@eventpulse/retry':
+        specifier: workspace:*
+        version: link:../../packages/retry
       '@eventpulse/schema':
         specifier: workspace:*
         version: link:../../packages/schema
       '@eventpulse/tenant-auth':
         specifier: workspace:*
         version: link:../../packages/tenant-auth
+      '@eventpulse/tenant-config':
+        specifier: workspace:*
+        version: link:../../packages/tenant-config
       '@nestjs/common':
         specifier: ^12.0.1
         version: 12.4.2(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)(supports-color@7.2.0)
@@ -511,6 +727,9 @@ importers:
       class-validator:
         specifier: ^0.15.1
         version: 0.15.1
+      express:
+        specifier: 5.3.0
+        version: 5.3.0(supports-color@7.2.0)
       ioredis:
         specifier: ^6.1.0
         version: 6.1.0(supports-color@7.2.0)
@@ -577,6 +796,64 @@ importers:
         version: 8.3.8(@types/node@24.19.2)(jiti@2.7.0)
       vitest:
         specifier: ^4.1.2
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  services/notifier:
+    dependencies:
+      '@eventpulse/cache':
+        specifier: workspace:*
+        version: link:../../packages/cache
+      '@eventpulse/fault-injector':
+        specifier: workspace:*
+        version: link:../../packages/fault-injector
+      '@eventpulse/kafka-config':
+        specifier: workspace:*
+        version: link:../../packages/kafka-config
+      '@eventpulse/outbox':
+        specifier: workspace:*
+        version: link:../../packages/outbox
+      '@eventpulse/retry':
+        specifier: workspace:*
+        version: link:../../packages/retry
+      '@eventpulse/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
+      '@eventpulse/sink-common':
+        specifier: workspace:*
+        version: link:../../packages/sink-common
+      '@eventpulse/ssrf-guard':
+        specifier: workspace:*
+        version: link:../../packages/ssrf-guard
+      '@eventpulse/tenant-config':
+        specifier: workspace:*
+        version: link:../../packages/tenant-config
+      '@eventpulse/webhook-signing':
+        specifier: workspace:*
+        version: link:../../packages/webhook-signing
+      '@prometheus-io/client':
+        specifier: ^0.16.1
+        version: 0.16.1
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+      undici:
+        specifier: 6.20.1
+        version: 6.20.1
+    devDependencies:
+      '@eventpulse/webhook-sim':
+        specifier: workspace:*
+        version: link:../../tools/webhook-sim
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
 
   services/outbox-relay:
@@ -664,9 +941,15 @@ importers:
       '@eventpulse/agg-queries':
         specifier: workspace:*
         version: link:../../packages/agg-queries
+      '@eventpulse/cache':
+        specifier: workspace:*
+        version: link:../../packages/cache
       '@eventpulse/clickhouse':
         specifier: workspace:*
         version: link:../../packages/clickhouse
+      '@eventpulse/config-invalidator':
+        specifier: workspace:*
+        version: link:../../packages/config-invalidator
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
@@ -724,6 +1007,64 @@ importers:
         version: 8.3.8(@types/node@24.19.2)(jiti@2.7.0)
       vitest:
         specifier: ^4.1.2
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  services/rule-engine:
+    dependencies:
+      '@eventpulse/fault-injector':
+        specifier: workspace:*
+        version: link:../../packages/fault-injector
+      '@eventpulse/kafka-config':
+        specifier: workspace:*
+        version: link:../../packages/kafka-config
+      '@eventpulse/outbox':
+        specifier: workspace:*
+        version: link:../../packages/outbox
+      '@eventpulse/ratelimit':
+        specifier: workspace:*
+        version: link:../../packages/ratelimit
+      '@eventpulse/redis':
+        specifier: workspace:*
+        version: link:../../packages/redis
+      '@eventpulse/retry':
+        specifier: workspace:*
+        version: link:../../packages/retry
+      '@eventpulse/rules':
+        specifier: workspace:*
+        version: link:../../packages/rules
+      '@eventpulse/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
+      '@eventpulse/tenant-config':
+        specifier: workspace:*
+        version: link:../../packages/tenant-config
+      '@eventpulse/windowing':
+        specifier: workspace:*
+        version: link:../../packages/windowing
+      '@prometheus-io/client':
+        specifier: ^0.16.1
+        version: 0.16.1
+      ioredis:
+        specifier: ^6.1.0
+        version: 6.1.0(supports-color@7.2.0)
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      fast-check:
+        specifier: ^4.11.0
+        version: 4.11.0
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
 
   services/sink-clickhouse:
@@ -820,6 +1161,57 @@ importers:
       fast-check:
         specifier: ^4.11.0
         version: 4.11.0
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  tests/isolation:
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      ioredis:
+        specifier: ^6.1.0
+        version: 6.1.0(supports-color@7.2.0)
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  tests/rules:
+    devDependencies:
+      '@eventpulse/fault-injector':
+        specifier: workspace:*
+        version: link:../../packages/fault-injector
+      '@eventpulse/kafka-config':
+        specifier: workspace:*
+        version: link:../../packages/kafka-config
+      '@eventpulse/rules':
+        specifier: workspace:*
+        version: link:../../packages/rules
+      '@eventpulse/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
+      '@eventpulse/webhook-sim':
+        specifier: workspace:*
+        version: link:../../tools/webhook-sim
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      ioredis:
+        specifier: ^6.1.0
+        version: 6.1.0(supports-color@7.2.0)
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -1011,6 +1403,25 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
 
+  tools/limiter-bench:
+    dependencies:
+      '@eventpulse/ratelimit':
+        specifier: workspace:*
+        version: link:../../packages/ratelimit
+      '@eventpulse/redis':
+        specifier: workspace:*
+        version: link:../../packages/redis
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
   tools/pg-migrate:
     devDependencies:
       dotenv:
@@ -1079,6 +1490,22 @@ importers:
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
+
+  tools/webhook-sim:
+    dependencies:
+      '@eventpulse/webhook-signing':
+        specifier: workspace:*
+        version: link:../../packages/webhook-signing
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
 
 packages:
 

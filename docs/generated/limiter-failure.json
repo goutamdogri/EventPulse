@@ -1,0 +1,43 @@
+{
+  "latency_50ms_timeout_5ms": {
+    "requests": 60,
+    "p50_ms": 9.813953000000083,
+    "p95_ms": 16.957996999999978,
+    "max_ms": 34.66036700000018,
+    "fallback_timeout": 6,
+    "fallback_breaker_open": 54,
+    "decisions_local": 60,
+    "back_to_redis_ms": 13,
+    "measured_at": "2026-12-04T09:17:44.465Z"
+  },
+  "redis_cut_open": {
+    "requests": 250,
+    "accepted": 250,
+    "measured_at": "2026-12-04T09:17:47.749Z"
+  },
+  "redis_cut_closed": {
+    "requests": 30,
+    "all_503": true,
+    "p95_ms": 0.8726610000003348,
+    "recovered_ms": 315,
+    "measured_at": "2026-12-04T09:17:48.424Z"
+  },
+  "redis_cut_local": {
+    "requests": 150,
+    "accepted": 68,
+    "elapsed_s": 0.109,
+    "bound": 71,
+    "measured_at": "2026-12-04T09:17:48.870Z"
+  },
+  "sentinel_failover_local": {
+    "requests": 1200,
+    "failed": 0,
+    "accepted": 1200,
+    "denied_429": 0,
+    "failover_ms": 1109,
+    "fallbacks": 19,
+    "time_to_normal_ms": 1584,
+    "failovers_seen": 1,
+    "measured_at": "2026-12-04T09:18:09.583Z"
+  }
+}

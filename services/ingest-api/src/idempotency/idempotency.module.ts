@@ -8,7 +8,8 @@
 // works without it, and the sink's key keeps storage correct.
 
 import { Global, Inject, Injectable, Logger, Module, OnApplicationShutdown } from '@nestjs/common';
-import { Redis } from 'ioredis';
+import type { Redis } from 'ioredis';
+import { RedisMetrics, closeRedis, createRedis } from '@eventpulse/redis';
 import { Registry } from '@prometheus-io/client';
 import { FaultInjector, describeCrash } from '@eventpulse/fault-injector';
 import { Idempotency, RedisStore } from '@eventpulse/idempotency';
@@ -22,33 +23,17 @@ export const IDEMPOTENCY = Symbol('IDEMPOTENCY');
 export const IDEM_BREAKER = Symbol('IDEM_BREAKER');
 export const FAULT_INJECTOR = Symbol('FAULT_INJECTOR');
 
-export function createRedis(cfg: AppConfig['idempotency'], log: Logger): Redis {
-  const r = new Redis(cfg.redisUrl, {
-    enableOfflineQueue: false,
-    maxRetriesPerRequest: 0,
-    commandTimeout: cfg.commandTimeoutMs,
-    connectTimeout: cfg.connectTimeoutMs,
-    retryStrategy: (attempt) => Math.min(100 * 2 ** Math.min(attempt, 5), 2_000),
-    lazyConnect: !cfg.enabled,
-  });
-  let up = false;
-  r.on('ready', () => {
-    up = true;
-    log.log(`redis connected (${new URL(cfg.redisUrl).host})`);
-  });
-  // Without a listener, ioredis prints every reconnect error. Log the transition once.
-  r.on('error', (e) => {
-    if (up) log.warn(`redis error, idempotency now follows IDEM_FAILURE_POLICY=${cfg.policy}: ${e.message}`);
-    up = false;
-  });
-  return r;
+export function createIdempotencyRedis(cfg: AppConfig['idempotency'], log: Logger, metrics?: RedisMetrics): Redis {
+  // Stage 5: the shared factory (packages/redis), hot profile = the same options as before (commandTimeout,
+  // maxRetriesPerRequest 0, enableOfflineQueue off), now also Sentinel-capable and instrumented.
+  return createRedis(cfg.redis, { profile: 'hot', name: 'idempotency', metrics, log, lazyConnect: !cfg.enabled });
 }
 
 @Injectable()
 class RedisLifecycle implements OnApplicationShutdown {
   constructor(@Inject(REDIS) private readonly redis: Redis) {}
   async onApplicationShutdown() {
-    await this.redis.quit().catch(() => this.redis.disconnect());
+    await closeRedis(this.redis);
   }
 }
 
@@ -56,9 +41,14 @@ class RedisLifecycle implements OnApplicationShutdown {
 @Module({
   providers: [
     {
+      provide: RedisMetrics,
+      inject: [Registry],
+      useFactory: (r: Registry) => new RedisMetrics(r),
+    },
+    {
       provide: REDIS,
-      inject: [CONFIG],
-      useFactory: (cfg: AppConfig) => createRedis(cfg.idempotency, new Logger('Idempotency')),
+      inject: [CONFIG, RedisMetrics],
+      useFactory: (cfg: AppConfig, m: RedisMetrics) => createIdempotencyRedis(cfg.idempotency, new Logger('Idempotency'), m),
     },
     { provide: IdempotencyMetrics, inject: [Registry], useFactory: (r: Registry) => new IdempotencyMetrics(r) },
     {
@@ -90,6 +80,6 @@ class RedisLifecycle implements OnApplicationShutdown {
     },
     RedisLifecycle,
   ],
-  exports: [REDIS, IDEMPOTENCY, IDEM_BREAKER, IdempotencyMetrics, FAULT_INJECTOR],
+  exports: [REDIS, RedisMetrics, IDEMPOTENCY, IDEM_BREAKER, IdempotencyMetrics, FAULT_INJECTOR],
 })
 export class IdempotencyModule {}

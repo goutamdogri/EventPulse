@@ -18,3 +18,27 @@ export const GROUP_SINK_CLICKHOUSE_LATE = 'sink-clickhouse-late';
 export const TOPIC_AGGREGATES_OUT = 'aggregates.out';
 /** Stage 4 (S4-F6): sink-clickhouse, role agg (aggregates.out -> the Path B tables). */
 export const GROUP_SINK_CLICKHOUSE_AGG = 'sink-clickhouse-agg';
+
+// Stage 5: names reserved in step 0, so every later step uses one spelling. The topics are created by kafka-init in
+// the step that first uses them (9a: actions.pending; 9c: retry tiers and actions.dlq).
+/** S5-F8: actions created by alert transitions (rule-engine outbox -> relay), consumed by the notifier. Key = endpoint id. */
+export const TOPIC_ACTIONS_PENDING = 'actions.pending';
+/** S5-F8: the notifier's retry tiers, in order (delays ACTION_RETRY_DELAYS_MS). */
+export const TOPICS_ACTIONS_RETRY = ['actions.retry.1', 'actions.retry.2', 'actions.retry.3'] as const;
+/** S5-F8: actions that exhausted their retries or failed permanently. */
+export const TOPIC_ACTIONS_DLQ = 'actions.dlq';
+/** S5-F7: the rule engine (aggregates.out -> alerts); one active leader holds all partitions. */
+export const GROUP_RULE_ENGINE = 'rule-engine';
+/** S5-F7: the rule engine's rule reload consumer on config.changed. */
+export const GROUP_RULE_ENGINE_CONFIG = 'rule-engine-config';
+/** S5-F8: the notifier on actions.pending; its retry tiers use `${GROUP_NOTIFIER_RETRY_PREFIX}<n>`. */
+export const GROUP_NOTIFIER = 'notifier';
+export const GROUP_NOTIFIER_RETRY_PREFIX = 'notifier-retry-';
+/**
+ * S5-F5: every API node consumes config.changed with its OWN group (every node has its own L1 cache to invalidate):
+ * `${CONFIG_INVALIDATION_GROUP_PREFIX}<service>-<hostname>-<pid>`.
+ */
+export const CONFIG_INVALIDATION_GROUP_PREFIX = 'cfg-inval-';
+/** Per-node invalidation group name (one place for the format). */
+export const configInvalidationGroup = (service: string, host: string, pid: number) =>
+  `${CONFIG_INVALIDATION_GROUP_PREFIX}${service}-${host}-${pid}`.replace(/[^A-Za-z0-9._-]/g, '_');

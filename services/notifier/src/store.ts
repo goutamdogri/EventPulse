@@ -1,0 +1,239 @@
+// S5-F8 (step 9b): the notifier's Postgres side: action_log (dedup + delivery state), actions.status, endpoints, and
+// the auto-disable of a gone endpoint (one admin-style write: endpoint row + config.changed through the outbox).
+import { randomUUID } from 'node:crypto';
+import type pg from 'pg';
+import { CONTENT_TYPE_CONFIG_AVRO, HEADER_EVENT_ID, HEADER_KIND, HEADER_VERSION, enqueue } from '@eventpulse/outbox';
+import type { ConfigChangedSerde } from '@eventpulse/outbox';
+import { limitsForEvent, loadTenantSnapshot } from '@eventpulse/tenant-config';
+import { decryptSecret } from '@eventpulse/webhook-signing';
+import type { MasterKey } from '@eventpulse/webhook-signing';
+import { writeAudit } from '@eventpulse/ssrf-guard';
+import type { AuditEntry } from '@eventpulse/ssrf-guard';
+import type { ActionRecord } from './body.js';
+
+export interface EndpointRow {
+  endpoint_id: string;
+  tenant_id: string;
+  url: string;
+  enabled: boolean;
+  deleted: boolean;
+  timeout_ms: number;
+  max_concurrency: number;
+  version: number;
+  /** S5-F9: the signing secret (decrypted), or null when the master key cannot read it (DLQ secret_unreadable). */
+  secret: string | null;
+  /** During a rotation: the new secret, signing alongside `secret` until overlapUntilMs. */
+  secretNext: string | null;
+  overlapUntilMs: number | null;
+}
+
+export type LogStatus = 'delivering' | 'delivered' | 'failed' | 'dlq';
+
+const ENDPOINT_COLS = 'endpoint_id, tenant_id, url, description, enabled, max_concurrency, timeout_ms, version, created_at, updated_at';
+
+export class NotifierStore {
+  constructor(
+    readonly pool: pg.Pool,
+    private readonly configTopic: string,
+    private readonly configSerde: ConfigChangedSerde | null,
+    /** S5-F9: WEBHOOK_SECRET_KEY, to decrypt the endpoints' signing secrets. */
+    private readonly masterKey: MasterKey | null = null,
+  ) {}
+
+  /**
+   * One delivery attempt begins: insert the log row, or bump attempts on an existing one, unless it is delivered
+   * already. Returns the attempt number, or null = delivered before (a duplicate message: skip it).
+   */
+  async beginAttempt(a: ActionRecord): Promise<number | null> {
+    const r = await this.pool.query(
+      `INSERT INTO action_log (idempotency_key, action_id, endpoint_id, tenant_id, status, attempts, first_attempt_at)
+       VALUES ($1, $2, $3, $4, 'delivering', 1, now())
+       ON CONFLICT (idempotency_key) DO UPDATE SET attempts = action_log.attempts + 1, status = 'delivering', updated_at = now()
+         WHERE action_log.status <> 'delivered'
+       RETURNING attempts`,
+      [a.idempotency_key, a.action_id, a.endpoint_id, a.tenant_id],
+    );
+    return r.rowCount === 0 ? null : Number(r.rows[0].attempts);
+  }
+
+  async markDelivered(a: ActionRecord, status: number): Promise<void> {
+    const c = await this.pool.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(`UPDATE action_log SET status = 'delivered', last_status_code = $2, last_error = NULL, delivered_at = now(), updated_at = now() WHERE idempotency_key = $1`, [a.idempotency_key, status]);
+      await c.query(`UPDATE actions SET status = 'delivered', delivered_at = now() WHERE idempotency_key = $1 AND status = 'pending'`, [a.idempotency_key]);
+      await c.query('COMMIT');
+    } catch (e) {
+      await c.query('ROLLBACK').catch(() => undefined);
+      throw e;
+    } finally {
+      c.release();
+    }
+  }
+
+  /** Is this action delivered already? (a duplicate message, or a retry copy whose key was delivered meanwhile) */
+  async isDelivered(key: string): Promise<boolean> {
+    const r = await this.pool.query(`SELECT 1 FROM action_log WHERE idempotency_key = $1 AND status = 'delivered'`, [key]);
+    return (r.rowCount ?? 0) > 0;
+  }
+
+  /** 9c: a transient failure, the action now waits on a retry tier (attempts and the last error kept). */
+  async markRetrying(a: ActionRecord, status: number | null, error: string): Promise<void> {
+    await this.pool.query(`UPDATE action_log SET status = 'retrying', last_status_code = $2, last_error = $3, updated_at = now() WHERE idempotency_key = $1 AND status <> 'delivered'`, [a.idempotency_key, status, error.slice(0, 500)]);
+  }
+
+  /**
+   * dlq (both tables): a permanent error, transient retries exhausted, expired, or nothing to deliver to (endpoint
+   * disabled / deleted / unknown). `status` / `error`: the last attempt's, when there was one.
+   */
+  async markDlq(a: ActionRecord, reason: string, status: number | null = null): Promise<void> {
+    const c = await this.pool.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO action_log (idempotency_key, action_id, endpoint_id, tenant_id, status, attempts, last_error)
+         VALUES ($1, $2, $3, $4, 'dlq', 0, $5)
+         ON CONFLICT (idempotency_key) DO UPDATE SET status = 'dlq', last_error = $5, last_status_code = coalesce($6, action_log.last_status_code), updated_at = now() WHERE action_log.status <> 'delivered'`,
+        [a.idempotency_key, a.action_id, a.endpoint_id, a.tenant_id, reason.slice(0, 500), status],
+      );
+      await c.query(`UPDATE actions SET status = 'dlq' WHERE idempotency_key = $1 AND status = 'pending'`, [a.idempotency_key]);
+      await c.query('COMMIT');
+    } catch (e) {
+      await c.query('ROLLBACK').catch(() => undefined);
+      throw e;
+    } finally {
+      c.release();
+    }
+  }
+
+  /** tenant_limits.action_concurrency (default when the tenant has no row). */
+  async actionConcurrency(tenantId: string, def: number): Promise<number> {
+    const r = await this.pool.query('SELECT action_concurrency FROM tenant_limits WHERE tenant_id = $1', [tenantId]);
+    return r.rows[0] ? Number(r.rows[0].action_concurrency) : def;
+  }
+
+  /** Mirror one endpoint breaker of this instance (9c: shared view for the other instances and the admin API). */
+  async saveBreaker(b: { endpointId: string; tenantId: string; instance: string; state: string; failures: number; cooldownMs: number; halfOpenAt: number | null }): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO endpoint_breaker_state (endpoint_id, instance, tenant_id, state, consecutive_failures, cooldown_ms, half_open_at, changed_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, now())
+       ON CONFLICT (endpoint_id, instance) DO UPDATE SET state = EXCLUDED.state, consecutive_failures = EXCLUDED.consecutive_failures,
+         cooldown_ms = EXCLUDED.cooldown_ms, half_open_at = EXCLUDED.half_open_at, changed_at = now()`,
+      [b.endpointId, b.instance, b.tenantId, b.state, b.failures, Math.round(b.cooldownMs), b.halfOpenAt === null ? null : new Date(b.halfOpenAt)],
+    );
+  }
+
+  /** Dead letters of the actions DLQ not replayed yet (ep_notifier_dlq_size / _oldest_age_seconds). */
+  async dlqSizes(dlqTopic: string): Promise<{ size: number; oldestAgeS: number }> {
+    const r = await this.pool.query(`SELECT count(*)::int AS n, coalesce(extract(epoch FROM now() - min(first_failed_at)), 0) AS age FROM dlq_meta WHERE dlq_topic = $1 AND replayed_at IS NULL`, [dlqTopic]);
+    return { size: r.rows[0].n, oldestAgeS: Number(r.rows[0].age) };
+  }
+
+  async loadEndpoint(endpointId: string): Promise<EndpointRow | null> {
+    await this.promoteSecret(endpointId); // S5-F9: a finished rotation overlap is folded in first (lazy drop of the old secret)
+    const r = await this.pool.query(
+      'SELECT endpoint_id, tenant_id, url, enabled, deleted_at, timeout_ms, max_concurrency, version, secret_enc, secret_next_enc, secret_overlap_until FROM webhook_endpoints WHERE endpoint_id = $1',
+      [endpointId],
+    );
+    const x = r.rows[0];
+    if (!x) return null;
+    const dec = (b: Buffer | null) => {
+      if (!b || !this.masterKey) return null;
+      try {
+        return decryptSecret(b, this.masterKey);
+      } catch {
+        return null;
+      }
+    };
+    const secret = dec(x.secret_enc);
+    return {
+      endpoint_id: x.endpoint_id,
+      tenant_id: x.tenant_id,
+      url: x.url,
+      enabled: x.enabled,
+      deleted: x.deleted_at !== null,
+      timeout_ms: x.timeout_ms,
+      max_concurrency: x.max_concurrency,
+      version: Number(x.version),
+      secret,
+      secretNext: secret === null ? null : dec(x.secret_next_enc),
+      overlapUntilMs: x.secret_overlap_until ? (x.secret_overlap_until as Date).getTime() : null,
+    };
+  }
+
+  /**
+   * S5-F9: the rotation overlap is over: the next secret becomes the current one, the old one is gone. Conditional, so
+   * any number of readers (notifier instances, admin-api) may race to do it. Not a config change (no version bump):
+   * a reader holding the row in cache computes the same thing from secret_overlap_until.
+   */
+  async promoteSecret(endpointId: string): Promise<boolean> {
+    const r = await this.pool.query(
+      `UPDATE webhook_endpoints SET secret_enc = secret_next_enc, secret_next_enc = NULL, secret_overlap_until = NULL
+        WHERE endpoint_id = $1 AND secret_next_enc IS NOT NULL AND secret_overlap_until <= now()`,
+      [endpointId],
+    );
+    return (r.rowCount ?? 0) > 0;
+  }
+
+  /** S5-F9: one webhook_security_audit row (stage connect / redirect). */
+  async audit(e: AuditEntry): Promise<void> {
+    await writeAudit(this.pool, e);
+  }
+
+  /**
+   * ENDPOINT_GONE_DISABLE consecutive 410s: disable the endpoint the way admin-api would, in one transaction:
+   * tenant lock, enabled = false + version + 1, tenants.config_version + 1, config.changed kind endpoint (full tenant
+   * snapshot) through the outbox. Returns false if it was disabled or deleted already.
+   */
+  async disableEndpoint(endpointId: string): Promise<boolean> {
+    if (!this.configSerde) throw new Error('disableEndpoint needs the config.changed serde');
+    const c = await this.pool.connect();
+    try {
+      await c.query('BEGIN');
+      const t = await c.query('SELECT tenant_id FROM webhook_endpoints WHERE endpoint_id = $1', [endpointId]);
+      if (!t.rows[0]) {
+        await c.query('ROLLBACK');
+        return false;
+      }
+      const tenantId = t.rows[0].tenant_id as string;
+      await c.query('SELECT config_version FROM tenants WHERE tenant_id = $1 FOR UPDATE', [tenantId]);
+      const u = await c.query(
+        `UPDATE webhook_endpoints SET enabled = false, version = version + 1, updated_at = now()
+          WHERE endpoint_id = $1 AND enabled AND deleted_at IS NULL RETURNING ${ENDPOINT_COLS}`,
+        [endpointId],
+      );
+      if (u.rowCount === 0) {
+        await c.query('ROLLBACK');
+        return false;
+      }
+      const v = u.rows[0];
+      const bumped = await c.query('UPDATE tenants SET config_version = config_version + 1 WHERE tenant_id = $1 RETURNING config_version, now() AS changed_at', [tenantId]);
+      const version = Number(bumped.rows[0].config_version);
+      const snap = await loadTenantSnapshot(c, tenantId);
+      if (!snap) throw new Error(`tenant ${tenantId} vanished`);
+      const eventId = randomUUID();
+      const payload = this.configSerde.encode({
+        eventId,
+        tenantId,
+        version,
+        changedAt: bumped.rows[0].changed_at,
+        config: snap.config,
+        kind: 'endpoint',
+        entityId: endpointId,
+        entityVersion: Number(v.version),
+        deleted: false,
+        entity: { ...v, version: Number(v.version), disabled_reason: 'gone' },
+        limits: limitsForEvent(snap.limits),
+        endpointIds: snap.endpointIds,
+      });
+      await enqueue(c, { aggregateId: tenantId, topic: this.configTopic, key: tenantId, payload, headers: { [HEADER_EVENT_ID]: eventId, [HEADER_VERSION]: String(version), [HEADER_KIND]: 'endpoint', 'content-type': CONTENT_TYPE_CONFIG_AVRO } });
+      await c.query('COMMIT');
+      return true;
+    } catch (e) {
+      await c.query('ROLLBACK').catch(() => undefined);
+      throw e;
+    } finally {
+      c.release();
+    }
+  }
+}

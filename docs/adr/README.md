@@ -1,0 +1,28 @@
+# Architecture decision records
+
+One file per decision: context, options, decision, consequences. Stage 5 (rate limits, config cache, rule engine,
+notifier, webhook security) added 0014 to 0020. The same index, with the
+design docs around it, is in [docs/README.md](../README.md).
+
+| ADR | Decision |
+| --- | --- |
+| [0001](0001-kafka-client-library.md) | Kafka client library for the Node services |
+| [0002](0002-offsets-in-db-vs-key-dedup.md) | Sink idempotency by key `(tenant_id, event_id)`; offsets stay in Kafka (the Postgres sink and its `sink_offsets` were retired in S4-F9; the key rule lives on in ADR 0010) |
+| [0003](0003-dedup-placement.md) | Two dedup layers; correctness only in the sink |
+| [0004](0004-redis-vs-postgres-idempotency.md) | Redis for the API idempotency store |
+| [0005](0005-avro-vs-protobuf.md) | Avro with a Schema Registry for `events.raw` |
+| [0006](0006-retry-topics-vs-in-process.md) | Retry tiers on Kafka topics, DLQ with an index (retry tiers retired with consumer-sink in S4-F9; the DLQ and its index remain) |
+| [0007](0007-polling-outbox-vs-cdc.md) | Transactional outbox with a polling, single-leader relay |
+| [0008](0008-event-time-and-order-insensitivity.md) | Event time rules, skew bounds at the API, order-insensitive sink |
+| [0009](0009-clickhouse-raw-schema.md) | ClickHouse `events_raw`: ordering key, day partitions, column types (hypotheses for W1/W7/W10) |
+| [0010](0010-clickhouse-dedup.md) | ClickHouse dedup: ReplacingMergeTree + insert dedup token for raw; the processor protects aggregates |
+| [0011](0011-watermark-and-lateness-defaults.md) | Watermark defaults: 10 s out-of-orderness, 2 min lateness, 30 s idle timeout (only when caught up) |
+| [0012](0012-checkpoint-store-postgres.md) | Processor checkpoints in Postgres: state blob + offset in one fenced transaction; also the watermark exchange |
+| [0013](0013-path-a-vs-path-b.md) | Path B (the processor) is authoritative for the dashboard; Path A stays a comparison path |
+| [0014](0014-limiter-algorithm-and-placement.md) | Token bucket for per-tenant ingest limits: one atomic Lua script with Redis `TIME`, integer math, in-memory twins; checked before the body is parsed, cost 1 |
+| [0015](0015-redis-vs-in-process-limiter.md) | Direct Redis check by default; the token lease above ~2 000 req/s per tenant; never local-only |
+| [0016](0016-limiter-failure-policy.md) | Limiter failure policy: 5 ms budget + breaker in front of Redis; ingest falls back to a local 1/N bucket, outbound actions fail open, `closed` = 503 |
+| [0017](0017-cache-invalidation.md) | Config cache: event-driven delete on `config.changed` with a version guard, TTL (5 min ± 20 %) as the safety net |
+| [0018](0018-rule-evaluation-and-idempotency.md) | Rules evaluate closed windows in event time with a pure per-rule state machine; actions keyed by (rule_id, alert_id, transition) |
+| [0019](0019-notifier-retries-breakers-bulkheads.md) | Notifier failures through retry topics and a DLQ; per-endpoint breakers (deferral without attempts); caps that defer, never block |
+| [0020](0020-webhook-security.md) | Webhook SSRF checks at registration, connect (pinned lookup) and every redirect; HMAC-signed payloads, rotating secrets |

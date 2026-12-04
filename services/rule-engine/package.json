@@ -1,0 +1,37 @@
+{
+  "name": "@eventpulse/rule-engine",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 5 (S5-F7): evaluates tenants' alert rules on the closed windows of aggregates.out (packages/rules state machine), one active leader, state and offsets in Postgres.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "build": "pnpm --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/outbox --filter @eventpulse/redis --filter @eventpulse/rules --filter @eventpulse/windowing --filter @eventpulse/ratelimit --filter @eventpulse/tenant-config build && tsc -p tsconfig.json",
+    "start:prod": "node --env-file=.env dist/main.js",
+    "pretest": "pnpm --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/outbox --filter @eventpulse/redis --filter @eventpulse/rules --filter @eventpulse/windowing --filter @eventpulse/ratelimit --filter @eventpulse/tenant-config build",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@eventpulse/fault-injector": "workspace:*",
+    "@eventpulse/kafka-config": "workspace:*",
+    "@eventpulse/outbox": "workspace:*",
+    "@eventpulse/ratelimit": "workspace:*",
+    "@eventpulse/redis": "workspace:*",
+    "@eventpulse/retry": "workspace:*",
+    "@eventpulse/rules": "workspace:*",
+    "@eventpulse/schema": "workspace:*",
+    "@eventpulse/tenant-config": "workspace:*",
+    "@eventpulse/windowing": "workspace:*",
+    "@prometheus-io/client": "^0.16.1",
+    "ioredis": "^6.1.0",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "@types/pg": "^8.23.1",
+    "fast-check": "^4.11.0",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

@@ -175,6 +175,19 @@ describe('guarantee-check: the stream suites (S4-F10)', () => {
   });
 });
 
+describe('guarantee-check: Stage 5 (G19 to G25)', () => {
+  it('the required suites include the limiter and SSRF unit tables, tests/rules and tests/isolation', () => {
+    expect(REQUIRED_SUITES).toEqual(expect.arrayContaining(['ratelimit-unit', 'ssrf-guard-unit', 'rules-e2e', 'isolation-e2e', 'ingest-api-e2e', 'correctness']));
+  });
+
+  it('a measurement file in the reports folder is reported, not a crash (it used to throw "r.tests is not iterable")', () => {
+    const i = input();
+    const r = checkGuarantees({ ...i, reports: [...i.reports, { generated_at: 'x', per_tenant: [], __file: 'isolation.json' } as any] });
+    expect(r.errors.join('\n')).toMatch(/report #\d+ \(isolation\.json\): not a stamped test report/);
+    expect(r.claims.every((c) => c.ok)).toBe(true); // the real reports still count
+  });
+});
+
 describe('guarantee-check: embedded freshness (G18)', () => {
   const f: FreshnessFile = {
     generatedAt: '2026-11-29T00:21:35.707Z',

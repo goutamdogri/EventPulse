@@ -5,6 +5,13 @@ import { envBool, envInt } from '@eventpulse/kafka-config';
 import { loadFaultConfig } from '@eventpulse/fault-injector';
 import type { FaultConfig } from '@eventpulse/fault-injector';
 import { TOPIC_CONFIG_CHANGED } from '@eventpulse/outbox';
+import { DEFAULT_TENANT_LIMITS } from '@eventpulse/tenant-config';
+import { parseMasterKey } from '@eventpulse/webhook-signing';
+import { redisConfigFromEnv } from '@eventpulse/redis';
+import type { RedisConfig } from '@eventpulse/redis';
+import type { MasterKey } from '@eventpulse/webhook-signing';
+import { loadResolver, loadSsrfPolicy } from '@eventpulse/ssrf-guard';
+import type { Resolver, SsrfPolicy } from '@eventpulse/ssrf-guard';
 
 export const CONFIG = Symbol('CONFIG');
 
@@ -24,6 +31,26 @@ export interface AppConfig {
   schema: { registryUrl: string; registryTimeoutMs: number; initRetryMaxMs: number };
   retryAfterS: number;
   faults: FaultConfig;
+  /**
+   * Stage 5 (S5-F6). WEBHOOK_SECRET_KEY: master key that encrypts endpoint secrets at rest (32 bytes, base64 or
+   * hex). Optional so the Stage 3/4 deployments keep starting; without it creating an endpoint is a 503.
+   */
+  webhookSecretKey: MasterKey | null;
+  /** WEBHOOK_ALLOW_HTTP=true allows http:// endpoint URLs (local webhook simulator only; https otherwise). */
+  webhookAllowHttp: boolean;
+  /**
+   * S5-F9: WEBHOOK_ALLOWED_PORTS / WEBHOOK_DENY_CIDRS / WEBHOOK_ALLOW_CIDRS (dev only) / WEBHOOK_ALLOW_HTTP: what an
+   * endpoint URL may point at, checked with its DNS answers at create / update (packages/ssrf-guard).
+   */
+  ssrf: SsrfPolicy;
+  /** DNS (or WEBHOOK_FAKE_DNS in tests). */
+  resolver: Resolver;
+  /** WEBHOOK_SECRET_OVERLAP_S: after a rotate-secret, both secrets sign for this long (86400 = 24 h). */
+  secretOverlapS: number;
+  /** LIMITS_MAX_PAYLOAD_BYTES: the ingest nodes' BODY_LIMIT; no tenant may be given a larger max_payload_bytes. */
+  limitsMaxPayloadBytes: number;
+  /** S5-F3: REDIS_* (the main Redis, where ingest-api writes the usage counters). Connected on first use. */
+  redis: RedisConfig;
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
@@ -48,6 +75,13 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     },
     retryAfterS: envInt(env, 'RETRY_AFTER_S', 1, 0),
     faults: loadFaultConfig(env),
+    webhookSecretKey: env.WEBHOOK_SECRET_KEY ? parseMasterKey(env.WEBHOOK_SECRET_KEY) : null,
+    webhookAllowHttp: envBool(env, 'WEBHOOK_ALLOW_HTTP', false),
+    ssrf: loadSsrfPolicy(env),
+    resolver: loadResolver(env),
+    secretOverlapS: envInt(env, 'WEBHOOK_SECRET_OVERLAP_S', 86_400, 0),
+    limitsMaxPayloadBytes: envInt(env, 'LIMITS_MAX_PAYLOAD_BYTES', DEFAULT_TENANT_LIMITS.max_payload_bytes, 256),
+    redis: redisConfigFromEnv(env),
   };
 }
 

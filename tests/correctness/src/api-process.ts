@@ -25,7 +25,8 @@ export function spawnApi(env: Record<string, string>): ApiProcess {
   const log: string[] = [];
   const proc = spawn(process.execPath, ['dist/main.js'], {
     cwd: resolve(import.meta.dirname, '../../../services/ingest-api'),
-    env: { ...process.env, LOG_ENABLED: 'true', KAFKA_LOG_LEVEL: 'error', REDIS_URL: TEST_REDIS_URL, PORT: String(port), ...env },
+    // RATE_LIMIT_ENABLED=false: the correctness suites flood one tenant on purpose (S5-F1 has its own e2e).
+    env: { ...process.env, LOG_ENABLED: 'true', KAFKA_LOG_LEVEL: 'error', REDIS_URL: TEST_REDIS_URL, RATE_LIMIT_ENABLED: 'false', PORT: String(port), ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   proc.stdout!.on('data', (d) => log.push(String(d)));

@@ -16,14 +16,24 @@
 //   PROBE_INTERVAL_MS / PROBE_TIMEOUT_MS / PROBE_POLL_MS / PROBE_SAMPLES   5000 / 30000 / 100 / 120
 //   PROBE_INGEST_URL / PROBE_API_KEY  http://localhost:8000 and the __probe key (API_KEYS of ingest-api)
 //   LOG_ENABLED                    false
+//   --- API key cache (S5-F5): packages/cache + packages/config-invalidator ---
+//   CACHE_MODE / CACHE_L2 / REDIS_CACHE_URL / CACHE_*        see packages/cache/src/env.ts
+//   AUTH_NEG_TTL_MS / AUTH_CACHE_JITTER                      5000 / 0.2
+//   CFG_INVALIDATION / CONFIG_TOPIC / CFG_INVAL_MAX_GAP_MS   on / config.changed / 30000
+//   KAFKA_BROKERS / SCHEMA_REGISTRY_URL                      the config.changed consumer
 
 import { Global, Module } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import { loadChConfig } from '@eventpulse/clickhouse';
 import type { ChConfig } from '@eventpulse/clickhouse';
-import { envBool, envEnum, envInt } from '@eventpulse/kafka-config';
-import { AUTH_SOURCES, parseApiKeys } from '@eventpulse/tenant-auth';
-import type { AuthSource } from '@eventpulse/tenant-auth';
+import { cacheConfigFromEnv } from '@eventpulse/cache';
+import type { CacheEnvConfig } from '@eventpulse/cache';
+import { invalidatorConfigFromEnv } from '@eventpulse/config-invalidator';
+import type { InvalidatorEnvConfig } from '@eventpulse/config-invalidator';
+import { envBool, envEnum, envInt, loadKafkaClientConfig } from '@eventpulse/kafka-config';
+import type { KafkaClientConfig } from '@eventpulse/kafka-config';
+import { AUTH_SOURCES, apiKeyCacheConfigFromEnv, parseApiKeys } from '@eventpulse/tenant-auth';
+import type { ApiKeyCacheConfig, AuthSource } from '@eventpulse/tenant-auth';
 import type { Limits } from './query/range.js';
 
 export const CONFIG = Symbol('CONFIG');
@@ -32,6 +42,7 @@ export interface AppConfig {
   port: number;
   logEnabled: boolean;
   auth: { source: AuthSource; apiKeys: Map<string, string>; databaseUrl?: string; cacheTtlMs: number };
+  cache: { shared: CacheEnvConfig; keys: ApiKeyCacheConfig; invalidator: InvalidatorEnvConfig; pgPoolMax: number; kafka: KafkaClientConfig; schemaRegistry: { url: string; timeoutMs: number } };
   clickhouse: ChConfig;
   query: { maxExecutionS: number; maxResultRows: number };
   limits: Limits;
@@ -55,6 +66,14 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     port: envInt(env, 'PORT', 8050, 0),
     logEnabled: env.LOG_ENABLED === 'true',
     auth: { source, apiKeys, databaseUrl: env.DATABASE_URL || undefined, cacheTtlMs: envInt(env, 'AUTH_CACHE_TTL_MS', 30_000, 0) },
+    cache: {
+      shared: cacheConfigFromEnv(env),
+      keys: apiKeyCacheConfigFromEnv(env),
+      invalidator: invalidatorConfigFromEnv(env),
+      pgPoolMax: envInt(env, 'CACHE_PG_POOL_MAX', 4, 1),
+      kafka: loadKafkaClientConfig(env, 'query-api'),
+      schemaRegistry: { url: env.SCHEMA_REGISTRY_URL || 'http://localhost:8081', timeoutMs: envInt(env, 'SCHEMA_REGISTRY_TIMEOUT_MS', 2_000, 1) },
+    },
     clickhouse: ch,
     query: { maxExecutionS: envInt(env, 'QUERY_MAX_EXECUTION_S', 5, 1), maxResultRows: envInt(env, 'QUERY_MAX_RESULT_ROWS', 50_000, 1) },
     limits: {

@@ -18,3 +18,5 @@ export { RETRY_HEADERS, originalHeaders, parseRetryHeaders, retryHeaders, route,
 export type { Failure, Headers, Origin, RetryState, Route, TierPolicy } from './router.js';
 export { TokenBucket } from './limiter.js';
 export { DLQ_HEADERS, REPLAY_HEADERS, headerValue } from './headers.js';
+export { CircuitBreaker } from './breaker.js';
+export type { BreakerOptions, BreakerState } from './breaker.js';

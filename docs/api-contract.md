@@ -27,7 +27,9 @@
 | 400 | Body failed validation, is not valid JSON, `Idempotency-Key` is invalid, or the event does not fit the registered schema. Nothing was written. |
 | 401 | Missing or unknown API key. Nothing was written. |
 | 409 + `Retry-After` | `reason: "idempotency_in_progress"`: a request with the same key and the same payload is still being written. Nothing new was written. Retry after `Retry-After` seconds with the same key. |
-| 413 | Body larger than `BODY_LIMIT` (rejected at the edge, Kafka never sees it), or an event larger than the batch byte cap. |
+| 413 | Body larger than the tenant's `max_payload_bytes` (S5-F1; never above `BODY_LIMIT`): by `Content-Length` before the body is read, or while a chunked body streams. Body `{ statusCode: 413, error: "payload_too_large", message, max_payload_bytes }`; the connection is closed. An event larger than the batch byte cap is also 413 `payload_too_large` (`reason: "batch_byte_cap"`). Never retry. |
+| 429 + `Retry-After` + `RateLimit-*` | The tenant is over its rate limit (S5-F1/F3, token bucket: `rate_per_s` + `burst`, set through the admin API). Checked after authentication and before the body is read; nothing was written. See [Rate limits](#rate-limits-s5-f1-s5-f3). |
+| 429 `too_many_inflight` + `Retry-After: 1` | S5-F10: the tenant already has `max_inflight` requests in flight on this node (its requests are slow, e.g. Kafka backpressure). Body `{ statusCode: 429, error: "too_many_inflight", reason: "inflight", message, max_inflight }`. Nothing was written. |
 | 422 | `reason: "idempotency_key_reused"`: this key was already used with a **different** payload. Nothing was written. This is a client bug (a key reused for another request): do not retry, fix the key. `reason: "occurred_at_in_future"` / `"occurred_at_too_old"` (S3-F8): `occurred_at` is outside the clock-skew bounds; nothing was written and the idempotency key is NOT used, so the corrected event can be sent with the same `event_id`. Fix the client clock; do not retry as is. |
 | 500 | Unexpected error (a bug). The event **may or may not** have been written. |
 | 503 + `Retry-After` | Kafka unavailable, or the ingest queue is full. Body: `{ statusCode: 503, error, message, reason }` with `reason` = `kafka_unavailable`, `overloaded`, `shutting_down`, `idempotency_unavailable` (Redis down and `IDEM_FAILURE_POLICY=closed`) or `schema_unavailable` (the API has not found its writer schema id yet: registry unreachable at startup, or the schema is not registered). The event **may or may not** have been written (a timed-out or failed batch can be partly in the log). |
@@ -141,34 +143,147 @@ If the server runs with weaker settings for an experiment, 202 promises less:
 - **No ordering guarantee across tenants.** Events of one tenant go to one partition (key = `tenant_id`), so they keep their append order in the log; this is not yet carried through to queries.
 - **Deduplication has two layers.** The API dedups within the window (above). Whatever gets past it is absorbed at the sink: the key is `(tenant_id, event_id)` (`ON CONFLICT (tenant_id, event_id) DO NOTHING`), so ids are scoped to your tenant, the first stored copy wins, and a resend with **different content** under the same id that reaches the sink (window expired, Redis lost) is ignored and counted as a conflict.
 
+## Rate limits (S5-F1, S5-F3)
+
+Every authenticated `POST /v1/events` costs **1 token** from its tenant's bucket (`rate_per_s` sustained, `burst`
+at once), shared by every ingest node. The check runs before the body is read, so these also spend a token:
+requests later refused with 400 / 409 / 422, and **idempotent replays** (`Idempotent-Replayed: true`). 401 and 413
+cost nothing.
+
+**429** (the tenant's policy; nothing was written):
+
+```
+HTTP/1.1 429 Too Many Requests
+Retry-After: 1                  ceil(retry_after_ms / 1000), at least 1 (delta-seconds)
+RateLimit-Limit: 200            burst
+RateLimit-Remaining: 0
+RateLimit-Reset: 2              seconds until the bucket is full again
+RateLimit-Policy: 200;w=2       <burst>;w=<ceil(burst / rate_per_s)>   (IETF draft-ietf-httpapi-ratelimit-headers)
+
+{ "statusCode": 429, "error": "rate_limited", "message": "tenant acme is over its rate limit",
+  "limit": { "rate_per_s": 100, "burst": 200 }, "retry_after_ms": 10 }
+```
+
+`retry_after_ms` is exact (direct mode): one token is back by then. Accepted responses carry `RateLimit-Remaining`
+(tokens left after this request; in lease mode the answering node's local balance).
+
+**429 vs 503 vs 413:**
+
+| | Means | Client |
+| --- | --- | --- |
+| 429 `rate_limited` | This tenant sends faster than its plan. Other tenants are unaffected. | Wait `Retry-After` (+ jitter), then retry. Sending sooner only earns another 429 and still spends nothing. |
+| 503 + `Retry-After` (`reason`) | The service is shedding load or a dependency is down (Kafka, the ingest queue, the tenant store, the limiter under `LIMITER_FAILURE_POLICY=closed`: `limiter_unavailable`, the node's in-flight cap `INGEST_MAX_INFLIGHT`: `node_overloaded`). Not about the tenant. | Retry after `Retry-After` with backoff; the event may or may not have been written, so keep the same `event_id` and key. |
+| 413 `payload_too_large` | The body is bigger than the tenant's `max_payload_bytes`. | Never retry; split or shrink the event. |
+
+**Client rule:** honor `Retry-After`, add full jitter (uniform 0-1 s), cap the retries (3 is plenty), keep the same
+`event_id` and `Idempotency-Key`, never retry 413. Reference (also `loadtests/k6/lib/retry-after.js`):
+
+```ts
+async function send(event: object, key: string, maxRetries = 3): Promise<Response> {
+  const body = JSON.stringify(event); // same event_id on every attempt
+  for (let attempt = 0; ; attempt++) {
+    let res: Response | undefined;
+    try {
+      res = await fetch(`${BASE}/v1/events`, { method: 'POST', body, headers: { authorization: `Bearer ${API_KEY}`, 'content-type': 'application/json', 'idempotency-key': key } });
+    } catch {
+      /* network error: retryable */
+    }
+    if (res && ![409, 429, 503].includes(res.status)) return res; // 2xx, and 400/401/413/422: do not retry
+    if (attempt >= maxRetries) {
+      if (res) return res;
+      throw new Error('network error');
+    }
+    const s = Number(res?.headers.get('retry-after') ?? 1);
+    await new Promise((r) => setTimeout(r, (s + Math.random()) * 1000)); // Retry-After + full jitter up to 1 s
+  }
+}
+```
+
+**Counted per tenant:** Prometheus `ep_ratelimit_requests_total{tenant,decision}` and
+`ep_ratelimit_denied_total{tenant,reason=rate|payload}` (past `TENANT_LABEL_MAX` tenants: `__other__`), and durable
+daily counters read through the admin API: `GET /v1/admin/tenants/:tenantId/usage`.
+
 ## Retry guidance for clients
 
-- Retry on **503**, **409**, **500**, timeouts and network errors, with exponential backoff and jitter. Honor `Retry-After` when present.
+- Retry on **503**, **429**, **409**, **500**, timeouts and network errors, with exponential backoff and jitter. Honor `Retry-After` when present (for 429, waiting less only earns another 429; see [Rate limits](#rate-limits-s5-f1-s5-f3)).
 - **Always reuse the same `event_id` and the same `Idempotency-Key`** when retrying. A failed or timed-out request may still have been written to Kafka; the same key lets the API return the original result, and the same `event_id` lets the sink keep exactly one row.
 - Do not retry 400, 401, 413 or 422; they will fail the same way.
 
-## Tenant config admin API (S3-F4, `services/admin-api`, port 8020)
+## Admin API (S3-F4, S5-F6, `services/admin-api`, port 8020)
 
 Separate service and credential (`Authorization: Bearer <ADMIN_API_KEY>`); tenant keys are not accepted. Full
 reference: [services/admin-api/README.md](../services/admin-api/README.md).
 
-- `GET /v1/admin/tenants/:tenantId/config`: `{tenant_id, config, version, updated_at}` + `ETag: "<version>"`.
-- `PUT /v1/admin/tenants/:tenantId/config` with `{config}` and optional `If-Match: "<version>"`: 200 with the new
-  version and the `event_id` of the `config.changed` event; 412 when `If-Match` is stale; 400 on an unknown key or a
-  bad value; 404 unknown tenant; 503 + `Retry-After` when Postgres is down (the change did not happen).
-- **What 200 means:** the change and its `config.changed` event committed together. The event is published to Kafka
-  at least once (usually within milliseconds; later if Kafka is down, never lost). A non-2xx means the change did not
-  happen and nothing is published.
+Resources under `/v1/admin/tenants/:tenantId`:
+
+- `config`: `GET`, `PUT {config}`. `rate_limit_per_s` moved to `limits` in Stage 5 (400 if sent).
+- `limits`: `GET` (defaults when none are set, `source: "default"`), `PUT` (the whole document), `DELETE` (back to defaults).
+- `endpoints`: `POST` (201, the signing `secret` returned this once), `GET`, `GET /:id`, `PUT /:id`,
+  `DELETE /:id[?force=true]` (409 while enabled rules use it, unless forced), `GET /:id/health` (S5-F8: breaker and
+  deliveries), `POST /:id/rotate-secret` (S5-F9: 200 with the new `secret` returned this once and
+  `previous_secret_valid_until`). `POST` / `PUT` refuse a URL whose destination is not allowed:
+  `400 {error: "blocked_destination", reason, message}` ([webhook security](webhook-security.md)).
+- `rules`: `POST` (409 at `max_rules`), `GET[?enabled=]`, `GET /:id`, `PUT /:id`, `PATCH /:id {enabled}`, `DELETE /:id`.
+- `api-keys`: `POST` (201, the key returned this once), `GET`, `DELETE /:keyHash` (revoke).
+- `alerts` (S5-F7): `GET[?state=OK|PENDING|FIRING|RESOLVED]` every rule's current alert state and `counts` (from the rule
+  engine's Redis mirror, Postgres when it misses: `source`); `GET /history[?rule_id=&limit=]` the transitions, newest first.
+- `usage` (S5-F3): `GET ?from=YYYY-MM-DD&to=YYYY-MM-DD` (UTC days, inclusive; default the last 7, at most 35):
+  `{tenant, from, to, days: [{date, allowed, denied, payload}], totals}`. `allowed` = passed the ingest limit check,
+  `denied` = 429, `payload` = 413. Written by ingest-api every 100 ms (`usage:{tenant}:<yyyymmdd>` in the main Redis,
+  kept 35 days); counts not flushed when Redis is down are dropped (`ep_ingest_usage_dropped_total`). 400 bad range,
+  404 unknown tenant, 503 + `Retry-After` when Redis is down.
+
+Entities carry a `version` and `ETag: "<version>"`; writes take an optional `If-Match` (412 with `current_version`
+when stale). 400 bodies for limits, rules and endpoints list every field error: `{error: "invalid", errors: [{path, message}]}`.
+404 unknown tenant or entity; 503 + `Retry-After` when Postgres is down (nothing happened).
+
+- **What 2xx means:** the change and its `config.changed` event(s) committed together. Each event is published to
+  Kafka at least once (usually within milliseconds; later if Kafka is down, never lost). A non-2xx means nothing
+  happened and nothing is published.
 
 ### `config.changed` (topic, compacted, key = tenant id)
 
-Avro `config.changed-value` (`schemas/config/v1.avsc`): `event_id`, `tenant_id`, `version`, `changed_at`,
-`config_json` (the WHOLE config). Headers `event_id`, `version`, `outbox_id`, `content-type`. Consumers MUST:
+Avro `config.changed-value`, v2 since Stage 5 (`schemas/config/v2.avsc`, compatible with v1): `event_id`, `tenant_id`,
+`version` (= `tenants.config_version`, bumped by every admin write of the tenant, of any kind), `changed_at`,
+`config_json` (the WHOLE config document), and the rest of the snapshot: `limits_json` (effective limits),
+`endpoint_ids`; plus what changed: `kind`, `entity_id`, `entity_version`, `deleted`, `entity_json`. Secrets are never
+in it. Headers `event_id`, `version`, `kind`, `outbox_id`, `content-type`. Consumers MUST:
 
 - dedup on `event_id`: a message can be delivered more than once (relay crash between publish and mark);
 - apply only if `version` is greater than the one they hold (`applyIfNewer` in `packages/outbox`): with the default
   single relay messages of one tenant arrive in version order, but after a failover the last batch can be repeated.
+  Every event is a full snapshot, so skipping older ones loses nothing.
 
+## Webhooks (S5-F8, S5-F9)
+
+What a tenant's endpoint receives when an alert fires, resolves, or is summarized by a storm.
+
+```
+POST <endpoint url>
+Content-Type: application/json
+User-Agent: EventPulse-Webhooks/1
+Idempotency-Key: r_8f..:r_8f..:01J..:FIRING
+X-EventPulse-Delivery: a_01J...            (the action id)
+X-EventPulse-Attempt: 1                     (1, 2, ... across retries)
+X-EventPulse-Timestamp: 1733313600
+X-EventPulse-Signature: t=1733313600,v1=5257a869e7ec...[,v1=... during a secret rotation]
+
+{"type": "alert.firing" | "alert.resolved" | "alert.storm", "action_id", "idempotency_key", "tenant_id", "rule_id",
+ "rule_version", "alert_id", "transition", "seq", "severity", "window": {"start", "end"}, "value", "threshold",
+ "reason", "suppressed" (storm only), "created_at"}
+```
+
+- **Verify the signature** over the raw body bytes before parsing: `hex(HMAC-SHA256(secret, t + "." + rawBody))`
+  must equal one of the `v1` values (constant-time compare), and `t` must be within 5 minutes of your clock. The
+  secret is the `whsec_...` string the admin API returned. `verify()` in `packages/webhook-signing` does all of it;
+  details and a code sample in [webhook security](webhook-security.md#verifying-receivers).
+- **Dedup on `Idempotency-Key`.** Delivery is at least once: a retry after a timeout, a notifier restart or a DLQ
+  replay can send the same action again (same key, higher `X-EventPulse-Attempt`, new signature). Store the keys
+  you processed (24 h is enough: older actions are not delivered) and answer 2xx to a repeat.
+- **Order by `seq` within an `alert_id`.** A RESOLVED can arrive before a FIRING that was waiting on a retry.
+- **Answer fast.** 2xx = done. 408 / 429 / 5xx / timeouts are retried (10 s, 60 s, 5 min, honouring `Retry-After`),
+  other 4xx are not, and 410 three times in a row disables the endpoint. Redirects are followed at most twice, never
+  from https to http, and each hop must be an allowed destination. The response body is read up to 64 KiB and ignored.
 
 ## Query API (S4-F8, `services/query-api`, port 8050)
 

@@ -1,11 +1,11 @@
 {
   "suite": "ingest-api-e2e",
-  "generatedAt": "2026-12-03T07:01:53.620Z",
-  "commit": "40c509fb",
+  "generatedAt": "2026-12-04T09:18:10.888Z",
+  "commit": "80a85134",
   "dirty": true,
-  "sourceHash": "591e2d369457132a141e9a7e10ed09f5ffd4fd12631487f8ae9a3df888761eb6",
+  "sourceHash": "6069522a11b071c7c294008d78854e2b41715968950f815ff91bdc0bb552545b",
   "success": true,
-  "numTotalTests": 34,
+  "numTotalTests": 39,
   "tests": [
     {
       "file": "services/ingest-api/test/events-kafka-down.e2e-spec.ts",
@@ -160,6 +160,31 @@
     {
       "file": "services/ingest-api/test/idempotency.e2e-spec.ts",
       "title": "S3-F1 idempotent ingest (API + Kafka + Redis) metrics: ep_idem_requests_total by result, Redis latency, and /debug/stats idempotency section",
+      "status": "passed"
+    },
+    {
+      "file": "services/ingest-api/test/limiter-failure.e2e-spec.ts",
+      "title": "limiter failure policy through Toxiproxy (S5-F4) [G21.latency] latency 50 ms with a 5 ms budget: requests stay fast, decisions fall back to local; recovery goes back to Redis",
+      "status": "passed"
+    },
+    {
+      "file": "services/ingest-api/test/limiter-failure.e2e-spec.ts",
+      "title": "limiter failure policy through Toxiproxy (S5-F4) [G21.cut-open] Redis cut, policy open: every request is accepted (no 429 even past the burst), /readyz stays 200",
+      "status": "passed"
+    },
+    {
+      "file": "services/ingest-api/test/limiter-failure.e2e-spec.ts",
+      "title": "limiter failure policy through Toxiproxy (S5-F4) [G21.cut-closed] Redis cut, policy closed: 503 limiter_unavailable + Retry-After (never 429), /readyz 503; recovery: 202 and ready",
+      "status": "passed"
+    },
+    {
+      "file": "services/ingest-api/test/limiter-failure.e2e-spec.ts",
+      "title": "limiter failure policy through Toxiproxy (S5-F4) [G21.cut-local] Redis cut, policy local: the node enforces its fraction (burst 200 / 3 = 66, rate 100 / 3), /readyz stays 200",
+      "status": "passed"
+    },
+    {
+      "file": "services/ingest-api/test/limiter-failure.e2e-spec.ts",
+      "title": "Sentinel failover under load (S5-F4) [G21.failover] policy local, 20 s at ~60 req/s, failover after 5 s: no request fails; time back to Redis recorded",
       "status": "passed"
     },
     {

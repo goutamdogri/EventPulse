@@ -15,6 +15,12 @@ services:
   #   ingest-api / sink-clickhouse -> localhost:18081 (proxy "registry") -> host:8081    (Stage 3: C11, S3-F7 e2e tests;
   #                                 the registry runs in the Kafka compose project, so it is reached through the host)
   #   sink-clickhouse            -> localhost:18123 (proxy "ch")    -> clickhouse:8123 (Stage 4: W9, S4-F1 e2e tests)
+  #   Stage 5 (step 0):
+  #   sentinel clients           -> localhost:16380 (proxy "redis-replica") -> redis-replica:6379 (with "redis": both
+  #                                 data nodes proxied, so REDIS_VIA_TOXIPROXY=1 still goes through a proxy after a
+  #                                 failover; R3, R4, S5-F4 tests)
+  #   cache L2 (packages/cache)  -> localhost:16390 (proxy "redis-cache") -> redis-cache:6390 (S5-F5 tests, R6)
+  #   notifier                   -> localhost:18090 (proxy "webhook") -> host:8090 (tools/webhook-sim; R10)
   # The proxies are created through the HTTP API on :8474 by `make toxiproxy` (idempotent; recreating this
   # container loses them). Normal runs connect straight to :5434 / :6379. It shares the monitoring cores.
   toxiproxy:
@@ -27,6 +33,9 @@ services:
       - "16379:16379"     # the proxied Redis port
       - "18081:18081"     # the proxied Schema Registry port
       - "18123:18123"     # the proxied ClickHouse HTTP port
+      - "16380:16380"     # the proxied Redis replica port (Stage 5)
+      - "16390:16390"     # the proxied Redis cache port (Stage 5)
+      - "18090:18090"     # the proxied webhook simulator (Stage 5)
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:

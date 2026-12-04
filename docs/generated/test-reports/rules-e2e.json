@@ -1,0 +1,116 @@
+{
+  "suite": "rules-e2e",
+  "generatedAt": "2026-12-04T10:12:27.629Z",
+  "commit": "80a85134",
+  "dirty": true,
+  "sourceHash": "6069522a11b071c7c294008d78854e2b41715968950f815ff91bdc0bb552545b",
+  "success": true,
+  "numTotalTests": 21,
+  "tests": [
+    {
+      "file": "tests/rules/test/notifier.e2e-spec.ts",
+      "title": "notifier (S5-F8) [G23.matrix] the PRD matrix: success; transient then success via tier 1; permanent -> DLQ with class; timeout -> tiers then DLQ; big response capped; duplicate -> one effective delivery",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/notifier.e2e-spec.ts",
+      "title": "notifier (S5-F8) [G23.disabled] an endpoint disabled through the admin API: its actions go to the DLQ without a request (config.changed invalidates the cache)",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/notifier.e2e-spec.ts",
+      "title": "notifier (S5-F8) [G23.breaker] circuit breaker: 503 endpoint -> opens after 5; further actions deferred WITHOUT attempts; once the sim is ok a half-open probe closes it and everything is delivered",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/notifier.e2e-spec.ts",
+      "title": "notifier (S5-F8) [G25.notifier-bulkhead] bulkhead: one tenant's endpoint hangs; 3 healthy tenants keep their delivery latency (p99 within 2x baseline); the hung endpoint never exceeds its cap",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/notifier.e2e-spec.ts",
+      "title": "notifier (S5-F8) [G23.dlq-replay] DLQ replay (dlq-replay --source-topic): a fixed endpoint gets the action once; replaying an already-delivered key is skipped",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/notifier.e2e-spec.ts",
+      "title": "notifier (S5-F8) [G23.pipeline] the whole pipeline: rule engine -> outbox -> notifier -> receiver; every actions row ends delivered, none left pending",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/notifier.e2e-spec.ts",
+      "title": "notifier (S5-F8) [G23.restart] restart after a crash at notifier:after-deliver-before-mark: every action delivered, one effective delivery per key",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/notifier.e2e-spec.ts",
+      "title": "notifier (S5-F8) [G23.restart] restart after a crash at notifier:after-mark-before-commit: every action delivered, one effective delivery per key",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/rule-engine.e2e-spec.ts",
+      "title": "rule engine (S5-F7) [G22.golden] golden: the transitions written equal the state machine run window by window; a late update is not re-evaluated",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/rule-engine.e2e-spec.ts",
+      "title": "rule engine (S5-F7) admin API: current alert states from the engine's Redis mirror, Postgres when the mirror misses; history",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/rule-engine.e2e-spec.ts",
+      "title": "rule engine (S5-F7) [G22.replay] replay: offsets reset, the whole stream read again -> zero new transitions, duplicates counted",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/rule-engine.e2e-spec.ts",
+      "title": "rule engine (S5-F7) [G22.restart] restart after a crash at rule-engine:after-eval-before-tx: the transitions equal the uninterrupted run",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/rule-engine.e2e-spec.ts",
+      "title": "rule engine (S5-F7) [G22.restart] restart after a crash at rule-engine:after-tx-before-commit: the transitions equal the uninterrupted run",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/rule-engine.e2e-spec.ts",
+      "title": "rule engine (S5-F7) [G22.restart] restart after a crash at rule-engine:after-tx-before-offset: the transitions equal the uninterrupted run",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/rule-engine.e2e-spec.ts",
+      "title": "rule engine (S5-F7) [G22.restart] restart after a crash at rule-engine:after-offset: the transitions equal the uninterrupted run",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/rule-engine.e2e-spec.ts",
+      "title": "rule engine (S5-F7) [G22.reload] reload: disabling the FIRING absence rule through the admin API resolves it once (rule_disabled)",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/rule-engine.e2e-spec.ts",
+      "title": "rule engine (S5-F7) [G22.storm] alert storm: action rate 1/min -> the first action pending, the rest suppressed (recorded), one storm summary per minute",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/ssrf.e2e-spec.ts",
+      "title": "webhook security (S5-F9) [G24.register] registration: loopback, private, metadata, IPv6 loopback and a name resolving to a private address are refused, audited and counted",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/ssrf.e2e-spec.ts",
+      "title": "webhook security (S5-F9) [G24.redirect] redirect: a validated receiver redirecting to http://127.0.0.1:8090 is blocked at the redirect stage -> DLQ ssrf_blocked, audited",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/ssrf.e2e-spec.ts",
+      "title": "webhook security (S5-F9) [G24.rebinding] DNS rebinding: public at registration, 127.0.0.1 at connect -> blocked at the connect stage, nothing reaches 127.0.0.1",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/ssrf.e2e-spec.ts",
+      "title": "webhook security (S5-F9) [G23.signed] signatures: every delivery verifies at the receiver with the endpoint secret; after rotate-secret both secrets verify during the overlap, then only the new one",
+      "status": "passed"
+    }
+  ]
+}

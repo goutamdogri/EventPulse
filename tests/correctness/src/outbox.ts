@@ -45,7 +45,7 @@ export interface NodeProcess {
   kill(): Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
 }
 
-function spawnService(name: string, dir: string, env: Record<string, string>): NodeProcess {
+export function spawnService(name: string, dir: string, env: Record<string, string>): NodeProcess {
   const port = nextPort++;
   const log: string[] = [];
   const proc = spawn(process.execPath, ['dist/main.js'], {
@@ -129,6 +129,7 @@ export class OutboxLane {
   readonly serde = new ConfigChangedSerde(new RegistryClient({ url: process.env.SCHEMA_REGISTRY_URL ?? 'http://localhost:8081', timeoutMs: 5000 }));
   readonly lockKey = 1_000_000 + Math.floor(Math.random() * 1_000_000_000);
   private readonly procs: NodeProcess[] = [];
+  private readonly extraTenants: string[] = [];
 
   private constructor(readonly topic: string, readonly tenant: string) {
     this.pool.on('error', () => undefined);
@@ -142,8 +143,16 @@ export class OutboxLane {
     return lane;
   }
 
+  /** Another tenant of this lane (S5-F10 isolation tests), removed by cleanup() like the lane's own. */
+  async addTenant(tenantId: string): Promise<string> {
+    await this.pool.query('INSERT INTO tenants (tenant_id, name) VALUES ($1, $1)', [tenantId]);
+    this.extraTenants.push(tenantId);
+    return tenantId;
+  }
+
   admin(env: Record<string, string> = {}): NodeProcess {
-    const p = spawnService('admin-api', 'admin-api', { ADMIN_API_KEY: ADMIN_KEY, CONFIG_TOPIC: this.topic, DATABASE_URL: process.env.DATABASE_URL!, ...env });
+    // REDIS_URL: the usage counters (S5-F3) are read from the same test database ingest() writes them to.
+    const p = spawnService('admin-api', 'admin-api', { ADMIN_API_KEY: ADMIN_KEY, CONFIG_TOPIC: this.topic, DATABASE_URL: process.env.DATABASE_URL!, REDIS_URL: process.env.TEST_REDIS_URL ?? 'redis://localhost:6379/15', ...env });
     this.procs.push(p);
     return p;
   }
@@ -158,6 +167,24 @@ export class OutboxLane {
       RELAY_BACKOFF_INITIAL_MS: '100',
       RELAY_BACKOFF_MAX_MS: '2000',
       OUTBOX_GAUGE_POLL_MS: '250',
+      ...env,
+    });
+    this.procs.push(p);
+    return p;
+  }
+
+  /**
+   * ingest-api reading tenant config and API keys through the cache (S5-F5): AUTH_SOURCE=postgres, invalidated by
+   * this lane's config.changed topic. KAFKA_TOPIC must be a throw-away events topic (never events.raw).
+   */
+  ingest(env: Record<string, string> & { KAFKA_TOPIC: string }): NodeProcess {
+    const p = spawnService('ingest-api', 'ingest-api', {
+      DATABASE_URL: process.env.DATABASE_URL!,
+      AUTH_SOURCE: 'postgres',
+      CONFIG_TOPIC: this.topic,
+      REDIS_URL: process.env.TEST_REDIS_URL ?? 'redis://localhost:6379/15',
+      IDEM_KEY_PREFIX: `ci${randomUUID().slice(0, 6)}`,
+      RATE_LIMIT_ENABLED: 'false', // opt in per test (rate-limit.e2e-spec.ts)
       ...env,
     });
     this.procs.push(p);
@@ -188,7 +215,7 @@ export class OutboxLane {
     try {
       for (let i = 0; i < n; i++) {
         await c.query('BEGIN');
-        const config = { rate_limit_per_s: i + 1 };
+        const config = { retention_days: i + 1 };
         const up = await c.query(
           `INSERT INTO tenant_config (tenant_id, config, version) VALUES ($1, $2, 1)
            ON CONFLICT (tenant_id) DO UPDATE SET config = EXCLUDED.config, version = tenant_config.version + 1, updated_at = now()
@@ -245,8 +272,12 @@ export class OutboxLane {
   async cleanup() {
     await Promise.all(this.procs.map((p) => p.kill()));
     await this.pool.query('DELETE FROM outbox WHERE topic = $1', [this.topic]).catch(() => undefined);
-    await this.pool.query('DELETE FROM tenant_config WHERE tenant_id = $1', [this.tenant]).catch(() => undefined);
-    await this.pool.query('DELETE FROM tenants WHERE tenant_id = $1', [this.tenant]).catch(() => undefined);
+    // Stage 5 (S5-F6): everything the admin API can write for the tenant, children first.
+    const tenants = [this.tenant, ...this.extraTenants];
+    for (const t of ['rules', 'webhook_endpoints', 'api_keys', 'tenant_limits', 'tenant_config']) {
+      await this.pool.query(`DELETE FROM ${t} WHERE tenant_id = ANY($1)`, [tenants]).catch(() => undefined);
+    }
+    await this.pool.query('DELETE FROM tenants WHERE tenant_id = ANY($1)', [tenants]).catch(() => undefined);
     await deleteTopic(this.topic);
     await this.pool.end();
   }

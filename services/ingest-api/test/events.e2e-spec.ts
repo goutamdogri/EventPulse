@@ -105,5 +105,5 @@ describe('POST /v1/events -> Kafka', () => {
   });
 
   it('readyz reports Kafka up', () =>
-    request(app.getHttpServer()).get('/readyz').expect(200, { ok: true, kafka: 'up', schema: 'ready' }));
+    request(app.getHttpServer()).get('/readyz').expect(200, { ok: true, kafka: 'up', schema: 'ready', limiter: 'disabled' })); // S5-F4: the limiter's policy (off in this suite)
 });

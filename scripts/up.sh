@@ -3,7 +3,9 @@
 #   Postgres + Redis + observability containers, the 3 Kafka brokers + topics + Schema Registry, migrations, schema
 #   registration (make schemas), tenants (scripts/seed-tenants.sh), build, sink-clickhouse (group sink-clickhouse ->
 #   ClickHouse events_raw: the only events sink since S4-F9), ingest-api, and, when their .env exists, admin-api +
-#   outbox-relay (S3-F4), the processor (S4-F2) and the query API (S4-F8). ClickHouse is migrated (make ch-migrate).
+#   outbox-relay (S3-F4), the processor (S4-F2) and the query API (S4-F8), the rule engine (S5-F7) and the notifier
+#   (S5-F8). ClickHouse is migrated (make ch-migrate). In dev the webhook simulator runs on :8090 too (WEBHOOK_SIM=0
+#   skips it).
 # The Node processes run in the background; pids and logs go to .run/. Stop them with make down (scripts/down.sh).
 # Uses each service's .env (services/<name>/.env).
 set -euo pipefail
@@ -11,7 +13,7 @@ cd "$(dirname "$0")/.."
 RUN=.run; mkdir -p "$RUN"
 
 running() { [ -f "$RUN/$1.pid" ] && kill -0 "$(cat "$RUN/$1.pid")" 2>/dev/null; }
-if running ingest-api || running admin-api || running outbox-relay || running sink-clickhouse || running processor || running query-api; then echo "already running (make down to stop)"; exit 1; fi
+if running ingest-api || running admin-api || running outbox-relay || running sink-clickhouse || running processor || running query-api || running rule-engine || running notifier || running webhook-sim; then echo "already running (make down to stop)"; exit 1; fi
 
 echo "[1/6] Postgres + ClickHouse + observability"
 docker compose -f infra/compose/docker-compose.yml up -d >/dev/null   # runtime + monitoring + test groups (one project)
@@ -41,6 +43,7 @@ echo "[4/6] build"
 pnpm --filter @eventpulse/ingest-api build >/dev/null
 pnpm --filter @eventpulse/admin-api --filter @eventpulse/outbox-relay build >/dev/null
 pnpm --filter @eventpulse/sink-clickhouse --filter @eventpulse/processor --filter @eventpulse/query-api build >/dev/null
+pnpm --filter @eventpulse/rule-engine --filter @eventpulse/notifier --filter @eventpulse/webhook-signing build >/dev/null
 
 start() { # name dir port
   (cd "services/$2" && exec node --env-file=.env dist/main.js) >"$RUN/$1.log" 2>&1 &
@@ -53,10 +56,17 @@ echo "[5/6] sink-clickhouse (groups sink-clickhouse, -late, -agg, :8030)"
 start sink-clickhouse sink-clickhouse 8030
 echo "[6/6] ingest-api (:8000)"
 start ingest-api ingest-api 8000
-# S3-F4: tenant config admin API and the outbox relay; S4-F2: the processor; S4-F8: the query API (each skipped
-# without its .env).
-for svc in "admin-api 8020" "outbox-relay 8021" "processor 8040" "query-api 8050"; do
+# S3-F4: tenant config admin API and the outbox relay; S4-F2: the processor; S4-F8: the query API; S5: the rule
+# engine and the notifier (each skipped without its .env).
+for svc in "admin-api 8020" "outbox-relay 8021" "processor 8040" "query-api 8050" "rule-engine 8060" "notifier 8070"; do
   set -- $svc
   if [ -f "services/$1/.env" ]; then echo "[+] $1 (:$2)"; start "$1" "$1" "$2"; else echo "[skip] $1: no services/$1/.env (copy .env.example)"; fi
 done
+# S5-F8: the webhook simulator for local endpoints (dev only; the notifier needs the dev SSRF settings to reach it)
+if [ "${WEBHOOK_SIM:-1}" != 0 ] && [ "${NODE_ENV:-}" != production ]; then
+  echo "[+] webhook-sim (:8090, dev)"
+  (cd tools/webhook-sim && exec node src/cli.ts --port 8090) >"$RUN/webhook-sim.log" 2>&1 &
+  echo $! >"$RUN/webhook-sim.pid"
+  for i in $(seq 1 30); do curl -sf localhost:8090/_health >/dev/null && break; [ "$i" = 30 ] && echo "webhook-sim not up after 30 s, see $RUN/webhook-sim.log"; sleep 1; done
+fi
 echo "pipeline up. logs: $RUN/*.log   lag: scripts/lag.sh   audit: make audit   stop: make down"

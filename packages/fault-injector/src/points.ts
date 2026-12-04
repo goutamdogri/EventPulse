@@ -20,7 +20,7 @@ export const CRASH_POINTS = [
   { name: 'dlq:after-dlq-publish-before-meta', component: 'dlq', description: 'sink-clickhouse: dead letter acknowledged by events.dlq, no dlq_meta row, source offset not committed' },
   { name: 'dlq:after-meta-before-commit', component: 'dlq', description: 'sink-clickhouse: dead letter in events.dlq and dlq_meta, source offset not committed' },
   { name: 'replay:after-produce-before-mark', component: 'replay', description: 'dlq-replay: dead letter re-injected into the source topic (acked), dlq_meta row not marked as replayed' },
-  { name: 'admin:after-update-before-commit', component: 'admin', description: 'admin-api: tenant_config updated and outbox row inserted, transaction not committed' },
+  { name: 'admin:after-update-before-commit', component: 'admin', description: 'admin-api: an admin write (config, limits, rule, endpoint, API key) done and its outbox row(s) inserted, transaction not committed' },
   { name: 'relay:before-publish', component: 'relay', description: 'outbox-relay: rows claimed (attempts + 1 committed) and locked, nothing produced' },
   { name: 'relay:after-publish-before-mark', component: 'relay', description: 'outbox-relay: batch acknowledged by Kafka, published_at not set' },
   { name: 'relay:after-mark-before-commit', component: 'relay', description: 'outbox-relay: batch acknowledged, published_at set, transaction not committed' },
@@ -39,6 +39,14 @@ export const CRASH_POINTS = [
   { name: 'processor:after-checkpoint-before-emit', component: 'processor', description: 'processor: checkpoint committed with pending emissions in it, those emissions not produced' },
   { name: 'processor:after-emit-before-checkpoint', component: 'processor', description: 'processor: aggregate records acked by aggregates.out, the newer state not checkpointed' },
   { name: 'processor:after-side-output-before-checkpoint', component: 'processor', description: 'processor: late records acked by events.late, the newer state not checkpointed' },
+  // Stage 5 (S5-F7): the rule engine (aggregates.out -> alerts / alert_transitions, offsets in Postgres).
+  { name: 'rule-engine:after-eval-before-tx', component: 'rule-engine', description: 'rule-engine: closed windows evaluated in memory (transitions computed), nothing written' },
+  { name: 'rule-engine:after-tx-before-commit', component: 'rule-engine', description: 'rule-engine: transitions, alert states, actions and their outbox rows written inside the open transaction, not committed' },
+  { name: 'rule-engine:after-tx-before-offset', component: 'rule-engine', description: 'rule-engine: alert states and transitions committed, consumer offsets not saved' },
+  { name: 'rule-engine:after-offset', component: 'rule-engine', description: 'rule-engine: states, transitions and offsets committed' },
+  // Stage 5 (S5-F8): the notifier (actions.pending -> webhook, action_log dedup, manual commits).
+  { name: 'notifier:after-deliver-before-mark', component: 'notifier', description: 'notifier: webhook answered 2xx, action_log not marked delivered, offset not committed (delivered again on restart: the receiver dedups by Idempotency-Key)' },
+  { name: 'notifier:after-mark-before-commit', component: 'notifier', description: 'notifier: action_log marked (delivered / failed / dlq), offset not committed (the message comes again and is skipped as a duplicate)' },
 ] as const satisfies readonly CrashPointInfo[];
 
 export type CrashPointName = (typeof CRASH_POINTS)[number]['name'];

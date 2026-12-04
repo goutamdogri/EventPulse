@@ -38,7 +38,7 @@ help: ## List targets
 
 # --- Pipeline ---
 .PHONY: up down lag audit reset retire-pg-sink pg-drop-archive
-up: ## Whole pipeline: containers (ClickHouse too), topics, migrations, schemas, tenants, build, ingest-api, admin-api, outbox-relay, sink-clickhouse, processor, query-api
+up: ## Whole pipeline: containers (ClickHouse too), topics, migrations, schemas, tenants, build, ingest-api, admin-api, outbox-relay, sink-clickhouse, processor, query-api, rule-engine, notifier (+ webhook-sim in dev; WEBHOOK_SIM=0 skips it)
 	scripts/up.sh
 down: ## Stop the services gracefully (containers keep running)
 	scripts/down.sh
@@ -56,11 +56,11 @@ pg-drop-archive: ## DESTRUCTIVE: drop events_stage3_archive (the Stage 1-3 event
 
 # --- Infrastructure ---
 .PHONY: infra-up infra-down runtime-up monitoring-up monitoring-down test-infra-up test-infra-down kafka-up kafka-down toxiproxy
-infra-up: ## All core containers: runtime (Postgres, Redis, ClickHouse) + monitoring + test tooling (then make toxiproxy)
+infra-up: ## All core containers: runtime (Postgres, Redis ep-main + Sentinels, redis-cache, ClickHouse) + monitoring + test tooling (then make toxiproxy)
 	$(COMPOSE_CORE) up -d
 infra-down: ## Stop and remove the core containers (data volumes are kept)
 	$(COMPOSE_CORE) down
-runtime-up: ## Only the runtime group: Postgres, Redis, ClickHouse (docker-compose.runtime.yml)
+runtime-up: ## Only the runtime group: Postgres, Redis (ep-main + Sentinels, redis-cache), ClickHouse (docker-compose.runtime.yml)
 	COMPOSE_IGNORE_ORPHANS=true $(COMPOSE_RUNTIME) up -d
 monitoring-up: ## Start the monitoring group: Prometheus, node_exporter, Grafana, renderer, postgres/redis exporters
 	$(COMPOSE_CORE) up -d $(call group_services,monitoring)
@@ -81,11 +81,79 @@ define toxi_proxy
 	         -d '{"name":"$(1)","listen":"0.0.0.0:$(2)","upstream":"$(3)","enabled":true}' >/dev/null \
 	       && echo 'toxiproxy: proxy "$(1)" created'; }
 endef
-toxiproxy: ## Create the Toxiproxy proxies if missing: "pg" (:15434), "redis" (:16379), "registry" (:18081), "ch" (:18123)
+toxiproxy: ## Create the Toxiproxy proxies if missing: "pg" (:15434), "redis" (:16379), "redis-replica" (:16380), "redis-cache" (:16390), "registry" (:18081), "ch" (:18123), "webhook" (:18090)
 	$(call toxi_proxy,pg,15434,postgres:5432)
 	$(call toxi_proxy,redis,16379,redis:6379)
+	$(call toxi_proxy,redis-replica,16380,redis-replica:6379)
+	$(call toxi_proxy,redis-cache,16390,redis-cache:6390)
 	$(call toxi_proxy,registry,18081,host.docker.internal:8081)
 	$(call toxi_proxy,ch,18123,clickhouse:8123)
+	$(call toxi_proxy,webhook,18090,host.docker.internal:8090)
+
+# --- Redis (Stage 5 step 0: "ep-main" = primary + replica + 3 Sentinels; redis-cache = config cache L2) ---
+.PHONY: webhook-security-e2e redis-cli redis-sentinel-info redis-failover redis-failback redis-cache-cli redis-bench redis-test-int cache-test-int cache-e2e ratelimit-e2e limiter-failure-e2e isolation-test seed-isolation-tenants rule-engine-start rules-e2e webhook-sim notifier-start notifier-e2e ratelimit-test-int limiter-bench limiter-bench-smoke
+redis-cli: ## redis-cli on the CURRENT primary of ep-main (asks Sentinel; ARGS="info replication" for one command)
+	scripts/redis.sh cli $(ARGS)
+redis-sentinel-info: ## Primary of ep-main, replica link and offset, what each of the 3 sentinels believes
+	scripts/redis.sh info
+redis-failover: ## Force a Sentinel failover of ep-main and wait for the new primary (prints how long it took)
+	scripts/redis.sh failover
+redis-failback: ## Make ep-redis (:6379) the primary again: REDIS_MODE=standalone services need it after a failover
+	scripts/redis.sh failback
+redis-cache-cli: ## redis-cli on redis-cache (:6390, allkeys-lru)
+	docker exec -it ep-redis-cache redis-cli -p 6390 $(ARGS)
+redis-bench: ## redis-benchmark against the ep-main primary: make redis-bench [ARGS="-q -n 200000 -t incr -P 16"]
+	scripts/redis.sh bench $(ARGS)
+cache-test-int: toxiproxy ## packages/cache integration tests (S5-F5): redis-cache L2 scripts, cross-node lease, L2 cut off via Toxiproxy
+	pnpm --filter @eventpulse/cache build >/dev/null
+	pnpm --filter @eventpulse/cache test:integration
+cache-e2e: migrate-test ## Config cache end to end (S5-F5): admin-api + relay + ingest-api; invalidation lag, revoke -> 401, lost-invalidation bound, hit ratio
+	pnpm --filter @eventpulse/correctness-tests pretest:e2e >/dev/null
+	cd tests/correctness && npx vitest run --config ./vitest.config.e2e.ts test/cache-invalidation.e2e-spec.ts
+ratelimit-e2e: migrate-test ## Ingest rate limit end to end (S5-F1): admin-api + relay + ingest-api; 20 of 30, limits change, 413; then 3 nodes direct + lease (tests/isolation)
+	pnpm --filter @eventpulse/correctness-tests pretest:e2e >/dev/null
+	cd tests/correctness && npx vitest run --config ./vitest.config.e2e.ts test/rate-limit.e2e-spec.ts
+	cd tests/isolation && npx vitest run --config ./vitest.config.e2e.ts test/multi-node.e2e-spec.ts
+limiter-failure-e2e: toxiproxy ## Limiter failure policy (S5-F4): Toxiproxy latency / cut per policy, recovery, a Sentinel failover under load (fails back after) -> docs/generated/limiter-failure.json
+	pnpm --filter @eventpulse/ingest-api build >/dev/null
+	cd services/ingest-api && npx vitest run --config ./vitest.config.e2e.ts test/limiter-failure.e2e-spec.ts
+isolation-test: migrate-test ## Noisy neighbor (S5-F10): baseline / flood limits off / flood limits on, 60 s phases (SHORT=1: 20 s) -> docs/generated/isolation.json
+	pnpm --filter @eventpulse/isolation-tests pretest:e2e >/dev/null
+	cd tests/isolation && $(if $(SHORT),SHORT=1) npx vitest run --config ./vitest.config.e2e.ts test/noisy-neighbor.e2e-spec.ts
+isolation-e2e: migrate-test ## tests/isolation (G19 multi-node, G25 noisy neighbor; SHORT=1: 20 s phases); writes the isolation-e2e report and docs/generated/isolation.json
+	@mkdir -p $(REPORT_TMP)
+	pnpm --filter @eventpulse/isolation-tests pretest:e2e >/dev/null
+	$(if $(SHORT),SHORT=1) pnpm --filter @eventpulse/isolation-tests test:e2e $(call json_report,isolation-e2e); $(call stamp,isolation-e2e)
+seed-isolation-tenants: ## Tenants + keys for loadtests/k6/multi-tenant.js (dev database, admin API on :8020) -> .run/isolation-tenants.env
+	scripts/seed-isolation-tenants.sh $(N)
+rule-engine-start: ## Rule engine on :8060 (services/rule-engine/.env), foreground (S5-F7)
+	pnpm --filter @eventpulse/rule-engine build >/dev/null && cd services/rule-engine && node --env-file=.env dist/main.js
+rules-e2e: migrate-test ## tests/rules end to end (S5-F7..F9, G22-G24): rule engine, notifier, webhook security; writes the rules-e2e report
+	@mkdir -p $(REPORT_TMP)
+	pnpm --filter @eventpulse/rules-tests pretest:e2e >/dev/null
+	pnpm --filter @eventpulse/rules-tests test:e2e $(call json_report,rules-e2e); $(call stamp,rules-e2e)
+webhook-sim: ## Webhook receiver with runtime modes on :8090 (S5-F8): POST /_control {mode, path?}, GET /_received; ARGS="--secrets whsec_..." verifies signatures (S5-F9)
+	pnpm --filter @eventpulse/webhook-signing build >/dev/null && cd tools/webhook-sim && node src/cli.ts --port $(or $(PORT),8090) $(ARGS)
+notifier-start: ## Notifier on :8070 (services/notifier/.env), foreground (S5-F8)
+	pnpm --filter @eventpulse/notifier build >/dev/null && cd services/notifier && node --env-file=.env dist/main.js
+webhook-security-e2e: migrate-test ## Webhook security suite (S5-F9): SSRF blocks at register / redirect / connect (DNS rebinding), signatures and secret rotation at the sim
+	pnpm --filter @eventpulse/rules-tests pretest:e2e >/dev/null
+	cd tests/rules && npx vitest run --config ./vitest.config.e2e.ts test/ssrf.e2e-spec.ts
+notifier-e2e: migrate-test ## Notifier end to end (S5-F8): outcomes, timeouts, caps, duplicates, dlq, restart at each crash point
+	pnpm --filter @eventpulse/rules-tests pretest:e2e >/dev/null
+	cd tests/rules && npx vitest run --config ./vitest.config.e2e.ts test/notifier.e2e-spec.ts
+ratelimit-test-int: ## packages/ratelimit integration tests (S5-F2): Lua scripts vs in-memory oracle, 100x50 concurrency, expiry (Redis db 15)
+	pnpm --filter @eventpulse/ratelimit build >/dev/null
+	pnpm --filter @eventpulse/ratelimit test:integration
+limiter-bench: ## Limiter benchmark (S5-F2): make limiter-bench ARGS="--algorithms fixed,sliding,token,sliding-log,lease --pattern bursty --tenants 100 --duration 30s --concurrency 64" -> docs/generated/limiter-bench/
+	pnpm --filter @eventpulse/ratelimit build >/dev/null
+	node tools/limiter-bench/src/cli.ts $(ARGS)
+limiter-bench-smoke: ## Bench smoke: every limiter 1 s against Redis db 15, the report is valid JSON (CI)
+	pnpm --filter @eventpulse/ratelimit build >/dev/null
+	pnpm --filter @eventpulse/limiter-bench test:integration
+redis-test-int: ## packages/redis integration tests against the running Sentinel group (forces failovers, then fails back)
+	pnpm --filter @eventpulse/redis build >/dev/null
+	pnpm --filter @eventpulse/redis test:integration
 
 # --- ClickHouse (S4-F1: clickhouse/migrations, tools/ch-migrate, docs/runbooks/clickhouse-sink-lag.md) ---
 .PHONY: ch-up ch-client ch-migrate ch-migrate-test ch-status ch-parts ch-reset
@@ -178,11 +246,14 @@ dlq-replay: ## DLQ tool: make dlq-replay ARGS="replay --error-class PERMANENT_DB
 	node tools/dlq-replay/src/cli.ts $(or $(ARGS),--help)
 
 # --- Tenant config and outbox (S3-F4: services/admin-api, services/outbox-relay, docs/runbooks/outbox-stuck.md) ---
-.PHONY: seed-tenants admin-start relay-start outbox sink-ch-start sink-ch-stats proc-start proc-stats processor-backfill processor-checkpoints processor-reset query-start freshness
+.PHONY: seed-tenants admin-start admin-test-int relay-start outbox sink-ch-start sink-ch-stats proc-start proc-stats processor-backfill processor-checkpoints processor-reset query-start freshness
 seed-tenants: ## Insert the tenants of ingest-api's API_KEYS into `tenants` (idempotent)
 	scripts/seed-tenants.sh
 admin-start: ## admin-api on :8020 (services/admin-api/.env), foreground
 	$(ADMIN) start:prod
+admin-test-int: migrate-test ## admin-api integration tests (S5-F6): every write = one transaction + outbox row, against the Postgres test database
+	$(ADMIN) build >/dev/null
+	$(ADMIN) test:integration
 relay-start: ## outbox-relay on :8021 (services/outbox-relay/.env), foreground; a 2nd one: PORT=8022 stands by
 	$(RELAY) start:prod
 proc-start: ## processor (Path B) on :8040 (services/processor/.env), foreground
@@ -209,16 +280,25 @@ outbox: ## Outbox backlog, oldest unpublished age, relay leader (from the relay'
 	@curl -sf localhost:8021/debug/stats | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(JSON.stringify({leader:j.is_leader,backlog:j.backlog,published:j.relay.published,republished:j.relay.republished,failed_cycles:j.relay.failedCycles,last_error:j.relay.lastError},null,2))})' || echo "outbox-relay not reachable on :8021"
 
 # --- Build and run single services ---
-.PHONY: build api-start api-start-pinned
+.PHONY: build api-start api-start-pinned api-multi api-multi-stop
 build: ## Build the shared packages and the services
 	$(API) build && $(ADMIN) build && $(RELAY) build && $(CHSINK) build && $(PROC) build && $(QAPI) build
 api-start: ## ingest-api on :8000 (services/ingest-api/.env), foreground
 	$(API) start:prod
 api-start-pinned: ## Same, pinned with taskset to SERVER_CPUS (default 0,6)
 	$(API) start:pinned
+N ?= 3
+api-multi: ## S5-F1: N ingest-api nodes (default 3) on :8000.. in the background, sharing the Redis buckets; logs .run/api-multi/; make api-multi-stop
+	@mkdir -p .run/api-multi
+	@for i in $$(seq 0 $$(($(N) - 1))); do port=$$((8000 + i)); \
+	  (cd services/ingest-api && PORT=$$port nohup node --env-file=.env dist/main.js > ../../.run/api-multi/$$port.log 2>&1 & echo $$! > ../../.run/api-multi/$$port.pid); \
+	  echo "ingest-api :$$port pid $$(cat .run/api-multi/$$port.pid), log .run/api-multi/$$port.log"; done
+	@echo "no load balancer: clients round-robin over http://localhost:8000 .. :$$((8000 + $(N) - 1))"
+api-multi-stop: ## Stop the nodes started by api-multi (SIGTERM, graceful drain)
+	@for f in .run/api-multi/*.pid; do [ -f "$$f" ] || continue; kill -TERM $$(cat $$f) 2>/dev/null && echo "stopped $$(basename $$f .pid)"; done; true
 
 # --- Tests ---
-.PHONY: test test-e2e test-e2e-ch stream stream-test stream-e2e correctness crash-matrix test-all guarantees
+.PHONY: test test-e2e test-e2e-ch stream stream-test stream-e2e correctness crash-matrix test-all guarantees stage5-unit
 test: ## Unit tests of every package, service, tool and the correctness suite (no infrastructure)
 	pnpm --filter "./packages/*" build >/dev/null
 	pnpm $(UNIT_PACKAGES) --workspace-concurrency=1 test
@@ -247,7 +327,15 @@ correctness: toxiproxy migrate-test ch-migrate-test ## Correctness suite (crash 
 	$(CORRECTNESS) test:e2e $(call json_report,correctness); $(call stamp,correctness)
 crash-matrix: toxiproxy migrate-test ch-migrate-test ## Only the crash matrix; one point: make crash-matrix ONLY=raw-sink:after-insert-before-commit
 	$(if $(ONLY),CRASH_MATRIX_ONLY=$(ONLY)) $(CORRECTNESS) crash-matrix
-test-all: test stream-test test-e2e stream-e2e correctness guarantees ## Everything above, in order
+stage5-unit: ## Stage 5 unit tables that prove guarantees (G19 limiter properties, G21 policies, G24 SSRF ranges); writes ratelimit-unit, ssrf-guard-unit
+	@mkdir -p $(REPORT_TMP)
+	pnpm --filter @eventpulse/ratelimit --filter @eventpulse/ssrf-guard build >/dev/null
+	pnpm --filter @eventpulse/ratelimit test $(call json_report,ratelimit-unit); $(call stamp,ratelimit-unit)
+	pnpm --filter @eventpulse/ssrf-guard test $(call json_report,ssrf-guard-unit); $(call stamp,ssrf-guard-unit)
+test-all: test stream-test stage5-unit test-e2e stream-e2e correctness ## Everything above, in order (Stage 5: + rules-e2e, isolation-e2e SHORT=1), then guarantees
+	$(MAKE) rules-e2e
+	$(MAKE) isolation-e2e SHORT=1
+	$(MAKE) guarantees
 guarantees: ## Every claim of docs/delivery-guarantees.md proved by a passing, current test; crash matrix complete; no Postgres events outside the archive (what CI runs)
 	pnpm --filter @eventpulse/fault-injector build >/dev/null
 	scripts/check-no-pg-events.sh

@@ -8,7 +8,7 @@ scrape_configs:
     scrape_interval: 1s
     scrape_timeout: 1s
     static_configs:
-      - targets: ["host.docker.internal:8000"]
+      - targets: ["host.docker.internal:8000", "host.docker.internal:8001", "host.docker.internal:8002"] # 8001-8002: make api-multi (S5-F1)
 
   # S4-F9: the Stage 2-3 job eventpulse-consumer-sink (consumer-sink on :8001-8012, group sink-postgres) was removed
   # with the service. Its series stay in Prometheus until they age out; the Stage 2 / 3 dashboards read them.
@@ -46,6 +46,18 @@ scrape_configs:
     static_configs:
       - targets: ["host.docker.internal:8050"]
 
+  # Stage 5 (S5-F8): the notifier (ep_notifier_*).
+  - job_name: eventpulse-notifier
+    scrape_interval: 5s
+    static_configs:
+      - targets: ["host.docker.internal:8070"]
+
+  # Stage 5 (S5-F7): the rule engine (ep_rule_*, ep_rule_engine_is_leader); 8061 = a standby.
+  - job_name: eventpulse-rule-engine
+    scrape_interval: 5s
+    static_configs:
+      - targets: ["host.docker.internal:8060", "host.docker.internal:8061"]
+
   # Stage 4: ClickHouse's built-in exporter (same compose network: the service name works).
   - job_name: clickhouse
     scrape_interval: 2s
@@ -76,6 +88,25 @@ scrape_configs:
     scrape_timeout: 1s
     static_configs:
       - targets: ["redis-exporter:9121"]
+
+  # Stage 5 (step 0): the other Redis nodes through the SAME redis_exporter, in multi-target mode (/scrape?target=).
+  # instance = the node, so dashboards can tell the primary of the moment (redis_instance_info{role}) from the
+  # replica and from the cache. job="redis" on purpose: one job, one set of panels.
+  - job_name: redis-nodes
+    scrape_interval: 1s
+    scrape_timeout: 1s
+    metrics_path: /scrape
+    static_configs:
+      - targets: ["redis://redis-replica:6379", "redis://redis-cache:6390"]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: redis-exporter:9121
+      - target_label: job
+        replacement: redis
 
   # K4: kafka-exporter container (leader / ISR / offsets per topic partition). Defined in docker-compose.kafka.yml.
   - job_name: kafka

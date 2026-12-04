@@ -3,9 +3,11 @@
 //   Authorization: Bearer <key>      the only way a request names its tenant: no endpoint takes a tenant parameter
 //   api_keys (Postgres)              key_hash = sha256(key) hex -> tenant_id (db/migrations/0010_api_keys.sql); keys
 //                                    are never stored in clear. Revoked keys (revoked_at set) do not resolve.
-//   cache                            positive answers for AUTH_CACHE_TTL_MS (30 s), negative ones for a shorter time
-//                                    (5 s), so a burst of bad keys does not become a burst of queries, and a newly
-//                                    issued key works within seconds. A revocation takes effect within the TTL.
+//   cache (S5-F5)                    packages/cache, key key:{sha256}: L1 + redis-cache, positive answers for
+//                                    AUTH_CACHE_TTL_MS (30 s) +- 20 %, negative ones for AUTH_NEG_TTL_MS (5 s), so a
+//                                    burst of bad keys does not become a burst of queries. A revocation is pushed by
+//                                    config.changed (kind api_key, ConfigInvalidator) and takes effect within the
+//                                    invalidation lag; the TTL bounds it if that event is lost.
 //   static                           API_KEYS=key:tenant,... (the Stage 1-3 mechanism), for tests and as a fallback
 //
 // Reserved tenants (RESERVED_TENANTS, "__probe" for the freshness prober) are real tenants for auth, but are left
@@ -13,6 +15,8 @@
 
 import { createHash } from 'node:crypto';
 import type { Pool } from 'pg';
+import { CacheAside, envNumber, sharedCacheOptions } from '@eventpulse/cache';
+import type { CacheDeps, CacheEnvConfig } from '@eventpulse/cache';
 
 export const PROBE_TENANT = '__probe';
 export const RESERVED_TENANTS: readonly string[] = [PROBE_TENANT];
@@ -51,41 +55,104 @@ export class StaticKeyResolver implements KeyResolver {
   }
 }
 
+export const API_KEY_CACHE = 'key';
+
+/**
+ * One statement: the key's tenant and the tenant's config_version. A revoked key is a negative answer WITH the
+ * version, so it is cached (negativeTtl) right after the invalidation that announced the revocation.
+ */
+export const API_KEY_SQL = `SELECT k.tenant_id, k.revoked_at IS NOT NULL AS revoked, t.config_version
+  FROM api_keys k JOIN tenants t USING (tenant_id) WHERE k.key_hash = $1`;
+
+export interface ApiKeyCacheConfig {
+  ttlMs: number;
+  negativeTtlMs: number;
+  jitter: number;
+}
+
+type Env = Record<string, string | undefined>;
+
+/** AUTH_CACHE_TTL_MS (30 s; 0 = no caching, every request reads Postgres), AUTH_NEG_TTL_MS (5 s), AUTH_CACHE_JITTER (0.2). */
+export function apiKeyCacheConfigFromEnv(env: Env = process.env): ApiKeyCacheConfig {
+  return {
+    ttlMs: envNumber(env, 'AUTH_CACHE_TTL_MS', 30_000, 0),
+    negativeTtlMs: envNumber(env, 'AUTH_NEG_TTL_MS', 5_000, 1),
+    jitter: envNumber(env, 'AUTH_CACHE_JITTER', 0.2, 0, 0.99),
+  };
+}
+
+/**
+ * key:{sha256(key)} -> tenant id | null. Stale-while-error is off: a key must never outlive a failing store.
+ * ttlMs 0 = no caching (no L1, no L2; single-flight and the origin cap still apply): every request reads Postgres.
+ */
+export function createApiKeyCache(pool: Pick<Pool, 'query'>, shared: CacheEnvConfig, c: ApiKeyCacheConfig, deps: CacheDeps = {}, clock?: { now(): number }): CacheAside<string> {
+  const off = c.ttlMs === 0;
+  return new CacheAside<string>(
+    {
+      ...sharedCacheOptions(shared, c.jitter),
+      ...(off ? { crossNodeLease: false as const } : {}),
+      name: API_KEY_CACHE,
+      l1: off ? false : { maxEntries: shared.l1MaxEntries, ttlMs: c.ttlMs },
+      ttlMs: c.ttlMs,
+      negativeTtlMs: c.negativeTtlMs,
+      staleMaxAgeMs: 0,
+      refreshAhead: false,
+      clock,
+      load: async (hash) => {
+        const r = await pool.query(API_KEY_SQL, [hash]);
+        const row = r.rows[0];
+        if (!row) return null;
+        return { value: row.revoked ? null : (row.tenant_id as string), version: Number(row.config_version ?? 0) };
+      },
+    },
+    off ? { metrics: deps.metrics } : deps,
+  );
+}
+
 export interface PgResolverOptions {
   ttlMs?: number;
   negativeTtlMs?: number;
   /** Entries kept at most (a flood of random keys must not grow the cache without bound). */
   maxEntries?: number;
   now?: () => number;
+  /** A cache built by createApiKeyCache (L2, metrics, invalidation); the options above build an L1-only one. */
+  cache?: CacheAside<string>;
 }
 
-/** api_keys in Postgres, behind a TTL cache keyed by the key's hash. */
-export class PgKeyResolver implements KeyResolver {
-  private readonly cache = new Map<string, { tenant: string | null; until: number }>();
-  private readonly ttl: number;
-  private readonly negTtl: number;
-  private readonly max: number;
-  private readonly now: () => number;
-  lookups = 0;
+const L1_ONLY: CacheEnvConfig = {
+  mode: 'singleflight',
+  l2: 'off',
+  redis: undefined as never,
+  l1MaxEntries: 10_000,
+  originConcurrency: 16,
+  originTimeoutMs: 2_000,
+  originQueueTimeoutMs: 1_000,
+};
 
-  constructor(private readonly pool: Pick<Pool, 'query'>, o: PgResolverOptions = {}) {
-    this.ttl = o.ttlMs ?? 30_000;
-    this.negTtl = o.negativeTtlMs ?? 5_000;
-    this.max = o.maxEntries ?? 10_000;
-    this.now = o.now ?? Date.now;
+/** api_keys in Postgres behind the key:{sha256} cache. Throws (CacheOriginError / CacheOverloadError) when the store fails. */
+export class PgKeyResolver implements KeyResolver {
+  readonly cache: CacheAside<string>;
+
+  constructor(pool: Pick<Pool, 'query'>, o: PgResolverOptions = {}) {
+    this.cache =
+      o.cache ??
+      createApiKeyCache(
+        pool,
+        { ...L1_ONLY, l1MaxEntries: o.maxEntries ?? 10_000 },
+        { ttlMs: o.ttlMs ?? 30_000, negativeTtlMs: o.negativeTtlMs ?? 5_000, jitter: 0.2 },
+        {},
+        o.now ? { now: o.now } : undefined,
+      );
   }
 
-  async resolve(key: string): Promise<string | null> {
-    const h = hashKey(key);
-    const now = this.now();
-    const hit = this.cache.get(h);
-    if (hit && hit.until > now) return hit.tenant;
-    this.lookups++;
-    const r = await this.pool.query('SELECT tenant_id FROM api_keys WHERE key_hash = $1 AND revoked_at IS NULL', [h]);
-    const tenant: string | null = r.rows[0]?.tenant_id ?? null;
-    if (this.cache.size >= this.max) this.cache.delete(this.cache.keys().next().value!); // oldest first
-    this.cache.set(h, { tenant, until: now + (tenant ? this.ttl : this.negTtl) });
-    return tenant;
+  resolve(key: string): Promise<string | null> {
+    return this.cache.get(hashKey(key));
+  }
+
+  /** Origin (Postgres) lookups so far. */
+  get lookups(): number {
+    const c = this.cache.stats().counters;
+    return (c.origin_found ?? 0) + (c.origin_not_found ?? 0) + (c.origin_error ?? 0) + (c.origin_timeout ?? 0);
   }
 }
 
@@ -121,13 +188,13 @@ export const AUTH_SOURCES = ['postgres', 'env'] as const;
 export type AuthSource = (typeof AUTH_SOURCES)[number];
 
 /** AUTH_SOURCE=postgres (api_keys, with API_KEYS as a fallback when set) | env (API_KEYS only). */
-export function resolverFor(source: AuthSource, deps: { pool?: Pick<Pool, 'query'>; apiKeys?: ReadonlyMap<string, string>; ttlMs?: number; negativeTtlMs?: number }): KeyResolver {
+export function resolverFor(source: AuthSource, deps: { pool?: Pick<Pool, 'query'>; apiKeys?: ReadonlyMap<string, string>; ttlMs?: number; negativeTtlMs?: number; cache?: CacheAside<string> }): KeyResolver {
   const statik = deps.apiKeys && deps.apiKeys.size > 0 ? new StaticKeyResolver(deps.apiKeys) : undefined;
   if (source === 'env') {
     if (!statik) throw new Error('AUTH_SOURCE=env needs API_KEYS=key:tenant,...');
     return statik;
   }
   if (!deps.pool) throw new Error('AUTH_SOURCE=postgres needs DATABASE_URL');
-  const pg = new PgKeyResolver(deps.pool, { ttlMs: deps.ttlMs, negativeTtlMs: deps.negativeTtlMs });
+  const pg = new PgKeyResolver(deps.pool, { ttlMs: deps.ttlMs, negativeTtlMs: deps.negativeTtlMs, cache: deps.cache });
   return statik ? new ChainResolver([pg, statik]) : pg;
 }

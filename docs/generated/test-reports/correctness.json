@@ -1,12 +1,32 @@
 {
   "suite": "correctness",
-  "generatedAt": "2026-12-03T07:36:57.466Z",
-  "commit": "40c509fb",
+  "generatedAt": "2026-12-04T10:04:17.548Z",
+  "commit": "80a85134",
   "dirty": true,
-  "sourceHash": "591e2d369457132a141e9a7e10ed09f5ffd4fd12631487f8ae9a3df888761eb6",
+  "sourceHash": "6069522a11b071c7c294008d78854e2b41715968950f815ff91bdc0bb552545b",
   "success": true,
-  "numTotalTests": 78,
+  "numTotalTests": 93,
   "tests": [
+    {
+      "file": "tests/correctness/test/cache-invalidation.e2e-spec.ts",
+      "title": "cache invalidation (S5-F5) [G20.invalidation-lag] a limits change reaches ingest-api within 2000 ms",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/cache-invalidation.e2e-spec.ts",
+      "title": "cache invalidation (S5-F5) [G20.revoke] a revoked API key is refused within 2000 ms",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/cache-invalidation.e2e-spec.ts",
+      "title": "cache invalidation (S5-F5) [G20.lost-invalidation] a lost invalidation is bounded by the TTL: ceil(CFG_TTL_MS x (1 + jitter))",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/cache-invalidation.e2e-spec.ts",
+      "title": "cache invalidation (S5-F5) hit ratio of a warm tenant, and penetration by unknown keys",
+      "status": "passed"
+    },
     {
       "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
       "title": "crash matrix [G2.crash-matrix] api:before-produce",
@@ -115,6 +135,36 @@
     {
       "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
       "title": "crash matrix [G2.crash-matrix] processor:after-side-output-before-checkpoint",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] rule-engine:after-eval-before-tx",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] rule-engine:after-tx-before-commit",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] rule-engine:after-tx-before-offset",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] rule-engine:after-offset",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] notifier:after-deliver-before-mark",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] notifier:after-mark-before-commit",
       "status": "passed"
     },
     {
@@ -269,6 +319,11 @@
     },
     {
       "file": "tests/correctness/test/outbox.e2e-spec.ts",
+      "title": "S5-F6 config.changed v2: limits change through the outbox [S5-F6.limits-published] PUT limits: one outbox row, published with kind=limits, version = tenants.config_version, full snapshot",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/outbox.e2e-spec.ts",
       "title": "S3-F4 outbox-relay: at least once, crash points [G7.relay-before-publish] crash at relay:before-publish: published after the restart, 0 lost, 0 duplicates sent",
       "status": "passed"
     },
@@ -305,6 +360,26 @@
     {
       "file": "tests/correctness/test/outbox.e2e-spec.ts",
       "title": "S3-F4 publish latency (commit -> published), LISTEN vs polling only [G7.latency] poll_200ms: 100 changes 20 ms apart, latency from the outbox row itself",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/rate-limit.e2e-spec.ts",
+      "title": "per-tenant token bucket at ingest (S5-F1) [G19.burst] rate 10, burst 20: a burst of 30 gives exactly 20 accepted, then ~10 more after 1 s",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/rate-limit.e2e-spec.ts",
+      "title": "per-tenant token bucket at ingest (S5-F1) max_payload_bytes from Postgres: 413 by Content-Length, smaller bodies pass",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/rate-limit.e2e-spec.ts",
+      "title": "per-tenant token bucket at ingest (S5-F1) [G20.limits-change] a limits change through the admin API is enforced within 2000 ms",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/rate-limit.e2e-spec.ts",
+      "title": "per-tenant token bucket at ingest (S5-F1) S5-F3: 429 with every header; waiting Retry-After then retrying succeeds; usage endpoint counts the day",
       "status": "passed"
     },
     {

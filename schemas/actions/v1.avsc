@@ -1,0 +1,31 @@
+{
+  "type": "record",
+  "name": "Action",
+  "namespace": "eventpulse.actions",
+  "doc": "actions.pending (S5-F8): one alert action the notifier must deliver, written by the rule engine through the outbox in the transaction that recorded the alert transition. Key: endpoint_id (per-endpoint order). idempotency_key is unique: a replayed transition never produces a second action. kind storm: the per-tenant summary sent instead of actions suppressed by the action rate limit.",
+  "fields": [
+    { "name": "action_id", "type": "string", "doc": "a_<ulid>" },
+    { "name": "idempotency_key", "type": "string", "doc": "rule_id:alert_id:transition, or storm:<tenant>:<minute> for a storm summary." },
+    { "name": "kind", "type": "string", "default": "alert", "doc": "alert | storm" },
+    { "name": "tenant_id", "type": "string" },
+    { "name": "rule_id", "type": "string", "doc": "empty for a storm summary" },
+    { "name": "rule_version", "type": "long" },
+    { "name": "alert_id", "type": "string", "doc": "rule_id:window_start of the episode's first breaching window; the storm key for a storm summary" },
+    { "name": "transition", "type": "string", "doc": "FIRING | RESOLVED | STORM" },
+    { "name": "seq", "type": "int", "doc": "transition number within the episode (FIRING 2, RESOLVED 3)" },
+    { "name": "severity", "type": "string", "doc": "warning | critical" },
+    { "name": "endpoint_id", "type": "string" },
+    {
+      "name": "window",
+      "type": { "type": "record", "name": "ActionWindow", "fields": [
+        { "name": "start", "type": { "type": "long", "logicalType": "timestamp-millis" } },
+        { "name": "end", "type": { "type": "long", "logicalType": "timestamp-millis" } }
+      ] }
+    },
+    { "name": "value", "type": ["null", "double"], "default": null },
+    { "name": "threshold", "type": ["null", "double"], "default": null },
+    { "name": "reason", "type": ["null", "string"], "default": null, "doc": "rule_disabled | rule_changed: not caused by a window" },
+    { "name": "suppressed", "type": "int", "default": 0, "doc": "storm summary: actions suppressed when it was written" },
+    { "name": "created_at", "type": { "type": "long", "logicalType": "timestamp-millis" } }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "suite": "isolation-e2e",
+  "generatedAt": "2026-12-04T10:16:01.283Z",
+  "commit": "80a85134",
+  "dirty": true,
+  "sourceHash": "6069522a11b071c7c294008d78854e2b41715968950f815ff91bdc0bb552545b",
+  "success": true,
+  "numTotalTests": 3,
+  "tests": [
+    {
+      "file": "tests/isolation/test/multi-node.e2e-spec.ts",
+      "title": "multi-node rate limiting: 3 ingest nodes, one tenant at 100/s burst 100, 500/s offered (S5-F1) [G19.multi-node-direct] direct: the aggregate admitted rate is 100/s +-5 % (after the burst)",
+      "status": "passed"
+    },
+    {
+      "file": "tests/isolation/test/multi-node.e2e-spec.ts",
+      "title": "multi-node rate limiting: 3 ingest nodes, one tenant at 100/s burst 100, 500/s offered (S5-F1) [G19.multi-node-lease] lease (LEASE_SIZE 10): admitted within burst + rate x T + nodes x LEASE_SIZE",
+      "status": "passed"
+    },
+    {
+      "file": "tests/isolation/test/noisy-neighbor.e2e-spec.ts",
+      "title": "noisy neighbor (S5-F10): 5 tenants x 40/s, flood 50 x 20/s, 20 s phases [G25.noisy-neighbor] baseline, flood with limits off, flood with limits on: normal tenants keep their p99 within the bound",
+      "status": "passed"
+    }
+  ]
+}

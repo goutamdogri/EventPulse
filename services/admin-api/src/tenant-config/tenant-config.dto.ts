@@ -33,13 +33,25 @@ export class BooleanMap implements ValidatorConstraintInterface {
   }
 }
 
+@ValidatorConstraint({ name: 'movedToLimits' })
+export class MovedToLimits implements ValidatorConstraintInterface {
+  validate() {
+    return false;
+  }
+  defaultMessage() {
+    return 'rate_limit_per_s moved to PUT /v1/admin/tenants/:tenantId/limits (rate_per_s, burst, max_payload_bytes, ...)';
+  }
+}
+
 export class TenantConfigDto {
-  /** Ingest rate limit for the tenant (Stage 4 enforces it). */
+  /**
+   * Stage 3 had an (unenforced) rate_limit_per_s here. Since S5-F6 limits are their own resource with their own
+   * version: PUT /v1/admin/tenants/:id/limits. Migration 0012 moved stored values there. A config that still sends
+   * the key is a 400 that says where it went, not a silently ignored field.
+   */
   @IsOptional()
-  @IsInt()
-  @Min(1)
-  @Max(1_000_000)
-  rate_limit_per_s?: number;
+  @Validate(MovedToLimits)
+  rate_limit_per_s?: never;
 
   /** How long the tenant's events are kept. */
   @IsOptional()
@@ -84,4 +96,4 @@ export class PutConfigDto {
   config: TenantConfigDto;
 }
 
-export const TENANT_ID_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+export { TENANT_ID_RE } from '../common/http.js';

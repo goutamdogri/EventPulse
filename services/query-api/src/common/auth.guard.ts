@@ -1,23 +1,14 @@
 // The tenant comes ONLY from the API key (packages/tenant-auth). No endpoint takes a tenant parameter.
-import { CanActivate, ExecutionContext, Inject, Injectable, OnModuleDestroy, UnauthorizedException, createParamDecorator } from '@nestjs/common';
-import pg from 'pg';
-import { UnauthorizedError, authenticate, resolverFor } from '@eventpulse/tenant-auth';
+// S5-F5: the resolver is the key:{sha256} cache (src/tenant-cache), API_KEYS as fallback. A failing key store is a
+// 503 (all-exceptions.filter), never a 401.
+import { CanActivate, ExecutionContext, Inject, Injectable, UnauthorizedException, createParamDecorator } from '@nestjs/common';
+import { UnauthorizedError, authenticate } from '@eventpulse/tenant-auth';
 import type { KeyResolver } from '@eventpulse/tenant-auth';
-import { CONFIG } from '../config.js';
-import type { AppConfig } from '../config.js';
+import { KEY_RESOLVER } from '../tenant-cache/tenant-cache.js';
 
 @Injectable()
-export class ApiKeyGuard implements CanActivate, OnModuleDestroy {
-  private readonly resolver: KeyResolver;
-  private readonly pool?: pg.Pool;
-
-  constructor(@Inject(CONFIG) cfg: Pick<AppConfig, 'auth'>) {
-    if (cfg.auth.source === 'postgres') {
-      this.pool = new pg.Pool({ connectionString: cfg.auth.databaseUrl, max: 4, application_name: 'query-api-auth' });
-      this.pool.on('error', () => undefined);
-    }
-    this.resolver = resolverFor(cfg.auth.source, { pool: this.pool, apiKeys: cfg.auth.apiKeys, ttlMs: cfg.auth.cacheTtlMs });
-  }
+export class ApiKeyGuard implements CanActivate {
+  constructor(@Inject(KEY_RESOLVER) private readonly resolver: KeyResolver) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const req = ctx.switchToHttp().getRequest();
@@ -28,10 +19,6 @@ export class ApiKeyGuard implements CanActivate, OnModuleDestroy {
       throw e;
     }
     return true;
-  }
-
-  async onModuleDestroy() {
-    await this.pool?.end().catch(() => undefined);
   }
 }
 

@@ -1,0 +1,333 @@
+{
+  "generated_at": "2026-12-04T10:15:02.700Z",
+  "config": {
+    "phase_s": 20,
+    "normal_tenants": 5,
+    "normal_rps": 40,
+    "flood_rate": 20,
+    "flood_multiplier": 50,
+    "bound": 0.2,
+    "nodes": 1
+  },
+  "per_tenant": [
+    {
+      "tenant": "iso_n0_ac94ea",
+      "baseline_p99_ms": 230.23,
+      "limits_off_p99_ms": 137.8,
+      "limits_on_p99_ms": 98.5,
+      "ratio_on": 0.428,
+      "ratio_off": 0.599
+    },
+    {
+      "tenant": "iso_n1_ac94ea",
+      "baseline_p99_ms": 229.84,
+      "limits_off_p99_ms": 137.59,
+      "limits_on_p99_ms": 98.29,
+      "ratio_on": 0.428,
+      "ratio_off": 0.599
+    },
+    {
+      "tenant": "iso_n2_ac94ea",
+      "baseline_p99_ms": 229.81,
+      "limits_off_p99_ms": 137.23,
+      "limits_on_p99_ms": 98.13,
+      "ratio_on": 0.427,
+      "ratio_off": 0.597
+    },
+    {
+      "tenant": "iso_n3_ac94ea",
+      "baseline_p99_ms": 229.65,
+      "limits_off_p99_ms": 141.46,
+      "limits_on_p99_ms": 98.1,
+      "ratio_on": 0.427,
+      "ratio_off": 0.616
+    },
+    {
+      "tenant": "iso_n4_ac94ea",
+      "baseline_p99_ms": 229.61,
+      "limits_off_p99_ms": 141.3,
+      "limits_on_p99_ms": 98.07,
+      "ratio_on": 0.427,
+      "ratio_off": 0.615
+    }
+  ],
+  "worst_ratio_on": 0.428,
+  "worst_ratio_off": 0.616,
+  "flood_sustained_per_s": 20.05,
+  "phases": {
+    "baseline": {
+      "name": "baseline",
+      "normal": {
+        "iso_n0_ac94ea": {
+          "sent": 800,
+          "seconds": 19.99,
+          "statuses": {
+            "202": 800
+          },
+          "accepted_per_s": 40.02,
+          "p50_ms": 22.26,
+          "p95_ms": 156.6,
+          "p99_ms": 230.23,
+          "max_ms": 304.8,
+          "max_schedule_lag_ms": 1.95
+        },
+        "iso_n1_ac94ea": {
+          "sent": 800,
+          "seconds": 19.99,
+          "statuses": {
+            "202": 800
+          },
+          "accepted_per_s": 40.03,
+          "p50_ms": 22.38,
+          "p95_ms": 160.31,
+          "p99_ms": 229.84,
+          "max_ms": 304.16,
+          "max_schedule_lag_ms": 2.75
+        },
+        "iso_n2_ac94ea": {
+          "sent": 800,
+          "seconds": 19.99,
+          "statuses": {
+            "202": 800
+          },
+          "accepted_per_s": 40.03,
+          "p50_ms": 22.27,
+          "p95_ms": 160.2,
+          "p99_ms": 229.81,
+          "max_ms": 304.12,
+          "max_schedule_lag_ms": 2.52
+        },
+        "iso_n3_ac94ea": {
+          "sent": 800,
+          "seconds": 19.99,
+          "statuses": {
+            "202": 800
+          },
+          "accepted_per_s": 40.03,
+          "p50_ms": 22.32,
+          "p95_ms": 160,
+          "p99_ms": 229.65,
+          "max_ms": 304.16,
+          "max_schedule_lag_ms": 2.4
+        },
+        "iso_n4_ac94ea": {
+          "sent": 800,
+          "seconds": 19.99,
+          "statuses": {
+            "202": 800
+          },
+          "accepted_per_s": 40.03,
+          "p50_ms": 22.25,
+          "p95_ms": 159.98,
+          "p99_ms": 229.61,
+          "max_ms": 304.01,
+          "max_schedule_lag_ms": 2.62
+        }
+      },
+      "flood": null,
+      "api_cpu_s": 3.59,
+      "api_cpu_pct": 18,
+      "redis_cpu_s": 0.641,
+      "events_per_partition": {
+        "0": 800,
+        "1": 0,
+        "2": 800,
+        "3": 800,
+        "4": 800,
+        "5": 800
+      },
+      "limit_denials": 0
+    },
+    "flood_limits_off": {
+      "name": "flood_limits_off",
+      "normal": {
+        "iso_n0_ac94ea": {
+          "sent": 800,
+          "seconds": 20,
+          "statuses": {
+            "202": 800
+          },
+          "accepted_per_s": 39.99,
+          "p50_ms": 22.77,
+          "p95_ms": 90.67,
+          "p99_ms": 137.8,
+          "max_ms": 196.38,
+          "max_schedule_lag_ms": 2.46
+        },
+        "iso_n1_ac94ea": {
+          "sent": 800,
+          "seconds": 20,
+          "statuses": {
+            "202": 800
+          },
+          "accepted_per_s": 39.99,
+          "p50_ms": 22.51,
+          "p95_ms": 90.58,
+          "p99_ms": 137.59,
+          "max_ms": 196.27,
+          "max_schedule_lag_ms": 2.32
+        },
+        "iso_n2_ac94ea": {
+          "sent": 800,
+          "seconds": 20,
+          "statuses": {
+            "202": 800
+          },
+          "accepted_per_s": 39.99,
+          "p50_ms": 22.45,
+          "p95_ms": 90.48,
+          "p99_ms": 137.23,
+          "max_ms": 196.18,
+          "max_schedule_lag_ms": 2.51
+        },
+        "iso_n3_ac94ea": {
+          "sent": 800,
+          "seconds": 20,
+          "statuses": {
+            "202": 800
+          },
+          "accepted_per_s": 39.99,
+          "p50_ms": 22.22,
+          "p95_ms": 90.27,
+          "p99_ms": 141.46,
+          "max_ms": 196.12,
+          "max_schedule_lag_ms": 2.05
+        },
+        "iso_n4_ac94ea": {
+          "sent": 800,
+          "seconds": 20.01,
+          "statuses": {
+            "202": 800
+          },
+          "accepted_per_s": 39.99,
+          "p50_ms": 22.44,
+          "p95_ms": 90.01,
+          "p99_ms": 141.3,
+          "max_ms": 196.06,
+          "max_schedule_lag_ms": 3.72
+        }
+      },
+      "flood": {
+        "sent": 20000,
+        "seconds": 20.01,
+        "statuses": {
+          "202": 20000
+        },
+        "accepted_per_s": 999.39,
+        "p50_ms": 19.71,
+        "p95_ms": 92.88,
+        "p99_ms": 143.11,
+        "max_ms": 202.24,
+        "max_schedule_lag_ms": 7.48
+      },
+      "api_cpu_s": 18.58,
+      "api_cpu_pct": 92.4,
+      "redis_cpu_s": 1.871,
+      "events_per_partition": {
+        "0": 800,
+        "1": 0,
+        "2": 20800,
+        "3": 800,
+        "4": 800,
+        "5": 800
+      },
+      "limit_denials": 0
+    },
+    "flood_limits_on": {
+      "name": "flood_limits_on",
+      "normal": {
+        "iso_n0_ac94ea": {
+          "sent": 800,
+          "seconds": 20.05,
+          "statuses": {
+            "202": 800
+          },
+          "accepted_per_s": 39.9,
+          "p50_ms": 16.21,
+          "p95_ms": 73.38,
+          "p99_ms": 98.5,
+          "max_ms": 150.19,
+          "max_schedule_lag_ms": 1.69
+        },
+        "iso_n1_ac94ea": {
+          "sent": 800,
+          "seconds": 20.05,
+          "statuses": {
+            "202": 800
+          },
+          "accepted_per_s": 39.9,
+          "p50_ms": 15.9,
+          "p95_ms": 73.32,
+          "p99_ms": 98.29,
+          "max_ms": 150.15,
+          "max_schedule_lag_ms": 1.45
+        },
+        "iso_n2_ac94ea": {
+          "sent": 800,
+          "seconds": 20.05,
+          "statuses": {
+            "202": 800
+          },
+          "accepted_per_s": 39.9,
+          "p50_ms": 15.99,
+          "p95_ms": 73.28,
+          "p99_ms": 98.13,
+          "max_ms": 150.04,
+          "max_schedule_lag_ms": 1.53
+        },
+        "iso_n3_ac94ea": {
+          "sent": 800,
+          "seconds": 20.05,
+          "statuses": {
+            "202": 800
+          },
+          "accepted_per_s": 39.9,
+          "p50_ms": 15.96,
+          "p95_ms": 73.19,
+          "p99_ms": 98.1,
+          "max_ms": 150.07,
+          "max_schedule_lag_ms": 1.62
+        },
+        "iso_n4_ac94ea": {
+          "sent": 800,
+          "seconds": 20.05,
+          "statuses": {
+            "202": 800
+          },
+          "accepted_per_s": 39.9,
+          "p50_ms": 15.81,
+          "p95_ms": 73.03,
+          "p99_ms": 98.07,
+          "max_ms": 150.04,
+          "max_schedule_lag_ms": 1.59
+        }
+      },
+      "flood": {
+        "sent": 20000,
+        "seconds": 20,
+        "statuses": {
+          "202": 421,
+          "429": 19579
+        },
+        "accepted_per_s": 21.05,
+        "p50_ms": 17.14,
+        "p95_ms": 74.28,
+        "p99_ms": 81.99,
+        "max_ms": 158.42,
+        "max_schedule_lag_ms": 7.17
+      },
+      "api_cpu_s": 7.6,
+      "api_cpu_pct": 37.8,
+      "redis_cpu_s": 1.802,
+      "events_per_partition": {
+        "0": 800,
+        "1": 0,
+        "2": 1221,
+        "3": 800,
+        "4": 800,
+        "5": 800
+      },
+      "limit_denials": 19579
+    }
+  }
+}

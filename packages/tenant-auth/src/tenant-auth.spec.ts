@@ -1,4 +1,5 @@
-import { ChainResolver, PgKeyResolver, StaticKeyResolver, UnauthorizedError, authenticate, bearerKey, hashKey, isReservedTenant, parseApiKeys, resolverFor } from './index.js';
+import { MemoryL2, cacheConfigFromEnv } from '@eventpulse/cache';
+import { API_KEY_SQL, ChainResolver, PgKeyResolver, apiKeyCacheConfigFromEnv, createApiKeyCache, StaticKeyResolver, UnauthorizedError, authenticate, bearerKey, hashKey, isReservedTenant, parseApiKeys, resolverFor } from './index.js';
 
 const fakePool = (rows: Record<string, string>) => {
   const calls: string[] = [];
@@ -51,5 +52,56 @@ describe('tenant auth', () => {
     expect(() => resolverFor('env', {})).toThrow(/API_KEYS/);
     expect(() => resolverFor('postgres', {})).toThrow(/DATABASE_URL/);
     expect(isReservedTenant('__probe')).toBe(true);
+  });
+
+  it('revoked key: a negative answer with the tenant version, cached after the invalidation that announced it', async () => {
+    const state = { revoked: false, version: 4 };
+    const calls: unknown[] = [];
+    const pool = {
+      async query(sql: string, params: unknown[]) {
+        calls.push(params[0]);
+        expect(sql).toBe(API_KEY_SQL);
+        return { rows: [{ tenant_id: 'acme', revoked: state.revoked, config_version: state.version }] } as any;
+      },
+    };
+    const l2 = new MemoryL2();
+    const cache = createApiKeyCache(pool, { ...cacheConfigFromEnv({}), l2: 'redis' }, apiKeyCacheConfigFromEnv({}), { l2 });
+    const r = new PgKeyResolver(pool, { cache });
+    expect(await r.resolve('k')).toBe('acme');
+    state.revoked = true;
+    state.version = 5;
+    await cache.invalidate(hashKey('k'), 5); // config.changed kind=api_key, version 5
+    expect(await r.resolve('k')).toBeNull();
+    expect(await r.resolve('k')).toBeNull(); // cached negative (version 5 passes the guard)
+    expect(calls).toHaveLength(2);
+    expect(JSON.parse(l2.data.get(`key:${hashKey('k')}`)!.v)).toMatchObject({ neg: 1, ver: 5 });
+  });
+
+  it('penetration: 10 000 random keys, each tried twice -> at most one query per key, L1 bounded', async () => {
+    const pool = fakePool({});
+    const r = new PgKeyResolver(pool, { maxEntries: 1000 });
+    const keys = Array.from({ length: 10_000 }, (_, i) => `random-${i}-${Math.random()}`);
+    for (const k of keys) await Promise.all([r.resolve(k), r.resolve(k)]);
+    expect(pool.calls.length).toBeLessThan(10_001);
+    expect(r.lookups).toBe(10_000);
+    expect(r.cache.stats().l1Entries).toBeLessThanOrEqual(1000);
+  });
+
+  it('AUTH_CACHE_TTL_MS=0: no caching, a revoke is seen by the next request', async () => {
+    expect(apiKeyCacheConfigFromEnv({ AUTH_CACHE_TTL_MS: '0' }).ttlMs).toBe(0);
+    let revoked = false;
+    const pool = { query: async () => ({ rows: [{ tenant_id: 't1', revoked, config_version: 1 }] }) } as any;
+    const r = new PgKeyResolver(pool, { ttlMs: 0 });
+    expect(await r.resolve('k')).toBe('t1');
+    expect(await r.resolve('k')).toBe('t1');
+    revoked = true;
+    expect(await r.resolve('k')).toBeNull();
+    expect(r.lookups).toBe(3);
+  });
+
+  it('cache env: AUTH_CACHE_TTL_MS / AUTH_NEG_TTL_MS / AUTH_CACHE_JITTER', () => {
+    expect(apiKeyCacheConfigFromEnv({})).toEqual({ ttlMs: 30_000, negativeTtlMs: 5_000, jitter: 0.2 });
+    expect(apiKeyCacheConfigFromEnv({ AUTH_CACHE_TTL_MS: '1000', AUTH_NEG_TTL_MS: '50', AUTH_CACHE_JITTER: '0' })).toEqual({ ttlMs: 1000, negativeTtlMs: 50, jitter: 0 });
+    expect(() => apiKeyCacheConfigFromEnv({ AUTH_CACHE_JITTER: '1.5' })).toThrow(/AUTH_CACHE_JITTER/);
   });
 });

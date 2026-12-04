@@ -28,6 +28,8 @@ import { OutboxLane, metricValue, waitHttpReady } from '../outbox.js';
 import { AggProbe, ChProbe, aggRecord, fixedEvents as chFixedEvents, produceAggregates, produceFixed as chProduceFixed, spawnChSink } from '../../../../services/sink-clickhouse/test/helpers.js';
 import type { ChSinkProcess } from '../../../../services/sink-clickhouse/test/helpers.js';
 import { pipeline as streamPipeline, streamEvents } from '../../../stream/src/pipeline.js';
+import { ABSENCE_RULE, RulesLane, THRESHOLD_RULE, golden, produce as produceRuleStream, script as ruleScript } from '../../../rules/src/harness.js';
+import { NotifierLane } from '../../../rules/src/notifier-harness.js';
 import { metricValue as promValue, produceGolden, readTopic as readStreamTopic, groupOffsets as streamGroupOffsets } from '../../../stream/src/processes.js';
 
 export type Scenario = (point: CrashPointInfo, store: StoreProbe) => Promise<CrashResult>;
@@ -333,14 +335,14 @@ async function adminScenario(point: CrashPointInfo): Promise<CrashResult> {
     const admin = lane.admin();
     await Promise.all([waitHttpReady(relay), waitHttpReady(admin)]);
     for (let i = 1; i <= ADMIN_OK; i++) {
-      const r = await lane.put(admin, { rate_limit_per_s: i });
+      const r = await lane.put(admin, { retention_days: i });
       if (r.status !== 200) throw new Error(`${point.name}: PUT ${i} -> ${r.status} ${JSON.stringify(r.body)}`);
     }
     await admin.stop();
 
     const crashing = lane.admin({ DEBUG_FAULTS: 'true', FAULTS: point.name });
     await waitHttpReady(crashing);
-    const lost = await lane.put(crashing, { rate_limit_per_s: 666 });
+    const lost = await lane.put(crashing, { retention_days: 666 });
     const exit = await Promise.race([crashing.exited, sleep(30_000).then(() => null)]);
     const crashed = lost.status === 'network_error' && exit?.signal === 'SIGKILL' && crashing.log.join('').includes(`CRASH_AT=${point.name}`);
     if (!crashed) throw new Error(`${point.name}: admin-api did not crash there (PUT ${lost.status}, exit ${JSON.stringify(exit)})\n${crashing.log.join('').slice(-3000)}`);
@@ -350,13 +352,13 @@ async function adminScenario(point: CrashPointInfo): Promise<CrashResult> {
     const t0 = Date.now();
     const again = lane.admin();
     await waitHttpReady(again);
-    const next = await lane.put(again, { rate_limit_per_s: ADMIN_OK + 1 });
+    const next = await lane.put(again, { retention_days: ADMIN_OK + 1 });
     const total = ADMIN_OK + 1;
     await waitFor(async () => (await lane.counts()).published === total, 30_000, `${point.name}: published`);
     const recoveryMs = Date.now() - t0;
     const got = await lane.read(20_000, (rs) => rs.length >= total);
     const view = OutboxLane.apply(got);
-    const ghost = got.filter((c) => c.config.rate_limit_per_s === 666).length;
+    const ghost = got.filter((c) => c.config.retention_days === 666).length;
     await again.stop();
     await relay.stop();
     return {
@@ -591,6 +593,100 @@ async function readCheckpoint(processorId: string): Promise<{ checkpointId: numb
   }
 }
 
+// rule-engine (S5-F7): the scripted aggregates.out stream of tests/rules (12 windows, two rules, 10 transitions); the
+// engine (batches of 4 records) is killed at the point on its 2nd hit and restarted. Every transition of the
+// uninterrupted run must be in alert_transitions exactly once. "Sent" = transitions expected; "stored at crash" =
+// transitions written when it died, "committed" = offsets saved; "processed again" = windows the restarted engine
+// re-read and skipped as already evaluated (ep_rule_suppressed_total{reason=duplicate}).
+async function ruleEngineScenario(point: CrashPointInfo): Promise<CrashResult> {
+  const l = await RulesLane.create();
+  try {
+    await l.addRule(THRESHOLD_RULE(l.endpointId));
+    await l.addRule(ABSENCE_RULE(l.endpointId));
+    const want = golden(l.rules);
+    await produceRuleStream(l.topic, ruleScript(l.tenant));
+    const lock = `cm-${randomUUID().slice(0, 8)}`;
+    const crashing = l.engine(lock, { DEBUG_FAULTS: 'true', FAULTS: `${point.name}@2` });
+    const exit = await Promise.race([crashing.exited, sleep(60_000).then(() => null)]);
+    const crashed = exit?.signal === 'SIGKILL' && crashing.log.join('').includes(`CRASH_AT=${point.name}`);
+    if (!crashed) throw new Error(`${point.name}: rule-engine did not crash there (exit ${JSON.stringify(exit)})\n${crashing.log.join('').slice(-3000)}`);
+    const atCrash = (await l.transitions()).length;
+    const offsets = await l.lane.pool.query('SELECT coalesce(sum(next_offset), 0)::int AS n FROM rule_engine_offsets WHERE topic = $1', [l.topic]);
+    const t0 = Date.now();
+    const engine = l.engine(lock);
+    const got = await l.waitTransitions(want, 60_000);
+    const recoveryMs = Date.now() - t0;
+    const key = (r: { rule_id: string; alert_id: string; seq: number; transition: string }) => `${r.rule_id}|${r.alert_id}|${r.seq}|${r.transition}`;
+    const wantKeys = new Set(want.map(key));
+    const gotKeys = got.map(key);
+    const duplicates = await metricValue(engine, 'ep_rule_suppressed_total');
+    await engine.stop();
+    return {
+      point: point.name,
+      component: point.component,
+      description: point.description,
+      sent: want.length,
+      duplicatesProduced: 0,
+      storedAtCrash: atCrash,
+      committedAtCrash: offsets.rows[0].n,
+      duplicatesProcessed: duplicates,
+      duplicatesStored: gotKeys.length - new Set(gotKeys).size + gotKeys.filter((k) => !wantKeys.has(k)).length,
+      lost: [...wantKeys].filter((k) => !gotKeys.includes(k)).length,
+      recoveryMs,
+      crashed,
+      notes: `transitions at crash ${atCrash} of ${want.length}; restarted engine skipped ${duplicates} re-read windows`,
+    };
+  } finally {
+    await l.cleanup();
+  }
+}
+
+// notifier (S5-F8): NOTIFIER_N actions to one endpoint (webhook-sim); the notifier is killed at the point on its
+// 10th hit and restarted. Every action must end delivered, with ONE effective delivery per Idempotency-Key at the
+// receiver. "Processed again" = deliveries the receiver saw twice and dropped by key (possible at both points:
+// actions run concurrently, so a crash also kills 2xx-answered deliveries that were not marked yet).
+export const NOTIFIER_N = 40;
+
+async function notifierScenario(point: CrashPointInfo): Promise<CrashResult> {
+  const l = await NotifierLane.create();
+  try {
+    const ep = await l.endpoint('/matrix');
+    const actions = Array.from({ length: NOTIFIER_N }, () => l.action(ep));
+    await l.produce(actions);
+    const group = `cm-notifier-${randomUUID().slice(0, 8)}`;
+    const crashing = l.notifier(group, { DEBUG_FAULTS: 'true', FAULTS: `${point.name}@10` });
+    const exit = await Promise.race([crashing.exited, sleep(60_000).then(() => null)]);
+    const crashed = exit?.signal === 'SIGKILL' && crashing.log.join('').includes(`CRASH_AT=${point.name}`);
+    if (!crashed) throw new Error(`${point.name}: notifier did not crash there (exit ${JSON.stringify(exit)})\n${crashing.log.join('').slice(-3000)}`);
+    const keys = actions.map((a) => a.idempotency_key);
+    const atCrash = [...(await l.log(keys)).values()].filter((r) => r.status === 'delivered').length;
+    const effectiveAtCrash = l.sim.stats('/matrix').effective;
+    const t0 = Date.now();
+    l.notifier(group);
+    const log = await l.waitFinal(keys, 180_000); // main + 3 tier groups wait for the dead member's session to expire
+    const recoveryMs = Date.now() - t0;
+    const s = l.sim.stats('/matrix');
+    const delivered = [...log.values()].filter((r) => r.status === 'delivered').length;
+    return {
+      point: point.name,
+      component: point.component,
+      description: point.description,
+      sent: NOTIFIER_N,
+      duplicatesProduced: 0,
+      storedAtCrash: atCrash, // notifier: action_log rows marked delivered when it died
+      committedAtCrash: effectiveAtCrash, // notifier: keys the receiver had effectively received
+      duplicatesProcessed: s.duplicates,
+      duplicatesStored: Math.max(0, s.effective - NOTIFIER_N), // effective deliveries beyond one per key: must be 0
+      lost: NOTIFIER_N - delivered,
+      recoveryMs,
+      crashed,
+      notes: `receiver: ${s.deliveries} deliveries, ${s.effective} effective, ${s.duplicates} duplicates dropped by Idempotency-Key`,
+    };
+  } finally {
+    await l.cleanup();
+  }
+}
+
 export const SCENARIOS: Readonly<Record<string, Scenario>> = {
   api: apiScenario,
   dlq: dlqScenario,
@@ -600,4 +696,6 @@ export const SCENARIOS: Readonly<Record<string, Scenario>> = {
   'raw-sink': rawSinkScenario,
   'agg-sink': aggSinkScenario,
   processor: processorScenario,
+  'rule-engine': ruleEngineScenario,
+  notifier: notifierScenario,
 };

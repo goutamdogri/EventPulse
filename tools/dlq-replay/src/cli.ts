@@ -11,6 +11,8 @@
 // Replay:  --execute  --yes (no prompt)  --no-check (skip the pre-check)  --include-failing (replay records the
 //          pre-check says will fail)  --rate N (records/s, default DLQ_REPLAY_RATE or 100, 0 = unlimited)
 // Any:     --json (machine-readable output)
+// S5-F8:   --source-topic actions.dlq   the notifier's dead letters (= --dlq-topic, and the pre-check decodes them as
+//          actions.pending-value); replayed into their source topic (actions.pending) with the same idempotency key
 //
 // Exit codes: 0 ok, 1 something failed (replay error, record missing), 2 usage error or aborted.
 
@@ -23,6 +25,7 @@ import { loadReplayConfig } from './config.ts';
 import { UsageError, parseFilters } from './filters.ts';
 import { listTable, planText, table } from './format.ts';
 import { PreCheck } from './precheck.ts';
+import { ActionPreCheck, isActionsDlq } from './action-precheck.ts';
 import { metaFromRecord } from './reindex.ts';
 import { runReplay } from './replay.ts';
 import { Store } from './store.ts';
@@ -33,7 +36,7 @@ const FILTER_OPTS = ['id', 'tenant', 'event-id', 'error-class', 'error-code', 'f
 const USAGE = `usage: dlq-replay <stats|list|show|replay|reindex> [options]
   filters  --id N[,N] --tenant T --event-id UUID --error-class C --error-code X --failed-topic T --dlq-topic T
            --source-partition N --source-offset-from N --source-offset-to N --since T --until T --limit N --include-replayed
-  replay   --execute --yes --no-check --include-failing --rate N
+  replay   --execute --yes --no-check --include-failing --rate N --source-topic actions.dlq
   reindex  --topic T (default DLQ_TOPIC or events.dlq)
   any      --json`;
 
@@ -54,6 +57,7 @@ async function main(argv: string[]): Promise<number> {
       'include-failing': { type: 'boolean' },
       rate: { type: 'string' },
       topic: { type: 'string' },
+      'source-topic': { type: 'string' },
       json: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
@@ -116,7 +120,10 @@ async function main(argv: string[]): Promise<number> {
         return rec ? 0 : 1;
       }
       case 'replay': {
-        const filters = parseFilters(values);
+        const sourceTopic = values['source-topic'] as string | undefined;
+        const v = values as Record<string, string | boolean | undefined>;
+        const dlqTopic = (v['dlq-topic'] as string | undefined) ?? sourceTopic;
+        const filters = parseFilters(sourceTopic && !v['dlq-topic'] ? { ...v, 'dlq-topic': sourceTopic } : v);
         const rate = values.rate === undefined ? cfg.rate : Number(values.rate);
         if (!Number.isFinite(rate) || rate < 0) throw new UsageError('--rate must be a number >= 0');
         const execute = values.execute === true;
@@ -133,7 +140,7 @@ async function main(argv: string[]): Promise<number> {
               produce: async (topic, m) => {
                 await producer!.send({ topic, messages: [m] as any });
               },
-              check: values.check === false ? undefined : new PreCheck(cfg.precheck),
+              check: values.check === false ? undefined : isActionsDlq(dlqTopic) ? new ActionPreCheck(cfg.precheck.registryUrl, cfg.precheck.registryTimeoutMs) : new PreCheck(cfg.precheck),
               confirm: async (q) => {
                 if (!process.stdin.isTTY) {
                   err('not a terminal: pass --yes to confirm');

@@ -55,9 +55,9 @@ const post = async () => {
       body: JSON.stringify(ev()),
     });
     const body: any = await r.json().catch(() => ({}));
-    return { status: r.status, retryAfter: r.headers.get('retry-after'), reason: body.reason, ms: performance.now() - t0 };
+    return { status: r.status, retryAfter: r.headers.get('retry-after'), reason: body.reason, ms: performance.now() - t0, rateLimitRemaining: r.headers.get('ratelimit-remaining') };
   } catch {
-    return { status: 0, retryAfter: null, reason: undefined, ms: performance.now() - t0 };
+    return { status: 0, retryAfter: null, reason: undefined, ms: performance.now() - t0, rateLimitRemaining: null };
   }
 };
 const stats = async () => (await fetch(`${base}/debug/stats`)).json() as Promise<any>;
@@ -186,12 +186,15 @@ describe('Kafka unavailable', () => {
 
   it('API starts while Kafka is down (readyz 503, requests 503); when brokers start it serves 202', async () => {
     stop(BROKERS);
-    startApi();
+    // S5-F3: with the limiter on, a tenant within its limit gets the Kafka 503, never a 429 (the bucket allowed it).
+    startApi({ RATE_LIMIT_ENABLED: 'true' });
     await waitListening(); // boots without Kafka
     expect(await readyz()).toBe(503);
     const r = await post();
     expect(r.status).toBe(503);
     expect(r.retryAfter).toBe('2');
+    expect(['kafka_unavailable', 'overloaded']).toContain(r.reason);
+    expect(r.rateLimitRemaining).not.toBeNull(); // the limiter checked it and let it through
 
     start(BROKERS);
     await waitBrokersHealthy();
@@ -211,7 +214,11 @@ describe('Kafka unavailable', () => {
   }, 240_000);
 
   it('memory stays flat under a sustained flood while Kafka is down; queue never exceeds BATCH_MAX_QUEUE', async () => {
-    startApi();
+    // A bounded old space (256 MB): heapUsed then tracks LIVE memory. With V8's default limit, uncollected garbage
+    // drifts upward for minutes before a full GC, and that drift grows with per-request allocation (S5 added some):
+    // 73 -> 126 MB unbounded vs 33 -> 33 MB with a 160 MB cap, same build. A real leak still fails this: the heap
+    // climbs to the cap, or the process dies of OOM.
+    startApi({ NODE_OPTIONS: '--max-old-space-size=256' });
     await waitListening();
     await waitReady();
     stop(BROKERS);

@@ -1,0 +1,13 @@
+{
+  "name": "@eventpulse/webhook-signing",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 5 (S5-F6, S5-F9): webhook endpoint secrets (generation, AES-256-GCM at rest), HMAC-SHA256 payload signing, receiver-side verify() and rotation.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "scripts": { "build": "tsc -p tsconfig.json", "test": "vitest run" },
+  "devDependencies": { "@types/node": "^24.19.2", "typescript": "^6.0.3", "vitest": "^4.1.12" }
+}
