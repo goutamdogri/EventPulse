@@ -24,6 +24,10 @@ export interface LoadedRule {
 
 export interface TenantTransition extends Transition {
   tenant_id: string;
+  /** The rule's action target and severity, and the rule version that produced the transition (9a: actions). */
+  endpoint_id: string;
+  severity: string;
+  rule_version: number;
   reason?: 'rule_disabled';
   /** rule_changed: the series of a FIRING rule changed (window, metric or event type). */
   changeReason?: 'rule_changed';
@@ -62,6 +66,9 @@ interface RuleSlot {
   /** as last persisted; null = no alerts row */
   persisted: AlertState | null;
 }
+
+/** The rule fields every transition of it carries. */
+const ruleRef = (r: LoadedRule) => ({ tenant_id: r.tenant_id, endpoint_id: r.def.action.endpoint_id, severity: r.def.severity, rule_version: r.version });
 
 const toEvalRule = (r: LoadedRule): EvalRule => ({ rule_id: r.rule_id, metric: r.def.metric, condition: r.def.condition, for_windows: r.def.for_windows, clear_windows: r.def.clear_windows, cooldown_s: r.def.cooldown_s });
 
@@ -119,7 +126,7 @@ export class Evaluator {
     const out = { transitions: [] as TenantTransition[], writes: [] as StateWrite[] };
     if (seriesChanged) {
       const d = disable(cur.state, cur.evalRule, this.lastEnd(cur));
-      for (const t of d.transitions) out.transitions.push({ ...t, tenant_id: r.tenant_id, changeReason: 'rule_changed' });
+      for (const t of d.transitions) out.transitions.push({ ...t, ...ruleRef(cur.rule), changeReason: 'rule_changed' });
       const next: AlertState = { ...d.next, lastWindowStart: null, prevValue: null, breachStreak: 0, clearStreak: 0, state: d.next.state === 'FIRING' ? 'RESOLVED' : d.next.state === 'PENDING' ? 'OK' : d.next.state };
       if (cur.persisted || needsRow(next)) out.writes.push({ rule_id: r.rule_id, tenant_id: r.tenant_id, rule_version: r.version, state: next, expected: cur.persisted });
       cur.state = next;
@@ -139,7 +146,7 @@ export class Evaluator {
     if (!cur) return { transitions: [], writes: [] };
     this.slots.delete(ruleId);
     const d = disable(cur.state, cur.evalRule, this.lastEnd(cur));
-    const transitions = d.transitions.map((t) => ({ ...t, tenant_id: cur.rule.tenant_id }));
+    const transitions = d.transitions.map((t) => ({ ...t, ...ruleRef(cur.rule) }));
     const writes = cur.persisted && !sameState(d.next, cur.persisted) ? [{ rule_id: ruleId, tenant_id: cur.rule.tenant_id, rule_version: cur.rule.version, state: d.next, expected: cur.persisted }] : [];
     if (cur.persisted) this.persistedRows.set(ruleId, d.next);
     return { transitions, writes };
@@ -192,7 +199,7 @@ export class Evaluator {
         res.evaluated++;
         if (totals) res.evaluatedEnds.push(s + slot.spec.sizeMs);
         if (r.suppressed) res.suppressed[r.suppressed]++;
-        for (const t of r.transitions) res.transitions.push({ ...t, tenant_id: slot.rule.tenant_id });
+        for (const t of r.transitions) res.transitions.push({ ...t, ...ruleRef(slot.rule) });
       }
       res.pending.set(id, state);
       if (slot.persisted ? !sameState(state, slot.persisted) : needsRow(state)) {

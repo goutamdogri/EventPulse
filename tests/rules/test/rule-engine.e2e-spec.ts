@@ -10,11 +10,14 @@
 // 2. replay: offsets reset, the same stream read again -> zero new rows, suppressed{duplicate} > 0
 // 3. restart at every rule-engine crash point -> the transitions equal the uninterrupted run
 // 4. reload: disabling the FIRING absence rule through the admin API -> exactly one RESOLVED (rule_disabled)
+// S5-F8 (9a): every FIRING / RESOLVED makes exactly one action row + one outbox row, in the transition's transaction
+// (at every crash point: actions always match the committed transitions); a replay adds none; an action rate of
+// 1/min suppresses the rest and sends one storm summary per minute.
 import { randomUUID } from 'node:crypto';
 import { Redis } from 'ioredis';
 import { CRASH_POINTS } from '@eventpulse/fault-injector';
 import { metricValue } from '../../correctness/src/outbox.js';
-import { sleep } from '../../../services/sink-clickhouse/test/process-helpers.js';
+import { sleep, withAdmin } from '../../../services/sink-clickhouse/test/process-helpers.js';
 import { ABSENCE_RULE, LAST_END, RulesLane, THRESHOLD_RULE, golden, lateTail, metricSeries, produce, script, stats } from '../src/harness.js';
 import type { Row } from '../src/harness.js';
 
@@ -45,6 +48,19 @@ describe('rule engine (S5-F7)', () => {
     const engine = l.engine(`golden-${randomUUID().slice(0, 6)}`);
     const got = await l.waitTransitions(want);
     expect(strip(got)).toEqual(strip(want));
+    // 9a: one action per FIRING / RESOLVED, enqueued through the outbox, published by the relay
+    const actions = await l.actions();
+    expect(actions.map((a) => a.idempotency_key)).toEqual(RulesLane.actionKeys(want));
+    expect(actions.every((a) => a.status === 'pending' && a.kind === 'alert')).toBe(true);
+    expect(actions.find((a) => a.transition === 'FIRING' && a.rule_id === absenceId)?.payload).toMatchObject({ endpoint_id: l.endpointId, severity: 'warning', seq: 2, tenant_id: l.tenant });
+    expect(await l.actionOutboxRows()).toBe(actions.length);
+    const until0 = Date.now() + 20_000;
+    let published = 0;
+    while (Date.now() < until0 && published < actions.length) {
+      published = (await withAdmin((a) => a.fetchTopicOffsets(l.actionsTopic))).reduce((s: number, p: any) => s + Number(p.high), 0);
+      if (published < actions.length) await sleep(200);
+    }
+    expect(published).toBe(actions.length);
     expect(await l.states()).toEqual({ [thresholdId]: 'OK', [absenceId]: 'FIRING' });
 
     await produce(l.topic, lateTail(l.tenant));
@@ -121,8 +137,11 @@ describe('rule engine (S5-F7)', () => {
       if (s?.eval_watermark_ms >= LAST_END + 60_000 && s.open_windows === 0) break;
       await sleep(300);
     }
+    const actionsBefore = await l.actions();
     await sleep(1_000);
     expect(await l.transitions()).toEqual(before);
+    expect(await l.actions()).toEqual(actionsBefore); // no extra action
+    expect(await l.actionOutboxRows()).toBe(actionsBefore.length);
     expect(await metricSeries(engine, 'ep_rule_suppressed_total', 'reason="duplicate"')).toBeGreaterThan(0);
     expect(await metricValue(engine, 'ep_rule_transitions_total')).toBe(0);
     await l.stopEngines();
@@ -136,10 +155,16 @@ describe('rule engine (S5-F7)', () => {
       const exit = await Promise.race([crashing.exited, sleep(60_000).then(() => null)]);
       expect(exit?.signal, crashing.log.join('').slice(-2000)).toBe('SIGKILL');
       expect(crashing.log.join('')).toContain(`CRASH_AT=${point.name}`);
-      const atCrash = (await l.transitions()).length;
+      const committed = await l.transitions();
+      const atCrash = committed.length;
+      // the transaction is all or nothing: the actions at crash time are exactly those of the committed transitions
+      expect((await l.actions()).map((a) => a.idempotency_key)).toEqual(RulesLane.actionKeys(committed));
+      expect(await l.actionOutboxRows()).toBe(RulesLane.actionKeys(committed).length);
       l.engine(lock);
       const got = await l.waitTransitions(want);
       expect(strip(got)).toEqual(strip(want));
+      expect((await l.actions()).map((a) => a.idempotency_key)).toEqual(RulesLane.actionKeys(want)); // exactly one each
+      expect(await l.actionOutboxRows()).toBe(RulesLane.actionKeys(want).length);
       expect(atCrash).toBeLessThan(want.length); // it really died mid-stream
       await l.stopEngines();
     }, 120_000);
@@ -165,8 +190,33 @@ describe('rule engine (S5-F7)', () => {
     const why = async () => `stats ${JSON.stringify(await stats(engine).catch(() => null)).slice(0, 1500)}\nlog ${engine.log.join('').slice(-3000)}`;
     expect(resolved, await why()).toHaveLength(1);
     expect(resolved[0].reason).toBe('rule_disabled');
+    const disabledAction = (await l.actions()).filter((a) => a.rule_id === absenceId && a.transition === 'RESOLVED');
+    expect(disabledAction).toHaveLength(1);
+    expect(disabledAction[0].payload).toMatchObject({ reason: 'rule_disabled', transition: 'RESOLVED' });
     expect((await l.states())[absenceId]).toBe('RESOLVED');
     expect(await metricValue(engine, 'ep_rule_reloads_total')).toBeGreaterThanOrEqual(2); // start + config_changed
+    await l.stopEngines();
+  }, 120_000);
+
+  it('alert storm: action rate 1/min -> the first action pending, the rest suppressed (recorded), one storm summary per minute', async () => {
+    const limits = { rate_per_s: 100, burst: 200, max_payload_bytes: 65_536, max_inflight: 64, action_rate_per_min: 1, action_concurrency: 4, max_rules: 100 };
+    expect((await l.call('PUT', '/limits', limits)).status).toBe(200);
+    await l.resetEngineState();
+    // the threshold rule only (the absence rule was disabled above): FIRING w1, RESOLVED w2, FIRING w6, RESOLVED w8
+    const want1 = want.filter((r) => r.rule_id === thresholdId);
+    const engine = l.engine(`storm-${randomUUID().slice(0, 6)}`, { RULE_TENANTS: l.tenant });
+    await l.waitTransitions(want1);
+    await sleep(1_000);
+    const acts = await l.actions();
+    const alerts = acts.filter((a) => a.kind === 'alert');
+    expect(alerts.map((a) => a.idempotency_key)).toEqual(RulesLane.actionKeys(want1)); // every one recorded
+    expect(alerts.filter((a) => a.status === 'pending')).toHaveLength(1);
+    expect(alerts.filter((a) => a.status === 'suppressed')).toHaveLength(3);
+    const storms = acts.filter((a) => a.kind === 'storm');
+    expect(storms).toHaveLength(3); // suppressed in three different window minutes
+    expect(storms.every((s) => s.status === 'pending' && s.transition === 'STORM')).toBe(true);
+    expect(await l.actionOutboxRows()).toBe(1 + 3); // only pending ones are enqueued
+    expect(await metricSeries(engine, 'ep_rule_actions_suppressed_total', `tenant="${l.tenant}",reason="rate"`)).toBe(3);
     await l.stopEngines();
   }, 120_000);
 });

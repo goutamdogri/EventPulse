@@ -3,7 +3,23 @@
 import pg from 'pg';
 import { parseRule } from '@eventpulse/rules';
 import type { AlertState } from '@eventpulse/rules';
+import { enqueue } from '@eventpulse/outbox';
+import { stormKey } from './actions.js';
+import type { ActionRecord, PlannedAction } from './actions.js';
 import type { LoadedRule, StateWrite, TenantTransition } from './evaluator.js';
+
+/** How actions leave the transaction (S5-F8): an outbox row for the actions topic, keyed by endpoint. */
+export interface ActionOutbox {
+  topic: string;
+  encode(a: ActionRecord): Buffer;
+}
+
+export interface PersistResult {
+  /** Transitions that were new rows (a replayed one is a no-op). */
+  transitions: TenantTransition[];
+  /** Action rows written in this transaction, by status; storm summaries counted apart. */
+  actions: { pending: ActionRecord[]; suppressed: ActionRecord[]; storm: ActionRecord[] };
+}
 
 /** An alerts row changed under us (another writer, or our in-memory copy is stale): reload and redo. */
 export class StateConflictError extends Error {
@@ -78,15 +94,21 @@ export class RuleStore {
   }
 
   /**
-   * One transaction: the transitions (a replayed one is a no-op: primary key) and the state rows, each update
-   * optimistic on the row as we last persisted it. Returns the transitions that were new (inserted).
+   * One transaction: the transitions (a replayed one is a no-op: primary key), the state rows (each update optimistic
+   * on the row as we last persisted it) and, S5-F8, the actions of the NEW transitions with their outbox rows:
+   *
+   *   INSERT alert_transitions ... ON CONFLICT DO NOTHING        -> only a new transition makes an action
+   *   INSERT actions ... ON CONFLICT (idempotency_key) DO NOTHING -> one logical action per transition
+   *   if inserted and pending: enqueue(tx, actions.pending, key = endpoint_id)
+   *   beforeCommit()                                             -> crash point rule-engine:after-tx-before-commit
    */
-  async persist(transitions: TenantTransition[], writes: StateWrite[]): Promise<TenantTransition[]> {
-    if (transitions.length === 0 && writes.length === 0) return [];
+  async persist(transitions: TenantTransition[], writes: StateWrite[], actions: PlannedAction[] = [], out?: ActionOutbox, beforeCommit?: () => void): Promise<PersistResult> {
+    const result: PersistResult = { transitions: [], actions: { pending: [], suppressed: [], storm: [] } };
+    if (transitions.length === 0 && writes.length === 0) return result;
     const c = await this.pool.connect();
     try {
       await c.query('BEGIN');
-      const inserted: TenantTransition[] = [];
+      const inserted: TenantTransition[] = result.transitions;
       for (const t of transitions) {
         const r = await c.query(
           `INSERT INTO alert_transitions (rule_id, alert_id, seq, transition, tenant_id, window_start, window_end, value, threshold, reason)
@@ -115,8 +137,40 @@ export class RuleStore {
           if (r.rowCount === 0) throw new StateConflictError(`alerts row of ${w.rule_id} changed under us`);
         }
       }
+      if (actions.length > 0) {
+        if (!out) throw new Error('actions to write but no action outbox configured');
+        const fresh = new Set(inserted);
+        const suppressedMinutes = new Set<string>(); // storm keys with at least one newly written suppressed action
+        const write = async (a: PlannedAction): Promise<boolean> => {
+          const r = a.record;
+          const ins = await c.query(
+            `INSERT INTO actions (action_id, idempotency_key, kind, tenant_id, rule_id, alert_id, transition, endpoint_id, payload, status)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (idempotency_key) DO NOTHING RETURNING action_id`,
+            [r.action_id, r.idempotency_key, r.kind, r.tenant_id, r.rule_id, r.alert_id, r.transition, r.endpoint_id, JSON.stringify(r), a.status],
+          );
+          if ((ins.rowCount ?? 0) === 0) return false;
+          if (a.status === 'pending') {
+            await enqueue(c, { aggregateId: r.tenant_id, topic: out.topic, key: r.endpoint_id, payload: out.encode(r), headers: { kind: 'action', action_kind: r.kind, transition: r.transition, action_id: r.action_id } });
+          }
+          return true;
+        };
+        for (const a of actions) {
+          if (!a.transition || !fresh.has(a.transition)) continue; // storm summaries below; replayed transitions: nothing
+          if (!(await write(a))) continue;
+          if (a.status === 'pending') result.actions.pending.push(a.record);
+          else {
+            result.actions.suppressed.push(a.record);
+            suppressedMinutes.add(stormKey(a.record.tenant_id, a.record.window.end));
+          }
+        }
+        for (const a of actions) {
+          if (a.transition || !suppressedMinutes.has(a.record.idempotency_key)) continue;
+          if (await write(a)) result.actions.storm.push(a.record);
+        }
+      }
+      beforeCommit?.();
       await c.query('COMMIT');
-      return inserted;
+      return result;
     } catch (e) {
       await c.query('ROLLBACK').catch(() => undefined);
       throw e;

@@ -16,10 +16,15 @@
 //   RULE_MAX_BATCH             records per consumer batch (js.consumer.max.batch.size, default 500)
 //   RULE_REDIS_MIRROR          mirror alert states to Redis alert:{tenant}:{rule_id} (default true); REDIS_*
 //   RULE_MIRROR_REFRESH_MS     copy every state from Postgres to the mirror again this often (60000; 0 = only at start)
+//   RULE_ACTIONS_TOPIC         S5-F8: FIRING / RESOLVED actions go there through the outbox (actions.pending)
+//   ACTION_RATE_LIMIT_ENABLED  per-tenant outbound action rate (tenant_limits.action_rate_per_min; default true)
+//   LIMITER_FAILURE_POLICY ... the action limiter's failure policy (ADR 0016), default OPEN here; LIMITER_TIMEOUT_MS ...
 //   SCHEMA_REGISTRY_URL, KAFKA_*, LOG_ENABLED, DEBUG_FAULTS / FAULTS (rule-engine:* crash points)
 import { envBool, envInt, envList, loadKafkaClientConfig } from '@eventpulse/kafka-config';
 import type { KafkaClientConfig } from '@eventpulse/kafka-config';
-import { GROUP_RULE_ENGINE, GROUP_RULE_ENGINE_CONFIG, TOPIC_AGGREGATES_OUT } from '@eventpulse/kafka-config';
+import { GROUP_RULE_ENGINE, GROUP_RULE_ENGINE_CONFIG, TOPIC_ACTIONS_PENDING, TOPIC_AGGREGATES_OUT } from '@eventpulse/kafka-config';
+import { resilientConfigFromEnv } from '@eventpulse/ratelimit';
+import type { ResilientConfig } from '@eventpulse/ratelimit';
 import { loadFaultConfig } from '@eventpulse/fault-injector';
 import type { FaultConfig } from '@eventpulse/fault-injector';
 import { TOPIC_CONFIG_CHANGED } from '@eventpulse/outbox';
@@ -47,6 +52,9 @@ export interface EngineConfig {
   mirrorRefreshMs: number;
   redis: RedisConfig;
   registryUrl: string;
+  actionsTopic: string;
+  actionRateLimit: boolean;
+  actionLimiter: ResilientConfig;
   kafka: KafkaClientConfig;
   logEnabled: boolean;
   faults: FaultConfig;
@@ -76,6 +84,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     mirrorRefreshMs: envInt(env, 'RULE_MIRROR_REFRESH_MS', 60_000, 0),
     redis: redisConfigFromEnv(env),
     registryUrl: env.SCHEMA_REGISTRY_URL || 'http://localhost:8081',
+    actionsTopic: env.RULE_ACTIONS_TOPIC || TOPIC_ACTIONS_PENDING,
+    actionRateLimit: envBool(env, 'ACTION_RATE_LIMIT_ENABLED', true),
+    actionLimiter: resilientConfigFromEnv(env, 'open'),
     kafka: { ...loadKafkaClientConfig(env, 'rule-engine'), logLevel: (env.KAFKA_LOG_LEVEL as KafkaClientConfig['logLevel']) || 'error' },
     logEnabled: env.LOG_ENABLED === 'true',
     faults: loadFaultConfig(env),

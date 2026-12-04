@@ -147,12 +147,42 @@ config.changed (kind=rule) ──────────► reload rule ──�
   `gap_skipped_windows_total`, `engine_is_leader`. `/debug/stats` shows the leader, open windows, watermark per
   partition, positions and saved offsets, and the rules with their state.
 
+## Actions through the outbox (step 9a, S5-F8)
+
+FIRING and RESOLVED transitions become **actions** for the notifier. They are written in the **same transaction** as
+the transition and the alert state, never by a separate publish:
+
+```
+BEGIN
+  INSERT alert_transitions ... ON CONFLICT DO NOTHING          -- a replayed transition: no row, so no action
+  UPDATE / INSERT alerts (optimistic)
+  INSERT actions (idempotency_key = rule_id:alert_id:transition) ON CONFLICT DO NOTHING
+  if inserted and pending: outbox -> actions.pending, key = endpoint_id   (Avro actions.pending-value)
+  -- crash point rule-engine:after-tx-before-commit
+COMMIT
+```
+
+- **One logical action per transition:** a replayed or regenerated transition finds its key taken and writes nothing.
+  At any crash point, the actions present are exactly those of the committed transitions (tested at all four
+  points).
+- **`actions.pending`** is keyed by `endpoint_id` (per-endpoint order), 6 partitions. The outbox relay publishes it
+  like `config.changed`. The schema is `schemas/actions/v1.avsc`.
+- **Alert storms:** each action first takes a token from the tenant's action bucket `act:{tenant}` (rate =
+  `tenant_limits.action_rate_per_min` / 60 per second, burst = one minute of it).
+  - **Over the rate:** the action row is still written, with `status = suppressed`; it is never enqueued and never
+    silently lost. It is counted in `ep_rule_actions_suppressed_total{tenant,reason=rate}`.
+  - **Storm summary:** **one** per tenant per (event-time) minute is enqueued instead: `kind = storm`,
+    `transition = STORM`, key `storm:<tenant>:<minute>`, carrying the number suppressed when it was written.
+  - **Failure policy:** the limiter fails **open** (`docs/failure-policy.md`).
+- Metrics: `ep_rule_actions_total{status=pending|suppressed|storm}`, `ep_rule_actions_suppressed_total`.
+
 ### Idempotency key (completed in 9a)
 
 An alert episode is identified by `alert_id = rule_id:window_start` of its first breaching window. The same windows
 always produce the same episode and the same transitions. So **`(rule_id, alert_id, transition)`** names an action
 exactly once: a replay of `aggregates.out`, a restarted engine or a second engine instance produces the same key,
-and the notifier (9a) delivers each key at most once. `seq` orders the transitions within an episode.
+and since 9a there is exactly one `actions` row per key (unique); the notifier (9b) delivers each action and
+records the delivery against it. `seq` orders the transitions within an episode.
 
 ## Tests
 

@@ -29,6 +29,12 @@
         "aggregates/v1.avsc"
       ],
       "compatibility": "FULL_TRANSITIVE"
+    },
+    "actions.pending-value": {
+      "files": [
+        "actions/v1.avsc"
+      ],
+      "compatibility": "FULL_TRANSITIVE"
     }
   }
 }

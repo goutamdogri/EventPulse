@@ -16,7 +16,10 @@ import pg from 'pg';
 import { FaultConfigError, FaultInjector, describeCrash } from '@eventpulse/fault-injector';
 import { ConfigChangedSerde } from '@eventpulse/outbox';
 import { closeRedis, createRedis } from '@eventpulse/redis';
-import { RecordSerde, RegistryClient, SUBJECT_AGGREGATES_OUT, latestSchema } from '@eventpulse/schema';
+import { LimiterMetrics, ResilientLimiter, createLimiter } from '@eventpulse/ratelimit';
+import { RecordSerde, RegistryClient, SUBJECT_ACTIONS_PENDING, SUBJECT_AGGREGATES_OUT, latestSchema } from '@eventpulse/schema';
+import { ActionLimiter } from './action-limiter.js';
+import type { ActionRecord } from './actions.js';
 import type { AggregateRecord } from './assembler.js';
 import { loadConfig } from './config.js';
 import { RuleEngine } from './engine.js';
@@ -38,7 +41,25 @@ const configSerde = new ConfigChangedSerde(registry);
 const redis = cfg.redisMirror ? createRedis(cfg.redis, { profile: 'background', name: 'rule-engine', lazyConnect: false }) : null;
 redis?.on('error', () => undefined);
 
-const engine = new RuleEngine(cfg, { store, metrics, faults, serde, configSerde, redis, log });
+// S5-F8: actions.pending-value (the writer id is looked up at start; `make schemas` registers it) and the per-tenant
+// action rate limiter: its own hot Redis client with the limiter's timeout budget, policy OPEN (ADR 0016).
+const actionSerde = new RecordSerde<ActionRecord>(registry, { subject: SUBJECT_ACTIONS_PENDING, schema: latestSchema(SUBJECT_ACTIONS_PENDING).parsed });
+const limiterRedis = cfg.actionRateLimit ? createRedis({ ...cfg.redis, commandTimeoutMs: cfg.actionLimiter.timeoutMs }, { profile: 'hot', name: 'rule-engine-actions' }) : null;
+limiterRedis?.on('error', () => undefined);
+const limiterMetrics = new LimiterMetrics(metrics.registry);
+const actionLimiter = limiterRedis
+  ? new ActionLimiter(new ResilientLimiter(createLimiter('token', { backend: 'redis', redis: limiterRedis, metrics: limiterMetrics }), { ...cfg.actionLimiter, name: 'actions', metrics: limiterMetrics }), pool)
+  : null;
+const engine = new RuleEngine(cfg, {
+  store,
+  metrics,
+  faults,
+  serde,
+  configSerde,
+  redis,
+  actions: { outbox: { topic: cfg.actionsTopic, encode: (a) => actionSerde.encode(a) }, allow: (t) => (actionLimiter ? actionLimiter.allow(t) : Promise.resolve(true)) },
+  log,
+});
 let stopping = false;
 const lock = new LeaderLock(cfg.databaseUrl, cfg.lockName, (why) => {
   console.error(`[rule-engine] lost leadership (${why}): exiting`);
@@ -107,6 +128,7 @@ async function becomeLeader() {
       if (await lock.tryAcquire()) {
         metrics.isLeader.set(1);
         log(`[rule-engine] acquired the lock "${cfg.lockName}"`);
+        await actionSerde.init(); // the writer schema id of actions.pending-value (throws if not registered)
         await engine.start();
         return;
       }
@@ -125,6 +147,7 @@ async function shutdown(signal: string) {
   await engine.stop();
   await lock.release();
   if (redis) await closeRedis(redis).catch(() => undefined);
+  if (limiterRedis) await closeRedis(limiterRedis).catch(() => undefined);
   await pool.end().catch(() => undefined);
   process.exit(0);
 }

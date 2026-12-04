@@ -26,7 +26,8 @@ import type { StateWrite, TenantTransition } from './evaluator.js';
 import type { EngineConfig } from './config.js';
 import type { EngineMetrics } from './metrics.js';
 import { StateConflictError } from './store.js';
-import type { RuleStore } from './store.js';
+import type { ActionOutbox, PersistResult, RuleStore } from './store.js';
+import { planActions } from './actions.js';
 
 type TopicPartition = { topic: string; partition: number; offset?: number };
 
@@ -37,6 +38,8 @@ export interface EngineDeps {
   serde: RecordSerde<AggregateRecord>;
   configSerde: ConfigChangedSerde;
   redis: Redis | null;
+  /** S5-F8: where actions go (outbox) and the per-tenant action rate; null = no actions (tests of 8b only). */
+  actions: { outbox: ActionOutbox; allow(tenant: string): Promise<boolean> } | null;
   log: (s: string) => void;
   now?: () => number;
 }
@@ -61,7 +64,7 @@ export class RuleEngine {
   /** The config.changed consumer has its assignment (changes from now on are seen). */
   configReady = false;
   lastError: string | null = null;
-  readonly counts = { records: 0, ticks: 0, transitions: 0, conflicts: 0, writeErrors: 0, undecodable: 0 };
+  readonly counts = { records: 0, ticks: 0, transitions: 0, conflicts: 0, writeErrors: 0, undecodable: 0, actions: 0, suppressedActions: 0 };
 
   constructor(
     readonly cfg: EngineConfig,
@@ -246,7 +249,7 @@ export class RuleEngine {
     if (res.transitions.length > 0 || res.writes.length > 0) this.d.faults.hit('rule-engine:after-eval-before-tx', { rows: res.transitions.length });
     let inserted: TenantTransition[];
     try {
-      inserted = await this.d.store.persist(res.transitions, res.writes);
+      inserted = (await this.write(res.transitions, res.writes)).transitions;
     } catch (e) {
       if (e instanceof StateConflictError) {
         this.counts.conflicts++;
@@ -275,6 +278,24 @@ export class RuleEngine {
     if (res.transitions.length > 0 || res.writes.length > 0) this.d.faults.hit('rule-engine:after-tx-before-offset', { rows: inserted.length });
     if (await this.saveOffsets()) this.d.faults.hit('rule-engine:after-offset');
     await this.mirror(res.writes);
+  }
+
+  /**
+   * One transaction for transitions, states and (S5-F8) the actions of the FIRING / RESOLVED ones with their outbox
+   * rows. The action rate is decided before (Redis); only NEW transitions get an action row (store.persist).
+   */
+  private async write(transitions: TenantTransition[], writes: StateWrite[]): Promise<PersistResult> {
+    const a = this.d.actions;
+    const planned = a ? await planActions(transitions, (t) => a.allow(t), this.now()) : [];
+    const r = await this.d.store.persist(transitions, writes, planned, a?.outbox, () => this.d.faults.hit('rule-engine:after-tx-before-commit', { rows: transitions.length }));
+    const m = this.d.metrics;
+    if (r.actions.pending.length > 0) m.actions.labels('pending').inc(r.actions.pending.length);
+    if (r.actions.storm.length > 0) m.actions.labels('storm').inc(r.actions.storm.length);
+    if (r.actions.suppressed.length > 0) m.actions.labels('suppressed').inc(r.actions.suppressed.length);
+    for (const s of r.actions.suppressed) m.actionsSuppressed.labels(m.tenant(s.tenant_id), 'rate').inc();
+    this.counts.actions += r.actions.pending.length + r.actions.storm.length;
+    this.counts.suppressedActions += r.actions.suppressed.length;
+    return r;
   }
 
   /** Only transitions that were new rows (a replayed one is a no-op in Postgres and is not counted). */
@@ -320,9 +341,9 @@ export class RuleEngine {
   private async applyChange(transitions: TenantTransition[], writes: StateWrite[]): Promise<void> {
     if (transitions.length === 0 && writes.length === 0) return;
     try {
-      const inserted = await this.d.store.persist(transitions, writes);
+      const r = await this.write(transitions, writes);
       this.evaluator.markPersisted(writes);
-      this.countTransitions(inserted);
+      this.countTransitions(r.transitions);
       await this.mirror(writes);
     } catch (e) {
       if (!(e instanceof StateConflictError)) throw e;

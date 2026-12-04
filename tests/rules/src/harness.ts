@@ -115,15 +115,18 @@ export class RulesLane {
     readonly lane: OutboxLane,
     readonly admin: NodeProcess,
     readonly topic: string,
+    /** S5-F8: this lane's actions.pending (the lane's relay publishes it). */
+    readonly actionsTopic: string,
   ) {}
 
   static async create(): Promise<RulesLane> {
     const lane = await OutboxLane.create(3);
     const admin = lane.admin({ WEBHOOK_SECRET_KEY: randomBytes(32).toString('base64'), WEBHOOK_ALLOW_HTTP: 'true' });
-    lane.relay();
+    const actionsTopic = await createTopicNamed(`actions-rules-${randomUUID()}`, 3);
+    lane.relay({ RELAY_TOPICS: `${lane.topic},${actionsTopic}` });
     await waitHttpReady(admin);
     const topic = await createTopicNamed(`aggregates-rules-${randomUUID()}`, PARTITIONS);
-    const l = new RulesLane(lane, admin, topic);
+    const l = new RulesLane(lane, admin, topic, actionsTopic);
     const e = await l.call('POST', '/endpoints', { url: 'http://localhost:9/hook' });
     if (e.status !== 201) throw new Error(`endpoint: ${e.status} ${JSON.stringify(e.body)}`);
     l.endpointId = e.body.endpoint_id;
@@ -151,6 +154,7 @@ export class RulesLane {
     const p = spawnService('rule-engine', 'rule-engine', {
       DATABASE_URL: process.env.DATABASE_URL!,
       RULE_TOPIC: this.topic,
+      RULE_ACTIONS_TOPIC: this.actionsTopic,
       RULE_GROUP_ID: `rules-e2e-${lockName}`,
       RULE_CONFIG_GROUP_ID: `rules-e2e-cfg-${lockName}`,
       RULE_LOCK_NAME: lockName,
@@ -181,7 +185,25 @@ export class RulesLane {
   async resetEngineState(): Promise<void> {
     await this.lane.pool.query('DELETE FROM alert_transitions WHERE tenant_id = $1', [this.tenant]);
     await this.lane.pool.query('DELETE FROM alerts WHERE tenant_id = $1', [this.tenant]);
+    await this.lane.pool.query('DELETE FROM actions WHERE tenant_id = $1', [this.tenant]);
+    await this.lane.pool.query('DELETE FROM outbox WHERE topic = $1', [this.actionsTopic]);
     await this.lane.pool.query('DELETE FROM rule_engine_offsets WHERE topic = $1', [this.topic]);
+  }
+
+  /** S5-F8: the actions written for this lane's tenant, and the outbox rows of its actions topic. */
+  async actions(): Promise<{ idempotency_key: string; kind: string; transition: string; status: string; rule_id: string; payload: any }[]> {
+    const r = await this.lane.pool.query('SELECT idempotency_key, kind, transition, status, rule_id, payload FROM actions WHERE tenant_id = $1 ORDER BY idempotency_key', [this.tenant]);
+    return r.rows;
+  }
+
+  async actionOutboxRows(): Promise<number> {
+    const r = await this.lane.pool.query('SELECT count(*)::int AS n FROM outbox WHERE topic = $1', [this.actionsTopic]);
+    return r.rows[0].n;
+  }
+
+  /** The actions every golden FIRING / RESOLVED must have produced: rule_id:alert_id:transition. */
+  static actionKeys(rows: Row[]): string[] {
+    return rows.filter((r) => r.transition === 'FIRING' || r.transition === 'RESOLVED').map((r) => `${r.rule_id}:${r.alert_id}:${r.transition}`).sort();
   }
 
   async resetOffsets(): Promise<void> {
@@ -215,6 +237,7 @@ export class RulesLane {
     await this.resetEngineState().catch(() => undefined);
     await this.lane.cleanup();
     await deleteTopic(this.topic);
+    await deleteTopic(this.actionsTopic);
   }
 }
 

@@ -931,10 +931,26 @@ COMMIT
 - Integration: FIRING transition -> exactly one `actions` row and one outbox row; replay -> none extra; crash at `rule-engine:after-tx-before-commit` -> neither alert change nor action persisted, re-evaluation after restart produces exactly one.
 - Alert storm unit/integration: 1000 rules firing in one window for one tenant -> actions enqueued <= burst, rest `suppressed`, one storm summary; another tenant unaffected.
 
+### 9a.6 Implementation notes (where the build differs from the plan above)
+
+- **Same transaction, per tick:** the actions ride in the engine's tick transaction from 8b (all transitions, states, actions and outbox rows of the tick), not one transaction per transition. An action is written only for a transition whose row was new, and enqueued only if its own row was new and it is `pending`. The crash point `rule-engine:after-tx-before-commit` sits just before COMMIT.
+- **`actions` table (`0015_actions.sql`):** adds `kind` (`alert` / `storm`); `action_id` is `a_<ulid>`; `transition` also allows `STORM`. The idempotency key is `rule_id:alert_id:transition`. No `seq` suffix is needed: a reopened episode has a new `alert_id`.
+- **Contract:** `schemas/actions/v1.avsc` (subject `actions.pending-value`, FULL_TRANSITIVE, registered by `make schemas`) has the plan's fields plus `kind`, `reason` (`rule_disabled` / `rule_changed`) and `suppressed` (storm summaries). The engine looks the writer id up at start and fails if the subject is not registered.
+- **Storm summary:** one per tenant per event-time minute (`storm:<tenant>:<minute of window_end>`, so a replay names the same key), whatever windows one tick covers. Its endpoint is the first suppressed action's. It is written only when at least one suppressed action of that minute was newly written.
+- **Action limiter:** the step 6 `ResilientLimiter` over the token bucket with its own hot Redis client, policy open by default. `action_rate_per_min` is read from `tenant_limits` (default 60) and cached for 60 s per tenant. The limiter is consulted before the transaction (Redis), so a transition regenerated after an `after-eval-before-tx` crash spends a second token; its action row is still written only once.
+- **Crash matrix** regenerated in full: 26 points, all pass; `rule-engine:after-tx-before-commit` loses 0 and stores 0 duplicates (1 transition at crash, i.e. the open transaction was rolled back).
+- **Topic:** `actions.pending` (6 partitions, RF 3, min ISR 2) is in kafka-init and was created on the running cluster. Tests use their own topic (`RULE_ACTIONS_TOPIC`) with the lane's relay publishing it.
+- **Tests:** rule-engine 14 unit, including the plan's storm case (1 000 rules of one tenant firing in one window: 60 pending, 940 suppressed, one storm, another tenant unaffected), the per-minute storm and `action_rate_per_min` refill. `tests/rules` e2e:
+  - golden: one action and one outbox row per FIRING/RESOLVED, published;
+  - replay: no extra action or outbox row;
+  - all four crash points: actions always equal those of the committed transitions, and exactly one each after restart;
+  - reload: the `rule_disabled` RESOLVED is an action;
+  - storm: action rate 1/min gives 1 pending, 3 suppressed, 3 storm summaries.
+
 ### Done when
 
-- [ ] Transitions create actions only through the outbox, in the same transaction, with a stable idempotency key.
-- [ ] Per-tenant action rate limit and storm summary in place.
+- [x] Transitions create actions only through the outbox, in the same transaction, with a stable idempotency key.
+- [x] Per-tenant action rate limit and storm summary in place.
 
 ---
 

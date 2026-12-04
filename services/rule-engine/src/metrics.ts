@@ -18,6 +18,19 @@ export class EngineMetrics {
   readonly gapSkipped: Counter<string>;
   readonly mirrorErrors: Counter<string>;
   readonly mirrorRefreshes: Counter<string>;
+  readonly actions: Counter<string>;
+  readonly actionsSuppressed: Counter<string>;
+  private readonly tenantLabels = new Set<string>();
+
+  /** The first 500 tenants keep their label; the rest are __other__. */
+  tenant(t: string): string {
+    if (this.tenantLabels.has(t)) return t;
+    if (this.tenantLabels.size < 500) {
+      this.tenantLabels.add(t);
+      return t;
+    }
+    return '__other__';
+  }
 
   constructor() {
     const registers = [this.registry];
@@ -35,6 +48,8 @@ export class EngineMetrics {
     this.isLeader = new Gauge({ name: 'ep_rule_engine_is_leader', help: '1 when this process holds the rule-engine lock (evaluates); 0 = standby.', registers });
     this.ticks = new Counter({ name: 'ep_rule_ticks_total', help: 'Evaluation ticks, by trigger: batch | timer | reload.', labelNames: ['trigger'], registers });
     this.gapSkipped = new Counter({ name: 'ep_rule_gap_skipped_windows_total', help: 'Windows not evaluated because a rule was more than RULE_MAX_GAP_WINDOWS behind.', registers });
+    this.actions = new Counter({ name: 'ep_rule_actions_total', help: 'Action rows written with their transition (S5-F8), by status: pending (enqueued to actions.pending) | suppressed (over the tenant action rate) | storm (summary).', labelNames: ['status'], registers });
+    this.actionsSuppressed = new Counter({ name: 'ep_rule_actions_suppressed_total', help: 'Actions suppressed by the per-tenant action rate (alert storm), by tenant (folded past 500) and reason.', labelNames: ['tenant', 'reason'], registers });
     this.mirrorRefreshes = new Counter({ name: 'ep_rule_redis_mirror_refreshes_total', help: 'Full copies of the alert states from Postgres to the Redis mirror (start + every RULE_MIRROR_REFRESH_MS).', registers });
     this.mirrorErrors = new Counter({ name: 'ep_rule_redis_mirror_errors_total', help: 'Failed writes of the Redis mirror (ephemeral; Postgres is authoritative).', registers });
   }
