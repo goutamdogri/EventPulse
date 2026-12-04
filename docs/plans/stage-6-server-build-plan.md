@@ -563,12 +563,17 @@ export class HashRing {
 
 ### 4a.3 Implementation notes (where the build differs from the plan above)
 
-*(fill in while building)*
+- **Default vnodes 256, not 128.** Measured over 1M tenant-like keys, N = 2..10: worst max/avg load 1.233 at 64 vnodes, 1.210 at 128, 1.091 at 256; worst |moved fraction - 1/(N+1)| 0.036 / 0.028 / 0.024. 128 misses the PRD's 1.2 target, so the default is 256 (`DEFAULT_VNODES_PER_WEIGHT`). Lookup ~60 ns (4 nodes). Step 4b publishes the full sweep (1..1024) with `tools/ring-bench`.
+- **The point arrays are rebuilt (sorted) on every add / remove**, not merged: the ring is a few thousand points, changes are rare, and one sort by (hash, node id index, vnode index) makes the order independent of the add order by construction. Owners are an `Int32Array` (the plan's `Uint16Array` would cap the node count at 65 535 for no gain).
+- **`murmur3` reuses a 512-byte scratch buffer** (`TextEncoder.encodeInto`) so a lookup allocates nothing; longer keys fall back to `encode`. Checked against 23 published murmur3_x86_32 vectors (byte and string inputs, seeds 0, 1, 0xffffffff, 0x5082edee, 0x9747b28c, multi-byte UTF-8).
+- Extra API: `lookupHash(h)` (hash once, look up in several rings: benchmarks and diffs), `clone()`, `has()`, `nodeIds()`, `weightOf()`, `pointsFor(weight)`. `remove` returns false for an unknown id.
+- **Tests.** Unit (`packages/hashring`, 34 including the vectors): empty ring, one node, wrap-around and same-hash collisions with a controlled hash function, add order, duplicate add, unknown remove, weights (rounding, minimum 1 point, invalid values), ownership sums to 1, clone. Properties (`tests/ring`, 20, part of `make test`): determinism, moves only TO an added node, only FROM a removed one, add-then-remove identity (fast-check, 200-300 random memberships each); over 1M keys with fixed node names, for N = 2..10: moved fraction within 0.03 of 1/(N+1), no key moved elsewhere, max/avg < 1.2; a weight-2 node gets 2/(N+1) within 0.03; randomized node names, 100k keys: within 0.06.
+- **The property tests were mutation-checked:** making the key hash depend on the node count (modulo-like reshuffling) fails 12 of the 20 (every movement property and sweep); making vnode labels depend on the ring size fails the determinism property. Both reverted.
 
 ### Done when
 
-- [ ] `packages/hashring` builds, unit and property tests green (no counterexample at the configured runs).
-- [ ] murmur3 matches published vectors.
+- [x] `packages/hashring` builds, unit and property tests green (no counterexample at the configured runs).
+- [x] murmur3 matches published vectors (23).
 
 ---
 

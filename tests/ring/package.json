@@ -1,0 +1,22 @@
+{
+  "name": "@eventpulse/ring-tests",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 6 (S6-F4): property tests of packages/hashring (determinism, minimal movement, moved fraction, balance, weights). No infrastructure: part of make test.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "pretest": "pnpm --filter @eventpulse/hashring build",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@eventpulse/hashring": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "fast-check": "^4.11.0",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}
