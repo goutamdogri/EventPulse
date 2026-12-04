@@ -623,12 +623,19 @@ isStale(local: number, remote: number)
 
 ### 4b.6 Implementation notes (where the build differs from the plan above)
 
-*(fill in while building)*
+- **`VersionedRing` instead of `HashRing.fromMembership` returning a HashRing with an `epoch`:** the core ring stays membership-agnostic; `fromMembership(m)` (exported) builds a `VersionedRing` holding `epoch`, `fingerprint`, `ring` (every node: reads) and `writeRing` (active nodes only: writes, the same object when nothing drains). Extra changes beyond the plan: `activate` (undo a drain), `emptyMembership`, `validateMembership`, `membershipWarnings` (`no_nodes`, `no_active_node`: legal, flagged).
+- **Draining is tested to send a draining node's write keys exactly where they will live after its removal** (writeRing = the ring without it), while reads still see it.
+- **`diff` works on any `Router`** (`lookup(key)`), not only rings, and also returns `movedTo` / `movedFrom` per node; the benchmark uses it for modulo and rendezvous too.
+- **Measured, 1M keys** (`docs/generated/ring-bench.json`): 3 -> 4 nodes moves 23.9 % with the ring (all to the new node), 75.0 % with modulo (to every node), 25.1 % with rendezvous; vnode sweep 1 / 16 / 64 / 128 / 256 / 1024: worst max/avg over N = 2..10 3.04 / 1.79 / 1.23 / 1.21 / **1.09** / 1.05, lookup 64-124 ns (hash + search), memory 12 B per point; weights: a weight-2 node gets 0.388 (expected 0.4). The default 256 (set in 4a) is confirmed and recorded in the JSON with its reason.
+- **Hash quality found something the plan did not expect:** FNV-1a spreads keys almost as well as murmur3 (chi2/df 0.95-1.67) but its ring is unbalanced (max/avg 1.46-1.48): the vnode labels differ only in their last bytes and FNV's weak avalanche keeps their points together. char-sum puts everything on one node (4.0). Both kept in `src/hash/weak.ts` for the comparison only.
+- `tools/ring-bench` has an `all --smoke` mode (10k keys, 1.5 s, nothing written) as its `test` script, so `make test` runs it; the full run takes ~22 s.
+- **The modulo worked example is in `docs/hashring.md`**, not in `notebook/sharding-notes.md`: the notebook is the reader's own study notes (PRD "Reading"), left for the author to write.
+- Lint (in `tests/ring`): no service or other package may use `ModuloRouter`, `RendezvousRouter`, `charSum` or `fnv1a32`.
 
 ### Done when
 
-- [ ] Membership, epoch, fingerprint, diff, modulo and rendezvous baselines implemented and tested.
-- [ ] `docs/generated/ring-bench.json` produced; vnode default chosen from data; `docs/hashring.md` written.
+- [x] Membership, epoch, fingerprint, diff, modulo and rendezvous baselines implemented and tested (unit 45 in packages/hashring; tests/ring 27: ring vs modulo for N = 2..8, hash quality, lint).
+- [x] `docs/generated/ring-bench.json` produced; vnode default chosen from data (256); `docs/hashring.md` written.
 
 ---
 

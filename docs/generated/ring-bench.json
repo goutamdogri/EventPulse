@@ -1,0 +1,311 @@
+{
+  "generated_at": "2026-12-04T18:09:50.475Z",
+  "commit": "4ec9e93a",
+  "caveat": "One process on one machine (shared with Postgres, Redis, Kafka containers): the key counts and fractions are exact properties of the algorithms; lookup times are relative between configurations, not a capacity figure.",
+  "machine": {
+    "cpu": "11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz",
+    "cpus": 12,
+    "memory_gb": 14.8,
+    "node": "v24.21.0",
+    "platform": "linux 7.0.0-44-generic"
+  },
+  "keys_per_set": 1000000,
+  "key_sets": {
+    "tenant_ids": "t_0000001 .. (sequential)",
+    "uuids": "UUID-shaped, xorshift32 seeded 42"
+  },
+  "default_vnodes_per_weight": {
+    "value": 256,
+    "why": "the smallest count whose worst max/avg node load over N = 2..10 is below the PRD's 1.2 (here 1.0914), lookup 111 ns"
+  },
+  "movement": [
+    {
+      "keyset": "tenant_ids",
+      "scheme": "ring",
+      "add_3_to_4": {
+        "moved": 0.2393,
+        "expected_ring": 0.25,
+        "moved_to": {
+          "node-3": 239309
+        }
+      },
+      "remove_1_of_4": {
+        "moved": 0.2666,
+        "expected_ring": 0.25,
+        "moved_from": {
+          "node-1": 266563
+        },
+        "moved_to": {
+          "node-0": 72891,
+          "node-2": 90010,
+          "node-3": 103662
+        }
+      }
+    },
+    {
+      "keyset": "tenant_ids",
+      "scheme": "modulo",
+      "add_3_to_4": {
+        "moved": 0.7496,
+        "expected_ring": 0.25,
+        "moved_to": {
+          "node-0": 167226,
+          "node-1": 166426,
+          "node-2": 166104,
+          "node-3": 249893
+        }
+      },
+      "remove_1_of_4": {
+        "moved": 0.7497,
+        "expected_ring": 0.25,
+        "moved_from": {
+          "node-0": 167226,
+          "node-1": 249881,
+          "node-2": 166308,
+          "node-3": 166243
+        },
+        "moved_to": {
+          "node-0": 249282,
+          "node-2": 249876,
+          "node-3": 250500
+        }
+      }
+    },
+    {
+      "keyset": "tenant_ids",
+      "scheme": "rendezvous",
+      "add_3_to_4": {
+        "moved": 0.2506,
+        "expected_ring": 0.25,
+        "moved_to": {
+          "node-3": 250551
+        }
+      },
+      "remove_1_of_4": {
+        "moved": 0.2502,
+        "expected_ring": 0.25,
+        "moved_from": {
+          "node-1": 250193
+        },
+        "moved_to": {
+          "node-0": 83275,
+          "node-2": 83509,
+          "node-3": 83409
+        }
+      }
+    },
+    {
+      "keyset": "uuids",
+      "scheme": "ring",
+      "add_3_to_4": {
+        "moved": 0.2401,
+        "expected_ring": 0.25,
+        "moved_to": {
+          "node-3": 240108
+        }
+      },
+      "remove_1_of_4": {
+        "moved": 0.2661,
+        "expected_ring": 0.25,
+        "moved_from": {
+          "node-1": 266084
+        },
+        "moved_to": {
+          "node-0": 72308,
+          "node-2": 90286,
+          "node-3": 103490
+        }
+      }
+    },
+    {
+      "keyset": "uuids",
+      "scheme": "modulo",
+      "add_3_to_4": {
+        "moved": 0.7497,
+        "expected_ring": 0.25,
+        "moved_to": {
+          "node-0": 166144,
+          "node-1": 166794,
+          "node-2": 166301,
+          "node-3": 250505
+        }
+      },
+      "remove_1_of_4": {
+        "moved": 0.7499,
+        "expected_ring": 0.25,
+        "moved_from": {
+          "node-0": 166144,
+          "node-1": 250292,
+          "node-2": 166330,
+          "node-3": 167091
+        },
+        "moved_to": {
+          "node-0": 250169,
+          "node-2": 249877,
+          "node-3": 249811
+        }
+      }
+    },
+    {
+      "keyset": "uuids",
+      "scheme": "rendezvous",
+      "add_3_to_4": {
+        "moved": 0.2493,
+        "expected_ring": 0.25,
+        "moved_to": {
+          "node-3": 249332
+        }
+      },
+      "remove_1_of_4": {
+        "moved": 0.2504,
+        "expected_ring": 0.25,
+        "moved_from": {
+          "node-1": 250397
+        },
+        "moved_to": {
+          "node-0": 83523,
+          "node-2": 83324,
+          "node-3": 83550
+        }
+      }
+    }
+  ],
+  "vnode_sweep": [
+    {
+      "vnodes_per_weight": 1,
+      "points_4_nodes": 4,
+      "max_over_avg_4_nodes": 2.2166,
+      "stddev_over_avg_4_nodes": 0.8834,
+      "worst_max_over_avg_n2_to_n10": 3.0438,
+      "lookup_ns": 64,
+      "memory_bytes_4_nodes": 48,
+      "build_ms_4_nodes": 0.08
+    },
+    {
+      "vnodes_per_weight": 16,
+      "points_4_nodes": 64,
+      "max_over_avg_4_nodes": 1.2104,
+      "stddev_over_avg_4_nodes": 0.1793,
+      "worst_max_over_avg_n2_to_n10": 1.7892,
+      "lookup_ns": 85,
+      "memory_bytes_4_nodes": 768,
+      "build_ms_4_nodes": 0.1
+    },
+    {
+      "vnodes_per_weight": 64,
+      "points_4_nodes": 256,
+      "max_over_avg_4_nodes": 1.0968,
+      "stddev_over_avg_4_nodes": 0.0815,
+      "worst_max_over_avg_n2_to_n10": 1.2333,
+      "lookup_ns": 95,
+      "memory_bytes_4_nodes": 3072,
+      "build_ms_4_nodes": 0.15
+    },
+    {
+      "vnodes_per_weight": 128,
+      "points_4_nodes": 512,
+      "max_over_avg_4_nodes": 1.1317,
+      "stddev_over_avg_4_nodes": 0.0929,
+      "worst_max_over_avg_n2_to_n10": 1.2105,
+      "lookup_ns": 106,
+      "memory_bytes_4_nodes": 6144,
+      "build_ms_4_nodes": 0.26
+    },
+    {
+      "vnodes_per_weight": 256,
+      "points_4_nodes": 1024,
+      "max_over_avg_4_nodes": 1.0663,
+      "stddev_over_avg_4_nodes": 0.0435,
+      "worst_max_over_avg_n2_to_n10": 1.0914,
+      "lookup_ns": 111,
+      "memory_bytes_4_nodes": 12288,
+      "build_ms_4_nodes": 0.52
+    },
+    {
+      "vnodes_per_weight": 1024,
+      "points_4_nodes": 4096,
+      "max_over_avg_4_nodes": 1.0491,
+      "stddev_over_avg_4_nodes": 0.0316,
+      "worst_max_over_avg_n2_to_n10": 1.0541,
+      "lookup_ns": 124,
+      "memory_bytes_4_nodes": 49152,
+      "build_ms_4_nodes": 2.26
+    }
+  ],
+  "weights": {
+    "nodes": [
+      {
+        "id": "node-0",
+        "weight": 1
+      },
+      {
+        "id": "node-1",
+        "weight": 1
+      },
+      {
+        "id": "node-2",
+        "weight": 1
+      },
+      {
+        "id": "big",
+        "weight": 2
+      }
+    ],
+    "expected": {
+      "big": 0.4,
+      "others": 0.2
+    },
+    "ring": {
+      "big": 0.3881,
+      "node-0": 0.2133,
+      "node-1": 0.2168,
+      "node-2": 0.1817
+    },
+    "rendezvous": {
+      "big": 0.4001,
+      "node-0": 0.1994,
+      "node-1": 0.2003,
+      "node-2": 0.2002
+    },
+    "moved_when_big_joins": 0.3881
+  },
+  "hash_quality": [
+    {
+      "keyset": "tenant_ids",
+      "hash": "murmur3",
+      "chi2_per_df_1024_buckets": 1.05,
+      "ring_4_nodes_max_over_avg": 1.0663
+    },
+    {
+      "keyset": "tenant_ids",
+      "hash": "fnv1a32",
+      "chi2_per_df_1024_buckets": 1.67,
+      "ring_4_nodes_max_over_avg": 1.4636
+    },
+    {
+      "keyset": "tenant_ids",
+      "hash": "charSum",
+      "chi2_per_df_1024_buckets": 1000000,
+      "ring_4_nodes_max_over_avg": 4
+    },
+    {
+      "keyset": "uuids",
+      "hash": "murmur3",
+      "chi2_per_df_1024_buckets": 0.95,
+      "ring_4_nodes_max_over_avg": 1.0643
+    },
+    {
+      "keyset": "uuids",
+      "hash": "fnv1a32",
+      "chi2_per_df_1024_buckets": 0.95,
+      "ring_4_nodes_max_over_avg": 1.4798
+    },
+    {
+      "keyset": "uuids",
+      "hash": "charSum",
+      "chi2_per_df_1024_buckets": 1000000,
+      "ring_4_nodes_max_over_avg": 4
+    }
+  ],
+  "duration_s": 22.2
+}

@@ -17,4 +17,4 @@ ring.lookup('tenant-42');               // 'pg-shard-2' | 'pg-shard-3'
   gave 1.21), lookups ~60 ns.
 
 Properties: `tests/ring` (fast-check + 1M-key sweeps, `make test`). Design, membership and epochs, the modulo
-comparison and the benchmarks: [docs/hashring.md](../../docs/hashring.md) (step 4b).
+comparison and the benchmarks: [docs/hashring.md](../../docs/hashring.md); numbers from `tools/ring-bench` (`docs/generated/ring-bench.json`).
