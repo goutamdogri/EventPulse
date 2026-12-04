@@ -46,6 +46,12 @@ scrape_configs:
     static_configs:
       - targets: ["host.docker.internal:8050"]
 
+  # Stage 5 (S5-F8): the notifier (ep_notifier_*).
+  - job_name: eventpulse-notifier
+    scrape_interval: 5s
+    static_configs:
+      - targets: ["host.docker.internal:8070"]
+
   # Stage 5 (S5-F7): the rule engine (ep_rule_*, ep_rule_engine_is_leader); 8061 = a standby.
   - job_name: eventpulse-rule-engine
     scrape_interval: 5s

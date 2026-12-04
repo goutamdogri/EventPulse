@@ -29,6 +29,7 @@ import { AggProbe, ChProbe, aggRecord, fixedEvents as chFixedEvents, produceAggr
 import type { ChSinkProcess } from '../../../../services/sink-clickhouse/test/helpers.js';
 import { pipeline as streamPipeline, streamEvents } from '../../../stream/src/pipeline.js';
 import { ABSENCE_RULE, RulesLane, THRESHOLD_RULE, golden, produce as produceRuleStream, script as ruleScript } from '../../../rules/src/harness.js';
+import { NotifierLane } from '../../../rules/src/notifier-harness.js';
 import { metricValue as promValue, produceGolden, readTopic as readStreamTopic, groupOffsets as streamGroupOffsets } from '../../../stream/src/processes.js';
 
 export type Scenario = (point: CrashPointInfo, store: StoreProbe) => Promise<CrashResult>;
@@ -640,6 +641,51 @@ async function ruleEngineScenario(point: CrashPointInfo): Promise<CrashResult> {
   }
 }
 
+// notifier (S5-F8): NOTIFIER_N actions to one endpoint (webhook-sim); the notifier is killed at the point on its
+// 10th hit and restarted. Every action must end delivered, with ONE effective delivery per Idempotency-Key at the
+// receiver. "Processed again" = deliveries the receiver saw twice and dropped by key (after-deliver-before-mark).
+export const NOTIFIER_N = 40;
+
+async function notifierScenario(point: CrashPointInfo): Promise<CrashResult> {
+  const l = await NotifierLane.create();
+  try {
+    const ep = await l.endpoint('/matrix');
+    const actions = Array.from({ length: NOTIFIER_N }, () => l.action(ep));
+    await l.produce(actions);
+    const group = `cm-notifier-${randomUUID().slice(0, 8)}`;
+    const crashing = l.notifier(group, { DEBUG_FAULTS: 'true', FAULTS: `${point.name}@10` });
+    const exit = await Promise.race([crashing.exited, sleep(60_000).then(() => null)]);
+    const crashed = exit?.signal === 'SIGKILL' && crashing.log.join('').includes(`CRASH_AT=${point.name}`);
+    if (!crashed) throw new Error(`${point.name}: notifier did not crash there (exit ${JSON.stringify(exit)})\n${crashing.log.join('').slice(-3000)}`);
+    const keys = actions.map((a) => a.idempotency_key);
+    const atCrash = [...(await l.log(keys)).values()].filter((r) => r.status === 'delivered').length;
+    const effectiveAtCrash = l.sim.stats('/matrix').effective;
+    const t0 = Date.now();
+    l.notifier(group);
+    const log = await l.waitFinal(keys, 60_000);
+    const recoveryMs = Date.now() - t0;
+    const s = l.sim.stats('/matrix');
+    const delivered = [...log.values()].filter((r) => r.status === 'delivered').length;
+    return {
+      point: point.name,
+      component: point.component,
+      description: point.description,
+      sent: NOTIFIER_N,
+      duplicatesProduced: 0,
+      storedAtCrash: atCrash, // notifier: action_log rows marked delivered when it died
+      committedAtCrash: effectiveAtCrash, // notifier: keys the receiver had effectively received
+      duplicatesProcessed: s.duplicates,
+      duplicatesStored: Math.max(0, s.effective - NOTIFIER_N), // effective deliveries beyond one per key: must be 0
+      lost: NOTIFIER_N - delivered,
+      recoveryMs,
+      crashed,
+      notes: `receiver: ${s.deliveries} deliveries, ${s.effective} effective, ${s.duplicates} duplicates dropped by Idempotency-Key`,
+    };
+  } finally {
+    await l.cleanup();
+  }
+}
+
 export const SCENARIOS: Readonly<Record<string, Scenario>> = {
   api: apiScenario,
   dlq: dlqScenario,
@@ -650,4 +696,5 @@ export const SCENARIOS: Readonly<Record<string, Scenario>> = {
   'agg-sink': aggSinkScenario,
   processor: processorScenario,
   'rule-engine': ruleEngineScenario,
+  notifier: notifierScenario,
 };

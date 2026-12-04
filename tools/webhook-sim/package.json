@@ -1,0 +1,19 @@
+{
+  "name": "@eventpulse/webhook-sim",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 5 (S5-F8, step 9b): webhook receiver with runtime-switchable modes (ok, status, slow, hang, flaky, fail-n, redirect, big, reset, retry-after) that records every delivery and dedups by Idempotency-Key. For the notifier's tests and experiment R10.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": { ".": "./src/sim.ts" },
+  "scripts": {
+    "start": "node src/cli.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

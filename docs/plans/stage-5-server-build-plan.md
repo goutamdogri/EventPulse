@@ -991,10 +991,36 @@ CREATE TABLE action_log (
 - Success; transient then success (`fail-n:2`); permanent 400 -> failed, no retry; timeout via `hang` -> aborted at `timeout_ms`; big response -> aborted at cap, still counted by status code; duplicate delivery of the same action (same message produced twice) -> one effective delivery at the sim.
 - Crash at each notifier point -> sim's effective deliveries per key = 1.
 
+### 9b.5 Implementation notes (where the build differs from the plan above)
+
+- **`tools/webhook-sim`**: modes per path (`POST /_control {mode, path}`), per request (`X-Sim-Mode`) or by default.
+  - `fail-n` counts per `Idempotency-Key` (per path without one); `retry-after` answers 429 once per key, then 200.
+  - `GET /_received` reports `effective` (keys that got a 2xx) and `duplicates` (deliveries after a key's first 2xx). Signature: `unchecked` until step 10.
+  - It is a workspace package (`@eventpulse/webhook-sim`) that tests start in process (`startSim()`); `make webhook-sim` runs the CLI.
+- **`action_log`:** one upsert begins every attempt, `INSERT ... ON CONFLICT DO UPDATE SET attempts + 1, status = 'delivering' WHERE status <> 'delivered' RETURNING attempts`. No row back means delivered already: a duplicate.
+- **End states in 9b:**
+  - `delivered`: written to `action_log` and `actions`.
+  - `failed`: permanent errors, and transient ones after the in-process retries. `action_log` only: `actions.status` has no `failed` and stays `pending` until 9c routes it.
+  - `dlq`: endpoint disabled, deleted or unknown; both tables.
+- **In-process retries:** `NOTIFIER_INPROCESS_RETRIES` (3), backoff 200 ms × 2ⁿ⁻¹ × jitter, or the receiver's `Retry-After` on 429 / 503 (capped by `NOTIFIER_RETRY_AFTER_MAX_MS`, 10 s). Each attempt bumps `action_log.attempts` and `X-EventPulse-Attempt`.
+- **Classification:** a 3xx is permanent (`redirect_not_followed`): undici is called with `maxRedirections: 0`, and step 10 follows redirects with re-validation.
+- **410 auto-disable:** an in-process count of consecutive 410s per endpoint, reset by a 2xx. At `ENDPOINT_GONE_DISABLE` (3) the notifier makes the admin-style write itself (`NotifierStore.disableEndpoint`):
+  - tenant lock, `enabled = false`, endpoint `version + 1`;
+  - `tenants.config_version + 1` and `config.changed` kind `endpoint` with the full snapshot (`disabled_reason: gone`) through the outbox, using the shared `loadTenantSnapshot` / `ConfigChangedSerde`.
+- **Endpoint cache:** `CacheAside` L1 only (in process, versioned by `webhook_endpoints.version`), invalidated by the notifier's own `config.changed` consumer. That consumer uses a group per process, pinned to the end offsets read at assignment, as in the rule engine.
+- **Concurrency:** `NOTIFIER_PARTITIONS_CONCURRENTLY` (3) partitions at once; within a partition, one action at a time (key = endpoint, so per-endpoint order). 9c adds the per-endpoint and per-tenant caps.
+- **Crash points** `notifier:after-deliver-before-mark` / `after-mark-before-commit`, with the crash-matrix scenario `notifier` (`tests/correctness/src/crash-matrix/scenarios.ts`, 40 actions, crash on the 10th hit).
+- **Crash matrix** regenerated in full: 28 points, all pass. Notifier points: 40 of 40 delivered, 0 lost, one effective delivery per key. `after-deliver-before-mark` shows 1 receiver-side duplicate, dropped by `Idempotency-Key`. Recovery is about 30 s: the Kafka group session timeout, as for the rule engine.
+- **Docs:** `docs/notifier.md`; `tools/webhook-sim/README.md`; Make targets `webhook-sim`, `notifier-start`, `notifier-e2e`; Prometheus job `eventpulse-notifier` (:8070).
+- **Tests:** webhook-sim 6 unit; notifier 12 unit (against the sim in process, in-memory store); `tests/rules/test/notifier.e2e-spec.ts`, 4 tests:
+  - outcomes: success, `fail-n:2`, 400 with no retry, `hang` aborted at `timeout_ms`, a 5 MB response capped, a duplicated message giving one effective delivery;
+  - an endpoint disabled through the admin API sends its actions to dlq;
+  - a restart at each notifier crash point gives 20 of 20 delivered, with one effective delivery per key (`after-deliver-before-mark` shows the receiver-side duplicate).
+
 ### Done when
 
-- [ ] Notifier delivers actions with timeouts, response caps and `Idempotency-Key`; `action_log` dedups.
-- [ ] Webhook simulator supports every mode the PRD lists.
+- [x] Notifier delivers actions with timeouts, response caps and `Idempotency-Key`; `action_log` dedups.
+- [x] Webhook simulator supports every mode the PRD lists.
 
 ---
 
