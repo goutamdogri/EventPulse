@@ -15,7 +15,8 @@
 //   RELAY_BACKOFF_INITIAL_MS / RELAY_BACKOFF_MAX_MS   after a failed cycle (Kafka/Postgres down), with jitter
 //   RELAY_SEND_TIMEOUT_MS      librdkafka message.timeout.ms (default 10000)
 //   RELAY_TOPICS               only rows of these topics (comma list; tests use it). Empty = all
-//   RELAY_RETENTION_MS         published rows older than this are deleted (default 7 days, 0 = never)
+//   RELAY_RETENTION_MS         published rows older than this are deleted (default 0 = never: since S6-F1 step 3b
+//                              services/partition-maint drops whole daily outbox partitions instead)
 //   RELAY_RETENTION_INTERVAL_MS / RELAY_RETENTION_BATCH
 //   OUTBOX_GAUGE_POLL_MS       how often ep_outbox_unpublished / oldest age are read (default 2000)
 //   KAFKA_*                    packages/kafka-config

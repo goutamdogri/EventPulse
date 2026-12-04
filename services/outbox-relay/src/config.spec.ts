@@ -3,10 +3,10 @@ import { loadConfig } from './config.js';
 const base = { DATABASE_URL: 'postgres://u:p@localhost:5434/x' };
 
 describe('outbox-relay config', () => {
-  it('defaults: single active relay, 100 rows per cycle, 200 ms poll, LISTEN on, 7-day retention', () => {
+  it('defaults: single active relay, 100 rows per cycle, 200 ms poll, LISTEN on, no row-level retention (partition-maint drops partitions)', () => {
     const c = loadConfig(base);
     expect(c.enabled).toBe(true);
-    expect(c.relay).toMatchObject({ mode: 'single', batchSize: 100, pollMs: 200, listen: true, topics: [], retentionMs: 7 * 24 * 3600 * 1000 });
+    expect(c.relay).toMatchObject({ mode: 'single', batchSize: 100, pollMs: 200, listen: true, topics: [], retentionMs: 0 });
     expect(c.port).toBe(8021);
   });
 

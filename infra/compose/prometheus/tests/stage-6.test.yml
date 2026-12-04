@@ -102,3 +102,82 @@ tests:
               summary: "Both core nodes accept writes"
               description: "A returning old primary was started without fencing. Stop the one that is not core_primary in pg-directory NOW."
               runbook_url: docs/runbooks/failover.md#split-brain
+
+  # Step 3b: partition-maint alerts.
+  - interval: 1m
+    input_series:
+      - series: 'ep_partition_future_coverage_seconds{db="core",table="outbox"}'
+        values: '172000x20'      # just under 2 days
+      - series: 'ep_partition_future_coverage_seconds{db="s2",table="outbox"}'
+        values: '600000x20'
+      - series: 'ep_partition_default_rows{db="core",table="dlq_meta"}'
+        values: '0 5x40'
+      - series: 'ep_partition_count{db="core",table="outbox"}'
+        values: '9x70'
+      - series: 'ep_partition_maint_last_success_timestamp{db="s3"}'
+        values: '0x70'
+      - series: 'up{job="eventpulse-partition-maint"}'
+        values: '1x70'
+      - series: 'ep_partition_retention_skipped_total{db="core",table="outbox",reason="unpublished_rows"}'
+        values: '0+1x500'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: PartitionCoverageLow
+        exp_alerts:
+          - exp_labels: {severity: warning, db: core, table: outbox}
+            exp_annotations:
+              summary: "core/outbox: partitions exist only 1d 23h 46m 40s ahead"
+              description: "partition-maint is not creating partitions ahead (down, failing, or blocked by lock timeouts). Writes beyond the last partition go to the DEFAULT partition."
+              runbook_url: docs/runbooks/partition-maint.md#coverage-low
+      - eval_time: 20m
+        alertname: PartitionDefaultHasRows
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: PartitionDefaultHasRows
+        exp_alerts:
+          - exp_labels: {severity: warning, db: core, table: dlq_meta}
+            exp_annotations:
+              summary: "core/dlq_meta: 5 rows in the DEFAULT partition"
+              description: "A period had no partition when its rows arrived and the passes since have not moved them out (DEFAULT repair failing)."
+              runbook_url: docs/runbooks/partition-maint.md#default-has-rows
+      - eval_time: 50m
+        alertname: PartitionMaintStale
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: PartitionMaintStale
+        exp_alerts:
+          - exp_labels: {severity: warning, db: s3}
+            exp_annotations:
+              summary: "partition-maint: no successful pass on s3 for 1h 10m 0s"
+              description: "Every pass on this database ends with an error (see /debug/stats last[].tables[].errors)."
+              runbook_url: docs/runbooks/partition-maint.md#stale
+      - eval_time: 60m
+        alertname: PartitionMaintDown
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: PartitionCountHigh
+        exp_alerts: []
+      - eval_time: 3h
+        alertname: PartitionRetentionBlocked
+        exp_alerts: []
+      - eval_time: 8h
+        alertname: PartitionRetentionBlocked
+        exp_alerts:
+          - exp_labels: {severity: info, db: core, table: outbox, reason: unpublished_rows}
+            exp_annotations:
+              summary: "core/outbox: expired partitions kept (unpublished_rows)"
+              description: "outbox: rows the relay has not published (relay down or stuck); dlq_meta: dead letters waiting for replay. Dropped anyway at the hard limit (dlq_meta 365 days)."
+              runbook_url: docs/runbooks/partition-maint.md#retention-blocked
+  - interval: 1m
+    input_series:
+      - series: 'up{job="eventpulse-partition-maint"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: PartitionMaintDown
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "partition-maint is not running"
+              description: "Nothing creates partitions ahead or drops expired ones; the outbox keeps growing (its row-level retention is off since step 3b)."
+              runbook_url: docs/runbooks/partition-maint.md#job-down

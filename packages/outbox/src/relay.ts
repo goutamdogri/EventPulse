@@ -64,7 +64,9 @@ export const DEFAULT_RELAY_OPTIONS: RelayOptions = {
   backoffInitialMs: 200,
   backoffMaxMs: 10_000,
   listen: true,
-  retentionMs: 7 * 24 * 3600 * 1000,
+  // S6-F1 (step 3b): 0 = off. Outbox retention is partition-maint's: it drops whole daily partitions (no row-level
+  // DELETE, no vacuum work). RELAY_RETENTION_MS > 0 turns the old DELETE back on (a database without partitioning).
+  retentionMs: 0,
   retentionIntervalMs: 60_000,
   retentionBatch: 1000,
 };

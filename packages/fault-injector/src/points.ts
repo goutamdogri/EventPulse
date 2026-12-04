@@ -47,6 +47,9 @@ export const CRASH_POINTS = [
   // Stage 5 (S5-F8): the notifier (actions.pending -> webhook, action_log dedup, manual commits).
   { name: 'notifier:after-deliver-before-mark', component: 'notifier', description: 'notifier: webhook answered 2xx, action_log not marked delivered, offset not committed (delivered again on restart: the receiver dedups by Idempotency-Key)' },
   { name: 'notifier:after-mark-before-commit', component: 'notifier', description: 'notifier: action_log marked (delivered / failed / dlq), offset not committed (the message comes again and is skipped as a duplicate)' },
+  // Stage 6 (S6-F1, step 3b): partition-maint.
+  { name: 'partition-maint:after-detach-before-drop', component: 'partition-maint', description: 'partition-maint: an expired partition detached (committed), not dropped yet: a detached table named like a partition is left; the next pass drops it' },
+  { name: 'partition-maint:mid-default-split', component: 'partition-maint', description: 'partition-maint: inside the transaction that moves DEFAULT rows into a new partition (DEFAULT detached, partition created, rows moved), not committed: everything rolls back' },
 ] as const satisfies readonly CrashPointInfo[];
 
 export type CrashPointName = (typeof CRASH_POINTS)[number]['name'];

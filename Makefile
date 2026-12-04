@@ -243,7 +243,7 @@ migrate-new: ## New migration file: make migrate-new NAME=add_something
 # --- Stage 6 data layer (docs/plans/stage-6-server-build-plan.md) ---
 # Three migration sets: core (db/migrations, the targets above), shards (db/shard-migrations, EVERY tenant shard:
 # s1 = core :5434, s2..s4 :5442-5444) and directory (db/directory-migrations, pg-directory :5437).
-.PHONY: migrate-all migrate-all-test migrate-shards migrate-shards-test migrate-directory migrate-directory-test migrate-status psql-core psql-directory psql-shard redis-ring-cli shard-parity-test sharding-int pgbouncer-admin pgbouncer-pools prom-rules-check prom-rules-test pg-failover-status pg-failover-promote pg-failover-rebuild pg-failover-drill
+.PHONY: migrate-all migrate-all-test migrate-shards migrate-shards-test migrate-directory migrate-directory-test migrate-status psql-core psql-directory psql-shard redis-ring-cli shard-parity-test sharding-int pgbouncer-admin pgbouncer-pools prom-rules-check prom-rules-test partition-maint-test-int partition-maint-run pg-failover-status pg-failover-promote pg-failover-rebuild pg-failover-drill
 migrate-all: migrate migrate-shards migrate-directory ## Every dev database: core, then every shard, then the directory
 migrate-all-test: migrate-test migrate-shards-test migrate-directory-test ## Every TEST database (eventpulse_test, directory_test)
 migrate-shards: ## db/shard-migrations on every dev shard (s1 = core records the baseline without running it)
@@ -281,6 +281,11 @@ prom-rules-check: ## promtool check rules on infra/compose/prometheus/rules (ins
 	docker exec ep-prometheus sh -c 'promtool check rules /etc/prometheus/rules/*.yml'
 prom-rules-test: ## promtool unit tests of the alert and recording rules (infra/compose/prometheus/tests/*.test.yml)
 	docker run --rm -v "$(CURDIR)/infra/compose/prometheus:/w:ro" --entrypoint promtool prom/prometheus:v3.15.0 test rules $$(cd infra/compose/prometheus && ls tests/*.test.yml | sed 's|^|/w/|')
+partition-maint-test-int: ## partition-maint integration tests (S6-F1): create ahead, retention, safety, DEFAULT repair, lock_timeout, on throw-away tables of the test database
+	pnpm --filter @eventpulse/partition-maint build >/dev/null
+	pnpm --filter @eventpulse/partition-maint test:integration
+partition-maint-run: ## One partition-maint pass now (the running service, :8110) and its report
+	@curl -sf -X POST localhost:8110/debug/run | python3 -m json.tool
 pg-failover-status: ## Core pair: which node the directory marks primary, each node's role, streaming state and lag, PgBouncer's core hosts
 	scripts/pg-failover.sh status
 pg-failover-promote: ## FENCE the core primary (stop it) and promote the standby; repoint PgBouncer (S6-F2, docs/runbooks/failover.md)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage 6 dashboards, one per step that adds metrics (step 1: pgbouncer, step 2a: replica).
+"""Stage 6 dashboards, one per step that adds metrics (step 1: pgbouncer, step 2a/2b: replica, step 3b: partitions).
 
 Same rendering as stage-5/generate.py (Grafana 13, schemaVersion 39, datasource uid "prometheus"), reused from there so
 both stages look alike; tags say stage-6. Imported by hand like the other stage JSONs:
@@ -97,6 +97,27 @@ REPLICA = dashboard("ep-stage6-replica", "EventPulse Stage 6 - Core read replica
     ]),
 ])
 
-for name, d in [("pgbouncer", PGBOUNCER), ("replica", REPLICA)]:
+PARTITIONS = dashboard("ep-stage6-partitions", "EventPulse Stage 6 - Time partitions (S6-F1)",
+    "services/partition-maint: partitions per table and database, coverage ahead, DEFAULT rows, retention drops and "
+    "what blocked them, DDL time. docs/runbooks/partition-maint.md, ADR 0022. S4.", [
+    ("Coverage", [
+        {"title": "Coverage ahead per table (days)", "desc": "How far ahead of now partitions exist without a gap. Alert PartitionCoverageLow below 2 days.",
+         "targets": [q("min by (db, table) (ep_partition_future_coverage_seconds) / 86400", "{{db}} {{table}}")]},
+        {"title": "Rows in DEFAULT", "desc": "Should be 0: rows of a period that had no partition. The next pass moves them out (PartitionDefaultHasRows after 30 min).",
+         "targets": [q("max by (db, table) (ep_partition_default_rows)", "{{db}} {{table}}")]},
+        {"title": "Partitions per table", "targets": [q("max by (db, table) (ep_partition_count)", "{{db}} {{table}}")]},
+        {"title": "Last successful pass (s ago)", "unit": "s", "targets": [q("time() - max by (db) (ep_partition_maint_last_success_timestamp)", "{{db}}")]},
+    ]),
+    ("Retention and DDL", [
+        {"title": "Partition DDL per hour (op, result)", "desc": "create / split (DEFAULT repair) / detach / drop; result locked = another instance had the table or lock_timeout hit.",
+         "targets": [q("sum by (op, result) (increase(ep_partition_ops_total[1h]))", "{{op}} {{result}}")]},
+        {"title": "Expired partitions kept, by reason (per hour)", "desc": "unpublished_rows (outbox), unreplayed_dead_letters (dlq_meta), lock_timeout, detached_not_expired.",
+         "targets": [q("sum by (db, table, reason) (increase(ep_partition_retention_skipped_total[1h]))", "{{db}} {{table}} {{reason}}")]},
+        {"title": "DDL duration p99", "unit": "s", "targets": [q(p99("ep_partition_ddl_duration_seconds", "op", "15m"), "{{op}}")]},
+        {"title": "Bytes per table (sum of partitions)", "unit": "bytes", "targets": [q("sum by (db, table) (ep_partition_bytes)", "{{db}} {{table}}")]},
+    ]),
+])
+
+for name, d in [("pgbouncer", PGBOUNCER), ("replica", REPLICA), ("partitions", PARTITIONS)]:
     (HERE / f"{name}.json").write_text(json.dumps(d, indent=2) + "\n")
     print(f"wrote {name}.json: {sum(1 for p in d['panels'] if p['type'] != 'row')} panels")

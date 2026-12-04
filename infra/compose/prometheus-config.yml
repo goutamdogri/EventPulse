@@ -24,6 +24,7 @@ scrape_configs:
     scrape_timeout: 1s
     static_configs:
       - targets: ["host.docker.internal:8020"]
+
   - job_name: eventpulse-outbox-relay
     scrape_interval: 1s
     scrape_timeout: 1s
@@ -57,6 +58,12 @@ scrape_configs:
       - targets: ["host.docker.internal:8070"]
 
   # Stage 5 (S5-F7): the rule engine (ep_rule_*, ep_rule_engine_is_leader); 8061 = a standby.
+  # Stage 6 (S6-F1, step 3b): partition-maint
+  - job_name: eventpulse-partition-maint
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["host.docker.internal:8110"]
+
   - job_name: eventpulse-rule-engine
     scrape_interval: 5s
     static_configs:

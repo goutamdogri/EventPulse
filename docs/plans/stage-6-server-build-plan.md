@@ -502,13 +502,24 @@ router.write(...)                // always primary
 
 ### 3b.5 Implementation notes (where the build differs from the plan above)
 
-*(fill in while building)*
+- **Specs as code** (`services/partition-maint/src/specs.ts`), not a YAML file; `PARTITION_MAINT_SPECS` (JSON) replaces them for tests and the crash matrix. Databases: `DATABASE_URL` = core (roles core + shard: `dlq_meta` and the tenant tables) and `PARTITION_MAINT_SHARD_URLS` (`s2=...,s3=...,s4=...`, through PgBouncer `shard2..4`), the static list until step 5b's registry. Retention per table as in the plan; `dlq_meta` keeps unreplayed dead letters until a hard limit of 365 days.
+- **No `DETACH ... CONCURRENTLY`:** Postgres refuses it on a table that has a DEFAULT partition, and every table has one. Retention is a plain `DETACH` in one short transaction (with `lock_timeout`; the safety check repeated inside it, after the detach, so a row that arrived since the first check keeps the partition) and `DROP` in a second one. A crash between them leaves a detached table named like a partition; the next pass drops it once expired (or reports `detached_not_expired`).
+- **Single active instance without a session pool:** every DDL transaction takes `pg_try_advisory_xact_lock(hashtext('ep-partition-maint:<table>'))`; the loser skips the table (`result="locked"`). Works through PgBouncer's transaction pool (tested with two maintainers at once: each partition created exactly once).
+- **One lock timeout per table per pass:** found by the lock test. With a long transaction holding the table, every pending DDL of the pass waited its own `lock_timeout` (~6 s of writer stalls in six separate waits); now the first lock timeout (`55P03`) marks the table contended and the rest of its DDL waits for the next pass (`skipped` reason `lock_timeout`): the maintainer gave up after ~1 s, the queued writer waited 0.8 s with a 1 s timeout.
+- **DEFAULT repair in one transaction per period** (detach DEFAULT, create, `INSERT ... SELECT`, `DELETE`, re-attach) and it runs BEFORE "create ahead": creating a partition for a period that has rows in DEFAULT fails.
+- **Heartbeat:** partition-maint runs a `HeartbeatWriter` on the core primary too (with admin-api's: two writers, last write wins), so the heartbeat no longer depends on admin-api alone.
+- **The relay's row-level outbox retention is off by default** (`RELAY_RETENTION_MS` 0; it can be turned back on for a database without partitions). The step 3a note had kept it until this step.
+- **Crash points and matrix:** `partition-maint:after-detach-before-drop`, `partition-maint:mid-default-split` in `packages/fault-injector`; the `partition-maint` scenario (`tests/correctness/src/crash-matrix/scenarios.ts`) runs on a throw-away table (3 expired partitions, 3 kept, 20 rows in DEFAULT), checks the state at the crash (one detached leftover / the split rolled back: 20 rows still in DEFAULT, no new partition) and that the restart finishes it with 0 of 50 kept rows lost (recovery ~0.2 s). `tests/correctness` builds partition-maint before its e2e run. The generated `docs/generated/crash-matrix.json` is only rewritten by a FULL matrix run: points.ts changed, so its `pointsHash` is stale until the close-out runs the whole matrix.
+- HTTP: `POST /debug/run` (a pass now, returns its report) besides the usual endpoints; Make targets `partition-maint-run`, `partition-maint-test-int`; started by `make up` when `services/partition-maint/.env` exists (local `.env` written with the PgBouncer URLs; `.env.example` committed), stopped by `make down`; Prometheus job `eventpulse-partition-maint`.
+- Alerts (`stage-6-partitions`, 6, promtool-tested): `PartitionCoverageLow`, `PartitionDefaultHasRows`, `PartitionMaintStale`, `PartitionMaintDown` (added: a stopped service has no metrics to go stale), `PartitionCountHigh`, `PartitionRetentionBlocked` (added, info: an outbox or DLQ safety check keeps holding a partition).
+- Measured (test database, logged by the integration test): DELETE of 200 000 rows 149 ms (dead tuples left), DETACH + DROP of a 200 000-row partition 64 ms for the whole pass.
 
 ### Done when
 
-- [ ] `partition-maint` runs under `make up`, keeps coverage ahead, drops expired partitions, repairs the default partition.
-- [ ] Crash-matrix scenarios for its crash points pass.
-- [ ] Metrics, alerts, dashboard and runbook present.
+- [x] `partition-maint` runs under `make up` (core, s2, s3, s4 ready; a pass on dev: every table covered, 7 days / ~117 days ahead, DEFAULT empty), keeps coverage ahead, drops expired partitions, repairs the default partition (integration tests, 9).
+- [x] Crash-matrix scenarios for its crash points pass (both: crashed at the point, 0 lost).
+- [x] Metrics, alerts (promtool tests), dashboard `stage-6/partitions.json` and runbook `docs/runbooks/partition-maint.md` present; "Partition maintenance and retention" in `docs/postgres-notes.md`.
+- [x] Regression: unit partition-maint 9, outbox 17, outbox-relay 4, fault-injector 17, tests/sharding 11; e2e outbox + storage inventory 15; promtool rule tests.
 
 ---
 

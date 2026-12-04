@@ -197,3 +197,32 @@ ahead, retention by `DETACH` + `DROP`, the default partition): step 3b.
 - Partition keys read back by the application are kept as **text** (`created_at::text`): a JS `Date` loses the
   microseconds and an equality on it matches nothing.
 - `tests/correctness` storage inventory lists parents only (`relispartition` excluded).
+
+## Partition maintenance and retention (S6-F1, step 3b)
+
+`services/partition-maint` (:8110), [runbook](runbooks/partition-maint.md). Per database (core: tenant tables +
+`dlq_meta`; shards: tenant tables) and table, every 10 minutes and at start:
+
+| Table | Ahead | Retention (whole partitions, by their newest possible row) | Safety before a drop |
+| --- | --- | --- | --- |
+| `outbox` | 7 days | 7 days | no unpublished row (`published_at IS NULL`) |
+| `alert_transitions` | 3 months | 395 days | |
+| `action_log` | 3 months | 183 days | |
+| `webhook_security_audit` | 3 months | 90 days | |
+| `dlq_meta` | 3 months | 90 days | no unreplayed dead letter, until 365 days |
+
+- **Retention is `DETACH` then `DROP`**, in two transactions (a crash between them leaves a detached table the next
+  pass drops). `DETACH ... CONCURRENTLY` is not available: Postgres refuses it on a table with a `DEFAULT` partition.
+  The safety check runs before the detach and again inside its transaction, under the lock.
+- **The outbox's row-level DELETE is off** (`RELAY_RETENTION_MS` default 0 since step 3b): partitions are dropped
+  instead. Measured on the test database: deleting 200 000 rows took 149 ms and leaves 200 000 dead tuples for vacuum;
+  detaching and dropping a 200 000-row partition took 64 ms for the whole pass and leaves nothing (S4 measures it at
+  100M rows).
+- **`lock_timeout` (2 s) on every DDL transaction:** DDL that waits for a lock queues every later writer of the table
+  behind it. After one lock timeout the rest of that table's DDL waits for the next pass, so writers are held at most
+  once per pass (measured: a writer queued behind a blocked DETACH waited 0.8 s with a 1 s timeout; before that rule the
+  pass held writers once per pending DDL, ~6 s in total).
+- **DEFAULT repair:** one transaction per period found in DEFAULT: detach DEFAULT, create the partition, move the rows,
+  re-attach DEFAULT. It runs before "create ahead" (creating a partition whose period has rows in DEFAULT fails).
+- **Single active instance per table** without a session: `pg_try_advisory_xact_lock` in each DDL transaction (works
+  through PgBouncer's transaction pool).

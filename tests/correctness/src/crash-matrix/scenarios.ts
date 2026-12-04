@@ -24,7 +24,7 @@ import type { CrashResult } from './report.js';
 import { postEvent, spawnApi, waitApiReady } from '../api-process.js';
 import type { ApiProcess } from '../api-process.js';
 import { dlqLane, runReplayCli } from '../dlq-replay.js';
-import { OutboxLane, metricValue, waitHttpReady } from '../outbox.js';
+import { OutboxLane, metricValue, spawnService, waitHttpReady } from '../outbox.js';
 import { AggProbe, ChProbe, aggRecord, fixedEvents as chFixedEvents, produceAggregates, produceFixed as chProduceFixed, spawnChSink } from '../../../../services/sink-clickhouse/test/helpers.js';
 import type { ChSinkProcess } from '../../../../services/sink-clickhouse/test/helpers.js';
 import { pipeline as streamPipeline, streamEvents } from '../../../stream/src/pipeline.js';
@@ -687,6 +687,91 @@ async function notifierScenario(point: CrashPointInfo): Promise<CrashResult> {
   }
 }
 
+/**
+ * Stage 6 (S6-F1, step 3b) partition-maint, on a throw-away partitioned table of the test database (PARTITION_MAINT_SPECS
+ * points the service at it; the real tables are never touched). The table has 3 expired monthly partitions (Jan-Mar,
+ * 10 rows each), 4 kept ones (Sep-Dec, 10 rows each) and 20 rows in DEFAULT for a month without a partition (Nov
+ * missing on purpose). Decision time fixed at 2026-12-15 (PARTITION_MAINT_NOW), retention 90 days.
+ *
+ *   after-detach-before-drop   the first expired partition is detached (committed), not dropped: after the restart no
+ *                              expired partition is left, attached or detached
+ *   mid-default-split          inside the DEFAULT repair transaction: everything rolls back (rows still in DEFAULT,
+ *                              no November partition); after the restart they are in their own partition
+ *
+ * "sent" = rows that must survive (kept partitions + DEFAULT rows); "lost" = those missing after recovery.
+ */
+async function partitionMaintScenario(point: CrashPointInfo): Promise<CrashResult> {
+  const { Pool } = await import('pg');
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 2 });
+  const table = `pmc_${randomUUID().slice(0, 8)}`;
+  const q = async (sql: string, params: unknown[] = []) => (await pool.query(sql, params)).rows;
+  const env = (faults: boolean) => ({
+    DATABASE_URL: process.env.DATABASE_URL!,
+    PARTITION_MAINT_SPECS: JSON.stringify([{ table, key: 'at', granularity: 'month', premake: 1, retentionDays: 90, safety: 'none', roles: ['shard'] }]),
+    PARTITION_MAINT_NOW: '2026-12-15T00:00:00Z',
+    PARTITION_MAINT_INTERVAL_MS: '600000',
+    HEARTBEAT_INTERVAL_MS: '0',
+    DEBUG_FAULTS: 'true',
+    ...(faults ? { FAULTS: point.name } : {}),
+  });
+  const state = async () => {
+    const parts = (await q(`SELECT c.relname AS n FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent = $1::regclass`, [table])).map((r) => r.n as string);
+    const detached = (await q(`SELECT relname AS n FROM pg_class WHERE relkind = 'r' AND NOT relispartition AND relname LIKE $1`, [`${table}\\_p%`])).map((r) => r.n as string);
+    const rows = Number((await q(`SELECT count(*) AS n FROM ${table}`))[0].n);
+    const defaultRows = Number((await q(`SELECT count(*) AS n FROM ${table}_default`))[0].n);
+    return { parts, detached, rows, defaultRows };
+  };
+  try {
+    await q(`CREATE TABLE ${table} (id bigserial, at timestamptz NOT NULL, PRIMARY KEY (id, at)) PARTITION BY RANGE (at)`);
+    await q(`CREATE TABLE ${table}_default PARTITION OF ${table} DEFAULT`);
+    for (const m of ['2026-01', '2026-02', '2026-03', '2026-09', '2026-10', '2026-12', '2027-01']) {
+      await q(`SELECT ep_ensure_partition_for($1, 'month', $2::timestamptz)`, [table, `${m}-10T00:00:00Z`]);
+      if (m < '2027') await q(`INSERT INTO ${table} (at) SELECT $1::timestamptz + g * interval '1 hour' FROM generate_series(1, 10) g`, [`${m}-10T00:00:00Z`]);
+    }
+    await q(`INSERT INTO ${table} (at) SELECT '2026-11-05T00:00:00Z'::timestamptz + g * interval '1 hour' FROM generate_series(1, 20) g`); // DEFAULT
+    const expected = 3 * 10 + 20; // kept partitions Sep, Oct, Dec (Jan 2027 empty) + the 20 DEFAULT rows (November)
+
+    const crashing = spawnService('partition-maint', 'partition-maint', env(true));
+    const exit = await Promise.race([crashing.exited, sleep(30_000).then(() => null)]);
+    const crashed = exit?.signal === 'SIGKILL' && crashing.log.join('').includes(`CRASH_AT=${point.name}`);
+    if (!crashed) throw new Error(`${point.name}: partition-maint did not crash there (exit ${JSON.stringify(exit)})\n${crashing.log.join('').slice(-3000)}`);
+    const atCrash = await state();
+    if (point.name === 'partition-maint:mid-default-split') {
+      if (atCrash.defaultRows !== 20 || atCrash.parts.includes(`${table}_p202611`)) throw new Error(`${point.name}: the split did not roll back: ${JSON.stringify(atCrash)}`);
+    } else if (atCrash.detached.length !== 1) throw new Error(`${point.name}: expected one detached partition at the crash: ${JSON.stringify(atCrash)}`);
+
+    const t0 = Date.now();
+    const again = spawnService('partition-maint', 'partition-maint', env(false));
+    await waitHttpReady(again);
+    await waitFor(async () => {
+      const s = await state();
+      return s.defaultRows === 0 && s.detached.length === 0 && !s.parts.some((p) => /_p20260[123]$/.test(p));
+    }, 30_000, `${point.name}: recovered`);
+    const recoveryMs = Date.now() - t0;
+    const end = await state();
+    await again.stop();
+    return {
+      point: point.name,
+      component: point.component,
+      description: point.description,
+      sent: expected, // rows that must survive: kept partitions (30) + DEFAULT (20)
+      duplicatesProduced: 0,
+      storedAtCrash: atCrash.parts.length, // partition-maint: attached partitions (DEFAULT included) at the crash
+      committedAtCrash: atCrash.detached.length, // partition-maint: detached leftovers at the crash
+      duplicatesProcessed: 0,
+      duplicatesStored: Math.max(0, end.rows - expected),
+      lost: Math.max(0, expected - end.rows),
+      recoveryMs,
+      crashed,
+      notes: `at crash: ${atCrash.parts.length} attached, detached ${JSON.stringify(atCrash.detached)}, DEFAULT rows ${atCrash.defaultRows}; after: ${end.rows} rows, DEFAULT ${end.defaultRows}, partitions ${end.parts.filter((p) => !p.endsWith('_default')).sort().join(',')}`,
+    };
+  } finally {
+    await q(`DROP TABLE IF EXISTS ${table} CASCADE`).catch(() => undefined);
+    for (const r of await q(`SELECT relname AS n FROM pg_class WHERE relkind = 'r' AND relname LIKE $1`, [`${table}%`]).catch(() => [])) await q(`DROP TABLE IF EXISTS ${r.n}`).catch(() => undefined);
+    await pool.end();
+  }
+}
+
 export const SCENARIOS: Readonly<Record<string, Scenario>> = {
   api: apiScenario,
   dlq: dlqScenario,
@@ -698,4 +783,5 @@ export const SCENARIOS: Readonly<Record<string, Scenario>> = {
   processor: processorScenario,
   'rule-engine': ruleEngineScenario,
   notifier: notifierScenario,
+  'partition-maint': partitionMaintScenario,
 };
