@@ -117,17 +117,26 @@ export class RulesLane {
     readonly topic: string,
     /** S5-F8: this lane's actions.pending (the lane's relay publishes it). */
     readonly actionsTopic: string,
+    /** S5-F9: WEBHOOK_SECRET_KEY of this lane (admin-api encrypts the endpoint secrets with it, the notifier decrypts). */
+    readonly secretKey: string,
   ) {}
 
-  static async create(): Promise<RulesLane> {
+  /**
+   * S5-F9: the dev SSRF settings of the functional suites: http, any port, and the loopback range let through (the
+   * webhook-sim runs on 127.0.0.1). The security suite (ssrf.e2e-spec) passes its own, without loopback.
+   */
+  static readonly DEV_SSRF = { WEBHOOK_ALLOW_HTTP: 'true', WEBHOOK_ALLOWED_PORTS: 'any', WEBHOOK_ALLOW_CIDRS: '127.0.0.0/8' };
+
+  static async create(o: { adminEnv?: Record<string, string>; defaultEndpointUrl?: string } = {}): Promise<RulesLane> {
     const lane = await OutboxLane.create(3);
-    const admin = lane.admin({ WEBHOOK_SECRET_KEY: randomBytes(32).toString('base64'), WEBHOOK_ALLOW_HTTP: 'true' });
+    const secretKey = randomBytes(32).toString('base64');
+    const admin = lane.admin({ WEBHOOK_SECRET_KEY: secretKey, ...(o.adminEnv ?? RulesLane.DEV_SSRF) });
     const actionsTopic = await createTopicNamed(`actions-rules-${randomUUID()}`, 3);
     lane.relay({ RELAY_TOPICS: `${lane.topic},${actionsTopic}` });
     await waitHttpReady(admin);
     const topic = await createTopicNamed(`aggregates-rules-${randomUUID()}`, PARTITIONS);
-    const l = new RulesLane(lane, admin, topic, actionsTopic);
-    const e = await l.call('POST', '/endpoints', { url: 'http://localhost:9/hook' });
+    const l = new RulesLane(lane, admin, topic, actionsTopic, secretKey);
+    const e = await l.call('POST', '/endpoints', { url: o.defaultEndpointUrl ?? 'http://127.0.0.1:9/hook' });
     if (e.status !== 201) throw new Error(`endpoint: ${e.status} ${JSON.stringify(e.body)}`);
     l.endpointId = e.body.endpoint_id;
     return l;

@@ -1,0 +1,29 @@
+{
+  "name": "@eventpulse/ssrf-guard",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 5 (S5-F9): SSRF guard for webhook URLs: URL rules, blocked IP ranges (v4, v6, mapped, NAT64, 6to4), resolve-and-validate, and a pinning dns.lookup for undici (DNS rebinding).",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "ipaddr.js": "1.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12",
+    "undici": "6.20.1"
+  }
+}

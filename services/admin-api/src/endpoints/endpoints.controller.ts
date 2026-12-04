@@ -49,6 +49,17 @@ export class EndpointsController {
     return r;
   }
 
+  /** S5-F9: 200 with the new secret (the only response that contains it); If-Match optional. */
+  @Post(':endpointId/rotate-secret')
+  @HttpCode(200)
+  async rotate(@Param('tenantId') tenantId: string, @Param('endpointId') id: string, @Headers('if-match') im: string | undefined, @Res({ passthrough: true }) res: Response) {
+    const ifMatch = ifMatchParam(im);
+    const r = await this.metrics.track('endpoint', () => this.svc.rotateSecret(tenantParam(tenantId), id, ifMatch));
+    setEtag(res, r.version);
+    res.setHeader('Cache-Control', 'no-store');
+    return r;
+  }
+
   @Delete(':endpointId')
   @HttpCode(200)
   async remove(@Param('tenantId') tenantId: string, @Param('endpointId') id: string, @Query('force') force: string | undefined, @Headers('if-match') im: string | undefined) {

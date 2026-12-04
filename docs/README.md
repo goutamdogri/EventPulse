@@ -33,6 +33,7 @@
 | [0017](adr/0017-cache-invalidation.md) | Config cache: event-driven delete on `config.changed` with a version guard, TTL (5 min ± 20 %) as the safety net |
 | [0018](adr/0018-rule-evaluation-and-idempotency.md) | Rules evaluate closed windows in event time with a pure per-rule state machine; actions keyed by (rule_id, alert_id, transition) |
 | [0019](adr/0019-notifier-retries-breakers-bulkheads.md) | Notifier failures through retry topics and a DLQ; per-endpoint breakers (deferral without attempts); caps that defer, never block |
+| [0020](adr/0020-webhook-security.md) | Webhook SSRF checks at registration, connect (pinned lookup) and every redirect; HMAC-signed payloads, rotating secrets |
 
 ## Design
 
@@ -44,6 +45,7 @@
 - [The rate limiter](design/limiter.md) (S5-F2): interface, token bucket / fixed / sliding window / sliding log as Lua scripts, the 2x fixed-window boundary, integer math, the in-memory twins, the lease limiter and the benchmark harness
 - [Cache design](cache-design.md) (S5-F5): tenant config and API keys through L1 + redis-cache + Postgres, invalidation by `config.changed`, staleness bounds (2 s normal, 6 min if an event is lost)
 - [Notifier](notifier.md) (Stage 5): actions to webhooks, action_log dedup, timeouts, classification, the webhook simulator
+- [Webhook security](webhook-security.md) (Stage 5): SSRF checklist and blocked ranges, the three checkpoints, audit log, signing, verification, secret rotation
 - [Rule engine](rule-engine.md) (Stage 5): rule model, conditions, the alert state machine, event time, the idempotency key
 - [Multi-tenant isolation](design/isolation.md) (Stage 5): the noisy-neighbor bound, how it is measured, the results, known gaps
 - [Failure policy](failure-policy.md) (Stage 5): what each component does when a dependency is slow or down

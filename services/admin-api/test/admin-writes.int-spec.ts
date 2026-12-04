@@ -44,7 +44,7 @@ describe('admin writes: transaction + outbox (S5-F6)', () => {
   const decode = (row: { payload: Buffer }) => serde.serde.decode(row.payload);
 
   async function endpoint(t: string, o: Record<string, unknown> = {}) {
-    const r = await http().post(`${base(t)}/endpoints`).set('Authorization', AUTH).send({ url: 'http://localhost:9/hook', ...o }).expect(201);
+    const r = await http().post(`${base(t)}/endpoints`).set('Authorization', AUTH).send({ url: 'http://127.0.0.1:9/hook', ...o }).expect(201);
     return r.body;
   }
 
@@ -65,7 +65,7 @@ describe('admin writes: transaction + outbox (S5-F6)', () => {
   afterAll(async () => {
     if (pool && tenants.length) {
       await pool.query('DELETE FROM outbox WHERE topic = $1', [TOPIC]);
-      for (const sql of ['DELETE FROM rules', 'DELETE FROM webhook_endpoints', 'DELETE FROM api_keys', 'DELETE FROM tenant_limits', 'DELETE FROM tenant_config', 'DELETE FROM tenants']) {
+      for (const sql of ['DELETE FROM webhook_security_audit', 'DELETE FROM rules', 'DELETE FROM webhook_endpoints', 'DELETE FROM api_keys', 'DELETE FROM tenant_limits', 'DELETE FROM tenant_config', 'DELETE FROM tenants']) {
         await pool.query(`${sql} WHERE tenant_id = ANY($1)`, [tenants]);
       }
     }
@@ -148,6 +148,63 @@ describe('admin writes: transaction + outbox (S5-F6)', () => {
     expect(r.body.errors[0].path).toBe('url');
     await http().post(`${base(t)}/endpoints`).set('Authorization', AUTH).send({ url: 'https://u:p@x.example/y' }).expect(400);
     await http().post(`${base(t)}/endpoints`).set('Authorization', AUTH).send({ url: 'https://x.example/y', max_concurrency: 99 }).expect(400);
+  });
+
+  it('S5-F9: blocked destinations are 400 blocked_destination with an audit row and a metric; nothing written', async () => {
+    const t = await newTenant();
+    const cases: [string, string, string[]][] = [
+      ['https://10.0.0.5/h', 'private', ['10.0.0.5']],
+      ['https://169.254.169.254/latest/meta-data', 'metadata', ['169.254.169.254']],
+      ['https://[::1]/h', 'loopback', ['::1']],
+      ['https://2852039166/h', 'metadata', ['169.254.169.254']], // decimal form of 169.254.169.254
+      ['https://private.example.test/h', 'private', ['192.168.1.10']], // the host resolves to a private address
+      ['https://mixed.example.test/h', 'private', ['93.184.216.34', '10.1.2.3']], // one bad address is enough
+      ['https://nx.invalid/h', 'unresolvable', []],
+      ['https://localhost/h', 'blocked_name', []],
+    ];
+    for (const [url, reason, ips] of cases) {
+      const r = await http().post(`${base(t)}/endpoints`).set('Authorization', AUTH).send({ url }).expect(400);
+      expect(r.body, url).toMatchObject({ error: 'blocked_destination', reason });
+      const a = (await pool.query('SELECT * FROM webhook_security_audit WHERE tenant_id = $1 ORDER BY id DESC LIMIT 1', [t])).rows[0];
+      expect(a, url).toMatchObject({ stage: 'register', reason, resolved_ips: ips, endpoint_id: null });
+    }
+    expect((await pool.query('SELECT count(*)::int AS n FROM webhook_endpoints WHERE tenant_id = $1', [t])).rows[0].n).toBe(0);
+    expect(await outbox(t)).toHaveLength(0);
+    // a PUT to a blocked URL is refused too, with the endpoint id in the audit row
+    const e = await endpoint(t, { url: 'https://public.example.test/h' });
+    await http().put(`${base(t)}/endpoints/${e.endpoint_id}`).set('Authorization', AUTH).send({ url: 'https://10.0.0.5/h' }).expect(400);
+    const a = (await pool.query('SELECT endpoint_id, reason FROM webhook_security_audit WHERE tenant_id = $1 ORDER BY id DESC LIMIT 1', [t])).rows[0];
+    expect(a).toEqual({ endpoint_id: e.endpoint_id, reason: 'private' });
+    const m = await http().get('/metrics').expect(200);
+    expect(m.text).toMatch(/ep_webhook_ssrf_blocked_total\{stage="register",reason="metadata"\} [1-9]/);
+  });
+
+  it('S5-F9: rotate-secret returns the new secret once; both are stored during the overlap; a second rotation drops the oldest', async () => {
+    const t = await newTenant();
+    const mk = parseMasterKey(process.env.WEBHOOK_SECRET_KEY);
+    const e = await endpoint(t);
+    const before = (await outbox(t)).length;
+    const r = await http().post(`${base(t)}/endpoints/${e.endpoint_id}/rotate-secret`).set('Authorization', AUTH).set('If-Match', '"1"').expect(200);
+    expect(r.body.secret).toMatch(/^whsec_/);
+    expect(r.body.secret).not.toBe(e.secret);
+    expect(r.body.version).toBe(2);
+    expect(r.headers['cache-control']).toBe('no-store');
+    const until = Date.parse(r.body.previous_secret_valid_until);
+    expect(until - Date.now()).toBeGreaterThan(3_500_000); // WEBHOOK_SECRET_OVERLAP_S = 3600 in this suite
+    const row = async () => (await pool.query('SELECT secret_enc, secret_next_enc, secret_rotated_at, secret_overlap_until FROM webhook_endpoints WHERE endpoint_id = $1', [e.endpoint_id])).rows[0];
+    let x = await row();
+    expect(decryptSecret(x.secret_enc, mk)).toBe(e.secret);
+    expect(decryptSecret(x.secret_next_enc, mk)).toBe(r.body.secret);
+    expect(x.secret_rotated_at).toBeInstanceOf(Date);
+    expect((await outbox(t)).length).toBe(before + 1); // config.changed: the notifiers reload the endpoint
+    const g = await http().get(`${base(t)}/endpoints/${e.endpoint_id}`).set('Authorization', AUTH).expect(200);
+    expect(JSON.stringify(g.body)).not.toContain(r.body.secret);
+    await http().post(`${base(t)}/endpoints/${e.endpoint_id}/rotate-secret`).set('Authorization', AUTH).set('If-Match', '"1"').expect(412);
+    const r2 = await http().post(`${base(t)}/endpoints/${e.endpoint_id}/rotate-secret`).set('Authorization', AUTH).expect(200);
+    x = await row();
+    expect(decryptSecret(x.secret_enc, mk)).toBe(r.body.secret); // the pending one became current, the first one is gone
+    expect(decryptSecret(x.secret_next_enc, mk)).toBe(r2.body.secret);
+    await http().post(`${base(t)}/endpoints/e_00000000000000000000000000/rotate-secret`).set('Authorization', AUTH).expect(404);
   });
 
   it('rules: create, list, PATCH, PUT with If-Match, delete; each write one event with the rule', async () => {

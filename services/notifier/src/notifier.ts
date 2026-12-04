@@ -26,6 +26,8 @@ import type { ConfigChangedSerde } from '@eventpulse/outbox';
 import type { DlqRecorder, DlqSink } from '@eventpulse/sink-common';
 import type { ActionRecord } from './body.js';
 import { webhookBody, webhookHeaders } from './body.js';
+import { signatureHeaders, signingSecrets } from '@eventpulse/webhook-signing';
+import { logBlock } from '@eventpulse/ssrf-guard';
 import { KeyedSemaphore, WorkerPool } from './caps.js';
 import { classify, outcomeLabel } from './classify.js';
 import { CommitTracker } from './commit-tracker.js';
@@ -137,6 +139,7 @@ export class Notifier {
     if (expired(a.created_at, this.cfg.maxAgeMs, now)) return dead('expired', `older than ACTION_MAX_AGE_MS=${this.cfg.maxAgeMs}`);
     const ep = await this.d.endpoints.get(a.endpoint_id);
     if (!ep || !ep.enabled || ep.deleted) return dead(ep ? 'endpoint_disabled' : 'endpoint_unknown', '');
+    if (ep.secret === null) return dead('secret_unreadable', 'the endpoint secret does not decrypt with WEBHOOK_SECRET_KEY');
 
     // The breaker first: an open one defers to its half-open time, without touching the caps.
     const br = this.breaker(ep);
@@ -171,7 +174,12 @@ export class Notifier {
     m.inflight.labels(label).inc();
     let r;
     try {
-      r = await this.d.deliverer.post(ep, webhookBody(a), webhookHeaders(a, attempt));
+      // S5-F9: serialized once; these exact bytes are signed and sent (with one v1= per secret during a rotation)
+      const body = Buffer.from(webhookBody(a), 'utf8');
+      const s = signingSecrets(ep.secret!, ep.secretNext, ep.overlapUntilMs, this.now());
+      if (s.promote) this.promote(ep.endpoint_id);
+      // the timestamp is wall-clock time: receivers check it against their own clock (the injected clock is for routing)
+      r = await this.d.deliverer.post(ep, body, { ...webhookHeaders(a, attempt), ...signatureHeaders(s.secrets, body, Date.now()) });
     } finally {
       m.inflight.labels(label).dec();
     }
@@ -188,6 +196,15 @@ export class Notifier {
       return this.finish('delivered');
     }
     const message = r.errorMessage ?? (r.status !== undefined ? `HTTP ${r.status}` : '');
+    if (r.ssrf) {
+      // S5-F9: refused before (or instead of) talking to the endpoint: says nothing about its health
+      br.cancelProbe();
+      const e = { tenantId: a.tenant_id, endpointId: ep.endpoint_id, stage: r.ssrf.stage, url: r.ssrf.url, resolvedIps: r.ssrf.ips, reason: r.ssrf.reason, message };
+      m.ssrfBlocked.labels(r.ssrf.stage, r.ssrf.reason).inc();
+      logBlock('notifier', e);
+      await this.d.store.audit(e);
+      return this.deadLetter(a, raw, st, 'PERMANENT_DELIVERY', 'ssrf_blocked', `${r.ssrf.stage}: ${r.ssrf.reason}: ${message}`, null);
+    }
     if (o.kind === 'permanent') {
       br.onSuccess(); // the endpoint answered: it is up, the request is what it refuses
       if (o.gone) await this.countGone(ep.endpoint_id);
@@ -201,6 +218,18 @@ export class Notifier {
     await this.d.store.markRetrying(a, r.status ?? null, `${o.reason}${message ? `: ${message}` : ''}`);
     m.retries.labels(String(next.tier)).inc();
     return this.finish('retry');
+  }
+
+  private readonly promoted = new Set<string>();
+
+  /** S5-F9: fold a finished rotation into the row, once per endpoint per process (the signing already ignores the old secret). */
+  private promote(endpointId: string): void {
+    if (this.promoted.has(endpointId)) return;
+    this.promoted.add(endpointId);
+    this.d.store.promoteSecret(endpointId).catch((e) => {
+      this.promoted.delete(endpointId);
+      this.d.log(`promoteSecret ${endpointId}: ${(e as Error).message}`);
+    });
   }
 
   /** CAP_DEFER_MS doubled per deferral of this record, up to 30 s, jittered (0.5..1x): a stuck backlog churns less. */

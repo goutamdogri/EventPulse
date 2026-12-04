@@ -219,7 +219,10 @@ Resources under `/v1/admin/tenants/:tenantId`:
 - `config`: `GET`, `PUT {config}`. `rate_limit_per_s` moved to `limits` in Stage 5 (400 if sent).
 - `limits`: `GET` (defaults when none are set, `source: "default"`), `PUT` (the whole document), `DELETE` (back to defaults).
 - `endpoints`: `POST` (201, the signing `secret` returned this once), `GET`, `GET /:id`, `PUT /:id`,
-  `DELETE /:id[?force=true]` (409 while enabled rules use it, unless forced).
+  `DELETE /:id[?force=true]` (409 while enabled rules use it, unless forced), `GET /:id/health` (S5-F8: breaker and
+  deliveries), `POST /:id/rotate-secret` (S5-F9: 200 with the new `secret` returned this once and
+  `previous_secret_valid_until`). `POST` / `PUT` refuse a URL whose destination is not allowed:
+  `400 {error: "blocked_destination", reason, message}` ([webhook security](webhook-security.md)).
 - `rules`: `POST` (409 at `max_rules`), `GET[?enabled=]`, `GET /:id`, `PUT /:id`, `PATCH /:id {enabled}`, `DELETE /:id`.
 - `api-keys`: `POST` (201, the key returned this once), `GET`, `DELETE /:keyHash` (revoke).
 - `alerts` (S5-F7): `GET[?state=OK|PENDING|FIRING|RESOLVED]` every rule's current alert state and `counts` (from the rule
@@ -250,6 +253,37 @@ in it. Headers `event_id`, `version`, `kind`, `outbox_id`, `content-type`. Consu
 - apply only if `version` is greater than the one they hold (`applyIfNewer` in `packages/outbox`): with the default
   single relay messages of one tenant arrive in version order, but after a failover the last batch can be repeated.
   Every event is a full snapshot, so skipping older ones loses nothing.
+
+## Webhooks (S5-F8, S5-F9)
+
+What a tenant's endpoint receives when an alert fires, resolves, or is summarized by a storm.
+
+```
+POST <endpoint url>
+Content-Type: application/json
+User-Agent: EventPulse-Webhooks/1
+Idempotency-Key: r_8f..:r_8f..:01J..:FIRING
+X-EventPulse-Delivery: a_01J...            (the action id)
+X-EventPulse-Attempt: 1                     (1, 2, ... across retries)
+X-EventPulse-Timestamp: 1733313600
+X-EventPulse-Signature: t=1733313600,v1=5257a869e7ec...[,v1=... during a secret rotation]
+
+{"type": "alert.firing" | "alert.resolved" | "alert.storm", "action_id", "idempotency_key", "tenant_id", "rule_id",
+ "rule_version", "alert_id", "transition", "seq", "severity", "window": {"start", "end"}, "value", "threshold",
+ "reason", "suppressed" (storm only), "created_at"}
+```
+
+- **Verify the signature** over the raw body bytes before parsing: `hex(HMAC-SHA256(secret, t + "." + rawBody))`
+  must equal one of the `v1` values (constant-time compare), and `t` must be within 5 minutes of your clock. The
+  secret is the `whsec_...` string the admin API returned. `verify()` in `packages/webhook-signing` does all of it;
+  details and a code sample in [webhook security](webhook-security.md#verifying-receivers).
+- **Dedup on `Idempotency-Key`.** Delivery is at least once: a retry after a timeout, a notifier restart or a DLQ
+  replay can send the same action again (same key, higher `X-EventPulse-Attempt`, new signature). Store the keys
+  you processed (24 h is enough: older actions are not delivered) and answer 2xx to a repeat.
+- **Order by `seq` within an `alert_id`.** A RESOLVED can arrive before a FIRING that was waiting on a retry.
+- **Answer fast.** 2xx = done. 408 / 429 / 5xx / timeouts are retried (10 s, 60 s, 5 min, honouring `Retry-After`),
+  other 4xx are not, and 410 three times in a row disables the endpoint. Redirects are followed at most twice, never
+  from https to http, and each hop must be an allowed destination. The response body is read up to 64 KiB and ignored.
 
 ## Query API (S4-F8, `services/query-api`, port 8050)
 

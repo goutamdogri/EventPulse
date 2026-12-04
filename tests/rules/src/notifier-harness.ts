@@ -48,9 +48,12 @@ export class NotifierLane {
     this.dlqTopic = await createTopicNamed(`actions-notifier-${id}-dlq`, 1);
   }
 
-  static async create(): Promise<NotifierLane> {
-    const rules = await RulesLane.create();
-    const sim = await startSim();
+  /**
+   * `o.sim`: options of the webhook-sim; `o.adminEnv`: admin-api env instead of the dev SSRF settings (security suite).
+   */
+  static async create(o: { sim?: Parameters<typeof startSim>[0]; adminEnv?: (sim: Sim) => Record<string, string>; defaultEndpointUrl?: (sim: Sim) => string } = {}): Promise<NotifierLane> {
+    const sim = await startSim(o.sim);
+    const rules = await RulesLane.create({ adminEnv: o.adminEnv?.(sim), defaultEndpointUrl: o.defaultEndpointUrl?.(sim) });
     const id = randomUUID().slice(0, 8);
     const topic = await createTopicNamed(`actions-notifier-${id}`, 3);
     const retryTopics = [];
@@ -72,10 +75,18 @@ export class NotifierLane {
     return this.rules.tenant;
   }
 
-  /** An endpoint of the lane's tenant (or `tenant`) at sim path `path`. */
+  /** S5-F9: the signing secret of each endpoint created here (returned once by admin-api). */
+  readonly secrets = new Map<string, string>();
+
+  /**
+   * An endpoint of the lane's tenant (or `tenant`) at sim path `path`. S5-F9: the sim verifies that path's deliveries
+   * with the secret admin-api returned.
+   */
   async endpoint(path: string, over: Record<string, unknown> = {}, tenant = this.tenant): Promise<string> {
     const r = await this.rules.call('POST', '/endpoints', { url: this.sim.url(path), ...over }, tenant);
     if (r.status !== 201) throw new Error(`endpoint: ${r.status} ${JSON.stringify(r.body)}`);
+    this.secrets.set(r.body.endpoint_id, r.body.secret);
+    if (over.url === undefined) this.sim.setSecrets([r.body.secret], path);
     return r.body.endpoint_id;
   }
 
@@ -107,6 +118,8 @@ export class NotifierLane {
       ACTION_DLQ_TOPIC: this.dlqTopic,
       NOTIFIER_RETRY_GROUP_PREFIX: `${group}-retry-`,
       NOTIFIER_INSTANCE: group,
+      WEBHOOK_SECRET_KEY: this.rules.secretKey,
+      ...RulesLane.DEV_SSRF,
       ...env,
     });
     this.procs.push(p);
@@ -143,6 +156,7 @@ export class NotifierLane {
     await this.rules.lane.pool.query('DELETE FROM endpoint_breaker_state WHERE tenant_id = ANY($1)', [this.extraTenants]).catch(() => undefined);
     await this.rules.lane.pool.query('DELETE FROM dlq_meta WHERE dlq_topic = ANY($1)', [[this.dlqTopic, ...this.oldTopics]]).catch(() => undefined);
     await this.rules.lane.pool.query('DELETE FROM endpoint_breaker_state WHERE tenant_id = ANY($1)', [[this.tenant]]).catch(() => undefined);
+    await this.rules.lane.pool.query('DELETE FROM webhook_security_audit WHERE tenant_id = ANY($1)', [[this.tenant, ...this.extraTenants]]).catch(() => undefined);
     await this.sim.close();
     for (const t of [this.topic, ...this.retryTopics, this.dlqTopic, ...this.oldTopics]) await deleteTopic(t);
     await this.rules.cleanup();

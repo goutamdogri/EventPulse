@@ -17,6 +17,8 @@ import { Notifier } from './notifier.js';
 import type { Raw } from './notifier.js';
 import { NOTIFIER_HEADERS, readTierState } from './router.js';
 import type { EndpointRow, NotifierStore } from './store.js';
+import { randomBytes } from 'node:crypto';
+import type { AuditEntry } from '@eventpulse/ssrf-guard';
 
 class MemStore {
   log = new Map<string, { status: string; attempts: number; code: number | null; error: string | null }>();
@@ -24,6 +26,15 @@ class MemStore {
   tenantConcurrency = new Map<string, number>();
   disabled: string[] = [];
   breakers: { endpointId: string; state: string }[] = [];
+  audits: AuditEntry[] = [];
+  promoted: string[] = [];
+  async audit(e: AuditEntry) {
+    this.audits.push(e);
+  }
+  async promoteSecret(id: string) {
+    this.promoted.push(id);
+    return true;
+  }
   async isDelivered(k: string) {
     return this.log.get(k)?.status === 'delivered';
   }
@@ -84,7 +95,8 @@ function setup(env: Record<string, string> = {}) {
   store = new MemStore();
   tiers = [];
   letters = [];
-  const cfg = loadConfig({ DATABASE_URL: 'postgres://x', WEBHOOK_MAX_RESPONSE_BYTES: '1024', ENDPOINT_GONE_DISABLE: '2', ACTION_RETRY_DELAYS_MS: '1000,2000,4000', BREAKER_FAILURES: '2', BREAKER_OPEN_MS: '5000', BREAKER_ERROR_RATE: '0', ...env });
+  // S5-F9: the sim runs on 127.0.0.1 over http: the dev allow list lets loopback through (and nothing else)
+  const cfg = loadConfig({ DATABASE_URL: 'postgres://x', WEBHOOK_SECRET_KEY: randomBytes(32).toString('base64'), WEBHOOK_ALLOW_HTTP: 'true', WEBHOOK_ALLOWED_PORTS: 'any', WEBHOOK_ALLOW_CIDRS: '127.0.0.0/8', WEBHOOK_MAX_RESPONSE_BYTES: '1024', ENDPOINT_GONE_DISABLE: '2', ACTION_RETRY_DELAYS_MS: '1000,2000,4000', BREAKER_FAILURES: '2', BREAKER_OPEN_MS: '5000', BREAKER_ERROR_RATE: '0', ...env });
   const endpoints = new CacheAside<EndpointRow>({ name: 'ep', l1: { maxEntries: 100, ttlMs: 60_000 }, ttlMs: 60_000, jitter: 0, negativeTtlMs: 1_000, staleMaxAgeMs: 0, refreshAhead: false, singleFlight: true, crossNodeLease: false, originConcurrency: 4, originQueueTimeoutMs: 1_000, originTimeoutMs: 1_000, staleRetryMs: 1_000, load: async (id) => {
     const r = await store.loadEndpoint(id);
     return r ? { value: { ...r }, version: r.version } : null;
@@ -95,7 +107,7 @@ function setup(env: Record<string, string> = {}) {
     faults: new FaultInjector({ enabled: false, crashes: [], errors: [] } as any),
     serde: { prefetch: async () => undefined, decode: (b) => JSON.parse(b.toString('utf8')) },
     configSerde: null,
-    deliverer: new Deliverer(cfg.connectTimeoutMs, cfg.maxResponseBytes),
+    deliverer: new Deliverer(cfg.connectTimeoutMs, cfg.maxResponseBytes, { policy: cfg.ssrf, resolver: cfg.resolver }),
     endpoints,
     tiers: { send: async (topic, m) => void tiers.push({ topic, headers: m.headers, value: m.value }) },
     dlq: { sink: { publish: async (ls) => (letters.push(...ls), ls.map((letter) => ({ letter, origin: letter.origin!, failedTopic: letter.failedTopic!, dlqTopic: 'actions.dlq', dlqPartition: 0, dlqOffset: '0', failedAt: new Date() }))) }, recorder: { record: async () => ({ inserted: 1, duplicates: 0 }) } },
@@ -107,7 +119,7 @@ function setup(env: Record<string, string> = {}) {
   return n;
 }
 
-const endpoint = (id: string, path: string, over: Partial<EndpointRow> = {}): EndpointRow => ({ endpoint_id: id, tenant_id: 't1', url: sim.url(path), enabled: true, deleted: false, timeout_ms: 1_000, max_concurrency: 4, version: 1, ...over });
+const endpoint = (id: string, path: string, over: Partial<EndpointRow> = {}): EndpointRow => ({ endpoint_id: id, tenant_id: 't1', url: sim.url(path), enabled: true, deleted: false, timeout_ms: 1_000, max_concurrency: 4, version: 1, secret: 'whsec_unit_current', secretNext: null, overlapUntilMs: null, ...over });
 const h = (x: Record<string, string | Buffer>, k: string) => String(x[k]);
 
 beforeEach(async () => {
@@ -196,7 +208,7 @@ describe('delivery and routing (S5-F8, 9b + 9c)', () => {
     expect(readTierState(tiers[0].headers).notBefore).toBe(T0 + 30_000);
   });
 
-  it('permanent 400 -> DLQ PERMANENT_DELIVERY at once, no retry; redirect not followed -> DLQ', async () => {
+  it('permanent 400 -> DLQ PERMANENT_DELIVERY at once, no retry; a redirect to a blocked name -> DLQ ssrf_blocked', async () => {
     store.endpoints.set('e_A', endpoint('e_A', '/a'));
     sim.setMode('status:400', '/a');
     expect(await n.process(raw(action('k5')), 0)).toBe('dlq');
@@ -204,7 +216,8 @@ describe('delivery and routing (S5-F8, 9b + 9c)', () => {
     expect(store.log.get('k5')).toMatchObject({ status: 'dlq', code: 400, error: 'PERMANENT_DELIVERY:http_400' });
     sim.setMode('redirect:http://localhost:9/x', '/a');
     expect(await n.process(raw(action('k6')), 0)).toBe('dlq');
-    expect(letters[1].errorCode).toBe('redirect_not_followed');
+    expect(letters[1].errorCode).toBe('ssrf_blocked');
+    expect(store.audits[0]).toMatchObject({ stage: 'redirect', reason: 'blocked_name', endpointId: 'e_A', tenantId: 't1' });
     expect(tiers).toEqual([]);
   });
 
@@ -304,5 +317,83 @@ describe('bulkheads (S5-F8, 9c)', () => {
     const rs = await Promise.all([n.process(raw(action('t1', 'e_1')), 0), n.process(raw(action('t2', 'e_2')), 0)]);
     expect(rs.sort()).toEqual(['deferred', 'delivered']);
     expect(h(tiers[0].headers, NOTIFIER_HEADERS.deferred)).toBe('tenant_cap');
+  });
+});
+
+describe('signing and SSRF at delivery (S5-F9, step 10)', () => {
+  it('every webhook is signed with the endpoint secret; the sim verifies the exact bytes it received', async () => {
+    store.endpoints.set('e_A', endpoint('e_A', '/a'));
+    sim.setSecrets(['whsec_unit_current'], '/a');
+    expect(await n.process(raw(action('g1')), 0)).toBe('delivered');
+    const d = sim.received('/a')[0];
+    expect(d).toMatchObject({ signature: 'valid', signatureValid: true, signatureSecretIndex: 0 });
+    expect(d.headers['x-eventpulse-signature']).toMatch(/^t=\d+,v1=[0-9a-f]{64}$/);
+    expect(Math.abs(Number(d.headers['x-eventpulse-timestamp']) - Date.now() / 1000)).toBeLessThan(5); // wall clock
+  });
+
+  it('rotation: during the overlap two v1= signatures, either secret verifies; after it only the new one (and the row is promoted once)', async () => {
+    store.endpoints.set('e_R', endpoint('e_R', '/r', { secretNext: 'whsec_unit_next', overlapUntilMs: T0 + 60_000 }));
+    sim.setSecrets(['whsec_unit_current'], '/r');
+    expect(await n.process(raw(action('r1', 'e_R')), 0)).toBe('delivered');
+    sim.setSecrets(['whsec_unit_next'], '/r');
+    expect(await n.process(raw(action('r2', 'e_R')), 0)).toBe('delivered');
+    const [d1, d2] = sim.received('/r');
+    expect(String(d1.headers['x-eventpulse-signature']).match(/v1=/g)).toHaveLength(2);
+    expect([d1.signatureValid, d1.signatureSecretIndex, d2.signatureValid]).toEqual([true, 0, true]);
+    expect(store.promoted).toEqual([]);
+    clock.t = T0 + 60_000; // overlap over
+    sim.setSecrets(['whsec_unit_current'], '/r');
+    expect(await n.process(raw(action('r3', 'e_R', { created_at: clock.t - 1_000 })), 0)).toBe('delivered');
+    expect(await n.process(raw(action('r4', 'e_R', { created_at: clock.t - 1_000 })), 0)).toBe('delivered');
+    const d3 = sim.received('/r')[2];
+    expect(String(d3.headers['x-eventpulse-signature']).match(/v1=/g)).toHaveLength(1);
+    expect(d3).toMatchObject({ signatureValid: false, signatureError: 'mismatch' }); // the old secret no longer signs
+    expect(store.promoted).toEqual(['e_R']);
+  });
+
+  it('an unreadable secret -> DLQ secret_unreadable, nothing sent', async () => {
+    store.endpoints.set('e_U', endpoint('e_U', '/u', { secret: null }));
+    expect(await n.process(raw(action('u1', 'e_U')), 0)).toBe('dlq');
+    expect(letters[0]).toMatchObject({ errorCode: 'secret_unreadable' });
+    expect(sim.received('/u')).toHaveLength(0);
+  });
+
+  it('redirects: followed (same signed POST) up to WEBHOOK_MAX_REDIRECTS, each hop re-validated; one more is too_many_redirects', async () => {
+    store.endpoints.set('e_A', endpoint('e_A', '/a'));
+    sim.setSecrets(['whsec_unit_current']);
+    sim.setMode(`redirect:${sim.url('/b')}`, '/a');
+    sim.setMode(`redirect:${sim.url('/c')}`, '/b');
+    expect(await n.process(raw(action('d1')), 0)).toBe('delivered');
+    expect(sim.received('/c')[0]).toMatchObject({ method: 'POST', idempotencyKey: 'd1', signatureValid: true });
+    sim.setMode(`redirect:${sim.url('/d')}`, '/c');
+    expect(await n.process(raw(action('d2')), 0)).toBe('dlq');
+    expect(letters[0]).toMatchObject({ errorClass: 'PERMANENT_DELIVERY', errorCode: 'too_many_redirects' });
+    expect(sim.received('/d')).toHaveLength(0);
+  });
+
+  it('a redirect to a private address is blocked at the redirect stage: audit, metric, DLQ ssrf_blocked; breaker untouched', async () => {
+    store.endpoints.set('e_A', endpoint('e_A', '/a'));
+    sim.setMode('redirect:http://10.0.0.5:8090/internal', '/a');
+    expect(await n.process(raw(action('p1')), 0)).toBe('dlq');
+    expect(letters[0]).toMatchObject({ errorClass: 'PERMANENT_DELIVERY', errorCode: 'ssrf_blocked' });
+    expect(store.audits).toEqual([expect.objectContaining({ stage: 'redirect', reason: 'private', url: 'http://10.0.0.5:8090/internal', resolvedIps: ['10.0.0.5'] })]);
+    const m = await (n as any).d.metrics.registry.metrics();
+    expect(m).toMatch(/ep_webhook_ssrf_blocked_total\{stage="redirect",reason="private"\} 1/);
+    expect(store.log.get('p1')).toMatchObject({ status: 'dlq', error: 'PERMANENT_DELIVERY:ssrf_blocked' });
+  });
+
+  it('DNS rebinding: the host now resolves to a private address -> blocked at CONNECT, nothing sent', async () => {
+    setup({ WEBHOOK_FAKE_DNS: JSON.stringify({ 'rebind.example.com': ['10.9.8.7'] }) });
+    store.endpoints.set('e_X', endpoint('e_X', '/x', { url: `http://rebind.example.com:${sim.port}/x` }));
+    expect(await n.process(raw(action('x1', 'e_X')), 0)).toBe('dlq');
+    expect(store.audits).toEqual([expect.objectContaining({ stage: 'connect', reason: 'private', resolvedIps: ['10.9.8.7'], endpointId: 'e_X' })]);
+    expect(letters[0].errorCode).toBe('ssrf_blocked');
+    expect(sim.received('/x')).toHaveLength(0);
+  });
+
+  it('a stored URL the current policy refuses (IP literal: no DNS lookup happens) is blocked before connecting', async () => {
+    store.endpoints.set('e_M', endpoint('e_M', '/m', { url: 'http://169.254.169.254/latest/meta-data' }));
+    expect(await n.process(raw(action('m1', 'e_M')), 0)).toBe('dlq');
+    expect(store.audits[0]).toMatchObject({ stage: 'connect', reason: 'metadata', resolvedIps: ['169.254.169.254'] });
   });
 });

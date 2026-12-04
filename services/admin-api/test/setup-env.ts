@@ -13,3 +13,9 @@ process.env.OUTBOX_NOTIFY = 'false';
 process.env.DEBUG_FAULTS = 'true';
 process.env.WEBHOOK_SECRET_KEY = randomBytes(32).toString('base64');
 process.env.WEBHOOK_ALLOW_HTTP = 'true';
+// S5-F9: endpoints here point at 127.0.0.1 (nothing listens; the notifier is not running). Dev allow list for
+// loopback only; [::1], private ranges and metadata stay blocked (tested below), and a fake DNS answer for one host.
+process.env.WEBHOOK_ALLOWED_PORTS = 'any';
+process.env.WEBHOOK_ALLOW_CIDRS = '127.0.0.0/8';
+process.env.WEBHOOK_FAKE_DNS = JSON.stringify({ 'private.example.test': ['192.168.1.10'], 'mixed.example.test': ['93.184.216.34', '10.1.2.3'], 'public.example.test': ['93.184.216.34'] });
+process.env.WEBHOOK_SECRET_OVERLAP_S = '3600';

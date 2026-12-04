@@ -23,12 +23,14 @@ actions.pending ──► notifier ──► action_log (Postgres) ──► POS
 
    | | |
    | --- | --- |
-   | Headers | `Content-Type: application/json`, `User-Agent: EventPulse-Webhooks/1`, `Idempotency-Key: <idempotency_key>`, `X-EventPulse-Delivery: <action_id>`, `X-EventPulse-Attempt: n` |
+   | Headers | `Content-Type: application/json`, `User-Agent: EventPulse-Webhooks/1`, `Idempotency-Key: <idempotency_key>`, `X-EventPulse-Delivery: <action_id>`, `X-EventPulse-Attempt: n`, `X-EventPulse-Timestamp`, `X-EventPulse-Signature` (step 10) |
    | Body | the action as JSON with `type` = `alert.firing` / `alert.resolved` / `alert.storm` |
    | Connect timeout | `WEBHOOK_CONNECT_TIMEOUT_MS` (2 s) |
    | Headers / body / overall | the endpoint's `timeout_ms` |
    | Response body | read up to `WEBHOOK_MAX_RESPONSE_BYTES` (64 KiB), then the request is aborted; the status still counts |
-   | Redirects | not followed (step 10 follows them with re-validation) |
+   | Redirects | followed by hand, at most `WEBHOOK_MAX_REDIRECTS` (2), each hop re-validated, never https → http (step 10) |
+   | SSRF (step 10) | the stored URL re-validated, then every address checked inside the socket's DNS lookup and pinned ([webhook security](webhook-security.md)) |
+   | Signature (step 10) | HMAC-SHA256 over `ts + "." + body`, one `v1=` per active secret (two during a rotation); an endpoint secret that does not decrypt: DLQ `secret_unreadable` |
 
 4. **Classify:**
 
@@ -36,7 +38,8 @@ actions.pending ──► notifier ──► action_log (Postgres) ──► POS
    | --- | --- | --- |
    | 2xx | success | `delivered` (`action_log` and `actions`) |
    | 408, 429, 5xx, timeout, connection error | transient | next retry tier (`Retry-After` honored), after tier 3 the DLQ (below) |
-   | 3xx | permanent | DLQ (`redirect_not_followed`) |
+   | 3xx past 2 redirects / without `Location` | permanent | DLQ (`too_many_redirects` / `redirect_without_location`) |
+   | SSRF block (connect or redirect) | permanent | DLQ (`ssrf_blocked`) + `webhook_security_audit` row + `ep_webhook_ssrf_blocked_total`; the breaker is not touched |
    | 410 | permanent | DLQ; `ENDPOINT_GONE_DISABLE` (3) in a row disables the endpoint (below) |
    | other 4xx | permanent | DLQ at once, no retry |
 
@@ -109,7 +112,8 @@ Both points are in the crash matrix.
 - `attempts_total{endpoint,outcome}`, `delivery_duration_seconds{endpoint}`, `inflight{endpoint}`;
 - `delivery_latency_seconds`: from the action's `created_at` (the transition) to the 2xx, i.e. "condition met to
   webhook received";
-- `duplicates_suppressed_total`, `actions_total{result}`, `endpoints_disabled_total`, `undecodable_total`.
+- `duplicates_suppressed_total`, `actions_total{result}`, `endpoints_disabled_total`, `undecodable_total`;
+- step 10: `ep_webhook_ssrf_blocked_total{stage,reason}` (stage `connect` / `redirect`; admin-api counts `register`).
 
 Endpoint labels are bounded by `ENDPOINT_LABEL_MAX`; the rest are `__other__`.
 
@@ -135,7 +139,10 @@ A receiver whose behaviour is switched at runtime with `POST /_control {mode, pa
 - `effective`: keys that got a 2xx;
 - `duplicates`: deliveries of a key after its first 2xx.
 
-Signature verification arrives with step 10.
+**Signatures (step 10):** given the endpoint secrets (`startSim({secrets})`, `setSecrets(secrets, path?)`,
+`POST /_control {secrets, path?}`, or `--secrets` / `WEBHOOK_SIM_SECRETS` on the CLI), it checks every delivery's
+signature with `verify()` over the raw body bytes. Each record shows `signature` (`valid` / `invalid` / `missing` /
+`unchecked`), `signatureValid` and `signatureError`; the stats count `signatureValid` / `signatureInvalid`.
 
 ## Tests
 
@@ -143,7 +150,14 @@ Signature verification arrives with step 10.
 - classification and the body;
 - success, transient then success, permanent 400, exhausted retries, Retry-After;
 - timeout at `timeout_ms`, the response cap, redirect, socket reset;
-- dlq for a disabled / unknown endpoint, and 410s disabling an endpoint.
+- dlq for a disabled / unknown endpoint, and 410s disabling an endpoint;
+- step 10: signatures verified at the sim, both secrets during a rotation and only the new one after it, redirects
+  followed then `too_many_redirects`, a redirect to a private address and a rebound DNS answer blocked (audit, metric,
+  DLQ `ssrf_blocked`), an IP-literal metadata URL blocked before connecting.
+
+`tests/rules/test/ssrf.e2e-spec.ts` is the security suite (no loopback allow list): registration blocks, a redirect to
+`127.0.0.1` blocked at the redirect stage, DNS rebinding blocked at connect, signatures and rotation at the sim
+([webhook security](webhook-security.md)).
 
 `tests/rules/test/notifier.e2e-spec.ts` runs the real process, Kafka and Postgres:
 - the delivery outcomes, and a duplicated message giving one effective delivery;

@@ -1136,10 +1136,64 @@ CREATE TABLE action_log (
 - e2e, each **blocked and logged** (audit row + metric): registration of `https://127.0.0.1`, `https://10.0.0.5`, `https://169.254.169.254/latest/meta-data`, `https://[::1]`, a hostname resolving to `192.168.1.10`; delivery to a public-validated host whose `webhook-sim` responds with a redirect to `http://127.0.0.1:8090` (blocked at redirect stage); **DNS rebinding simulation** (fake resolver: public at registration, `127.0.0.1` at connect) blocked at connect stage.
 - e2e: delivered webhooks verify at the sim with the endpoint secret; after rotation both secrets verify during overlap.
 
+### 10.6 Implementation notes (where the build differs from the plan above)
+
+- **Migration `0018_webhook_security.sql`**, not `0017` (taken by 9c). Besides `secret_next_enc` and
+  `secret_rotated_at` it adds **`secret_overlap_until`**: admin-api fixes the overlap's end at rotation, so the
+  notifier needs no copy of the setting.
+  - The setting is **`WEBHOOK_SECRET_OVERLAP_S`** (seconds, 86400).
+  - During the overlap `secret_enc` is the old secret and `secret_next_enc` the new one; both sign.
+  - After it, the new secret replaces the old one in the row (lazily: `NotifierStore.promoteSecret`, conditional, run
+    on load and the first time a notifier signs past the end).
+  - Rotating again during an overlap ends it at once: the pending secret becomes current, the oldest is dropped.
+- **Route:** `POST /v1/admin/tenants/:t/endpoints/:id/rotate-secret` (under `/v1/admin`, like every admin route), 200
+  with `secret` and `previous_secret_valid_until`; `If-Match` optional; a `config.changed` makes the notifiers reload.
+- **`ipaddr.js` 1.9.1** (already in the store) for parsing only. The blocked ranges are an explicit CIDR table with
+  a reason per range (the metric / audit label). Beyond the list:
+  - also blocked: `::/96` (v4-compatible), `fec0::/10`, `100::/64`, Teredo `2001::/32`, `64:ff9b:1::/48`;
+  - 6to4 `2002::/16` is unwrapped like NAT64.
+- **Static name rules** in `validateUrl`: `localhost`, `*.localhost` / `.local` / `.internal` / `.localdomain` /
+  `.home.arpa` / `.lan` / `.intranet` / `.corp`, and single-label hosts are refused without DNS. Port is checked after
+  the host, so a blocked address is reported as such (`loopback`, not `port`).
+- **Registration:** `bad_url` / `scheme` / `userinfo` stay plain 400 `invalid` errors. Everything else is
+  `400 blocked_destination {reason}` with an audit row, an unresolvable host included. The tenant is checked first, so
+  an unknown tenant is still a 404 and writes no audit row.
+- **Notifier:**
+  - **Secret key required:** it now needs `WEBHOOK_SECRET_KEY`. A secret it cannot decrypt sends the action to the
+    DLQ as `secret_unreadable`, so nothing unsigned is ever sent.
+  - **SSRF:** the stored URL is re-validated before every attempt, because an IP-literal host never reaches the
+    lookup.
+  - **Redirects:** 301 / 302 / 303 / 307 / 308 are all followed with the same signed POST. Past 2 hops a redirect is
+    a permanent `too_many_redirects`; without `Location`, `redirect_without_location`.
+  - **SSRF blocks:** permanent (DLQ `ssrf_blocked`); the breaker probe is handed back, not counted.
+  - **Signature timestamp:** wall-clock time, not the injected test clock, because receivers check it against their
+    own clock.
+- **webhook-sim:** `url()` now gives `127.0.0.1` (a webhook may not name `localhost`), with `urlHost` to change it.
+  Secrets come from `startSim({secrets})`, `setSecrets()`, `POST /_control {secrets}` or the CLI's `--secrets`.
+- **Test lanes:**
+  - **Functional suites** (`RulesLane.DEV_SSRF`): `WEBHOOK_ALLOW_HTTP=true`, `WEBHOOK_ALLOWED_PORTS=any`,
+    `WEBHOOK_ALLOW_CIDRS=127.0.0.0/8`. `NotifierLane.endpoint()` hands each endpoint's secret to the sim.
+  - **Security suite:** no loopback allow list. One exception, the sim itself: it listens on all interfaces, its URLs
+    use `127.0.0.2`, and `WEBHOOK_ALLOW_CIDRS=127.0.0.2/32` stands in for a public receiver.
+  - **Targets:** every blocked target is something else (`127.0.0.1`, `::1`, `10/8`, `169.254.169.254`, `192.168/16`).
+  - **Rebinding:** simulated with a different `WEBHOOK_FAKE_DNS` table per process: admin-api is told
+    `rebind.example.test` is `93.184.216.34`, the notifier is told `127.0.0.1`. The dev escape hatches refuse to start
+    with `NODE_ENV=production`.
+- **Tests:**
+  - **Unit:** ssrf-guard 101 (every range, mapped / NAT64 / 6to4, decimal / hex / octal / short literals, URL table,
+    redirects and downgrade, resolve-all, rebinding through a real undici connection, `dns.lookup` call shapes);
+    webhook-signing 25 (openssl-computed known answers, `verify` rejections, rotation); notifier 28 (7 new);
+    webhook-sim 8.
+  - **admin-api integration:** 16, with blocked registrations (audit, metric, nothing written) and rotation.
+  - **`tests/rules/test/ssrf.e2e-spec.ts` (`make webhook-security-e2e`):** 4, the registration blocks, the redirect
+    to `127.0.0.1:8090` blocked at stage `redirect`, rebinding blocked at stage `connect` with nothing reaching the
+    sim, and signatures verified at the sim across a rotation (both secrets during the 12 s overlap, only the new one
+    after it, the row folded).
+
 ### Done when
 
-- [ ] SSRF validation at registration, connect and redirect, with audit log; DNS-rebinding test passes.
-- [ ] Every webhook is HMAC-signed with a per-endpoint secret; rotation works; security docs and ADR written.
+- [x] SSRF validation at registration, connect and redirect, with audit log; DNS-rebinding test passes.
+- [x] Every webhook is HMAC-signed with a per-endpoint secret; rotation works; security docs and ADR written.
 
 ---
 

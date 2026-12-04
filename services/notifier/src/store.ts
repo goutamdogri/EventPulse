@@ -5,6 +5,10 @@ import type pg from 'pg';
 import { CONTENT_TYPE_CONFIG_AVRO, HEADER_EVENT_ID, HEADER_KIND, HEADER_VERSION, enqueue } from '@eventpulse/outbox';
 import type { ConfigChangedSerde } from '@eventpulse/outbox';
 import { limitsForEvent, loadTenantSnapshot } from '@eventpulse/tenant-config';
+import { decryptSecret } from '@eventpulse/webhook-signing';
+import type { MasterKey } from '@eventpulse/webhook-signing';
+import { writeAudit } from '@eventpulse/ssrf-guard';
+import type { AuditEntry } from '@eventpulse/ssrf-guard';
 import type { ActionRecord } from './body.js';
 
 export interface EndpointRow {
@@ -16,6 +20,11 @@ export interface EndpointRow {
   timeout_ms: number;
   max_concurrency: number;
   version: number;
+  /** S5-F9: the signing secret (decrypted), or null when the master key cannot read it (DLQ secret_unreadable). */
+  secret: string | null;
+  /** During a rotation: the new secret, signing alongside `secret` until overlapUntilMs. */
+  secretNext: string | null;
+  overlapUntilMs: number | null;
 }
 
 export type LogStatus = 'delivering' | 'delivered' | 'failed' | 'dlq';
@@ -27,6 +36,8 @@ export class NotifierStore {
     readonly pool: pg.Pool,
     private readonly configTopic: string,
     private readonly configSerde: ConfigChangedSerde | null,
+    /** S5-F9: WEBHOOK_SECRET_KEY, to decrypt the endpoints' signing secrets. */
+    private readonly masterKey: MasterKey | null = null,
   ) {}
 
   /**
@@ -119,9 +130,54 @@ export class NotifierStore {
   }
 
   async loadEndpoint(endpointId: string): Promise<EndpointRow | null> {
-    const r = await this.pool.query('SELECT endpoint_id, tenant_id, url, enabled, deleted_at, timeout_ms, max_concurrency, version FROM webhook_endpoints WHERE endpoint_id = $1', [endpointId]);
+    await this.promoteSecret(endpointId); // S5-F9: a finished rotation overlap is folded in first (lazy drop of the old secret)
+    const r = await this.pool.query(
+      'SELECT endpoint_id, tenant_id, url, enabled, deleted_at, timeout_ms, max_concurrency, version, secret_enc, secret_next_enc, secret_overlap_until FROM webhook_endpoints WHERE endpoint_id = $1',
+      [endpointId],
+    );
     const x = r.rows[0];
-    return x ? { endpoint_id: x.endpoint_id, tenant_id: x.tenant_id, url: x.url, enabled: x.enabled, deleted: x.deleted_at !== null, timeout_ms: x.timeout_ms, max_concurrency: x.max_concurrency, version: Number(x.version) } : null;
+    if (!x) return null;
+    const dec = (b: Buffer | null) => {
+      if (!b || !this.masterKey) return null;
+      try {
+        return decryptSecret(b, this.masterKey);
+      } catch {
+        return null;
+      }
+    };
+    const secret = dec(x.secret_enc);
+    return {
+      endpoint_id: x.endpoint_id,
+      tenant_id: x.tenant_id,
+      url: x.url,
+      enabled: x.enabled,
+      deleted: x.deleted_at !== null,
+      timeout_ms: x.timeout_ms,
+      max_concurrency: x.max_concurrency,
+      version: Number(x.version),
+      secret,
+      secretNext: secret === null ? null : dec(x.secret_next_enc),
+      overlapUntilMs: x.secret_overlap_until ? (x.secret_overlap_until as Date).getTime() : null,
+    };
+  }
+
+  /**
+   * S5-F9: the rotation overlap is over: the next secret becomes the current one, the old one is gone. Conditional, so
+   * any number of readers (notifier instances, admin-api) may race to do it. Not a config change (no version bump):
+   * a reader holding the row in cache computes the same thing from secret_overlap_until.
+   */
+  async promoteSecret(endpointId: string): Promise<boolean> {
+    const r = await this.pool.query(
+      `UPDATE webhook_endpoints SET secret_enc = secret_next_enc, secret_next_enc = NULL, secret_overlap_until = NULL
+        WHERE endpoint_id = $1 AND secret_next_enc IS NOT NULL AND secret_overlap_until <= now()`,
+      [endpointId],
+    );
+    return (r.rowCount ?? 0) > 0;
+  }
+
+  /** S5-F9: one webhook_security_audit row (stage connect / redirect). */
+  async audit(e: AuditEntry): Promise<void> {
+    await writeAudit(this.pool, e);
   }
 
   /**

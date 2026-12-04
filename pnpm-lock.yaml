@@ -487,6 +487,25 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
 
+  packages/ssrf-guard:
+    dependencies:
+      ipaddr.js:
+        specifier: 1.9.1
+        version: 1.9.1
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      undici:
+        specifier: 6.20.1
+        version: 6.20.1
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
   packages/tenant-auth:
     dependencies:
       '@eventpulse/cache':
@@ -578,6 +597,9 @@ importers:
       '@eventpulse/schema':
         specifier: workspace:*
         version: link:../../packages/schema
+      '@eventpulse/ssrf-guard':
+        specifier: workspace:*
+        version: link:../../packages/ssrf-guard
       '@eventpulse/tenant-config':
         specifier: workspace:*
         version: link:../../packages/tenant-config
@@ -799,9 +821,15 @@ importers:
       '@eventpulse/sink-common':
         specifier: workspace:*
         version: link:../../packages/sink-common
+      '@eventpulse/ssrf-guard':
+        specifier: workspace:*
+        version: link:../../packages/ssrf-guard
       '@eventpulse/tenant-config':
         specifier: workspace:*
         version: link:../../packages/tenant-config
+      '@eventpulse/webhook-signing':
+        specifier: workspace:*
+        version: link:../../packages/webhook-signing
       '@prometheus-io/client':
         specifier: ^0.16.1
         version: 0.16.1
@@ -1464,6 +1492,10 @@ importers:
         version: 6.0.3
 
   tools/webhook-sim:
+    dependencies:
+      '@eventpulse/webhook-signing':
+        specifier: workspace:*
+        version: link:../../packages/webhook-signing
     devDependencies:
       '@types/node':
         specifier: ^24.19.2

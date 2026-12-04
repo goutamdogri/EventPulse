@@ -3,15 +3,24 @@
 //   POST            create; generates the signing secret, stores it encrypted (WEBHOOK_SECRET_KEY), returns it ONCE
 //   GET / GET :id   never the secret
 //   PUT :id         replace url / description / enabled / max_concurrency / timeout_ms; If-Match = endpoint version
+//   POST :id/rotate-secret  S5-F9: a new secret, returned ONCE; both sign for WEBHOOK_SECRET_OVERLAP_S (24 h), then
+//                   the old one is dropped (lazily, by the next reader of the row)
 //   DELETE :id      soft delete; 409 while enabled rules use it, unless ?force=true, which disables those rules first
 //                   (each one a rule event) in the SAME transaction
 //
-// The secret is never in a response after the create, never in a log and never in config.changed: the notifier
+// S5-F9: create and PUT check the destination (packages/ssrf-guard): the URL rules, then EVERY address its host
+// resolves to. A block is 400 blocked_destination (an unresolvable host too), one webhook_security_audit row,
+// ep_webhook_ssrf_blocked_total{stage="register"} and a log line. The notifier checks again at connect time.
+//
+// The secret is never in a response after the create (or a rotate), never in a log and never in config.changed: the notifier
 // reads secret_enc from Postgres and decrypts it itself.
-import { ConflictException, Inject, Injectable, NotFoundException, PreconditionFailedException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, PreconditionFailedException, ServiceUnavailableException } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
 import { ENDPOINT_ID_RE, newEndpointId } from '@eventpulse/rules';
-import { encryptSecret, generateSecret } from '@eventpulse/webhook-signing';
+import { decryptSecret, encryptSecret, generateSecret } from '@eventpulse/webhook-signing';
+import { logBlock, resolveAndValidate, validateUrl, writeAudit } from '@eventpulse/ssrf-guard';
+import type { AuditEntry } from '@eventpulse/ssrf-guard';
+import { AdminMetrics } from '../observability/metrics.js';
 import { CONFIG } from '../config.js';
 import type { AppConfig } from '../config.js';
 import { PG_POOL } from '../db.module.js';
@@ -114,7 +123,30 @@ export class EndpointsService {
     @Inject(PG_POOL) private readonly pool: Pool,
     @Inject(CONFIG) private readonly cfg: AppConfig,
     private readonly writer: TenantWriteService,
+    private readonly metrics: AdminMetrics,
   ) {}
+
+  /**
+   * S5-F9: may this URL be delivered to? The static rules, then every A / AAAA address of its host. On a block:
+   * audit row + metric + log, then 400 blocked_destination.
+   */
+  async checkDestination(tenantId: string, endpointId: string | null, url: string): Promise<void> {
+    const block = async (reason: string, message: string, ips: string[]) => {
+      const e: AuditEntry = { tenantId, endpointId, stage: 'register', url, resolvedIps: ips, reason, message };
+      this.metrics.ssrfBlocked.labels('register', reason).inc();
+      logBlock('admin-api', e);
+      await writeAudit(this.pool, e).catch((err) => console.error('[webhook_security_audit]', (err as Error).message));
+      throw new BadRequestException({ error: 'blocked_destination', reason, message: `url: ${message}` });
+    };
+    const u = validateUrl(url, this.cfg.ssrf);
+    if (!u.ok) {
+      // a malformed URL / scheme / credentials are plain validation errors (parseEndpoint reports them); the rest is a destination
+      if (u.reason === 'bad_url' || u.reason === 'scheme' || u.reason === 'userinfo') throw invalid([{ path: 'url', message: u.message }]);
+      return block(u.reason, u.message, u.host && u.reason !== 'port' && u.reason !== 'hostname' && u.reason !== 'blocked_name' ? [u.host] : []);
+    }
+    const r = await resolveAndValidate(u.host, this.cfg.ssrf, this.cfg.resolver);
+    if (!r.ok) return block(r.reason, r.message, r.addresses.map((a) => a.address));
+  }
 
   private async tenantExists(q: Pool | PoolClient, tenantId: string) {
     const t = await q.query('SELECT 1 FROM tenants WHERE tenant_id = $1', [tenantId]);
@@ -169,6 +201,8 @@ export class EndpointsService {
     const p = parseEndpoint(body, this.cfg.webhookAllowHttp);
     if (!p.ok) throw invalid(p.errors);
     const e = p.endpoint;
+    await this.tenantExists(this.pool, tenantId); // 404 before any DNS work or audit row
+    await this.checkDestination(tenantId, null, e.url);
     const secret = generateSecret();
     const { result, events } = await this.writer.run(tenantId, async ({ tx, emit }) => {
       const r = await tx.query(
@@ -187,6 +221,7 @@ export class EndpointsService {
     const p = parseEndpoint(body, this.cfg.webhookAllowHttp);
     if (!p.ok) throw invalid(p.errors);
     const e = p.endpoint;
+    await this.checkDestination(tenantId, ENDPOINT_ID_RE.test(id) ? id : null, e.url);
     const { result, events } = await this.writer.run(tenantId, async ({ tx, emit }) => {
       await this.current(tx, tenantId, id, ifMatch);
       const r = await tx.query(
@@ -199,6 +234,37 @@ export class EndpointsService {
       return v;
     });
     return { ...result, ...meta(events[events.length - 1]) };
+  }
+
+  /**
+   * S5-F9: a new signing secret, returned once. The current one keeps signing alongside it until
+   * secret_overlap_until (now + WEBHOOK_SECRET_OVERLAP_S); then the notifier signs with the new one only. Rotating
+   * again during an overlap ends that overlap at once: the pending secret becomes the current one, the oldest is
+   * dropped. A config.changed (kind endpoint) makes the notifiers reload the row.
+   */
+  async rotateSecret(tenantId: string, id: string, ifMatch: IfMatch): Promise<EndpointView & WriteMeta & { secret: string; previous_secret_valid_until: string | null }> {
+    const mk = this.cfg.webhookSecretKey;
+    if (!mk) throw new ServiceUnavailableException('WEBHOOK_SECRET_KEY is not configured: endpoint secrets cannot be stored');
+    const secret = generateSecret();
+    const { result, events } = await this.writer.run(tenantId, async ({ tx, emit }) => {
+      await this.current(tx, tenantId, id, ifMatch);
+      const cur = await tx.query('SELECT secret_enc, secret_next_enc FROM webhook_endpoints WHERE endpoint_id = $1', [id]);
+      // the secret receivers hold now: a pending one (a rotation in its overlap) supersedes the current one
+      const keep: Buffer = cur.rows[0].secret_next_enc ?? cur.rows[0].secret_enc;
+      decryptSecret(keep, mk); // fail loudly (500) on a row the master key cannot read, before replacing anything
+      const r = await tx.query(
+        `UPDATE webhook_endpoints SET secret_enc = $3, secret_next_enc = $4, secret_rotated_at = now(),
+                secret_overlap_until = CASE WHEN $5::int > 0 THEN now() + make_interval(secs => $5::int) END,
+                version = version + 1, updated_at = now()
+          WHERE tenant_id = $1 AND endpoint_id = $2 RETURNING ${COLS}, secret_overlap_until`,
+        [tenantId, id, this.cfg.secretOverlapS > 0 ? keep : encryptSecret(secret, mk), this.cfg.secretOverlapS > 0 ? encryptSecret(secret, mk) : null, this.cfg.secretOverlapS],
+      );
+      const v = endpointView(r.rows[0]);
+      await emit({ kind: 'endpoint', entityId: v.endpoint_id, entityVersion: v.version, entity: { ...v } });
+      return { ...v, until: r.rows[0].secret_overlap_until as Date | null };
+    });
+    const { until, ...view } = result;
+    return { ...view, secret, previous_secret_valid_until: until ? until.toISOString() : null, ...meta(events[events.length - 1]) };
   }
 
   async remove(tenantId: string, id: string, ifMatch: IfMatch, force: boolean): Promise<{ endpoint_id: string; deleted: true; disabled_rules: string[] } & WriteMeta> {

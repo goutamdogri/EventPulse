@@ -23,6 +23,8 @@ All routes under `/v1/admin` need `Authorization: Bearer <ADMIN_API_KEY>` (not a
 | `POST` | `/v1/admin/tenants/:t/endpoints` | Create a webhook endpoint. **201 with `secret`, the only time it is ever returned.** `Location`. |
 | `GET` | `/v1/admin/tenants/:t/endpoints`, `.../endpoints/:id` | List / one. Never the secret. |
 | `PUT` | `/v1/admin/tenants/:t/endpoints/:id` | Replace url, description, enabled, max_concurrency, timeout_ms. `If-Match` optional. |
+| `POST` | `/v1/admin/tenants/:t/endpoints/:id/rotate-secret` | S5-F9: a new signing secret, **200 with `secret`, the only time it is returned**, and `previous_secret_valid_until`. Both secrets sign until then (`WEBHOOK_SECRET_OVERLAP_S`, 24 h). `If-Match` optional. |
+| `GET` | `/v1/admin/tenants/:t/endpoints/:id/health` | S5-F8: breaker state per notifier instance and the last hour of deliveries. |
 | `DELETE` | `/v1/admin/tenants/:t/endpoints/:id[?force=true]` | Soft delete. **409** with `rule_ids` while enabled rules use it; `force=true` disables those rules in the same transaction. |
 | `POST` | `/v1/admin/tenants/:t/rules` | Create a rule. 201, `Location`. 409 at `max_rules`. |
 | `GET` | `/v1/admin/tenants/:t/rules[?enabled=true\|false]`, `.../rules/:id` | List / one. |
@@ -74,7 +76,7 @@ A client holding a stale `If-Match: "1"` from before the reset could then match.
 | Status | When |
 | --- | --- |
 | 200 / 201 | Committed. The event(s) will be published at least once. |
-| 400 | Invalid body (`{error: "invalid", errors: [{path, message}]}` for limits, rules, endpoints), malformed `If-Match`, bad tenant id, `rate_limit_per_s` in a config. |
+| 400 | Invalid body (`{error: "invalid", errors: [{path, message}]}` for limits, rules, endpoints), malformed `If-Match`, bad tenant id, `rate_limit_per_s` in a config. S5-F9: `{error: "blocked_destination", reason, message}` for an endpoint URL that points at (or resolves to) a blocked address, an internal name, a port outside `WEBHOOK_ALLOWED_PORTS`, or that does not resolve; one `webhook_security_audit` row each ([webhook security](../../docs/webhook-security.md)). |
 | 401 | Missing or wrong admin key. |
 | 404 | Unknown tenant, rule, endpoint or API key (deleted ones included). |
 | 409 | `max_rules` reached (`max_rules` in the body); endpoint still used by enabled rules (`rule_ids`). |

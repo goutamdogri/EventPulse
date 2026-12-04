@@ -20,6 +20,8 @@ export class NotifierMetrics {
   readonly deferred: Counter<string>;
   readonly workersBusy: Gauge<string>;
   readonly held: Gauge<string>;
+  /** S5-F9 */
+  readonly ssrfBlocked: Counter<string>;
   private readonly seen = new Set<string>();
 
   constructor(readonly endpointLabelMax = 100) {
@@ -41,6 +43,7 @@ export class NotifierMetrics {
     this.deferred = new Counter({ name: 'ep_notifier_deferred_total', help: 'Actions put back on tier 1 WITHOUT an attempt: breaker open, endpoint cap or tenant cap full, or another copy of the same key in flight here.', labelNames: ['reason'], registers });
     this.held = new Gauge({ name: 'ep_notifier_held_records', help: 'Retry-tier records held in memory until their not_before (NOTIFIER_MAX_DELAYED bounds it).', registers });
     this.workersBusy = new Gauge({ name: 'ep_notifier_workers_busy', help: 'NOTIFIER_WORKERS in use.', registers });
+    this.ssrfBlocked = new Counter({ name: 'ep_webhook_ssrf_blocked_total', help: 'Webhook destinations blocked by the SSRF guard, by stage (connect | redirect; admin-api counts register) and reason.', labelNames: ['stage', 'reason'], registers });
     this.undecodable = new Counter({ name: 'ep_notifier_undecodable_total', help: 'actions.pending messages that do not decode (skipped, offset committed).', registers });
   }
 

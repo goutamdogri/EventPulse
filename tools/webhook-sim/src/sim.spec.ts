@@ -1,3 +1,4 @@
+import { signatureHeaders } from '@eventpulse/webhook-signing';
 import { ModeError, parseMode, startSim } from './sim.ts';
 import type { Sim } from './sim.ts';
 
@@ -84,5 +85,26 @@ describe('webhook-sim (S5-F8, 9b)', () => {
     expect(sim.stats('/c')).toMatchObject({ maxConcurrent: 3, inflight: 0 });
     await post('/d', 'x');
     expect(sim.stats('/d').maxConcurrent).toBe(1);
+  });
+
+  it('S5-F9: verifies X-EventPulse-Signature over the raw body with the secrets it is given', async () => {
+    const body = '{"type":"alert.firing"}';
+    const send = (path: string, headers: Record<string, string>, b = body) => fetch(sim.url(path), { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: b });
+    await send('/u', signatureHeaders(['whsec_one'], body));
+    expect(sim.received('/u')[0]).toMatchObject({ signature: 'unchecked', signatureValid: null });
+    sim.setSecrets(['whsec_one']);
+    sim.setSecrets(['whsec_old', 'whsec_two'], '/rot');
+    await send('/s', signatureHeaders(['whsec_one'], body));
+    await send('/s', signatureHeaders(['whsec_one'], body), body.replace('firing', 'resolved')); // tampered
+    await send('/s', signatureHeaders(['whsec_wrong'], body));
+    await send('/s', {});
+    await send('/rot', signatureHeaders(['whsec_one', 'whsec_two'], body)); // rotation: the second v1= matches
+    expect(sim.received('/s').map((d) => [d.signature, d.signatureError ?? null])).toEqual([['valid', null], ['invalid', 'mismatch'], ['invalid', 'mismatch'], ['missing', 'missing']]);
+    expect(sim.received('/rot')[0]).toMatchObject({ signature: 'valid', signatureValid: true, signatureSecretIndex: 1 });
+    expect(sim.stats('/s')).toMatchObject({ signatureValid: 1, signatureInvalid: 3 });
+    // over the control API too
+    await fetch(sim.url('/_control'), { method: 'POST', body: JSON.stringify({ secrets: ['whsec_c'], path: '/c2' }) });
+    await send('/c2', signatureHeaders(['whsec_c'], body));
+    expect(sim.received('/c2')[0].signatureValid).toBe(true);
   });
 });

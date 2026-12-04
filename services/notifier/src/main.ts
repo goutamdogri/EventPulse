@@ -33,7 +33,7 @@ pool.on('error', (e) => console.error('[pg idle client error]', e.message));
 const registry = new RegistryClient({ url: cfg.registryUrl, timeoutMs: 3_000 });
 const serde = new RecordSerde<ActionRecord>(registry, { subject: SUBJECT_ACTIONS_PENDING, schema: latestSchema(SUBJECT_ACTIONS_PENDING).parsed });
 const configSerde = new ConfigChangedSerde(registry);
-const store = new NotifierStore(pool, cfg.configTopic, configSerde);
+const store = new NotifierStore(pool, cfg.configTopic, configSerde, cfg.webhookSecretKey);
 // The endpoint cache: in process (L1 only), ep:{endpoint_id}, versioned by webhook_endpoints.version.
 const endpoints = new CacheAside<EndpointRow>({
   name: 'ep',
@@ -64,7 +64,7 @@ const notifier = new Notifier(cfg, {
   faults,
   serde,
   configSerde,
-  deliverer: new Deliverer(cfg.connectTimeoutMs, cfg.maxResponseBytes),
+  deliverer: new Deliverer(cfg.connectTimeoutMs, cfg.maxResponseBytes, { policy: cfg.ssrf, resolver: cfg.resolver }),
   endpoints,
   tiers: { send: async (topic, m) => void (await tierProducer.send({ topic, messages: [m] as any })) },
   dlq: { sink: dlqSink, recorder: new DlqMetaStore(pool) },

@@ -91,7 +91,7 @@ toxiproxy: ## Create the Toxiproxy proxies if missing: "pg" (:15434), "redis" (:
 	$(call toxi_proxy,webhook,18090,host.docker.internal:8090)
 
 # --- Redis (Stage 5 step 0: "ep-main" = primary + replica + 3 Sentinels; redis-cache = config cache L2) ---
-.PHONY: redis-cli redis-sentinel-info redis-failover redis-failback redis-cache-cli redis-bench redis-test-int cache-test-int cache-e2e ratelimit-e2e limiter-failure-e2e isolation-test seed-isolation-tenants rule-engine-start rules-e2e webhook-sim notifier-start notifier-e2e ratelimit-test-int limiter-bench limiter-bench-smoke
+.PHONY: webhook-security-e2e redis-cli redis-sentinel-info redis-failover redis-failback redis-cache-cli redis-bench redis-test-int cache-test-int cache-e2e ratelimit-e2e limiter-failure-e2e isolation-test seed-isolation-tenants rule-engine-start rules-e2e webhook-sim notifier-start notifier-e2e ratelimit-test-int limiter-bench limiter-bench-smoke
 redis-cli: ## redis-cli on the CURRENT primary of ep-main (asks Sentinel; ARGS="info replication" for one command)
 	scripts/redis.sh cli $(ARGS)
 redis-sentinel-info: ## Primary of ep-main, replica link and offset, what each of the 3 sentinels believes
@@ -131,6 +131,9 @@ webhook-sim: ## Webhook receiver with runtime modes on :8090 (S5-F8): POST /_con
 	cd tools/webhook-sim && node src/cli.ts --port $(or $(PORT),8090)
 notifier-start: ## Notifier on :8070 (services/notifier/.env), foreground (S5-F8)
 	pnpm --filter @eventpulse/notifier build >/dev/null && cd services/notifier && node --env-file=.env dist/main.js
+webhook-security-e2e: migrate-test ## Webhook security suite (S5-F9): SSRF blocks at register / redirect / connect (DNS rebinding), signatures and secret rotation at the sim
+	pnpm --filter @eventpulse/rules-tests pretest:e2e >/dev/null
+	cd tests/rules && npx vitest run --config ./vitest.config.e2e.ts test/ssrf.e2e-spec.ts
 notifier-e2e: migrate-test ## Notifier end to end (S5-F8): outcomes, timeouts, caps, duplicates, dlq, restart at each crash point
 	pnpm --filter @eventpulse/rules-tests pretest:e2e >/dev/null
 	cd tests/rules && npx vitest run --config ./vitest.config.e2e.ts test/notifier.e2e-spec.ts

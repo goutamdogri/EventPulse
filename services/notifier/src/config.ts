@@ -25,6 +25,9 @@
 //   ENDPOINT_GONE_DISABLE            consecutive 410s that disable an endpoint (3; 0 = never)
 //   ENDPOINT_LABEL_MAX               distinct endpoint label values per metric, the rest __other__ (100)
 //   ENDPOINT_CACHE_TTL_MS            endpoint cache TTL (60000), invalidated earlier by config.changed
+//   10 (S5-F9): WEBHOOK_SECRET_KEY (required: every webhook is signed), WEBHOOK_ALLOW_HTTP / WEBHOOK_ALLOWED_PORTS /
+//       WEBHOOK_DENY_CIDRS / WEBHOOK_ALLOW_CIDRS (dev only) / WEBHOOK_MAX_REDIRECTS (2) / WEBHOOK_FAKE_DNS (tests only):
+//       packages/ssrf-guard, checked at connect time and on every redirect hop
 //   SCHEMA_REGISTRY_URL, KAFKA_*, LOG_ENABLED, DEBUG_FAULTS / FAULTS (notifier:* crash points)
 import { hostname } from 'node:os';
 import { envInt, loadKafkaClientConfig } from '@eventpulse/kafka-config';
@@ -35,6 +38,10 @@ import type { TierPolicy } from '@eventpulse/retry';
 import { loadFaultConfig } from '@eventpulse/fault-injector';
 import type { FaultConfig } from '@eventpulse/fault-injector';
 import { TOPIC_CONFIG_CHANGED } from '@eventpulse/outbox';
+import { loadResolver, loadSsrfPolicy } from '@eventpulse/ssrf-guard';
+import type { Resolver, SsrfPolicy } from '@eventpulse/ssrf-guard';
+import { parseMasterKey } from '@eventpulse/webhook-signing';
+import type { MasterKey } from '@eventpulse/webhook-signing';
 
 export interface NotifierConfig {
   databaseUrl: string;
@@ -63,6 +70,10 @@ export interface NotifierConfig {
   endpointLabelMax: number;
   endpointCacheTtlMs: number;
   registryUrl: string;
+  /** S5-F9 */
+  webhookSecretKey: MasterKey;
+  ssrf: SsrfPolicy;
+  resolver: Resolver;
   kafka: KafkaClientConfig;
   logEnabled: boolean;
   faults: FaultConfig;
@@ -105,6 +116,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     endpointLabelMax: envInt(env, 'ENDPOINT_LABEL_MAX', 100, 1),
     endpointCacheTtlMs: envInt(env, 'ENDPOINT_CACHE_TTL_MS', 60_000, 0),
     registryUrl: env.SCHEMA_REGISTRY_URL || 'http://localhost:8081',
+    webhookSecretKey: parseMasterKey(env.WEBHOOK_SECRET_KEY),
+    ssrf: loadSsrfPolicy(env),
+    resolver: loadResolver(env),
     kafka: { ...loadKafkaClientConfig(env, 'notifier'), logLevel: (env.KAFKA_LOG_LEVEL as KafkaClientConfig['logLevel']) || 'error' },
     logEnabled: env.LOG_ENABLED === 'true',
     faults: loadFaultConfig(env),
