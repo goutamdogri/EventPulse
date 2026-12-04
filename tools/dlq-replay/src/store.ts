@@ -98,10 +98,10 @@ export class Store {
   async insertMeta(r: NewMetaRow): Promise<boolean> {
     const res = await this.pool.query(
       `INSERT INTO dlq_meta (source_topic, source_partition, source_offset, failed_topic, dlq_topic, dlq_partition, dlq_offset,
-                             tenant_id, event_id, error_class, error_code, error_message, attempts, first_failed_at, last_failed_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-       ON CONFLICT (source_topic, source_partition, source_offset) DO NOTHING`,
-      [r.sourceTopic, r.sourcePartition, r.sourceOffset, r.failedTopic, r.dlqTopic, r.dlqPartition, r.dlqOffset, r.tenantId, r.eventId, r.errorClass, r.errorCode, r.errorMessage, r.attempts, r.firstFailedAt, r.lastFailedAt],
+                             tenant_id, event_id, error_class, error_code, error_message, attempts, first_failed_at, last_failed_at, source_ts)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+       ON CONFLICT (source_topic, source_partition, source_offset, source_ts) DO NOTHING`,
+      [r.sourceTopic, r.sourcePartition, r.sourceOffset, r.failedTopic, r.dlqTopic, r.dlqPartition, r.dlqOffset, r.tenantId, r.eventId, r.errorClass, r.errorCode, r.errorMessage, r.attempts, r.firstFailedAt, r.lastFailedAt, r.sourceTs],
     );
     return (res.rowCount ?? 0) > 0;
   }

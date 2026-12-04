@@ -11,8 +11,10 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "@eventpulse/outbox": "workspace:*",
     "@eventpulse/pg": "workspace:*",
     "@eventpulse/pg-migrate": "workspace:*",
+    "@eventpulse/sink-common": "workspace:*",
     "pg": "^8.23.1"
   },
   "devDependencies": {

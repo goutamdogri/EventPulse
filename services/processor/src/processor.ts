@@ -217,7 +217,7 @@ export class Processor {
         if (!lane) throw new Error(`no lane for partition ${batch.partition} (not assigned)`); // seek back; the rebalance creates it
         if (lane.fenced) return; // a newer owner has it: never merge (paused; the next rebalance takes it away)
         const t0 = performance.now();
-        const messages: RawMessage[] = batch.messages.map((m) => ({ partition: batch.partition, offset: m.offset, key: m.key ?? null, value: m.value ?? null, headers: m.headers as Record<string, unknown> | undefined }));
+        const messages: RawMessage[] = batch.messages.map((m) => ({ partition: batch.partition, offset: m.offset, timestamp: m.timestamp, key: m.key ?? null, value: m.value ?? null, headers: m.headers as Record<string, unknown> | undefined }));
         try {
           await this.d.serde.prefetch(messages.map((m) => m.value));
         } catch (e) {

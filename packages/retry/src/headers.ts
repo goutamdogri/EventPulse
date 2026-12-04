@@ -16,6 +16,8 @@ export const DLQ_HEADERS = {
   errorMessage: 'dlq.error_message',
   attempts: 'dlq.attempts',
   firstFailedAt: 'dlq.first_failed_at',
+  /** S6-F1: Kafka timestamp (ms) of the SOURCE record (dlq_meta.source_ts, the partition key). */
+  originalTimestamp: 'dlq.original_timestamp',
   failedAt: 'dlq.failed_at',
 } as const;
 

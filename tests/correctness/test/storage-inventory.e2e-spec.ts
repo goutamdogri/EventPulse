@@ -37,7 +37,10 @@ describe('S4-F9 storage inventory (Postgres)', () => {
   afterAll(() => pool.end());
 
   it('Postgres holds only the allow-listed tables: metadata, outbox, checkpoints (and the archive)', async () => {
-    const tables = (await pool.query("select tablename from pg_tables where schemaname = 'public' order by 1")).rows.map((r) => r.tablename as string);
+    // S6-F1: a partition (outbox_p20261204, dlq_meta_default, ...) is part of its parent, which is what is allow-listed
+    const tables = (await pool.query(
+      "select t.tablename from pg_tables t join pg_class c on c.oid = to_regclass('public.' || quote_ident(t.tablename)) where t.schemaname = 'public' and not c.relispartition order by 1",
+    )).rows.map((r) => r.tablename as string);
     const unexpected = tables.filter((t) => !(t in ALLOWED));
     expect(unexpected, 'a table outside the allow-list: add it with its reason, or keep it out of Postgres').toEqual([]);
     for (const t of ['tenants', 'tenant_config', 'outbox', 'dlq_meta', 'processor_checkpoint', 'processor_state', 'pgmigrations']) expect(tables).toContain(t);

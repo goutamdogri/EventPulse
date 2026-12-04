@@ -444,13 +444,24 @@ router.write(...)                // always primary
 
 ### 3a.5 Implementation notes (where the build differs from the plan above)
 
-*(fill in while building)*
+- **`alert_transitions` is partitioned by `window_start`, not `created_at`.** The rule engine dedups replayed transitions with `INSERT ... ON CONFLICT DO NOTHING` on the primary key; with `created_at` (`now()`) in the key a replay would land as a second row. `window_start` is what the transition was computed from, so a replay hits the same row.
+- **`action_log`'s new column is `window_start`** (the plan said `alert_at` "parsed from the alert id"): the notifier has `ActionRecord.window.start` on every action (storm actions included), so nothing is parsed. Legacy rows took it from their `actions.payload` (the ActionRecord), else their first attempt. Extra index `action_log (idempotency_key)` for lookups without the window.
+- **`dlq_meta.source_ts` is the SOURCE record's Kafka timestamp, not the failed record's** (the plan's wording). Two copies of one source record on a retry tier have different timestamps and would become two rows. So the timestamp is carried: `RawMessage.timestamp` (sink-clickhouse, processor), the notifier's `Raw.timestamp`, `Origin.timestamp`, headers `retry.original_timestamp` (notifier tiers) and `dlq.original_timestamp` (dead letters), `sourceTs()` in `packages/sink-common`; `tools/dlq-replay reindex` uses the header with the same fallback as the sink (`first_failed_at` for records routed before Stage 6). Checked live: dead letters written by the sink e2e run have `source_ts` ≠ `first_failed_at`.
+- **Conversion in one locked transaction per table**, not the batched online copy: the tables hold hundreds of rows. Partitions are created for every period that has rows plus a window around today (1 day back / 7 ahead for the daily outbox, 1 month back / 3 ahead for monthly), so old test fixtures cannot create hundreds of empty partitions. The online method for large tables is written down in ADR 0022. Verified: per-table row counts, a checksum of every row and the sequences identical before and after, on the test databases and on dev. Legacy tables dropped by `shard-migrations/0003` and `migrations/0021`.
+- **Helpers in SQL:** `ep_partition_start / _next / _name`, `ep_ensure_partition_for`, `ep_ensure_partitions` (UTC boundaries; names `<t>_pYYYYMM`, `<t>_pYYYYMMDD`, `<t>_default`), defined identically in both migration sets (the core database is shard s1 and gets both). Step 3b reuses them.
+- **The relay's retention DELETE stays until step 3b** (the plan removed it here): removing it now would leave a gap with no outbox retention at all.
+- **Two bugs found by the tests, fixed:**
+  1. The relay's mark matched `created_at` taken back from node-postgres as a JS `Date`: milliseconds against microseconds, so nothing was ever marked, every batch was re-published (the outbox e2e suite failed broadly). `LOCK_SQL` now also returns `created_at::text AS created_key` and `MARK_SQL` uses it; an integration test proves a `Date` matches nothing and the text matches the row.
+  2. `(id, created_at) IN (SELECT unnest(...))` is not pruned at plan time; `MARK_SQL` is `id = ANY($1) AND created_at = ANY($2)` (exact: `id` is unique across partitions), checked with `EXPLAIN`.
+- `tests/correctness` storage inventory lists partitioned parents only (`relispartition` excluded). The schema-parity test compares parents (shards have different partitions: the periods they have data for).
+- Tests: `tests/sharding/test/partitioning.int-spec.ts` (7: partitioned + DEFAULT + key in every PK/UNIQUE on every shard and core; pruning in `EXPLAIN` for a range query, a full scan without the key, and the relay mark; dedup with the production SQL for transitions, action_log and dlq_meta, a duplicate a day later included; DEFAULT partition catches an unknown period; sequences continue; LOCK -> MARK marks exactly the locked row). Unit: `packages/retry` timestamp.spec (3), `packages/sink-common` dlq.spec (+4), notifier tier-origin.spec (2), dlq-replay reindex.spec (+1).
 
 ### Done when
 
-- [ ] All five tables partitioned on every relevant database, partition key in every PK and UNIQUE, legacy tables dropped.
-- [ ] Dedup semantics unchanged (tests); pruning visible in `EXPLAIN`.
-- [ ] ADR `0022-partitioning-keys-and-dedup.md` written.
+- [x] All five tables partitioned on every relevant database (core + shards 1-4, dev and test), partition key in every PK and UNIQUE, legacy tables dropped.
+- [x] Dedup semantics unchanged (tests with the production SQL); pruning visible in `EXPLAIN`.
+- [x] ADR `0022-partitioning-keys-and-dedup.md` written; "Time partitioning" in `docs/postgres-notes.md`.
+- [x] Regression: unit retry 51, sink-common 27, outbox 17, notifier 30, processor 35, sink-clickhouse 30, dlq-replay 36, tests/sharding 11; integration partitioning 7; e2e correctness (outbox, DLQ replay, cache invalidation) 26, read-routing 4, rules 21, sink-clickhouse 25; crash matrix 28 (DLQ, relay and notifier crash points included); after dropping the legacy tables: storage inventory 2, tests/sharding integration 26.
 
 ---
 

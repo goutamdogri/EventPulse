@@ -22,6 +22,8 @@ import { eventContentHash } from '@eventpulse/idempotency';
 export interface RawMessage {
   partition: number;
   offset: string;
+  /** Kafka record timestamp (epoch ms string, as the client gives it). S6-F1: dlq_meta's partition key. */
+  timestamp?: string;
   key: Buffer | string | null;
   value: Buffer | null;
   headers?: Record<string, unknown>;

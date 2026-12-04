@@ -107,6 +107,8 @@ export interface OutboxRow {
   payload: Buffer;
   headers: Record<string, string>;
   created_at: Date;
+  /** created_at as exact text (S6-F1: the partition key, matched by MARK_SQL). */
+  created_key: string;
   attempts: number;
 }
 
@@ -116,10 +118,16 @@ export const CLAIM_SQL = `
   UPDATE outbox SET attempts = attempts + 1
   WHERE id IN (SELECT id FROM outbox WHERE published_at IS NULL AND ${TOPIC_FILTER} ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED)
   RETURNING id`;
+// created_key: created_at as exact text (microseconds). A JS Date keeps only milliseconds, and MARK_SQL matches the
+// partition key by equality: a Date would match nothing (found in the step 3a e2e run: nothing was ever marked).
 export const LOCK_SQL = `
-  SELECT id, topic, msg_key, payload, headers, created_at, attempts FROM outbox
+  SELECT id, topic, msg_key, payload, headers, created_at, created_at::text AS created_key, attempts FROM outbox
   WHERE id = ANY($1::bigint[]) AND published_at IS NULL ORDER BY id FOR UPDATE SKIP LOCKED`;
-export const MARK_SQL = `UPDATE outbox SET published_at = now() WHERE id = ANY($1::bigint[]) RETURNING published_at`;
+// S6-F1: outbox is partitioned by created_at. created_at = ANY lets the planner prune to the batch's days (a row-pair
+// IN (SELECT unnest ...) form cannot be pruned, measured in tests/sharding partitioning.int-spec.ts); id alone is
+// unique across partitions (one sequence), so the superset of pairs still matches exactly the batch's rows.
+export const MARK_SQL = `UPDATE outbox SET published_at = now()
+  WHERE id = ANY($1::bigint[]) AND created_at = ANY($2::timestamptz[]) RETURNING published_at`;
 export const BACKLOG_SQL = `
   SELECT count(*)::int AS n, extract(epoch FROM now() - min(created_at))::float8 AS age
   FROM outbox WHERE published_at IS NULL AND ($1::text[] = '{}' OR topic = ANY($1::text[]))`;
@@ -257,7 +265,7 @@ export class PollingRelay {
       this.faults.maybeFail('relay:before-publish');
       for (const [topic, messages] of toMessages(rows)) await this.producer.send(topic, messages);
       this.faults.hit('relay:after-publish-before-mark', { rows: rows.length });
-      const mark = await c.query(MARK_SQL, [rows.map((r) => r.id)]);
+      const mark = await c.query(MARK_SQL, [rows.map((r) => r.id), rows.map((r) => r.created_key)]);
       this.faults.hit('relay:after-mark-before-commit', { rows: rows.length });
       await c.query('COMMIT');
       const publishedAt: Date = mark.rows[0]?.published_at ?? new Date();

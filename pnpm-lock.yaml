@@ -1276,12 +1276,18 @@ importers:
 
   tests/sharding:
     dependencies:
+      '@eventpulse/outbox':
+        specifier: workspace:*
+        version: link:../../packages/outbox
       '@eventpulse/pg':
         specifier: workspace:*
         version: link:../../packages/pg
       '@eventpulse/pg-migrate':
         specifier: workspace:*
         version: link:../../tools/pg-migrate
+      '@eventpulse/sink-common':
+        specifier: workspace:*
+        version: link:../../packages/sink-common
       pg:
         specifier: ^8.23.1
         version: 8.23.1

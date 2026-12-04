@@ -1,5 +1,5 @@
 import { REPLAY_HEADERS } from '@eventpulse/retry';
-import { DLQ_HEADERS, toDlqMessage } from './dlq.js';
+import { DLQ_HEADERS, dlqMetaColumns, originOf, sourceTs, toDlqMessage } from './dlq.js';
 
 describe('toDlqMessage', () => {
   const raw = {
@@ -50,5 +50,36 @@ describe('toDlqMessage', () => {
     expect(m.headers[REPLAY_HEADERS.count]).toEqual(Buffer.from('2'));
     expect(m.headers[REPLAY_HEADERS.id]).toBe('r-77');
     expect(m.headers[DLQ_HEADERS.originalOffset]).toBe('2893'); // a new dead letter of the replayed record
+  });
+});
+
+describe('S6-F1: dlq_meta.source_ts (partition key) from the source record\'s Kafka timestamp', () => {
+  const ctx = { sourceTopic: 'events.raw', groupId: 'g' };
+  const now = new Date('2026-12-01T10:00:00.000Z');
+  const letter = (timestamp?: string) => ({ raw: { partition: 1, offset: '42', timestamp, key: null, value: Buffer.from('x') }, errorClass: 'PERMANENT_RECORD' as const, errorCode: 'c', errorMessage: 'm', attempts: 0 });
+
+  it('the consumed record\'s timestamp becomes the origin\'s, the dead letter\'s header and source_ts', () => {
+    const o = originOf(letter('1796000000123'), ctx, now);
+    expect(o.timestamp).toBe('1796000000123');
+    expect(toDlqMessage(letter('1796000000123'), ctx, now).headers[DLQ_HEADERS.originalTimestamp]).toBe('1796000000123');
+    expect(sourceTs(o)).toBe(new Date(1796000000123).toISOString());
+  });
+
+  it('the same source record failing again later has the same source_ts (dedup hits the same unique row)', () => {
+    const a = sourceTs(originOf(letter('1796000000123'), ctx, now));
+    const b = sourceTs(originOf(letter('1796000000123'), ctx, new Date(now.getTime() + 86_400_000)));
+    expect(a).toBe(b);
+  });
+
+  it('no timestamp (a record routed before Stage 6): first_failed_at, and no header', () => {
+    const o = originOf(letter(undefined), ctx, now);
+    expect(sourceTs(o)).toBe(now.toISOString());
+    expect(DLQ_HEADERS.originalTimestamp in toDlqMessage(letter(undefined), ctx, now).headers).toBe(false);
+  });
+
+  it('dlqMetaColumns: 16 columns, the last one source_ts', () => {
+    const cols = dlqMetaColumns([{ letter: letter('1796000000123'), origin: originOf(letter('1796000000123'), ctx, now), failedTopic: 'events.raw', dlqTopic: 'events.dlq', dlqPartition: 0, dlqOffset: '7', failedAt: now }] as never);
+    expect(cols).toHaveLength(16);
+    expect(cols[15]).toEqual([new Date(1796000000123).toISOString()]);
   });
 });

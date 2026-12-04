@@ -40,6 +40,12 @@ const ENDPOINT_ROW_SQL =
 const promotionDue = (x: { secret_next_enc: unknown; secret_overlap_until: Date | null } | undefined, now = Date.now()) =>
   !!x && x.secret_next_enc !== null && x.secret_overlap_until !== null && x.secret_overlap_until.getTime() <= now;
 
+/**
+ * S6-F1: action_log's partition key: the action's window start (ActionRecord.window.start, epoch ms). The same action
+ * (one idempotency key) always carries the same window, so its log row is always the same row.
+ */
+export const windowStart = (a: Pick<ActionRecord, 'window'>): Date => new Date(a.window.start);
+
 export class NotifierStore {
   readonly reads: ReadRouter;
   constructor(
@@ -59,13 +65,14 @@ export class NotifierStore {
    * already. Returns the attempt number, or null = delivered before (a duplicate message: skip it).
    */
   async beginAttempt(a: ActionRecord): Promise<number | null> {
+    // S6-F1: action_log is partitioned by window_start (the action's window: deterministic), part of the dedup key
     const r = await this.pool.query(
-      `INSERT INTO action_log (idempotency_key, action_id, endpoint_id, tenant_id, status, attempts, first_attempt_at)
-       VALUES ($1, $2, $3, $4, 'delivering', 1, now())
-       ON CONFLICT (idempotency_key) DO UPDATE SET attempts = action_log.attempts + 1, status = 'delivering', updated_at = now()
+      `INSERT INTO action_log (idempotency_key, window_start, action_id, endpoint_id, tenant_id, status, attempts, first_attempt_at)
+       VALUES ($1, $5, $2, $3, $4, 'delivering', 1, now())
+       ON CONFLICT (idempotency_key, window_start) DO UPDATE SET attempts = action_log.attempts + 1, status = 'delivering', updated_at = now()
          WHERE action_log.status <> 'delivered'
        RETURNING attempts`,
-      [a.idempotency_key, a.action_id, a.endpoint_id, a.tenant_id],
+      [a.idempotency_key, a.action_id, a.endpoint_id, a.tenant_id, windowStart(a)],
     );
     return r.rowCount === 0 ? null : Number(r.rows[0].attempts);
   }
@@ -74,7 +81,7 @@ export class NotifierStore {
     const c = await this.pool.connect();
     try {
       await c.query('BEGIN');
-      await c.query(`UPDATE action_log SET status = 'delivered', last_status_code = $2, last_error = NULL, delivered_at = now(), updated_at = now() WHERE idempotency_key = $1`, [a.idempotency_key, status]);
+      await c.query(`UPDATE action_log SET status = 'delivered', last_status_code = $2, last_error = NULL, delivered_at = now(), updated_at = now() WHERE idempotency_key = $1 AND window_start = $3`, [a.idempotency_key, status, windowStart(a)]);
       await c.query(`UPDATE actions SET status = 'delivered', delivered_at = now() WHERE idempotency_key = $1 AND status = 'pending'`, [a.idempotency_key]);
       await c.query('COMMIT');
     } catch (e) {
@@ -86,15 +93,16 @@ export class NotifierStore {
   }
 
   /** Is this action delivered already? (a duplicate message, or a retry copy whose key was delivered meanwhile) */
-  async isDelivered(key: string): Promise<boolean> {
+  async isDelivered(a: Pick<ActionRecord, 'idempotency_key' | 'window'>): Promise<boolean> {
     // primary: the dedup decision must see the latest delivery (a replica behind it would re-deliver)
-    const r = await this.reads.read(`SELECT 1 FROM action_log WHERE idempotency_key = $1 AND status = 'delivered'`, [key], { route: 'notifier.is_delivered', class: 'primary' });
+    // S6-F1: window_start prunes to one partition of action_log
+    const r = await this.reads.read(`SELECT 1 FROM action_log WHERE idempotency_key = $1 AND window_start = $2 AND status = 'delivered'`, [a.idempotency_key, windowStart(a)], { route: 'notifier.is_delivered', class: 'primary' });
     return (r.rowCount ?? 0) > 0;
   }
 
   /** 9c: a transient failure, the action now waits on a retry tier (attempts and the last error kept). */
   async markRetrying(a: ActionRecord, status: number | null, error: string): Promise<void> {
-    await this.pool.query(`UPDATE action_log SET status = 'retrying', last_status_code = $2, last_error = $3, updated_at = now() WHERE idempotency_key = $1 AND status <> 'delivered'`, [a.idempotency_key, status, error.slice(0, 500)]);
+    await this.pool.query(`UPDATE action_log SET status = 'retrying', last_status_code = $2, last_error = $3, updated_at = now() WHERE idempotency_key = $1 AND window_start = $4 AND status <> 'delivered'`, [a.idempotency_key, status, error.slice(0, 500), windowStart(a)]);
   }
 
   /**
@@ -106,10 +114,10 @@ export class NotifierStore {
     try {
       await c.query('BEGIN');
       await c.query(
-        `INSERT INTO action_log (idempotency_key, action_id, endpoint_id, tenant_id, status, attempts, last_error)
-         VALUES ($1, $2, $3, $4, 'dlq', 0, $5)
-         ON CONFLICT (idempotency_key) DO UPDATE SET status = 'dlq', last_error = $5, last_status_code = coalesce($6, action_log.last_status_code), updated_at = now() WHERE action_log.status <> 'delivered'`,
-        [a.idempotency_key, a.action_id, a.endpoint_id, a.tenant_id, reason.slice(0, 500), status],
+        `INSERT INTO action_log (idempotency_key, window_start, action_id, endpoint_id, tenant_id, status, attempts, last_error)
+         VALUES ($1, $7, $2, $3, $4, 'dlq', 0, $5)
+         ON CONFLICT (idempotency_key, window_start) DO UPDATE SET status = 'dlq', last_error = $5, last_status_code = coalesce($6, action_log.last_status_code), updated_at = now() WHERE action_log.status <> 'delivered'`,
+        [a.idempotency_key, a.action_id, a.endpoint_id, a.tenant_id, reason.slice(0, 500), status, windowStart(a)],
       );
       await c.query(`UPDATE actions SET status = 'dlq' WHERE idempotency_key = $1 AND status = 'pending'`, [a.idempotency_key]);
       await c.query('COMMIT');

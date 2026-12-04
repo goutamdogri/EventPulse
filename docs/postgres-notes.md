@@ -174,3 +174,26 @@ here and gone from the code, fails it).
 | rule-engine (`RuleStore`: rule reload, alert state, offsets) | primary pool | a rule reload must match the `config.changed` it reacts to; offsets and alert state are written in the same transactions |
 | outbox-relay, processor (checkpoints), sink-clickhouse (DLQ) | primary pool | writers and control paths |
 | notifier writes (`action_log`, breakers, audit, auto-disable) | primary pool | writes |
+
+## Time partitioning (S6-F1, step 3a)
+
+Decision and the dedup reasoning: [ADR 0022](adr/0022-partitioning-keys-and-dedup.md). Maintenance (creating partitions
+ahead, retention by `DETACH` + `DROP`, the default partition): step 3b.
+
+| Table | Database | Partition key | Granularity | PK / UNIQUE | Dedup |
+| --- | --- | --- | --- | --- | --- |
+| `outbox` | every shard | `created_at` | day | `PRIMARY KEY (id, created_at)` | none (id from one sequence) |
+| `alert_transitions` | every shard | `window_start` | month | `PRIMARY KEY (rule_id, alert_id, seq, window_start)` | a replayed transition: same window, same row |
+| `action_log` | every shard | `window_start` (the action's window) | month | `PRIMARY KEY (idempotency_key, window_start)` | one action, one row (notifier) |
+| `webhook_security_audit` | every shard | `at` | month | `PRIMARY KEY (id, at)` | none |
+| `dlq_meta` | core | `source_ts` (Kafka timestamp of the source record) | month | `PRIMARY KEY (id, source_ts)`, `UNIQUE (source_topic, source_partition, source_offset, source_ts)` | one source record, one row |
+
+- Partition names: `<table>_pYYYYMMDD` (day), `<table>_pYYYYMM` (month), `<table>_default`; boundaries in UTC. Helper
+  functions in the database: `ep_ensure_partition_for(parent, granularity, t)`, `ep_ensure_partitions(parent,
+  granularity, from, to)` (created by both migration sets; step 3b uses them).
+- Pruning: a query with the partition key reads one partition (`EXPLAIN` checked in
+  `tests/sharding/test/partitioning.int-spec.ts`); the notifier passes `window_start`, the relay `created_at`. Lookups
+  without it read every partition (`action_log_key_idx`, `dlq_meta_source_idx` keep that cheap).
+- Partition keys read back by the application are kept as **text** (`created_at::text`): a JS `Date` loses the
+  microseconds and an equality on it matches nothing.
+- `tests/correctness` storage inventory lists parents only (`relispartition` excluded).

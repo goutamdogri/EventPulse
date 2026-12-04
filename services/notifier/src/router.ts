@@ -9,7 +9,7 @@
 //
 // Tier attempts travel in the header notifier.tier_attempts (retry.attempt cannot say 0: a deferral from the main
 // topic has used none).
-import { RETRY_HEADERS, originalHeaders, route, truncate } from '@eventpulse/retry';
+import { RETRY_HEADERS, originalHeaders, route, truncate, validTimestamp } from '@eventpulse/retry';
 import type { Headers, Origin, TierPolicy } from '@eventpulse/retry';
 import type { Outcome } from './classify.js';
 
@@ -56,11 +56,12 @@ export function readTierState(h: Record<string, unknown> | undefined): TierState
   const partition = n(RETRY_HEADERS.originalPartition);
   const offset = header(h, RETRY_HEADERS.originalOffset);
   const firstFailedAt = header(h, RETRY_HEADERS.firstFailedAt);
+  const timestamp = validTimestamp(header(h, RETRY_HEADERS.originalTimestamp));
   const df = n(NOTIFIER_HEADERS.deferrals);
   return {
     tierAttempts: Number.isInteger(ta) && ta >= 0 ? ta : 0,
     notBefore: Number.isFinite(nb) ? nb : 0,
-    origin: topic && Number.isInteger(partition) && offset && firstFailedAt ? { topic, partition, offset, firstFailedAt } : null,
+    origin: topic && Number.isInteger(partition) && offset && firstFailedAt ? { topic, partition, offset, firstFailedAt, ...(timestamp ? { timestamp } : {}) } : null,
     deferrals: Number.isInteger(df) && df >= 0 ? df : 0,
   };
 }
@@ -75,6 +76,7 @@ export function tierHeaders(original: Record<string, unknown> | undefined, next:
     [RETRY_HEADERS.originalPartition]: String(origin.partition),
     [RETRY_HEADERS.originalOffset]: origin.offset,
     [RETRY_HEADERS.firstFailedAt]: origin.firstFailedAt,
+    ...(origin.timestamp ? { [RETRY_HEADERS.originalTimestamp]: origin.timestamp } : {}),
     [NOTIFIER_HEADERS.tierAttempts]: String(next.tierAttempts),
   };
   if (failure) {

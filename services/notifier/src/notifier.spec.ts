@@ -35,8 +35,8 @@ class MemStore {
     this.promoted.push(id);
     return true;
   }
-  async isDelivered(k: string) {
-    return this.log.get(k)?.status === 'delivered';
+  async isDelivered(a: Pick<ActionRecord, 'idempotency_key'>) {
+    return this.log.get(a.idempotency_key)?.status === 'delivered';
   }
   async beginAttempt(a: ActionRecord) {
     const r = this.log.get(a.idempotency_key);
