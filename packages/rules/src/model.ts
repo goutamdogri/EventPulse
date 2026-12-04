@@ -15,7 +15,9 @@
 //                 numeric values, and a null value neither breaches nor clears)
 //   window        a window spec the processor emits: 1m | 1h | 5m_s1m
 //   op            > >= < <=                      threshold on the metric
-//                 rate_of_change_pct_gt / _lt    percent change vs the previous window (value > 0, in percent)
+//                 rate_of_change_pct_gt / _lt    percent change vs the previous window; value is a magnitude in
+//                                                percent (> 0): _gt = rose by more than value %, _lt = fell by
+//                                                more than value % (step 8a)
 //                 absent                         count == 0 in the window (metric must be count, no value)
 //   clear_value   hysteresis: FIRING resolves only when the metric is on the safe side of clear_value (default = value,
 //                 i.e. no hysteresis). It must not be on the breaching side of value.
@@ -129,7 +131,8 @@ export function parseRule(input: unknown): ParseResult {
       if (clear_value !== undefined && !finite(clear_value)) err('condition.clear_value', 'must be a finite number');
       if (finite(value) && finite(clear_value)) {
         // The clear threshold must be on the safe side of the firing one, or the alert could never resolve cleanly.
-        const above = op === '>' || op === '>=' || op === 'rate_of_change_pct_gt';
+        // Rate ops take magnitudes (a fall of more than 30 % clears below a fall of 10 %), so both are "above".
+        const above = op === '>' || op === '>=' || op === 'rate_of_change_pct_gt' || op === 'rate_of_change_pct_lt';
         if (above && clear_value > value) err('condition.clear_value', `must be <= value for op ${op}`);
         if (!above && clear_value < value) err('condition.clear_value', `must be >= value for op ${op}`);
       }

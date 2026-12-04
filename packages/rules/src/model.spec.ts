@@ -48,7 +48,9 @@ describe('parseRule', () => {
   it('rate of change: percent > 0, hysteresis on the safe side', () => {
     expect(parseRule({ ...base, metric: 'avg', condition: { op: 'rate_of_change_pct_gt', value: 50, clear_value: 20 } }).ok).toBe(true);
     expect(parseRule({ ...base, condition: { op: 'rate_of_change_pct_gt', value: 0 } })).toMatchObject({ ok: false, errors: [{ path: 'condition.value' }] });
-    expect(parseRule({ ...base, condition: { op: 'rate_of_change_pct_lt', value: 30, clear_value: 10 } })).toMatchObject({ ok: false, errors: [{ path: 'condition.clear_value' }] });
+    // Rate ops are magnitudes: a fall of more than 30 % clears once the fall is 10 % or less (step 8a).
+    expect(parseRule({ ...base, condition: { op: 'rate_of_change_pct_lt', value: 30, clear_value: 10 } }).ok).toBe(true);
+    expect(parseRule({ ...base, condition: { op: 'rate_of_change_pct_lt', value: 30, clear_value: 50 } })).toMatchObject({ ok: false, errors: [{ path: 'condition.clear_value' }] });
   });
 
   it.each([

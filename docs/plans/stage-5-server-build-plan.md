@@ -782,10 +782,19 @@ step(state, rule, window) -> { next, transitions: Transition[] }   // windows MU
 - Property: for any value sequence, feeding it twice (second time as replay) yields the same transitions as once; FIRING and RESOLVED strictly alternate per rule; no FIRING inside cooldown.
 - **Flapping test:** values oscillating ±1 around the threshold for 100 windows -> with `for_windows=1, clear_value=value` many transitions; with `for_windows=2, clear_value=value*0.8` -> at most 1 FIRING/RESOLVED pair.
 
+### 8a.7 Implementation notes (where the build differs from the plan above)
+
+- **Parser** existed since step 1 (admin-api validates with it). Fixed here: `rate_of_change_pct_lt` now needs `clear_value <= value` like `_gt`. Rate values are magnitudes in percent (`_lt` = fell by more than `value` %); the step 1 rule (`>= value`) made hysteresis impossible for falling series (ADR 0018). `schemas/rules/rule.schema.json` documents the body; `schema.spec.ts` keeps its enums, patterns and bounds equal to the parser's.
+- **`evaluate()`** returns `{breached, cleared, evaluable, observed}`. `evaluable = false` (null value, rate against prev 0 or null) holds the state: PENDING is not cancelled, FIRING's clear streak is kept. The transition's `value` is what was compared: the metric, the percent change for rate ops, the count for `absent`.
+- **Transitions** also carry `action` (FIRING and RESOLVED). `threshold` is `condition.value` for PENDING and FIRING, `clear_value` for RESOLVED and PENDING_CANCELLED, null for `absent` and `rule_disabled`. `RESOLVED` keeps the state name RESOLVED, which behaves like OK with a cooldown.
+- **`disable(state, rule, at)`**: FIRING → RESOLVED `reason: rule_disabled` (an action, cooldown from `at`); PENDING → PENDING_CANCELLED; otherwise nothing. `run()` feeds a sequence and counts `suppressed.duplicate` and `suppressed.cooldown`.
+- **Cooldown** holds PENDING and counts each held window (`suppressed: 'cooldown'`); FIRING happens at the first breaching window whose `window_end >= cooldownUntil`.
+- **Tests:** 60 in `packages/rules`: the parser, the schema-drift test, metrics, conditions, every table row, `for_windows` 1/2/5, and three fast-check properties: replay is a no-op, FIRING/RESOLVED alternate with no FIRING in cooldown, a split sequence equals the whole. The flapping test: 100 actions with `for_windows 1` and no hysteresis, none with `for_windows 2` and `clear_value 0.8 × value`.
+
 ### Done when
 
-- [ ] Parser, metrics, conditions and state machine are pure, fully unit and property tested.
-- [ ] admin-api uses `parseRule` for validation.
+- [x] Parser, metrics, conditions and state machine are pure, fully unit and property tested.
+- [x] admin-api uses `parseRule` for validation.
 
 ---
 

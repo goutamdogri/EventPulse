@@ -17,3 +17,5 @@ Each subject in `subjects.json` names its own `fixtures` directory: a fixture is
 - Check locally: `make schema-check` (needs the running registry; uses throw-away subjects, removes them after).
 - Register for a deploy: `make schemas` (idempotent).
 - Procedure: `docs/runbooks/schema-change.md`.
+
+`rules/rule.schema.json` (S5-F7) is a JSON Schema of the alert rule body (admin API), not an Avro subject: it is not registered. `parseRule` (`packages/rules`) is authoritative; `packages/rules/src/schema.spec.ts` keeps the two in step.

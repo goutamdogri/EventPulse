@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://eventpulse.local/schemas/rules/rule.schema.json",
+  "title": "EventPulse alert rule (S5-F7)",
+  "description": "The body of POST/PUT /v1/admin/tenants/:t/rules. The authoritative check is parseRule (packages/rules/src/model.ts), which also enforces what JSON Schema cannot say simply: clear_value on the safe side of value (<= value for >, >=, and both rate ops, whose values are magnitudes in percent; >= value for <, <=). Defaults: clear_value = value, for_windows 1, clear_windows 1, cooldown_s 0, severity warning. Kept in step with the parser by packages/rules/src/schema.spec.ts.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "metric", "event_type", "window", "condition", "action"],
+  "properties": {
+    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "description": { "type": "string", "maxLength": 1024 },
+    "metric": { "enum": ["count", "sum", "min", "max", "avg"] },
+    "event_type": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,64}$" },
+    "window": { "enum": ["1m", "1h", "5m_s1m"], "description": "A window spec the processor emits." },
+    "condition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op"],
+      "properties": {
+        "op": { "enum": [">", ">=", "<", "<=", "rate_of_change_pct_gt", "rate_of_change_pct_lt", "absent"] },
+        "value": { "type": "number" },
+        "clear_value": { "type": "number" }
+      },
+      "if": { "properties": { "op": { "const": "absent" } } },
+      "then": { "not": { "anyOf": [{ "required": ["value"] }, { "required": ["clear_value"] }] } },
+      "else": { "required": ["value"] }
+    },
+    "for_windows": { "type": "integer", "minimum": 1, "maximum": 60 },
+    "clear_windows": { "type": "integer", "minimum": 1, "maximum": 60 },
+    "cooldown_s": { "type": "integer", "minimum": 0, "maximum": 86400, "description": "Event time, after RESOLVED." },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "endpoint_id"],
+      "properties": {
+        "type": { "const": "webhook" },
+        "endpoint_id": { "type": "string", "pattern": "^e_[0-9A-HJKMNP-TV-Z]{26}$" }
+      }
+    },
+    "severity": { "enum": ["warning", "critical"] }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "condition": { "properties": { "op": { "const": "absent" } } } } },
+      "then": { "properties": { "metric": { "const": "count" } } }
+    }
+  ]
+}
