@@ -1,0 +1,1195 @@
+# Stage 6 Server Build Plan: Scaling the Data Layer
+
+*Source: `PRDs/EventPulse Stage 6 Scaling the Data Layer.md`. Scope: build the application server for Stage 6 so that all nine functional requirements, S6-F1 to S6-F9, are delivered: time-partitioned metadata tables with automated partition maintenance, a read replica with lag-aware read routing, PgBouncer in transaction mode in front of every Postgres, a home-grown consistent-hash ring library, ring-based Redis sharding and a tenant-to-Postgres shard directory, an online tenant migrator with fencing, hot-tenant key salting with partial-aggregate merging, skew metrics and alerts, and a measured rebalance report. The break-it experiments S1 to S13 are out of scope. This plan only makes sure the server exposes the knobs, crash points and metrics those experiments will need (Appendix B).*
+
+---
+
+## 0. How to use this plan
+
+- There are **nine requirements and sixteen build steps** (plus Step 0 for shared infrastructure and a close-out step). Each requirement is owned by exactly one step or by one group of sub-steps (`2a`/`2b`, `3a`/`3b`, `4a`/`4b`, `5a`/`5b`/`5c`, `6a`/`6b`, `7a`/`7b`). The owning step(s) deliver the requirement *completely*: infrastructure, migrations, code, config, metrics, tests and docs. A later step may *reuse* or *extend* something built earlier; when it does, that is listed in its own "Extends" line.
+- Steps are **ordered by dependency, not by requirement number**. The order follows section 6 of the PRD: PgBouncer, replica, partitioning (all on today's single database), then the ring, then Redis sharding, then the shard directory and routing, then migration, then Kafka salting, then skew metrics, then the rebalance.
+- Every step ends with a **"Done when"** checklist. Don't start the next step until every box is ticked.
+- Every step gets an **"Implementation notes"** section, filled in while building (same as Stage 5): where the build differs from the plan, and why.
+- Commit at the end of each step, same style as Stage 5 (for example `S6 step 4a: hash ring core, murmur3, property tests`).
+- Run the step's own unit, integration and e2e suites per step. Run `make test-all` and `make guarantees` **once, in the close-out step**, not per step.
+- Never write a guarantee before the test that proves it passes. The close-out step writes the Stage 6 guarantees last, only from passing tests.
+- **Realism caveat** (PRD section 2): every Postgres and Redis instance runs on one machine. Every report and generated JSON this stage produces carries a `caveat` field saying so.
+
+| Step | Requirement | One-line summary |
+| --- | --- | --- |
+| 0 | (foundations) | New containers (replica, PgBouncer, directory, shards 2-4, Redis limiter and cache shards), multi-database migration sets, toxiproxy proxies, ports, Stage 6 dashboard folder |
+| 1 | S6-F3 | PgBouncer in transaction mode in front of every Postgres; every service connects through it; session-state audit and fixes (advisory locks, LISTEN, startup `statement_timeout`, prepared statements); compatibility list |
+| 2a | S6-F2 | Streaming replica of the core primary; replication lag (bytes and seconds) as first-class metrics; promotion script and failover runbook with fencing of the old primary |
+| 2b | S6-F2 | Read routing by endpoint class: `tolerant` reads go to the replica (lag-aware, min-version aware), read-your-writes flows go to the primary; every read path classified |
+| 3a | S6-F1 | Range-partition `outbox`, `alert_transitions`, `action_log`, `dlq_meta`, `webhook_security_audit` by time, with the partition key in every PK and UNIQUE; online conversion of the existing data |
+| 3b | S6-F1 | `services/partition-maint`: creates partitions ahead, retention by `DETACH` + `DROP`, safety checks (unpublished outbox rows), default partition as the safety net, metrics and alerts |
+| 4a | S6-F4 | `packages/hashring` core: murmur3-32 implemented in the repo, virtual nodes, weights, add/remove, deterministic lookup, wrap-around, empty ring; unit and property tests |
+| 4b | S6-F4 | Versioned membership (`epoch`), serialization, ring diff (moved keys), modulo baseline, weak-hash comparison, benchmark harness `tools/ring-bench`, README |
+| 5a | S6-F5 | Redis sharding with the ring: limiter ring and cache ring, routing by tenant hash tag, membership from the directory, three reshard strategies (immediate, dual read, drain), limiter reset and cache warm-up handling |
+| 5b | S6-F5 | `pg-directory` control plane: shard registry, tenant placements, pinned overrides, versioned map with epoch, API key index; `packages/shard-router` with cached map, refresh via `config.changed`, epoch checks |
+| 5c | S6-F5 | Tenant data on Postgres shards: shard schema, outbox per shard, relay per shard, every service (admin-api, tenant-config, rule-engine, notifier, query-api auth) routed through the shard router; scatter-gather with timeouts |
+| 6a | S6-F6 | `services/shard-migrator` part 1: the state machine persisted in the directory, change capture on the source, consistent snapshot copy, catch-up (DUAL_WRITE), crash recovery for PLANNED / COPYING / DUAL_WRITE, ABORT |
+| 6b | S6-F6 | Part 2: VERIFYING (per-table row counts and checksums), CUTOVER (write freeze, directory flip, epoch++, fencing triggers on the source), CLEANUP after a safety period, recovery for every state, migration runbook |
+| 7a | S6-F7 | Hot-tenant salting at the producer: hot list in the directory, automatic detection above a threshold plus manual override, key `tenant:bucket` with `bucket = murmur3(event_id) mod K`, audit of every consumer that read the key as a tenant |
+| 7b | S6-F7 | Partial aggregates and merge with salting on: processor, Path A, Path B and the rule engine merge per (tenant, type, window); golden test passes with K = 1, 4, 8, 16; ordering loss documented |
+| 8 | S6-F8 | Skew metrics per Kafka partition, per Postgres shard and per ring node; recording rules for skew ratios; alerts with `promtool` rule tests; Stage 6 dashboards |
+| 9 | S6-F9 | Rebalance orchestrator (add a shard, drain a shard, batches, pause/resume/abort) and `tools/rebalance-report`: an automated, measured add-and-remove run under load producing the rebalance report |
+| 10 | (close-out) | Delivery guarantees G26+, sharding strategy write-up, ADRs, runbooks, crash matrix regenerated, `make test-all`, `make guarantees`, tag `stage-6-complete` |
+
+### Target repo layout after Stage 6
+
+The PRD writes `libs/hashring/` and `libs/shard-router/`. This repo keeps shared code in `packages/`, so both go there (recorded in steps 4a and 5b).
+
+```
+infra/compose/docker-compose.runtime.yml        # postgres-replica, pgbouncer, pg-directory, pg-shard-2..4,
+                                                #   redis-rl-1..4, redis-cache-1..3 (step 0)
+infra/compose/pgbouncer/                        # pgbouncer.ini, userlist.txt template (step 1)
+infra/compose/postgres/                         # primary replication conf, pg_hba for the replica (step 2a)
+infra/compose/prometheus/rules/stage-6.yml      # recording rules and alerts (2a, 3b, 5a, 5b, 6b, 8)
+infra/observability/dashboards/stage-6/         # pgbouncer, replica, partitions, ring, shards, migration, skew (per step)
+db/migrations/                                  # CORE database: global tables only from now on
+db/shard-migrations/                            # every tenant shard, s1 (core) included (step 0, 3a, 5c, 6a, 6b)
+db/directory-migrations/                        # pg-directory: shards, placements, overrides, epochs, migrations (5b, 6a, 7a, 9)
+packages/pg/                                    # pool factory: PgBouncer-safe options, session pool, read routing (1, 2b)
+packages/hashring/                              # ring, murmur3, weak hashes, membership, diff, modulo baseline (4a, 4b)
+packages/shard-router/                          # directory client, cached map, epoch, fencing errors, scatter-gather (5b, 5c)
+packages/redis-ring/                            # ring-routed Redis clients, reshard strategies (5a)
+services/partition-maint/                       # partition job (:8110) (3b)
+services/shard-migrator/                        # state machine, copier, applier, verifier, rebalancer (:8100) (6a, 6b, 9)
+tools/ring-bench/                               # S5 / S6 harness: movement, vnode sweep, hash quality (4b)
+tools/rebalance-report/                         # measured add/remove run -> docs/generated/rebalance.json (9)
+tests/ring/  tests/migration/  tests/skew/  tests/sharding/
+docs/sharding-strategy.md  docs/hashring.md  docs/postgres-notes.md
+docs/runbooks/{tenant-migration,failover,redis-add-node,partition-maint}.md
+docs/adr/0021..0027-*.md
+```
+
+Notes:
+
+- New Node services follow the `outbox-relay` / `processor` shape: plain `node:http`, `/healthz`, `/readyz`, `/metrics`, `/debug/stats`, `/debug/faults`. Ports: shard-migrator `:8100`, partition-maint `:8110` (check they are free in step 0).
+- All new crash points go in `packages/fault-injector/src/points.ts` and each one gets a crash-matrix scenario (already enforced by the build).
+- All new topics, groups and header names go in `packages/kafka-config/src/topics.ts`.
+- Next free numbers: core migration `0019`, ADR `0021`, guarantee `G26`.
+
+### Cross-cutting decisions made up front (each recorded in the step that owns it)
+
+| Decision | Choice | Why | Owner |
+| --- | --- | --- | --- |
+| Which Postgres is what | `postgres` (today's primary) becomes **core + logical shard `s1`**: it keeps the global tables (processor checkpoints, DLQ, replays, Stage 3 archive) and holds tenant data like any shard. `pg-shard-2`, `pg-shard-3` are tenant shards; `pg-shard-4` is a spare (not in the ring) for the rebalance. `pg-directory` is a small separate instance for the control plane | The replica and PgBouncer from steps 1 and 2 stay useful after sharding; the directory can be stopped on its own for S12 | 0, 5b |
+| Two migration sets | `db/migrations` = global DDL on core only; `db/shard-migrations` = tenant-scoped DDL applied to **every** shard (s1 included, own `shard_pgmigrations` table); `db/directory-migrations` for `pg-directory` | One tenant-table DDL change must land on all shards in one command; a schema-parity test catches drift | 0 |
+| Pooling | PgBouncer `pool_mode=transaction` for all request traffic; a second database entry in **session mode** (`<db>_session`) only for the two things that need a session: advisory-lock leadership and `LISTEN` | PRD S6-F3: all services connect through PgBouncer; session features are kept, not silently broken | 1 |
+| Statement timeout | No startup parameter; `ALTER ROLE ... SET statement_timeout` per database plus `SET LOCAL` where a single transaction needs a different value; PgBouncer `query_timeout` as a backstop | Startup parameters are rejected or ignored by PgBouncer in transaction mode | 1 |
+| Read routing | Every read call site is tagged `primary` or `tolerant`. `tolerant` goes to the shard's replica only if lag <= `REPLICA_MAX_LAG_MS` **and** (when a minimum version is known) the row version >= it; otherwise primary | Read-your-writes and the cache-populate race (invalidation arrives before the replica replays the change) | 2b |
+| Partition key for dedup tables | The partition key of `action_log` and `dlq_meta` is a **deterministic** time derived from the record (alert window start, Kafka source timestamp), never `now()` | A unique constraint must contain the partition key; if the time were `now()`, the same idempotency key retried later would land in a new partition and dedup would silently break | 3a |
+| Retention mechanism | `partition-maint` detaches then drops whole partitions; row-level `DELETE` retention (outbox relay sweeper) is removed | PRD S6-F1; no vacuum pressure | 3b |
+| Hash function | murmur3 x86 32-bit implemented in `packages/hashring` (seeded, tested against published vectors); FNV-1a and a char-sum hash kept only for the quality comparison | PRD: implement consistent hashing yourself; a weak hash must be provably worse | 4a |
+| Ring placement vs actual placement | The ring gives the **desired** shard; the directory stores every tenant's **actual** placement, which only the migrator changes. Lookup: pinned override > stored placement > ring (new tenants only). A rebalance is the diff between desired and actual | Adding a node to a ring must never silently re-route a tenant whose rows are still on the old shard | 5b |
+| Redis split | Two rings: limiter ring over `redis-rl-*` (`noeviction`) and cache ring over `redis-cache-*` (`allkeys-lru`). Idempotency keys and rule-engine eval state stay on the Sentinel group `ep-main` (not sharded) | Stage 5 decision: limiter keys must never be evicted, cache keys must; idempotency needs failover more than spread | 5a |
+| Ring routing key | The content of the existing hash tag `{tenant}` (`rl:tb:{t1}`, `cfg:{t1}`); `key:{hash}` routes by the key hash | All of one tenant's limiter keys (bucket + lease) stay on one node, so Lua scripts stay single-node | 5a |
+| Outbox under sharding | One outbox per shard (in the shard's write transaction), one relay leader per shard; `pg-directory` has its own outbox for map changes | The transactional outbox only works inside one database; consumers are already version-guarded so two relays cannot reorder a tenant's state | 5c |
+| Dual write mechanism | Source-side **change capture** (trigger writes `(table, pk, op)` to `migration_changelog` in the same transaction) + the migrator re-reads the current row and upserts or deletes on the target. No application-level dual write | Two databases cannot commit atomically; re-reading the row makes replay idempotent and ordering-safe | 6a |
+| Fencing | A shard-local `tenant_fence` row plus a `BEFORE INSERT/UPDATE/DELETE` trigger on every tenant table raises `EP001 tenant_moved` for a fenced tenant; the router maps that to "refresh map, retry once on the new shard" | Fencing at the storage layer catches every writer, including a forgotten code path or a stale router | 6b |
+| Salting | `key = tenant:bucket`, `bucket = murmur3(event_id) mod K`; the tenant is always read from the envelope, never parsed from the key | The same event always lands in the same bucket, so retries keep per-partition dedup working | 7a |
+
+---
+
+## Step 0: Foundations (infrastructure shared by every step)
+
+**Purpose:** the PRD prerequisites table (replica, PgBouncer, extra Postgres instances, 2-4 independent Redis instances, tools). No requirement is delivered here; every later step depends on it.
+
+### 0.1 Containers (`infra/compose/docker-compose.runtime.yml`)
+
+| Service | Image | Port (host) | Notes |
+| --- | --- | --- | --- |
+| `postgres` (existing) | postgres:15 | 5434 | core + shard `s1`; replication settings added in 2a |
+| `postgres-replica` | postgres:15 | 5436 | created in 2a (placeholder service defined here, `profiles: [replica]` until then) |
+| `pgbouncer` | edoburu/pgbouncer or bitnami/pgbouncer, version >= 1.21 | 6432 | configured in step 1 |
+| `pg-directory` | postgres:15 | 5437 | small: `shared_buffers=64MB`, `max_connections=50` |
+| `pg-shard-2`, `pg-shard-3` | postgres:15 | 5442, 5443 | tenant shards |
+| `pg-shard-4` | postgres:15 | 5444 | spare for the rebalance (step 9) |
+| `redis-rl-1..3` (+ `redis-rl-4` spare) | redis:7.4.2-alpine | 6401-6404 | `noeviction`, `maxmemory 128mb`, no persistence |
+| `redis-cache-1..2` (+ `redis-cache-3` spare) | redis:7.4.2-alpine | 6411-6413 | `allkeys-lru`, `maxmemory 128mb` |
+
+- Every Postgres gets the same tuning and an exporter target; every Redis gets a `redis_exporter` multi-target entry (`job="redis-shard"`, `instance=<node id>`).
+- Memory limits on every container (the laptop is the bottleneck); document the total in `infra/README.md`.
+- Healthchecks for all. Spare nodes start with the rest but are not in any ring or shard registry until a step adds them.
+
+### 0.2 Multi-database migrations (`tools/pg-migrate`)
+
+- Split the migration sets: `db/migrations` (core, unchanged history), `db/shard-migrations` (new), `db/directory-migrations` (new).
+- `db/shard-migrations/0001_baseline.sql`: the tenant-scoped tables exactly as they are today (`tenants`, `tenant_config`, `tenant_limits`, `api_keys`, `rules`, `webhook_endpoints`, `alerts`, `alert_transitions`, `actions`, `action_log`, `endpoint_breaker_state`, `webhook_security_audit`, `outbox`) with `CREATE TABLE IF NOT EXISTS`, so it is a no-op on `s1`. Generate it from `pg_dump --schema-only` and edit; do not hand-type.
+- Scripts: `migrate:core`, `migrate:shards` (loops over `SHARD_URLS`, migrations table `shard_pgmigrations`), `migrate:directory` (`directory_pgmigrations`), each with a `:test` twin on the test databases.
+- `tests/sharding/schema-parity.int-spec.ts`: compares `information_schema.columns`, constraints, indexes and triggers of every tenant table across all shards; fails on any difference.
+
+### 0.3 Toxiproxy, names, Makefile
+
+- Toxiproxy proxies: `pgbouncer` (`:16432`), `pg-replica` (`:15436`), `pg-directory` (`:15437`), `pg-shard-2..4` (`:15442-15444`), `redis-rl-1..4` (`:16401-16404`), `redis-cache-1..3` (`:16411-16413`).
+- Makefile section `# --- Stage 6 ---`: `migrate-all`, `migrate-shards`, `migrate-directory`, `psql-core|replica|directory|shard N=2`, `pgbouncer-admin` (`psql -p 6432 pgbouncer`), plus the per-step targets added later.
+- `infra/observability/dashboards/stage-6/` folder; Prometheus rule file `infra/compose/prometheus/rules/stage-6.yml` mounted and listed in `rule_files` (empty groups for now; check it loads with `promtool check rules`).
+
+### 0.4 Tests
+
+- `make migrate-all` on a fresh volume and on today's data: no errors, second run is a no-op.
+- Schema-parity test passes (all shards identical).
+- All Stage 5 suites still pass against the unchanged core (`make test-all` is NOT run here; run the e2e suites that touch Postgres).
+
+### 0.5 Implementation notes (where the build differs from the plan above)
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] `make infra-up` brings up every new container healthy; exporters scrape all of them.
+- [ ] `make migrate-all` applies the three sets; re-running is a no-op; schema-parity test green.
+- [ ] Stage 5 Postgres-backed e2e suites still pass.
+
+---
+
+## Step 1: S6-F3 PgBouncer in transaction mode
+
+**Requirement:** PgBouncer in transaction mode fronts Postgres; all services connect through it; compatibility issues are found and fixed.
+
+**Extends:** every service's Postgres pool (`services/*/src/db*.ts`, `packages/outbox/src/relay.ts`, `packages/sink-common/src/dlq.ts`, `packages/tenant-auth`, `packages/config-invalidator`), step 0 containers.
+
+### 1.1 PgBouncer config (`infra/compose/pgbouncer/pgbouncer.ini`)
+
+```ini
+[databases]
+eventpulse          = host=postgres     port=5432 dbname=eventpulse pool_mode=transaction
+eventpulse_session  = host=postgres     port=5432 dbname=eventpulse pool_mode=session pool_size=6
+directory           = host=pg-directory port=5432 dbname=directory  pool_mode=transaction
+shard2              = host=pg-shard-2   port=5432 dbname=eventpulse pool_mode=transaction
+shard2_session      = host=pg-shard-2   port=5432 dbname=eventpulse pool_mode=session pool_size=4
+; shard3, shard4 (+ _session) the same; eventpulse_ro added in 2b (replica)
+
+[pgbouncer]
+listen_port = 6432
+auth_type = scram-sha-256
+auth_file = /etc/pgbouncer/userlist.txt
+pool_mode = transaction
+max_client_conn = 2000
+default_pool_size = 20
+reserve_pool_size = 5
+reserve_pool_timeout = 2
+max_prepared_statements = 200        ; protocol-level prepared statements (>= 1.21)
+query_wait_timeout = 10
+query_timeout = 30                   ; backstop only; real timeouts are per role / SET LOCAL
+idle_transaction_timeout = 30        ; kills idle-in-transaction clients that would pin a server connection
+server_reset_query_always = 0
+stats_period = 15
+admin_users = pgbouncer_admin
+stats_users = pgbouncer_stats
+```
+
+- `userlist.txt` rendered at container start from env (never committed with real secrets).
+- `pgbouncer_exporter` (prometheus-community) scrapes `SHOW POOLS`, `SHOW STATS`, `SHOW SERVERS`: `cl_waiting`, `sv_active`, `sv_idle`, `maxwait`, `avg_query_time`, `total_xact_count`.
+- Pool sizing: `default_pool_size` per (db, user) chosen so the sum stays under each Postgres `max_connections` minus a margin; the arithmetic goes in `docs/postgres-notes.md`.
+
+### 1.2 `packages/pg` (new shared pool factory)
+
+- `createPool({ url, role: 'txn' | 'session', statementTimeoutMs, name })`: one place that builds `pg.Pool` for every service.
+  - Never sends `statement_timeout` or any other runtime parameter as a startup option (PgBouncer rejects unknown startup parameters).
+  - Default: unnamed statements only. A `query({ name })` call is allowed only when `PG_PROTOCOL_PREPARED=1` (PgBouncer >= 1.21 with `max_prepared_statements > 0`); otherwise the factory strips the name and counts `ep_pg_prepared_name_stripped_total`.
+  - `withTx(pool, fn, { statementTimeoutMs })`: `BEGIN; SET LOCAL statement_timeout = ...; fn; COMMIT`.
+  - Metrics: `ep_pg_pool_total|idle|waiting{pool}`, `ep_pg_query_duration_seconds{pool,class}`, `ep_pg_errors_total{pool,code}`.
+- `DATABASE_URL` now points at PgBouncer (`:6432/eventpulse`) for every service; `DATABASE_URL_SESSION` (`:6432/eventpulse_session`) only for services that need a session.
+
+### 1.3 Session-state audit and fixes (each one listed in the compatibility table)
+
+| Pattern found today | Where | Fix |
+| --- | --- | --- |
+| `pg_try_advisory_lock` (session lock) for single active relay | `packages/outbox/src/relay.ts` | Leader lock taken on a dedicated client from the **session** pool; the client is held for the leader's lifetime; losing it = losing leadership |
+| `LISTEN outbox_new` | same | `LISTEN` client from the session pool; `NOTIFY` (sent inside the writer's transaction) works through the transaction pool |
+| Advisory lock for rule-engine leadership and `pg_advisory_unlock_all()` | `services/rule-engine/src/store.ts`, `main.ts` | Same as the relay: session pool; `unlock_all` only on that client |
+| `statement_timeout` as a pool option | `services/admin-api/src/db.module.ts` and similar | `ALTER ROLE eventpulse_app SET statement_timeout = '5s'` (core and shard migrations) + `SET LOCAL` in `withTx` |
+| Any `SET` without `LOCAL`, temp tables, `WITH HOLD` cursors | grep the whole repo | Replace by `SET LOCAL`, CTEs; a lint test fails on `/\bSET (?!LOCAL)/i` in SQL strings under `services/` and `packages/` |
+| Named prepared statements | grep `name:` in `query()` calls | Allowed only through the factory rule above |
+
+- Add a CI grep test (`tests/sharding/pgbouncer-lint.spec.ts`) for the patterns above, so new code cannot reintroduce them.
+
+### 1.4 Docs
+
+- `docs/postgres-notes.md` (created here): pool modes, why transaction mode, the compatibility list (the table above + every problem actually hit), sizing arithmetic, which services use the session pool and why.
+- ADR `0021-pgbouncer-transaction-mode.md`: transaction vs session pooling, the split-pool decision.
+
+### 1.5 Tests
+
+- Unit (`packages/pg`): no startup parameters ever set; name stripping; `withTx` issues `SET LOCAL`.
+- Integration (`tests/sharding/pgbouncer.int-spec.ts`, through PgBouncer in transaction mode):
+  - transactions commit and roll back correctly; concurrent transactions from 200 clients with `default_pool_size=20` all complete;
+  - a named prepared statement works with `max_prepared_statements > 0` and fails (documented error) with `0`;
+  - a session `SET` leaks to another client in transaction mode (proves the hazard; test asserts the leak to document it), `SET LOCAL` does not;
+  - an advisory lock taken in transaction mode is **not** held after the transaction (proves why the session pool exists); the session-pool leader lock is held;
+  - an idle-in-transaction client is killed after `idle_transaction_timeout`;
+  - `LISTEN` on the session pool receives a `NOTIFY` sent through the transaction pool.
+- All existing e2e suites (outbox, cache invalidation, rule engine, notifier) pass with `DATABASE_URL` through PgBouncer.
+
+### 1.6 Implementation notes (where the build differs from the plan above)
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] Every service's `DATABASE_URL` goes through PgBouncer; `SHOW CLIENTS` shows every service; direct connections to `:5434` only from migrations and admin tools.
+- [ ] Compatibility table complete with every issue hit; lint test green.
+- [ ] PgBouncer integration suite and all Postgres-backed e2e suites green.
+- [ ] PgBouncer dashboard (pools, waiting clients, server connections) in `stage-6/`.
+
+---
+
+## Step 2a: S6-F2 (part 1) Streaming replica, lag metrics, failover
+
+**Requirement (part):** a read replica exists; replication lag is a first-class metric.
+
+**Extends:** step 0 containers, step 1 PgBouncer.
+
+### 2a.1 Replication setup
+
+- Primary: `wal_level=replica`, `max_wal_senders=5`, `max_replication_slots=5`, `wal_keep_size=512MB`, `hot_standby_feedback=off` (default; the conflict trade-off is an S3 knob: `REPLICA_HOT_STANDBY_FEEDBACK`), replication role and `pg_hba` entry.
+- Replica: `pg_basebackup -R -S replica_1 -C` on first start (entrypoint script in `infra/compose/postgres/`), physical replication slot `replica_1`, `hot_standby=on`, `max_standby_streaming_delay=30s` (knob).
+- PgBouncer: `eventpulse_ro = host=postgres-replica ... pool_mode=transaction`.
+
+### 2a.2 Lag as a first-class metric
+
+- `postgres_exporter` custom queries (`infra/compose/postgres/exporter-queries.yaml`):
+  - on the primary: `pg_stat_replication` -> `ep_pg_replication_lag_bytes{replica}` (`pg_current_wal_lsn() - replay_lsn`), `ep_pg_replication_replay_lag_seconds{replica}`, `ep_pg_replication_state{replica,state}`; slot retained WAL bytes.
+  - on the replica: `now() - pg_last_xact_replay_timestamp()` (only meaningful under writes, documented), `pg_is_in_recovery()`, `pg_stat_database_conflicts` -> `ep_pg_replica_conflicts_total{reason}`.
+- Application-side lag probe (`packages/pg/src/lag.ts`): a tiny heartbeat table `replication_heartbeat(id int PK, ts timestamptz)` updated on the primary every second by `partition-maint` (or a dedicated timer in admin-api leader); each service's read router reads it from the replica every `LAG_PROBE_MS` and exposes `ep_pg_replica_observed_lag_seconds{service}`. This is the number the router uses in 2b, independent of Prometheus.
+- Alerts (rule file): `ReplicaLagHigh` (lag seconds > 5 for 2m), `ReplicaNotStreaming`, `ReplicationSlotWalRetainedHigh`.
+- Dashboard `stage-6/replica.json`: lag bytes and seconds, state, conflicts, slot WAL.
+
+### 2a.3 Promotion and fencing of the old primary
+
+- `scripts/pg-failover.sh promote`: checks the replica's lag, runs `pg_ctl promote` (or `SELECT pg_promote()`), repoints PgBouncer (`eventpulse` -> replica host, `RELOAD`), bumps a **core timeline marker** in `pg-directory` (`core_primary(host, timeline, promoted_at)`).
+- Fencing the old primary: the script stops it (`docker stop`) and refuses to start it as a primary again: on start the entrypoint checks `core_primary` in the directory and, if it is not the current primary, starts it as a standby (or stays down with a clear log line). This is the "returning old primary" protection.
+- `scripts/pg-failover.sh rebuild-replica`: rebuilds the old primary as the new replica (`pg_rewind` or fresh basebackup).
+- Every service survives the switch: PgBouncer reconnects; the session pools lose their leader locks and re-elect (relay, rule-engine) on the new primary.
+
+### 2a.4 Docs
+
+- `docs/runbooks/failover.md`: promotion drill, verification queries, fencing of the old primary, rebuilding the replica, what is lost (unreplicated commits) and how to check.
+
+### 2a.5 Tests
+
+- Integration (`tests/sharding/replica.int-spec.ts`): a row written on the primary appears on the replica; lag metrics are present and > 0 under a write burst; a toxiproxy cut on the replication link grows lag and the alert expression goes true (`promtool test rules` with a synthetic series).
+- Failover drill script test (manual-but-scripted, `make pg-failover-drill`): promote, services keep serving writes, old primary refuses to come back as primary, failback.
+
+### 2a.6 Implementation notes (where the build differs from the plan above)
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] Replica streams from the primary through a slot; `pg_stat_replication` shows it.
+- [ ] Lag in bytes and seconds in Prometheus and in the app-side probe; alerts and dashboard present.
+- [ ] Promotion drill and failback work end to end; the old primary is fenced; `failover.md` written.
+
+---
+
+## Step 2b: S6-F2 (part 2) Read routing by endpoint class
+
+**Requirement (rest):** the replica serves tolerant reads (config lookups, metadata dashboards); admin flows that read their own writes use the primary.
+
+**Extends:** `packages/pg` (step 1), `packages/tenant-config`, `services/admin-api`, `services/query-api`.
+
+### 2b.1 Read router (`packages/pg/src/router.ts`)
+
+```ts
+type ReadClass = 'primary' | 'tolerant';
+interface ReadOpts { class: ReadClass; minVersion?: { table: string; key: unknown; version: bigint } }
+router.read(sql, params, opts)   // tolerant -> replica if lag <= REPLICA_MAX_LAG_MS, else primary
+router.write(...)                // always primary
+```
+
+- Lag-aware: uses the app-side probe (2a.2); if the probe fails or lag is above the limit, tolerant reads go to the primary (`ep_pg_read_route_total{class,target,reason=lag|probe_down|min_version|ok}`).
+- Min-version aware: when the caller knows the version it needs (from a `config.changed` invalidation, or from the response of its own write), the router checks the returned row's `version`; if lower, it re-reads from the primary (`reason=min_version`). This is the **freshness-aware path** for the cache.
+- Replica errors (conflict cancel `40001`, connection error) on a tolerant read: one retry on the primary, counted.
+
+### 2b.2 Classify every read path (table goes in `docs/postgres-notes.md`)
+
+| Read path | Class | Why |
+| --- | --- | --- |
+| `packages/tenant-config` origin loader (cache miss) | tolerant + `minVersion` from the invalidation | Config is cached anyway; min-version closes the "repopulate stale" race |
+| API key lookup on cache miss (ingest-api, query-api) | tolerant, **primary on not-found** | A just-created key must work at once; a revoked key is handled by invalidation + min-version |
+| admin-api `GET` of a resource right after the same client wrote it (`If-Match` flows, create-then-get) | primary | read-your-writes |
+| admin-api `GET /tenants/:id/...` lists (rules, endpoints, keys) | primary by default; `?consistency=eventual` opts into tolerant | Admin users expect their writes |
+| admin-api usage, alerts list, action log list (dashboards of metadata) | tolerant | Staleness of seconds is fine |
+| rule-engine rule reload | primary | Must match the `config.changed` it reacts to |
+| notifier endpoint lookup | tolerant + `minVersion` | Endpoint config is versioned |
+| relay, partition-maint, migrator | primary | Writers / control |
+
+- Response header `X-EP-Read-Source: primary|replica` on admin-api and query-api for tests and debugging.
+
+### 2b.3 Docs
+
+- Section "Read routing" in `docs/postgres-notes.md`; update `docs/cache-design.md` (the min-version populate guard now also covers replica lag).
+
+### 2b.4 Tests
+
+- Unit: router decisions for every (class, lag, probe state, min-version) combination.
+- Integration with induced lag (`tests/sharding/read-routing.int-spec.ts`; lag induced by pausing replay `pg_wal_replay_pause()` or a toxiproxy latency on the replication link):
+  - a tolerant read returns the stale value under lag (documented, expected);
+  - an admin create-then-get returns the new value (primary);
+  - a cache invalidation for version N followed by a replica still at N-1 makes the loader go to the primary and the cache never holds N-1;
+  - lag above the limit routes tolerant reads to the primary;
+  - a just-created API key authenticates at once (not-found falls back to primary).
+- Existing cache-invalidation e2e suite passes with replica reads on.
+
+### 2b.5 Implementation notes (where the build differs from the plan above)
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] Every Postgres read call site is classified (table complete, a grep test fails on an unclassified `router.read`).
+- [ ] Routing tests pass under induced lag; no read-your-writes violation; no stale cache populate.
+- [ ] `ep_pg_read_route_total` on the replica dashboard.
+
+---
+
+## Step 3a: S6-F1 (part 1) Range-partition the growing tables
+
+**Requirement (part):** growing metadata tables are range-partitioned by time.
+
+**Extends:** `db/shard-migrations` (tenant tables) and `db/migrations` (global `dlq_meta`), `packages/outbox`, `services/notifier`, `services/rule-engine`, `packages/sink-common`.
+
+### 3a.1 Which tables, which key, which granularity
+
+| Table | Database | Partition key | Granularity | Retention | PK / UNIQUE after |
+| --- | --- | --- | --- | --- | --- |
+| `outbox` | every shard | `created_at` | daily | 7 days after publish | `PRIMARY KEY (id, created_at)` |
+| `alert_transitions` | every shard | `created_at` | monthly | 13 months | `PRIMARY KEY (rule_id, alert_id, seq, created_at)` |
+| `action_log` | every shard | `alert_at` (new column: window start parsed from the alert id; deterministic) | monthly | 6 months | `PRIMARY KEY (idempotency_key, alert_at)` |
+| `webhook_security_audit` | every shard | `at` | monthly | 90 days | `PRIMARY KEY (id, at)` |
+| `dlq_meta` | core | `source_ts` (new column: Kafka record timestamp of the failed record; deterministic) | monthly | 90 days after replay | `PRIMARY KEY (id, source_ts)`, `UNIQUE (source_topic, source_partition, source_offset, source_ts)` |
+
+- Why deterministic keys: the old `PRIMARY KEY (idempotency_key)` on `action_log` and `UNIQUE (topic, partition, offset)` on `dlq_meta` are the dedup mechanisms. A unique constraint on a partitioned table must include the partition key, so the key must be a pure function of the record; then "same record -> same partition -> same unique row" still holds. Write this down in ADR `0022`.
+- Every query that touches these tables is reviewed for the partition key (pruning). Hot paths that do not have it today get it: the relay's `UPDATE outbox SET published_at ... WHERE id = $1` becomes `WHERE id = $1 AND created_at = $2`; notifier dedup lookups pass `alert_at`.
+- Choose granularity so partitions stay in the low hundreds per table at most (planning-time pitfall).
+
+### 3a.2 Online conversion (one shard migration per table)
+
+1. Create the new partitioned table `<t>_p` with partitions covering the existing data range + the next periods + a `DEFAULT` partition.
+2. Copy existing rows in batches (`INSERT ... SELECT ... WHERE pk > $cursor LIMIT n`), backfilling the new deterministic columns.
+3. In one short transaction: lock the old table, copy the rows written since the last batch, rename old -> `<t>_legacy`, `<t>_p` -> `<t>`, fix sequences (`setval` from the old max id).
+4. Keep `<t>_legacy` until the step's tests pass; a later migration drops it.
+
+- The outbox conversion runs with the relay drained (or paused); document that.
+
+### 3a.3 Code changes
+
+- `packages/outbox`: enqueue passes `created_at` explicitly (`now()` from the transaction, returned to the caller); relay marks rows published with `(id, created_at)`; the relay's DELETE-based retention is removed (step 3b owns retention).
+- `services/rule-engine`: computes `alert_at` when writing `actions`/`action_log` rows; `services/notifier`: dedup query uses `(idempotency_key, alert_at)`.
+- `packages/sink-common/src/dlq.ts` and `tools/dlq-replay`: write and read `source_ts`.
+
+### 3a.4 Tests
+
+- Migration test on a database seeded with Stage 5 data: row counts and checksums identical before and after; sequences continue; no unique violation.
+- Dedup still works: the same idempotency key inserted twice (the second time weeks later in wall time) -> one row; the same DLQ source record twice -> one row.
+- `EXPLAIN` tests (`tests/sharding/partition-pruning.int-spec.ts`): a query with the partition key range scans one partition (assert on the plan JSON `Subplans Removed` / partition names); without it, all partitions (documents the cost).
+- Existing outbox, rule-engine, notifier and DLQ e2e suites green.
+
+### 3a.5 Implementation notes (where the build differs from the plan above)
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] All five tables partitioned on every relevant database, partition key in every PK and UNIQUE, legacy tables dropped.
+- [ ] Dedup semantics unchanged (tests); pruning visible in `EXPLAIN`.
+- [ ] ADR `0022-partitioning-keys-and-dedup.md` written.
+
+---
+
+## Step 3b: S6-F1 (part 2) Partition maintenance service
+
+**Requirement (rest):** automated creation of upcoming partitions and retention by dropping old ones.
+
+**Extends:** step 3a tables, step 1 `packages/pg`.
+
+### 3b.1 `services/partition-maint` (`:8110`)
+
+- Config `partition-maint.yaml` (or the table in 3a.1 as code): per (database, table) the granularity, `premake` (how many future partitions: 7 days / 3 months), retention, and a safety predicate.
+- Loop every `PARTITION_MAINT_INTERVAL_MS` (default 10 min), for every database in the shard registry (from step 5b on; before that, the static list):
+  1. **Create ahead:** ensure partitions exist for `now` .. `now + premake`. `CREATE TABLE IF NOT EXISTS ... PARTITION OF ... FOR VALUES FROM .. TO ..`. Idempotent.
+  2. **Default partition check:** if the `DEFAULT` partition has rows (the job was down when a period started), split them out: create the missing partition by moving rows (`DETACH` default, create partition, move rows, re-attach default) and raise `ep_partition_default_rows`. This answers the PRD question "what if the job is down when a new month starts": writes never fail (default partition) and the job repairs it.
+  3. **Retention:** for partitions entirely older than the retention: run the safety predicate (outbox: `count(*) WHERE published_at IS NULL = 0`; dlq_meta: no unreplayed rows unless older than a hard limit), then `ALTER TABLE ... DETACH PARTITION ... CONCURRENTLY`, then `DROP TABLE`. A partition that fails the predicate is skipped and counted.
+- Single active instance per database: session-pool advisory lock (step 1 pattern).
+- Uses `lock_timeout` (`SET LOCAL lock_timeout = '2s'`) on DDL so it never queues behind a long transaction and blocks writers; retries next cycle.
+- Also owns the replication heartbeat writer from 2a.2 (one tiny `UPDATE` per second on core).
+- Crash points: `partition-maint:after-detach-before-drop`, `partition-maint:mid-default-split`; recovery = next cycle finds and finishes the half-done work.
+
+### 3b.2 Metrics and alerts
+
+- `ep_partition_count{db,table}`, `ep_partition_bytes{db,table,partition}` (top-N), `ep_partition_future_coverage_seconds{db,table}` (how far ahead partitions exist), `ep_partition_default_rows{db,table}`, `ep_partition_retention_skipped_total{db,table,reason}`, `ep_partition_maint_last_success_timestamp`, `ep_partition_ddl_duration_seconds{op}`.
+- Alerts: `PartitionCoverageLow` (< 2 days ahead), `PartitionDefaultHasRows`, `PartitionMaintStale` (no success for 1h), `PartitionCountHigh` (> 500 on one table).
+- Dashboard `stage-6/partitions.json`.
+
+### 3b.3 Docs
+
+- `docs/runbooks/partition-maint.md`: job down, default partition has rows, retention skipped because of unpublished outbox rows, manual create/drop.
+- "Partitioning decisions and retention" section in `docs/postgres-notes.md`.
+
+### 3b.4 Tests
+
+- Unit: period arithmetic (month boundaries, DST-free UTC, leap years), which partitions to create and drop for a given `now`.
+- Integration with an injected clock (`PARTITION_MAINT_NOW` test knob): creates ahead; advancing the clock past retention drops exactly the expired partitions; an outbox partition with an unpublished row is skipped; job "down" across a boundary -> rows land in default -> next run splits them out with no row lost; crash at each crash point then restart completes the work; DDL never blocks an open writer longer than `lock_timeout`.
+- Drop vs delete timing captured in the test output (not asserted beyond "drop < 1 s on the test data").
+
+### 3b.5 Implementation notes (where the build differs from the plan above)
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] `partition-maint` runs under `make up`, keeps coverage ahead, drops expired partitions, repairs the default partition.
+- [ ] Crash-matrix scenarios for its crash points pass.
+- [ ] Metrics, alerts, dashboard and runbook present.
+
+---
+
+## Step 4a: S6-F4 (part 1) Hash ring core
+
+**Requirement (part):** a reusable consistent-hash ring library: virtual nodes, weights, add and remove, deterministic, with property tests.
+
+### 4a.1 Package `packages/hashring` (PRD says `libs/hashring`; this repo uses `packages/`)
+
+```ts
+export type HashFn = (key: string, seed?: number) => number;   // unsigned 32-bit
+export interface NodeSpec { id: string; weight?: number }        // weight default 1, > 0, may be fractional
+export class HashRing {
+  constructor(opts?: { vnodesPerWeight?: number; hash?: HashFn });   // default 128, murmur3
+  add(node: NodeSpec): void;          // throws on duplicate id
+  remove(id: string): void;           // no-op + false for unknown id
+  lookup(key: string): string;        // throws EmptyRingError on an empty ring
+  owners(): ReadonlyMap<string, number>;      // node -> number of points
+  ownership(): ReadonlyMap<string, number>;   // node -> fraction of the 2^32 space it owns
+  size: number; points: number;
+}
+```
+
+- Points stored as a sorted `Uint32Array` of hashes + parallel `Uint16Array`/`Int32Array` of node indexes (memory and cache friendly), rebuilt by merge on `add`, filtered on `remove`.
+- Vnode label `${id}#${i}`; points for a node = `round(vnodesPerWeight * weight)`, at least 1.
+- **Collision rule:** two points with the same hash are ordered by node id (lexicographic), so the ring is identical regardless of insertion order. That is what "deterministic" means here: same membership -> same lookups, in any process, in any order of `add`.
+- Lookup: binary search for the first point with `h >= hash(key)`, wrap to 0 past the end.
+- `murmur3_32(key, seed)` implemented in `src/hash/murmur3.ts` on UTF-8 bytes (`TextEncoder`), verified against published test vectors.
+
+### 4a.2 Tests (`packages/hashring/src/*.spec.ts` + `tests/ring/`)
+
+- Unit: murmur3 vectors; empty ring throws; one node owns everything; wrap-around (a key hashing above the last point goes to the first point); duplicate add throws; remove unknown is a no-op; `add` order does not change any lookup; weight 0 or negative rejected.
+- Property tests (fast-check), 1M keys where noted, run in `tests/ring/properties.spec.ts`:
+  - **Determinism:** two rings built from the same membership in random order agree on every key.
+  - **Minimal movement on add:** every key whose owner changes after `add(X)` now belongs to `X` (moves only *to* the new node).
+  - **Minimal movement on remove:** every key whose owner changes after `remove(X)` belonged to `X` (moves only *from* the removed node).
+  - **Moved fraction:** adding one node to N moves `1/(N+1) +- tolerance` of keys (tolerance measured in 4b and fixed in the test, e.g. 0.02 at 128 vnodes).
+  - **Balance:** with the chosen vnode count, max node load / average < 1.2 for N in 2..10.
+  - **Weights:** a weight-2 node receives `2/(N+1) +- tolerance` of keys.
+  - **add then remove is identity:** lookups equal the original ring.
+
+### 4a.3 Implementation notes (where the build differs from the plan above)
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] `packages/hashring` builds, unit and property tests green (no counterexample at the configured runs).
+- [ ] murmur3 matches published vectors.
+
+---
+
+## Step 4b: S6-F4 (part 2) Versioned membership, diff, benchmarks
+
+**Requirement (rest):** versioned membership; prove the properties; show it moves far fewer keys than modulo hashing.
+
+**Extends:** step 4a.
+
+### 4b.1 Membership and epoch (`src/membership.ts`)
+
+```ts
+interface Membership { ringId: string; epoch: number; vnodesPerWeight: number; hash: 'murmur3';
+                       nodes: { id: string; weight: number; state: 'active' | 'draining' }[] }
+HashRing.fromMembership(m): HashRing      // pure; same membership -> same ring
+ring.epoch                                 // epoch of the membership it was built from
+nextMembership(m, change): Membership     // add / remove / reweight / drain -> epoch + 1; validates
+isStale(local: number, remote: number)
+```
+
+- Serialization is canonical JSON (sorted nodes) with a SHA-256 `fingerprint`; two routers on the same epoch with different fingerprints is an error (`ep_ring_fingerprint_mismatch_total`), caught in step 5b.
+- `draining` nodes keep their points for reads during a reshard but are excluded from `lookupForWrite` (used by the drain strategy in 5a).
+
+### 4b.2 Diff and baselines
+
+- `diff(before: HashRing, after: HashRing, keys: Iterable<string>)` -> `{ moved, total, fraction, byFromTo: Map<"a->b", n> }`.
+- `ModuloRouter` (`hash(key) % N`) with the same interface, used **only** for comparison and tests (a lint test fails if it is imported outside `tests/` and `tools/`).
+- `RendezvousRouter` (highest random weight) as the PRD alternative, same interface, for the benchmark only.
+- Weak hashes in `src/hash/weak.ts`: char-sum and FNV-1a 32 (FNV is decent, char-sum is bad: the benchmark should show the gap).
+
+### 4b.3 `tools/ring-bench`
+
+- Commands: `movement` (1M tenant ids `t_000001`... and random UUIDs; 3 -> 4 -> 3 nodes; ring vs modulo vs rendezvous), `vnode-sweep` (1, 16, 64, 256, 1024: max/avg, stddev, lookup ns/op, memory bytes), `weights` (add a double-weight node), `hash-quality` (chi-square / max-avg per hash over sequential and random ids).
+- Output JSON to `docs/generated/ring-bench.json` (with the realism caveat and machine info) and a markdown table to stdout. These are the inputs the S5 and S6 experiments will reuse.
+- Chooses and records the default `vnodesPerWeight` (expected 128-256) with the measured numbers.
+
+### 4b.4 Docs
+
+- `docs/hashring.md` (the package README, linked from `packages/hashring/README.md`): API, determinism rule, epoch, why murmur3, measured tables from `ring-bench`, the vnode choice, modulo worked example (pointer to `notebook/sharding-notes.md`).
+
+### 4b.5 Tests
+
+- Unit: membership transitions bump epoch; invalid transitions (duplicate node, removing the last node while keys exist is allowed but flagged) rejected; fingerprint stable across key order.
+- Property: modulo moves `N/(N+1) +- tol` when going N -> N+1, ring moves `1/(N+1) +- tol` (the comparison as a test, not only a benchmark).
+- Hash quality test: char-sum max/avg is visibly worse than murmur3 on sequential tenant ids (assert a ratio).
+- Benchmark smoke in CI (`ring-bench --smoke`, 10k keys).
+
+### 4b.6 Implementation notes (where the build differs from the plan above)
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] Membership, epoch, fingerprint, diff, modulo and rendezvous baselines implemented and tested.
+- [ ] `docs/generated/ring-bench.json` produced; vnode default chosen from data; `docs/hashring.md` written.
+
+---
+
+## Step 5a: S6-F5 (part 1) Redis sharding with the ring
+
+**Requirement (part):** the ring selects the Redis instance for limiter buckets and cache keys.
+
+**Extends:** `packages/redis`, `packages/ratelimit`, `packages/cache`, `packages/tenant-config`, `packages/config-invalidator`, step 4 ring.
+
+### 5a.1 `packages/redis-ring`
+
+```ts
+class RingRedis {
+  constructor(opts: { ringId: 'limiter' | 'cache'; membership: Membership; nodes: Record<string, RedisConfig>;
+                      strategy: 'immediate' | 'dual-read' | 'drain'; dualReadWindowMs: number });
+  clientFor(routingKey: string): Redis              // current owner
+  previousFor(routingKey: string): Redis | null     // owner under the previous epoch, during a reshard window
+  applyMembership(m: Membership): void              // atomic swap; keeps the previous ring for the window
+  nodes(): string[]
+}
+routingKeyOf(redisKey) // content of {...} if present, else the whole key
+```
+
+- One `ioredis` client per node (hot profile from Stage 5), created lazily, closed when a node leaves after the window.
+- Metrics: `ep_ring_lookups_total{ring,node}`, `ep_ring_epoch{ring}`, `ep_redis_shard_ops_total{ring,node,op}`, `ep_ring_reshard_window_active{ring}`.
+
+### 5a.2 Wiring
+
+- `packages/ratelimit`: the Redis-backed limiters (token bucket, lease, fixed, sliding) take a `RingRedis` (or a plain client for tests) and route by the `{tenant}` tag; Lua scripts are loaded per node (NOSCRIPT fallback already exists).
+- `packages/cache` L2: `cfg:{tenant}` routed by tenant, `key:{hash}` by the hash; single-flight leases (`lease:` keys) colocated with the key they protect.
+- `packages/config-invalidator`: an invalidation deletes the L2 key on the **current owner and, during a reshard window, on the previous owner too** (otherwise a dual read could resurrect a stale entry).
+- `ingest-api` idempotency keys and rule-engine state stay on `ep-main` (decision table).
+
+### 5a.3 Membership source and change
+
+- Ring memberships `limiter` and `cache` live in `pg-directory` (`ring_membership`, built in step 5b; until 5b lands, from a static file `infra/compose/redis/rings.json` with the same shape). Changes go through `shard-migrator ring add|remove|drain --ring limiter --node redis-rl-4` (CLI added here, backed by the directory from 5b), which writes `epoch + 1` and a `config.changed` (`kind=ring`) via the directory outbox.
+- Every service holding a `RingRedis` applies the new membership on `config.changed kind=ring`, and polls the directory every `RING_POLL_MS` as a safety net (lost invalidation).
+
+### 5a.4 The state that moves (the core of this step)
+
+| Strategy | Limiter buckets | Cache entries |
+| --- | --- | --- |
+| `immediate` | New owner has no bucket -> a full bucket -> a burst of up to `burst` extra requests per moved tenant. Measured, documented | Miss on the new owner -> origin load; stampede bounded by single-flight + origin concurrency cap |
+| `dual-read` (default) | On first touch on the new owner within the window: a Lua `migrate-in` copies the bucket state from the previous owner (`HGETALL` there, `HSETNX`-style restore on the new one, refill math applied by `TIME`), then the normal script runs; the old key is deleted. Over-admission limited to requests in flight during the copy | Miss on the new owner -> read the previous owner -> if found and its version >= the invalidation floor, populate the new owner; else origin |
+| `drain` | Draining node: new requests for its keys use the new owner with `migrate-in`; a background mover walks the draining node (`SCAN` by tag) and moves every bucket; the node leaves the ring when empty | Same mover copies live entries; node leaves when empty or after the TTL max |
+
+- Metrics: `ep_limiter_state_reset_total{ring,reason=moved_no_state}`, `ep_limiter_state_migrated_total`, `ep_cache_l2_reshard_fallback_total{result=hit|miss|stale}`, `ep_ring_drain_keys_remaining{node}`.
+- Delivery guarantee input (close-out): "during a Redis reshard a moved tenant can be over-admitted by at most X (strategy `immediate`: one burst; `dual-read`: measured bound)".
+
+### 5a.5 Docs
+
+- `docs/runbooks/redis-add-node.md`: add/remove/drain a limiter or cache node safely, what to watch, rollback (revert membership epoch).
+- ADR `0023-redis-client-side-sharding.md`: client-side ring vs Redis Cluster, two rings, reshard strategies.
+
+### 5a.6 Tests
+
+- Unit: routing key extraction; window keeps the previous ring; membership swap is atomic.
+- Integration (`tests/sharding/redis-ring.int-spec.ts`, real containers):
+  - keys spread across nodes per the ring; a tenant's bucket and lease are on one node;
+  - add `redis-rl-4` under steady limited traffic: with `immediate` the accepted count for moved tenants exceeds the limit by <= one burst; with `dual-read` it stays within the limit + in-flight tolerance; with `drain` the drained node ends empty;
+  - cache: hit ratio dip and origin load during add/remove with each strategy stays under the origin concurrency cap;
+  - an invalidation during the window deletes on both owners; no stale value served after it;
+  - a node cut by toxiproxy: only tenants on that node are affected (Stage 5 failure policy applies per node).
+- Stage 5 rate-limit, cache and isolation e2e suites green with 3 limiter nodes and 2 cache nodes.
+
+### 5a.7 Implementation notes (where the build differs from the plan above)
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] Limiter and cache keys routed by the ring in every service; Stage 5 suites green on the sharded setup.
+- [ ] All three reshard strategies implemented and tested; state reset/migration metrics exposed.
+- [ ] Runbook and ADR written.
+
+---
+
+## Step 5b: S6-F5 (part 2) Shard directory and the shard router
+
+**Requirement (part):** a shard directory maps `tenant_id` to a Postgres shard with optional pinned overrides.
+
+**Extends:** step 4 ring, step 1 PgBouncer, Stage 5 `config.changed` and outbox.
+
+### 5b.1 `db/directory-migrations/0001_directory.sql`
+
+```sql
+CREATE TABLE shards (
+  shard_id    text PRIMARY KEY,                    -- 's1', 's2', ...
+  dsn_txn     text NOT NULL,                       -- via PgBouncer, transaction pool
+  dsn_session text NOT NULL,
+  dsn_replica text,                                -- s1 only for now
+  weight      numeric NOT NULL DEFAULT 1,
+  state       text NOT NULL CHECK (state IN ('active','draining','spare','retired')),
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE shard_map_epoch (id int PRIMARY KEY CHECK (id = 1), epoch bigint NOT NULL, changed_at timestamptz NOT NULL);
+CREATE TABLE tenant_placement (                    -- ACTUAL placement; only the migrator changes shard_id
+  tenant_id  text PRIMARY KEY,
+  shard_id   text NOT NULL REFERENCES shards,
+  epoch      bigint NOT NULL,                      -- map epoch when this placement became effective
+  status     text NOT NULL CHECK (status IN ('active','migrating')),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE tenant_override (                     -- pinned placements (big tenants), operator-managed
+  tenant_id text PRIMARY KEY, shard_id text NOT NULL REFERENCES shards, reason text NOT NULL,
+  created_by text NOT NULL, created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE api_key_index (                       -- global lookup: key hash -> tenant (the key row lives on the shard)
+  key_hash text PRIMARY KEY, tenant_id text NOT NULL, revoked_at timestamptz
+);
+CREATE TABLE ring_membership (ring_id text PRIMARY KEY, membership jsonb NOT NULL, epoch bigint NOT NULL);
+CREATE TABLE directory_audit (id bigserial PRIMARY KEY, at timestamptz NOT NULL DEFAULT now(),
+  operator text NOT NULL, action text NOT NULL, detail jsonb NOT NULL);
+-- + outbox (same shape as the shards' outbox, partitioned per step 3a)
+```
+
+- Every directory change (placement, override, shard state, ring membership) runs in one transaction that bumps `shard_map_epoch`, writes `directory_audit`, and enqueues `config.changed` with `kind=shard_map` (or `ring`) and the new epoch.
+- `config.changed`: add the new kinds; check the Avro compatibility mode of the subject (if `kind` is an enum without a default, introduce `v3` with a default symbol and register it under the existing FULL_TRANSITIVE rule).
+
+### 5b.2 `packages/shard-router` (PRD says `libs/shard-router`)
+
+```ts
+interface ShardMap { epoch: bigint; shards: Map<string, ShardInfo>; placements: Map<string, string>;
+                     overrides: Map<string, string>; ring: HashRing /* over active shards, by weight */ }
+class ShardRouter {
+  shardFor(tenantId): ShardInfo                     // override > placement > NotPlaced
+  placeNewTenant(tenantId): Promise<ShardInfo>      // ring.lookup, then INSERT into tenant_placement (directory tx)
+  pool(shardId, kind: 'txn' | 'session' | 'read'): Pool   // packages/pg pools per shard, lazily created
+  withTenantTx(tenantId, fn)                        // tx on the tenant's shard; maps EP001 (fenced, 6b) to refresh+retry once
+  read(tenantId, sql, params, opts)                 // step 2b routing on the tenant's shard
+  epoch(): bigint
+}
+```
+
+- Map cache: full map loaded at start (one query, small table); refreshed on `config.changed kind=shard_map` (only if the event's epoch > local), and by a poll every `SHARD_MAP_POLL_MS` (lost-invalidation safety net, Stage 5 pattern). A placement lookup for an unknown tenant does a single-row directory read (and caches it).
+- **Directory down:** the router keeps serving from the cached map (data plane keeps working), cannot place new tenants (tenant creation returns 503 `directory_unavailable`), and exposes `ep_shard_map_age_seconds`. This is the S12 behavior.
+- Metrics: `ep_shard_map_epoch{service,instance}`, `ep_shard_map_refresh_total{trigger=event|poll|miss}`, `ep_shard_route_total{shard,kind}`, `ep_shard_route_errors_total{reason}`, `ep_shard_map_age_seconds`.
+
+### 5b.3 Admin endpoints (admin-api, behind `AdminKeyGuard`)
+
+- `GET /admin/shards`, `GET /admin/shards/map` (epoch, counts per shard), `GET /admin/tenants/:id/placement`.
+- `PUT /admin/tenants/:id/override` / `DELETE`: pin or unpin. Pinning a tenant whose actual placement differs does **not** move data; it creates a `PLANNED` migration (step 6) and returns its id.
+- `POST /admin/shards` (register as `spare`), `PATCH /admin/shards/:id` (weight, state).
+
+### 5b.4 Tests
+
+- Unit: lookup precedence; ring over active shards respects weights; stale event (lower epoch) ignored; directory-down keeps routing from cache; new tenant placement idempotent (two nodes placing the same new tenant concurrently -> one row, both get the same shard).
+- Integration: map change in the directory -> every router on the new epoch within `outbox poll + consumer lag`, measured; lost invalidation -> poll converges; directory stopped -> existing tenants keep working, tenant creation 503.
+
+### 5b.5 Implementation notes (where the build differs from the plan above)
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] Directory schema, epoch, audit and outbox in place; admin endpoints work.
+- [ ] `packages/shard-router` resolves override > placement > ring, refreshes on events and polls, survives directory downtime.
+- [ ] Epoch per instance exported.
+
+---
+
+## Step 5c: S6-F5 (part 3) Tenant data on Postgres shards
+
+**Requirement (rest):** tenant-to-shard routing used by every service, across 2-4 instances.
+
+**Extends:** steps 5b, 1, 2b, 3a; `services/admin-api`, `services/outbox-relay`, `services/rule-engine`, `services/notifier`, `services/ingest-api` and `services/query-api` auth, `packages/tenant-config`, `packages/tenant-auth`.
+
+### 5c.1 Initial placement (one-off)
+
+- `shard-migrator bootstrap`: registers `s1` (core), `s2`, `s3` as `active`, `s4` as `spare`; every existing tenant gets `tenant_placement = s1` (its data is there) and every API key is copied to `api_key_index`. New tenants are placed by the ring from now on. Moving existing tenants to their ring position is a rebalance (step 9), not a side effect of this step.
+
+### 5c.2 Services through the router
+
+| Component | Change |
+| --- | --- |
+| admin-api | Every tenant-scoped service uses `router.withTenantTx(tenantId, ...)`; tenant creation = `placeNewTenant` then create rows on that shard. API key create/revoke writes the shard row **and** `api_key_index` (directory): create = index row first (key unusable until the shard row exists), revoke = shard row and index; a reconciler in shard-migrator fixes drift and alerts on it |
+| `packages/tenant-auth` / API key lookup (ingest-api, query-api) | `api_key_index` (cached through the Stage 5 cache, key `key:{hash}`) -> tenant -> its shard for the full row when needed |
+| `packages/tenant-config` origin loader | Reads the snapshot from the tenant's shard (tolerant class from 2b) |
+| outbox-relay | One relay leader **per database** (directory + every active shard), each with its own session-pool lock; the relay process takes its sources from the shard registry and follows `config.changed kind=shard_map` (a new shard gets a relay without restart). Per-source metrics label `db` |
+| rule-engine | Alert/transition/action writes in the tenant's shard tx. Offsets: `rule_engine_offsets` moves into **each shard** (same transaction as that shard's writes), keyed `(topic, partition)`. On restart the engine resumes from the **minimum** stored offset across shards and skips, per shard, records at or below that shard's offset. Exactly-once effect per shard is kept |
+| notifier | `action_log`, `endpoint_breaker_state` writes and endpoint lookups on the tenant's shard |
+| processor, sink-clickhouse, DLQ | Unchanged: global tables stay on core |
+
+- A lint test fails on any `new Pool(` outside `packages/pg`, and on any tenant-table SQL executed through the core pool.
+
+### 5c.3 Scatter-gather (fan-out) with defined partial-failure behavior
+
+- `router.scatter(sql, params, { perShardTimeoutMs, mode: 'all-or-error' | 'partial' })` in `packages/shard-router`: queries every active shard in parallel, per-shard timeout, returns `{ rows, shards: { id, ok, ms, error? }[], partial: boolean }`.
+- Used by cross-tenant admin reads only: `GET /admin/tenants` (list), `GET /admin/alerts?state=firing` (all tenants). Response carries `X-EP-Partial: true` and the failed shard ids when `mode=partial`; `all-or-error` returns 503.
+- Metrics: `ep_scatter_shard_duration_seconds{shard}`, `ep_scatter_gather_duration_seconds`, `ep_scatter_partial_total`.
+
+### 5c.4 Docs
+
+- `docs/sharding-strategy.md` (started here, finished in close-out): what is sharded and why, shard key, core vs shard tables, directory, lookup precedence, outbox per shard, rule-engine offsets per shard, scatter-gather rules.
+- ADR `0024-shard-directory-and-placement.md`: directory + ring, desired vs actual placement, pinned overrides.
+
+### 5c.5 Tests
+
+- `tests/sharding/routing.e2e-spec.ts`: tenants created on all three shards (ring decides; assert the distribution); every admin endpoint, ingest auth, query auth, rule evaluation and webhook delivery work for a tenant on each shard; a row of tenant A never appears on a shard other than A's placement (scan all shards).
+- Outbox per shard: a config change on s2 reaches every invalidation consumer; relay leader per shard; killing one shard's relay does not stop others.
+- Rule-engine: crash between shard transactions (new crash point `rule-engine:between-shard-commits`) -> restart -> no duplicate or missing transition on either shard (crash-matrix scenario).
+- Scatter-gather: one shard slowed by toxiproxy: `partial` returns other shards' rows within the timeout and flags partial; `all-or-error` returns 503; p99 of gather ~ slowest shard.
+- Stage 5 rule-engine, notifier, cache, rate-limit e2e suites green with tenants on s2/s3.
+
+### 5c.6 Implementation notes (where the build differs from the plan above)
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] No tenant-scoped SQL bypasses the router (lint green); all Stage 5 suites pass with tenants on 3 shards.
+- [ ] Relay per database, rule-engine offsets per shard with the crash scenario passing.
+- [ ] Scatter-gather with defined partial-failure behavior and tests.
+
+---
+
+## Step 6a: S6-F6 (part 1) Migrator: state machine, capture, copy, catch-up
+
+**Requirement (part):** a tenant migration tool moves a tenant between shards online using an explicit state machine.
+
+**Extends:** steps 5b/5c (directory, router), step 1 pools.
+
+### 6a.1 Directory tables (`db/directory-migrations/0002_migrations.sql`)
+
+```sql
+CREATE TABLE tenant_migrations (
+  migration_id text PRIMARY KEY,                    -- 'm_' + ulid
+  tenant_id    text NOT NULL,
+  source_shard text NOT NULL, target_shard text NOT NULL,
+  state        text NOT NULL CHECK (state IN ('PLANNED','COPYING','DUAL_WRITE','VERIFYING','CUTOVER','CLEANUP','DONE','ABORTING','ABORTED')),
+  progress     jsonb NOT NULL DEFAULT '{}',          -- per-table copy cursors, changelog cursor, counts
+  lease_owner  text, lease_until timestamptz, lease_token bigint NOT NULL DEFAULT 0,  -- migrator fencing token
+  plan_id      text,                                -- set by the rebalancer (step 9)
+  cleanup_after timestamptz,
+  error        text,
+  created_by   text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX one_active_migration_per_tenant ON tenant_migrations (tenant_id)
+  WHERE state NOT IN ('DONE','ABORTED');
+CREATE TABLE migration_transitions (migration_id text, seq int, from_state text, to_state text,
+  at timestamptz NOT NULL DEFAULT now(), operator text NOT NULL, detail jsonb, PRIMARY KEY (migration_id, seq));
+```
+
+- Every transition: one directory transaction updating `state` **and** inserting `migration_transitions` (timestamp + operator), guarded by `lease_token` (a migrator that lost its lease cannot advance the state).
+
+### 6a.2 Shard-side support (`db/shard-migrations/000N_migration_capture.sql`)
+
+- `migration_changelog(seq bigserial PK, tenant_id text, tbl text, pk jsonb, op char(1), at timestamptz)`.
+- `migration_capture(tenant_id text PK, since timestamptz)`: tenants currently captured.
+- A generic `AFTER INSERT/UPDATE/DELETE FOR EACH ROW` trigger on every tenant table: if `NEW/OLD.tenant_id` is in `migration_capture`, insert `(tenant, table, pk, op)` into the changelog **in the same transaction** as the write. Fast path: a cheap `EXISTS` on a tiny table; overhead measured and recorded.
+- The list of tenant tables and their PKs lives in one registry (`packages/shard-router/src/tenant-tables.ts`), used by the trigger installer, the copier, the verifier and the schema-parity test.
+
+### 6a.3 `services/shard-migrator` (`:8100`)
+
+- CLI + HTTP: `migrate --tenant t1 --to s3`, `status [id]`, `abort id`, `resume id`, `list`; `/metrics`, `/debug/faults`.
+- Worker: claims migrations with a lease (`UPDATE ... SET lease_owner, lease_until, lease_token = lease_token + 1 WHERE ... lease_until < now() RETURNING`), heartbeats, runs the state handler, releases.
+- **PLANNED -> COPYING:** insert the tenant into `migration_capture` on the source (capture starts **before** the snapshot, so nothing written during the copy can be missed). Record the changelog high-water `seq` at that moment.
+- **COPYING:** open a `REPEATABLE READ READ ONLY` transaction on the source (consistent snapshot); for each tenant table in FK order, stream rows `WHERE tenant_id = $1 AND pk > cursor ORDER BY pk LIMIT batch`, upsert on the target (`INSERT ... ON CONFLICT (pk) DO UPDATE`), persist the cursor in `progress` every batch. Rate limit `MIGRATION_ROWS_PER_S` and batch size knobs, so neighbors are protected. Sequences: target rows keep their ids; target sequences are bumped above the copied max.
+- **DUAL_WRITE (catch-up):** loop reading the source changelog for the tenant (`seq > cursor`), for each `(table, pk)` re-read the **current** row on the source: present -> upsert on target, absent -> delete on target; advance and persist the cursor. Re-reading the current row makes re-application idempotent and order-safe (the latest state wins). Exit criterion: changelog lag below `CATCHUP_MAX_ROWS` for `CATCHUP_STABLE_MS`.
+- The source stays authoritative for reads and writes through COPYING and DUAL_WRITE (routers still send everything to the source).
+- **ABORT** (from any state before CUTOVER commits): stop capture, delete the tenant's rows on the target, clear the changelog for the tenant, mark `ABORTED`. After CUTOVER, abort means a reverse migration (documented, not automatic).
+- Knobs for the experiments: `MIGRATION_CAPTURE=off` (proves writes during copy are lost without dual write), batch size, rows/s.
+
+### 6a.4 Crash points and recovery
+
+| State | Crash point | Recovery |
+| --- | --- | --- |
+| PLANNED | `migrator:after-capture-before-state` | Capture row exists; re-entering PLANNED is idempotent (upsert) |
+| COPYING | `migrator:mid-copy-batch` | Resume from the persisted cursor; upserts make repeated batches harmless; changelog covers anything written meanwhile |
+| DUAL_WRITE | `migrator:mid-catchup` | Resume from the changelog cursor; re-reading current rows is idempotent |
+| any | lost lease (process paused) | The other worker's higher `lease_token` wins; the old one's transition fails the token guard |
+
+### 6a.5 Metrics
+
+- `ep_migration_state{migration,tenant}` (gauge per state), `ep_migration_rows_copied_total{table}`, `ep_migration_rows_per_second`, `ep_migration_changelog_lag_rows`, `ep_migration_duration_seconds{phase}`, `ep_migration_capture_trigger_seconds` (overhead histogram, sampled).
+
+### 6a.6 Tests (`tests/migration/`)
+
+- Copy correctness: tenant with rows in every tenant table -> target identical (row-by-row compare).
+- Concurrent writes during COPYING and DUAL_WRITE (a writer loop doing inserts, updates and deletes through the router): after catch-up, target equals source.
+- With `MIGRATION_CAPTURE=off`: writes during the copy are missing on the target (the test asserts the loss, proving the step is needed).
+- Crash at each 6a crash point, restart: completes with the same result. Lease takeover: two migrators, one paused, no double transition.
+- Abort from COPYING and DUAL_WRITE: target clean, source untouched, capture removed.
+- Neighbor tenants on the same shards unaffected (their row counts and p99 recorded, not asserted).
+
+### 6a.7 Implementation notes (where the build differs from the plan above)
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] PLANNED, COPYING, DUAL_WRITE and ABORT work and are recoverable at every crash point.
+- [ ] Every transition recorded with timestamp and operator; lease token guards transitions.
+- [ ] Tests above green, including the "capture off loses writes" proof.
+
+---
+
+## Step 6b: S6-F6 (part 2) Verify, cutover with fencing, cleanup
+
+**Requirement (rest):** verification and fencing; zero lost or duplicated writes.
+
+**Extends:** step 6a, step 5b router.
+
+### 6b.1 VERIFYING
+
+- Per tenant table: row count and an order-independent checksum computed **in SQL** on both sides, over the same canonical row text: `SELECT count(*), sum(hashtextextended(<canonical row>::text, 0))` plus a `bit_xor` variant, with columns in registry order and normalized types (timestamps in UTC, jsonb canonical).
+- Mismatch: report the table, then a per-PK-range bisection to find the differing rows; return to DUAL_WRITE (bounded retries), then ABORT with the diff in `error`.
+- Verification runs while writes continue, so it is a **pre-check**; the decisive comparison happens inside the cutover freeze.
+
+### 6b.2 CUTOVER (short write freeze)
+
+1. On the source, in one transaction: `INSERT INTO tenant_fence (tenant_id, state='freezing', epoch=<next>)`. The fence trigger (6b.3) now rejects writes for the tenant with `EP002 tenant_frozen` (retryable; the router waits up to `FREEZE_RETRY_MS` and retries).
+2. Wait for in-flight transactions that started before the fence (`pg_stat_activity` check / short `LOCK ... IN SHARE MODE` on the tenant's capture row), drain the changelog to zero.
+3. Final verification (counts + checksums) — must match, else unfreeze and go back to DUAL_WRITE.
+4. Directory transaction: `tenant_placement.shard_id = target`, `epoch = epoch + 1`, transition row, `config.changed kind=shard_map` via outbox.
+5. Source: `tenant_fence.state = 'moved'`, `moved_to = target`, `epoch`. Writes from now on fail with `EP001 tenant_moved` (not retryable on this shard). Stop capture.
+- Crash in the middle of CUTOVER is recoverable: each sub-step checks what is already true (fence present? directory already flipped?) and continues; a crash before step 4 can unfreeze and return to DUAL_WRITE.
+- Freeze duration is a metric (`ep_migration_freeze_seconds`) and a knob-bounded value (`CUTOVER_MAX_FREEZE_MS`: abort cutover and unfreeze if exceeded).
+
+### 6b.3 Fencing (storage-level)
+
+- `tenant_fence(tenant_id PK, state text CHECK (state IN ('freezing','moved')), moved_to text, epoch bigint, at timestamptz)` on every shard.
+- `BEFORE INSERT OR UPDATE OR DELETE` trigger on every tenant table (installed from the registry): if a fence row exists for the tenant, `RAISE EXCEPTION USING ERRCODE = 'EP001'` (moved) or `'EP002'` (freezing). Cost: one PK lookup on a tiny table; measured.
+- Router: `EP001` -> refresh the map (event or directory read), retry once on the new shard; count `ep_fenced_writes_total{shard,reason}`. A stale router therefore **fails loudly** on the old shard and corrects itself.
+- Reads of a moved tenant on the old shard (stale router): the read path checks `tenant_fence` too (cheap join or a router-side check after map refresh) so stale reads are also redirected; documented.
+- Knob for the experiment: `MIGRATION_FENCING=off` (no fence row is written at step 5) to prove that a stale router writes to the old shard.
+
+### 6b.4 CLEANUP -> DONE
+
+- After `cleanup_after = cutover + MIGRATION_SAFETY_PERIOD` (default 1 h; seconds in tests): delete the tenant's rows on the source in batches (reverse FK order), keep the `tenant_fence` row (it must keep fencing forever, or until the tenant moves back, in which case the migrator removes it on the new target's cutover).
+- Resumable by re-running the batched delete.
+
+### 6b.5 Crash points (complete the matrix)
+
+`migrator:mid-verify`, `migrator:after-freeze-before-drain`, `migrator:after-directory-flip-before-moved-fence`, `migrator:mid-cleanup`. Each gets a crash-matrix scenario: kill, restart, migration reaches DONE (or a safe ABORT), checksums equal, no write lost.
+
+### 6b.6 Docs
+
+- `docs/runbooks/tenant-migration.md`: start, watch, abort, resume, what each state means, what a mismatch means, manual recovery, rolling back after cutover (reverse migration).
+- ADR `0025-tenant-migration-and-fencing.md`: changelog vs app dual write, freeze-based cutover, storage-level fencing, safety period.
+
+### 6b.7 Tests (`tests/migration/`)
+
+- Full migration under steady writes from 3 router instances: zero lost, zero duplicated (every written row id accounted for, checksums equal), freeze time recorded.
+- Stale router: one router instance with map refresh disabled keeps writing after cutover -> every write gets `EP001`, is retried on the target, nothing lands on the source after the fence (scan the source).
+- `MIGRATION_FENCING=off`: the stale router's writes land on the source after cutover (test asserts the misrouted rows exist: the proof that fencing is needed).
+- Crash at every state (6a + 6b crash points) under writes: always DONE or ABORTED with consistent data.
+- Verification mismatch injected (corrupt a target row): detected, bisection names the row, migration does not cut over.
+- Migrating back (s3 -> s1) after a completed move works and removes the stale fence.
+
+### 6b.8 Implementation notes (where the build differs from the plan above)
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] A busy tenant migrates online with verified zero loss; crash-tested at every crash point.
+- [ ] Fencing proven necessary (fencing-off test shows misrouted writes; fencing-on test shows none).
+- [ ] Runbook and ADR written; migration dashboard in `stage-6/`.
+
+---
+
+## Step 7a: S6-F7 (part 1) Hot-tenant salting at the producer
+
+**Requirement (part):** hot-partition mitigation by salting for tenants above a configured threshold.
+
+**Extends:** `services/ingest-api` (`packages/kafka-config/src/envelope.ts`), directory (5b), Stage 5 per-tenant counters.
+
+### 7a.1 Hot list (`db/directory-migrations/0003_hot_tenants.sql`)
+
+```sql
+CREATE TABLE hot_tenants (
+  tenant_id text PRIMARY KEY,
+  buckets   int  NOT NULL CHECK (buckets IN (1,2,4,8,16,32)),
+  source    text NOT NULL CHECK (source IN ('auto','manual')),
+  since     timestamptz NOT NULL DEFAULT now(),
+  epoch     bigint NOT NULL                       -- shard_map_epoch at the change
+);
+```
+
+- Changes go through the directory transaction pattern (epoch, audit, `config.changed kind=hot_list`).
+- Admin: `PUT /admin/tenants/:id/salting { buckets }`, `DELETE`.
+
+### 7a.2 Automatic detection
+
+- A detector loop in `shard-migrator` (single leader) reads the per-tenant ingest rate (Prometheus query of the Stage 5 per-tenant accepted counter, or the Redis usage counters) every `HOT_DETECT_INTERVAL_MS`.
+- Rule: tenant rate > `HOT_TENANT_SHARE` (e.g. 0.25) of one partition's measured capacity **or** > `HOT_TENANT_EVENTS_PER_S` for `HOT_DETECT_FOR` (e.g. 3 intervals) -> salt with `K = HOT_DEFAULT_BUCKETS` (default 8). Unsalting needs the rate below half the threshold for a longer period (hysteresis); manual entries are never changed automatically.
+- Metrics: `ep_hot_tenants{source}`, `ep_hot_detect_decisions_total{decision}`.
+
+### 7a.3 Producer
+
+- ingest-api holds the hot list (from the directory, refreshed by `config.changed kind=hot_list` and polling, same as the router).
+- Key: `tenant` normally; `${tenant}:${bucket}` for a hot tenant, `bucket = murmur3(event_id) mod K` (the same murmur3 as `packages/hashring`). Header `ep-salt: K` and `ep-bucket: b` on every salted record.
+- `KAFKA_KEY_MODE=event` keeps working (salting does not apply then; documented).
+- Same `event_id` -> same bucket -> same partition as long as K does not change, so a client retry or an idempotency-replay lands on the same partition and per-partition dedup (processor) still catches it. A K change is a new epoch: a duplicate that straddles it can land on another partition; this is caught by the ingest idempotency key (Stage 3) and by ClickHouse dedup (Stage 4); recorded as a guarantee change.
+
+### 7a.4 Key audit (every consumer that read the key)
+
+- Grep and fix every place that treats the Kafka message key as the tenant id: processor, sink-clickhouse, retry router, DLQ tooling, replay tools, audit tool, tests. The tenant always comes from the envelope `tenant_id`. A unit test per component feeds a salted key.
+- `tools/audit` and the reconciliation keep counting per tenant (not per key).
+
+### 7a.5 Tests
+
+- Unit: bucket function stable and uniform; key format; K=1 equals the unsalted key; header set.
+- Integration: a tenant flagged hot spreads over `min(K, partitions)` partitions (assert per-partition counts within tolerance); unflagging returns to one partition; auto-detection flags a flooding tenant within `HOT_DETECT_FOR` and unflags with hysteresis.
+- Every consumer passes its suite with salted keys.
+
+### 7a.6 Implementation notes (where the build differs from the plan above)
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] Hot list in the directory with manual and automatic entries; ingest nodes converge on changes.
+- [ ] Salted keys produced; no consumer parses the key as a tenant (tests per consumer).
+
+---
+
+## Step 7b: S6-F7 (part 2) Partial aggregates and merge, golden test with salting
+
+**Requirement (rest):** the processor emits partial aggregates and a merge step preserves Stage 4 correctness.
+
+**Extends:** `services/processor`, `packages/windowing`, ClickHouse Path A / Path B, `services/rule-engine` assembler, `tests/stream`.
+
+### 7b.1 Confirm and harden the partial-aggregate path
+
+- The processor already emits records keyed `tenant|type|window|start|src_partition` with `src_partition` (Stage 4). With salting, one (tenant, type, window) now has up to K live partials. Verify and fix:
+  - processor keyed state is keyed by `(tenant, type, window, start)` **within** a partition, tenant from the envelope (not the key);
+  - per-partition watermark and lateness rules still apply per partial; a partial is `is_final` when its partition's watermark passes;
+  - checkpoint size grows with K for a hot tenant (measured, metric `ep_processor_state_keys{partition}`).
+- **Path A** (ClickHouse MVs over `events_raw`): unaffected by Kafka keys (it aggregates raw rows); assert in the golden test.
+- **Path B** (`aggregates.out` -> sink -> AggregatingMergeTree / second-stage sum): merge = sum of the latest version of each `(tenant, type, window, start, src_partition)` partial; min/max with `min`/`max`; verify the query layer (`packages/agg-queries`) merges across `src_partition` everywhere and never reads a single partial as the total.
+- **Rule engine** assembler: already sums the latest version per `src_partition`; add the "completeness" rule: a tenant window is closed only when the evaluation watermark (min over all partitions the tenant's partials may come from) passes `window_end + grace`. With salting, that is the min over the partitions of the tenant's buckets, not one partition.
+- Merge lag metric: `ep_agg_partials_per_window{tenant_class=hot|normal}`, `ep_agg_merge_lag_seconds` (time between the first and last partial of a window becoming final).
+
+### 7b.2 Golden test with salting (`tests/stream/test/golden-salted.e2e-spec.ts`)
+
+- Same fixture as the Stage 4 golden test, with one hot tenant at 80% of the events, salted with K = 1, 4, 8, 16 (parameterized). Pass condition: processor output (Path B merged) equals the SQL over raw data (Path A / reference queries) for every (tenant, type, window), and the rule engine fires the same transitions as the unsalted run.
+- Duplicates in the fixture (same event_id resent) still counted once.
+
+### 7b.3 Ordering
+
+- `tests/stream/test/ordering-salted.e2e-spec.ts`: per-bucket order preserved; cross-bucket order for the hot tenant not preserved (the test asserts a violation exists with K > 1, documenting it). Nothing in EventPulse depends on cross-event order (Stage 4 ADR 0008: order-insensitive aggregates), recorded here.
+
+### 7b.4 Docs
+
+- ADR `0026-kafka-hot-partition-mitigation.md`: salting vs tenant-aware partitioner vs dedicated topic vs adding partitions; why salting; the effect on ordering, dedup and aggregates; when a dedicated topic is better (numbers come from S10 later, placeholder table now).
+- `docs/design/processor.md`: "Salted tenants" section.
+
+### 7b.5 Implementation notes (where the build differs from the plan above)
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] Golden test passes for K = 1, 4, 8, 16; rule-engine transitions identical to the unsalted run.
+- [ ] Ordering loss documented by a test; ADR written.
+- [ ] Partial/merge metrics exported.
+
+---
+
+## Step 8: S6-F8 Skew metrics and alerts
+
+**Requirement:** skew metrics and alerts per Kafka partition, per shard, and per ring node.
+
+**Extends:** metrics from 5a, 5b, 5c, 6a, 7a, 7b; Kafka exporter from Stage 2.
+
+### 8.1 Raw metrics (add what is missing)
+
+| Dimension | Metrics |
+| --- | --- |
+| Kafka partition | bytes in / messages in per partition (`kafka_topic_partition_current_offset` rate), consumer lag per partition per group (exporter), producer-side `ep_ingest_produced_total{partition}` and `{tenant_class}` |
+| Postgres shard | `ep_shard_route_total{shard}` (requests), `ep_shard_tx_duration_seconds{shard}`, tenants per shard (`ep_shard_tenants{shard}` from the directory), table bytes per shard (exporter query), connections per shard (PgBouncer pools) |
+| Ring node (Redis) | `ep_ring_lookups_total{ring,node}`, keys per node (`redis_db_keys`), ops/s and memory per node (exporter), `ep_ring_ownership_ratio{ring,node}` (from `ownership()`) |
+| Routers | `ep_shard_map_epoch{instance}`, `ep_ring_epoch{ring,instance}` |
+
+### 8.2 Recording rules (`stage-6.yml`)
+
+```
+ep:kafka_partition_bytes:skew       = max by (topic) (rate(bytes[5m])) / avg by (topic) (rate(bytes[5m]))
+ep:kafka_partition_lag:skew         = max by (topic, group) (lag) / clamp_min(avg by (topic, group) (lag), 1)
+ep:shard_load:skew                  = max(rate(ep_shard_route_total[5m])) / avg(rate(ep_shard_route_total[5m]))
+ep:shard_tenants:skew               = max(ep_shard_tenants) / avg(ep_shard_tenants)
+ep:ring_node_ops:skew{ring}         = max by (ring) (rate(ops[5m])) / avg by (ring) (rate(ops[5m]))
+ep:router_epoch_skew                = max(ep_shard_map_epoch) - min(ep_shard_map_epoch)
+```
+
+### 8.3 Alerts
+
+- `KafkaPartitionSkewHigh` (bytes skew > 2 for 10m), `KafkaPartitionLagSkewHigh`, `ShardLoadSkewHigh` (> 1.5 for 15m, names the hot shard via a label from `topk`), `ShardKeyBalancedLoadImbalanced` (tenant skew ~ 1 but load skew > 1.5: the S11 signature), `RingNodeSkewHigh`, `RouterEpochSkew` (> 0 for 2m: stale routers), `FencedWritesSustained`, `MigrationStuck` (same state > 30m), `HotTenantDetected` (info).
+- Every alert has a `runbook_url` annotation pointing at a Stage 6 runbook.
+
+### 8.4 Dashboards
+
+- `stage-6/skew.json`: per-partition bytes and lag heatmap, skew ratios, per-shard load and tenants, per-node ops and keys, epoch per instance, hot tenants.
+
+### 8.5 Tests (`tests/skew/`)
+
+- `promtool test rules` unit tests for every recording rule and alert, with synthetic series (fire and not-fire cases).
+- Integration: a flood tenant unsalted -> `KafkaPartitionSkewHigh` expression true in real Prometheus within the window (short `for` in the test config); salted -> false. A Zipf load across tenants -> `ShardLoadSkewHigh` names the right shard; pinning the big tenant elsewhere clears it.
+
+### 8.6 Implementation notes (where the build differs from the plan above)
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] Every dimension (partition, shard, ring node, router epoch) has raw metrics and a skew ratio.
+- [ ] Alerts with runbook links; `promtool` tests green; integration checks fire as expected.
+- [ ] Skew dashboard in `stage-6/`.
+
+---
+
+## Step 9: S6-F9 Rebalance orchestrator and the measured rebalance report
+
+**Requirement:** a measured rebalance report for adding and removing a shard under load.
+
+**Extends:** steps 4b (diff), 5b (directory), 6a/6b (migrator), 8 (metrics).
+
+### 9.1 Rebalance plans (`db/directory-migrations/0004_rebalance.sql`)
+
+```sql
+CREATE TABLE rebalance_plans (
+  plan_id text PRIMARY KEY, kind text CHECK (kind IN ('add_shard','drain_shard','rebalance')),
+  shard_id text, state text CHECK (state IN ('PLANNED','RUNNING','PAUSED','DONE','ABORTED')),
+  batch_size int NOT NULL, max_parallel int NOT NULL,
+  totals jsonb NOT NULL DEFAULT '{}', created_by text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(), started_at timestamptz, finished_at timestamptz
+);
+-- tenant_migrations.plan_id links each tenant move to its plan
+```
+
+### 9.2 Orchestrator (`shard-migrator rebalance ...`)
+
+- `rebalance add-shard s4`: register s4 as `active` in a **candidate** ring (not yet the live map), compute desired placement for every tenant (diff vs actual), exclude pinned tenants, create one `PLANNED` migration per moved tenant, linked to the plan. Only the moved tenants' placements change, one at a time, through each migration's cutover.
+- `rebalance drain-shard s2`: mark s2 `draining` (excluded from the ring for new tenants), plan a migration for every tenant on s2 to its ring owner without s2; when the plan is DONE, mark s2 `retired`.
+- Execution: batches of `batch_size`, at most `max_parallel` concurrent migrations, a global copy rate limit; between batches check guard rails (ingest p99, error rate, replica lag, shard load from step 8 metrics) and **pause automatically** if a bound is exceeded.
+- `pause`, `resume`, `abort` (aborts the not-yet-cut-over migrations; completed ones stay, documented) — a failure midway leaves a resumable plan: re-running `resume` continues from the plan's state; every migration is individually recoverable (step 6).
+- Metrics: `ep_rebalance_tenants{plan,state}`, `ep_rebalance_rows_moved_total`, `ep_rebalance_duration_seconds`, `ep_rebalance_paused{reason}`.
+
+### 9.3 `tools/rebalance-report` (the measured run)
+
+- `make rebalance-measure [SHORT=1]`:
+  1. seed N tenants (Zipf-sized metadata: rules, endpoints, alerts, actions) across s1-s3;
+  2. start the k6 multi-tenant harness (Stage 5) plus an admin-write load generator;
+  3. baseline phase (ingest p99, error rate, admin p99, per-shard load);
+  4. `rebalance add-shard s4` -> wait for DONE;
+  5. steady phase;
+  6. `rebalance drain-shard s4` (or s2) with an **injected interruption** midway (kill the migrator), then `resume` -> DONE;
+  7. collect from Prometheus and the directory.
+- Output `docs/generated/rebalance.json`: per plan: tenants planned vs moved (and the fraction vs the ring's expected `1/(N+1)`), rows and bytes moved, total and per-tenant duration (p50/p99), freeze time per tenant, fenced writes, errors, ingest and admin p99 and error rate per phase (baseline vs during vs after), per-shard load before/after, interruption and resume time, caveat, commit hash.
+- `docs/reports/stage-6-rebalance.md` generated from the JSON (template + numbers), with a section left for the author's interpretation. This is the "measured rebalance" the sharding write-up cites.
+- The S9 experiment later reuses this tool with other parameters; nothing here depends on the experiment.
+
+### 9.4 Tests
+
+- Unit: plan computation (diff, pinned excluded, drain sends every tenant somewhere else, no tenant planned twice).
+- Integration (`tests/migration/rebalance.e2e-spec.ts`, small N): add-shard moves exactly the tenants the ring says (fraction within tolerance of 1/4); drain empties the shard; interrupt + resume finishes; abort leaves every tenant on exactly one authoritative shard (scan all shards + directory agree); guard-rail pause triggers on an injected latency.
+- `make rebalance-measure SHORT=1` completes and writes the JSON (CI smoke).
+
+### 9.5 Implementation notes (where the build differs from the plan above)
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] Add-shard and drain-shard plans run under load, survive interruption, and can be paused/resumed/aborted.
+- [ ] `docs/generated/rebalance.json` and `docs/reports/stage-6-rebalance.md` produced from a real run.
+- [ ] Rebalance panels on the migration dashboard.
+
+---
+
+## Step 10: Close-out (guarantees, docs, full test run, tag)
+
+### 10.1 Delivery guarantees (`docs/delivery-guarantees.md`), each claim mapped to a passing test
+
+| ID | Claim (draft; final wording from the measured results) | Proven by |
+| --- | --- | --- |
+| G26 | Read-your-writes on admin flows; tolerant reads may be stale by at most `REPLICA_MAX_LAG_MS`, never older than a version the caller asked for | 2b routing tests |
+| G27 | Dedup of actions and DLQ records survives partitioning (deterministic partition key) | 3a tests |
+| G28 | A tenant migration loses and duplicates no write (checksums), at every crash point | 6a/6b tests, crash matrix |
+| G29 | After cutover no write lands on the old shard (storage-level fencing); a stale router fails and self-corrects | 6b stale-router test |
+| G30 | Ordering per Kafka key holds per bucket for salted tenants, not across buckets; aggregates equal the unsalted result | 7b golden + ordering tests |
+| G31 | During a Redis reshard a moved tenant can be over-admitted by at most the measured bound per strategy | 5a tests |
+| G32 | Directory down: existing tenants keep working from cached maps; new tenants cannot be created; convergence after recovery within the poll interval | 5b tests |
+
+- Update "Not guaranteed" (cross-shard transactions; cross-bucket order; scatter-gather completeness in `partial` mode) and the crash matrix section.
+
+### 10.2 Docs and ADRs
+
+- `docs/sharding-strategy.md` finished (the main artifact): what is sharded and why, shard key, mapping strategy, directory and epoch design, migration state machine, fencing, measured rebalance (from `rebalance.json`), realism caveat.
+- `docs/hashring.md` (README + benchmark report), `docs/postgres-notes.md` (partitioning, retention, PgBouncer compatibility list).
+- Runbooks: `tenant-migration.md`, `failover.md`, `redis-add-node.md`, `partition-maint.md`.
+- ADRs `0021`-`0026` (+ `0027-what-we-did-not-shard-and-why.md`: the honest framing from the PRD); `docs/adr/README.md` index updated.
+- `infra/README.md`, `Makefile` help header ("Stage 6"), `current-project-structure.txt`.
+
+### 10.3 Full verification
+
+- Crash matrix regenerated with all new crash points; `make test-all`; `make guarantees` (stamped reports); schema-parity, PgBouncer lint and router lint green.
+- `git tag stage-6-complete`.
+
+### 10.4 Implementation notes (where the build differs from the plan above)
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] G26-G32 written only from passing tests; `make guarantees` green.
+- [ ] All docs, runbooks, ADRs present; exit criteria in PRD section 12 that concern the server are ticked.
+- [ ] `make test-all` green; tag created.
+
+---
+
+## Appendix A: requirement to step coverage
+
+| Requirement | Owning step(s) | What makes it complete |
+| --- | --- | --- |
+| S6-F1 time partitioning + automated creation + retention by drop | 3a, 3b | Five tables partitioned with the key in every PK/UNIQUE, dedup preserved, pruning shown; `partition-maint` creates ahead, drops by retention, repairs the default partition, metrics + alerts + runbook |
+| S6-F2 replica for tolerant reads, primary for read-your-writes, lag as a metric | 2a, 2b | Streaming replica, lag bytes/seconds + app probe + alerts, failover with fencing; every read classified and routed lag- and version-aware |
+| S6-F3 PgBouncer transaction mode, all services through it, compatibility fixed | 1 | Every service via PgBouncer, session pool only for locks/LISTEN, startup params removed, compatibility list, lint + integration tests |
+| S6-F4 ring library: vnodes, weights, add/remove, deterministic, versioned, property tests | 4a, 4b | Package with murmur3, determinism rule, membership/epoch/fingerprint, diff, baselines, property tests, `ring-bench`, README |
+| S6-F5 ring for Redis + directory for tenant -> shard with overrides | 5a, 5b, 5c | Two Redis rings with reshard strategies; directory with placements, overrides, epoch; every service routed; outbox/relay per shard; scatter-gather |
+| S6-F6 online migration, state machine, verification, fencing | 6a, 6b | Persisted state machine with lease, capture + copy + catch-up, checksums, freeze cutover, storage fencing, cleanup, crash-tested at every state |
+| S6-F7 salting above a threshold + partial aggregates + merge | 7a, 7b | Hot list (auto + manual), salted keys, consumer key audit, merge everywhere, golden test with K=1..16 |
+| S6-F8 skew metrics and alerts per partition, shard, ring node | 8 | Raw metrics, skew recording rules, alerts with runbooks, `promtool` tests, dashboard |
+| S6-F9 measured rebalance report (add and remove under load) | 9 | Orchestrator with batches, pause/resume/abort; automated measured run -> JSON + report |
+
+## Appendix B: knobs exposed for the experiments (built here, used later)
+
+| Experiment | Knobs and hooks the server provides |
+| --- | --- |
+| S1 connection storm | `DATABASE_URL` direct vs PgBouncer; `default_pool_size`; PgBouncer exporter; `ep_pg_pool_*` |
+| S2 transaction pooling pitfalls | `PG_PROTOCOL_PREPARED`, `max_prepared_statements`, session vs transaction pool entries, `idle_transaction_timeout` |
+| S3 replica lag and failover | `REPLICA_MAX_LAG_MS`, `REPLICA_HOT_STANDBY_FEEDBACK`, `max_standby_streaming_delay`, toxiproxy `pg-replica`, `scripts/pg-failover.sh`, `X-EP-Read-Source` |
+| S4 pruning and retention | `PARTITION_MAINT_NOW`, granularity config, `EXPLAIN` helpers, an unpartitioned twin table created by a test fixture |
+| S5 modulo vs ring | `tools/ring-bench movement` |
+| S6 vnode sweep and weights | `tools/ring-bench vnode-sweep|weights`, `vnodesPerWeight` |
+| S7 Redis resharding | `REDIS_RESHARD_STRATEGY`, `dualReadWindowMs`, spare `redis-rl-4` / `redis-cache-3`, `shard-migrator ring ...`, reset/migrate metrics |
+| S8 tenant migration | `MIGRATION_CAPTURE=off`, `MIGRATION_FENCING=off`, router map-refresh disable flag, crash points, `MIGRATION_ROWS_PER_S` |
+| S9 add/remove shard | `shard-migrator rebalance`, `tools/rebalance-report`, spare `pg-shard-4` |
+| S10 hot partition | hot list admin endpoint, `HOT_DEFAULT_BUCKETS`, detector thresholds, golden/ordering suites parameterized by K |
+| S11 skew and pinning | Zipf seeding in `rebalance-report`, overrides endpoint, skew alerts |
+| S12 stale map / control plane down | stop `pg-directory`, `SHARD_MAP_POLL_MS`, invalidation delay via toxiproxy on Kafka/relay, `ep_shard_map_age_seconds` |
+| S13 fan-out tail latency | `router.scatter` modes and timeouts, toxiproxy per shard, scatter metrics |
