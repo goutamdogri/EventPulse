@@ -17,6 +17,31 @@ admin-api -> Postgres (tenants, tenant_config, outbox) -> outbox-relay -> config
 
 What lives where and why: [docs/design/storage-after-stage-4.md](../docs/design/storage-after-stage-4.md).
 
+## Stage 6 data layer (step 0)
+
+Stage 6 adds small instances next to the core ones (`docker-compose.runtime.yml`). Several databases on one machine
+share its CPU, memory and disk: Stage 6 numbers show mechanisms and relative behavior, never capacity.
+
+| Container | Host port | Role | Memory limit |
+| --- | --- | --- | --- |
+| `ep-postgres` | 5434 | core database AND tenant shard `s1` (unchanged) | 2 GB |
+| `ep-pg-directory` | 5437 | control plane: shard registry, placements, overrides, epoch (from step 5b) | 256 MB |
+| `ep-pg-shard-2`, `-3` | 5442, 5443 | tenant shards `s2`, `s3` | 384 MB each |
+| `ep-pg-shard-4` | 5444 | spare shard `s4` (added and drained by the rebalance, step 9) | 384 MB |
+| `ep-redis-rl-1..4` | 6401-6404 | limiter ring (`noeviction`); `rl-4` is the spare | 192 MB each |
+| `ep-redis-cache-1..3` | 6411-6413 | cache ring (`allkeys-lru`); `cache-3` is the spare | 192 MB each |
+
+Added limits: about 3.0 GB (1.4 GB of Postgres, 1.3 GB of Redis); idle they use a few hundred MB.
+Every Postgres has a dev and a test database (`eventpulse` / `eventpulse_test`, `directory` / `directory_test`).
+
+Migrations come in three sets (`tools/pg-migrate`, `make migrate-all`, `make migrate-all-test`, `make migrate-status`):
+`db/migrations` (core: global tables only from now on), `db/shard-migrations` (every tenant shard, `s1` included),
+`db/directory-migrations` (`pg-directory`). `make shard-parity-test` fails if two shards' tenant schemas differ.
+
+Monitoring: job `postgres-stage6` (`postgres-exporter-stage6` in multi-target mode, `instance` = the database) and job
+`redis-ring` (label `ring` = `limiter` | `cache`). Rule files: `infra/compose/prometheus/rules/*.yml`
+(`make prom-rules-check`). Toxiproxy proxies for every new instance: `make toxiproxy`.
+
 ## CPU governor
 
 It forces all CPU cores to run at their maximum clock speed by switching the power scaling governor to performance mode.

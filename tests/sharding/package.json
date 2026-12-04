@@ -1,0 +1,22 @@
+{
+  "name": "@eventpulse/sharding-tests",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 6 data-layer suites: shard schema parity (step 0); PgBouncer, replica, read routing, partitioning, Redis ring and shard routing come with their steps.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "test:int": "node --env-file-if-exists=../../infra/compose/.env node_modules/vitest/vitest.mjs run --config ./vitest.config.int.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@eventpulse/pg-migrate": "workspace:*",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "@types/pg": "^8.23.1",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

@@ -2,6 +2,10 @@ global:
   scrape_interval: 1s
   evaluation_interval: 5s
 
+# Stage 6 (step 0): recording rules and alerts, one file per stage (infra/compose/prometheus/rules, mounted read-only).
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
 scrape_configs:
   # Node app (prom-client). 2s instead of 1s: /metrics runs on the same single thread you are saturating.
   - job_name: eventpulse-nodejs
@@ -107,6 +111,49 @@ scrape_configs:
         replacement: redis-exporter:9121
       - target_label: job
         replacement: redis
+
+  # Stage 6 (step 0): the Stage 6 Postgres instances through postgres-exporter-stage6 in multi-target mode.
+  # instance = the database ("pg-shard-2:5432/eventpulse"); the core database stays on job "postgres".
+  - job_name: postgres-stage6
+    scrape_interval: 5s
+    scrape_timeout: 4s
+    metrics_path: /probe
+    params:
+      auth_module: [ep]
+    static_configs:
+      - targets: ["pg-directory:5432/directory", "pg-shard-2:5432/eventpulse", "pg-shard-3:5432/eventpulse", "pg-shard-4:5432/eventpulse"]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - source_labels: [__param_target]
+        regex: "([^:]+):.*"
+        target_label: pg_node
+      - target_label: __address__
+        replacement: postgres-exporter-stage6:9187
+
+  # Stage 6 (step 0): the Redis ring nodes (limiter ring redis-rl-*, cache ring redis-cache-*) through redis-exporter.
+  # ring = limiter | cache, so skew panels and alerts (step 8) can group by ring. Spares included (rl-4, cache-3).
+  - job_name: redis-ring
+    scrape_interval: 5s
+    scrape_timeout: 4s
+    metrics_path: /scrape
+    static_configs:
+      - targets: ["redis://redis-rl-1:6401", "redis://redis-rl-2:6402", "redis://redis-rl-3:6403", "redis://redis-rl-4:6404"]
+        labels:
+          ring: limiter
+      - targets: ["redis://redis-cache-1:6411", "redis://redis-cache-2:6412", "redis://redis-cache-3:6413"]
+        labels:
+          ring: cache
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        regex: "redis://([^:]+):.*"
+        target_label: instance
+      - target_label: __address__
+        replacement: redis-exporter:9121
 
   # K4: kafka-exporter container (leader / ISR / offsets per topic partition). Defined in docker-compose.kafka.yml.
   - job_name: kafka

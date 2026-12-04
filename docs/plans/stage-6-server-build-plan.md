@@ -135,13 +135,23 @@ Notes:
 
 ### 0.5 Implementation notes (where the build differs from the plan above)
 
-*(fill in while building)*
+- **No placeholder containers for `postgres-replica` and `pgbouncer`.** An unused service in a profile adds nothing; step 1 adds PgBouncer and step 2a the replica, each with its own toxiproxy proxy (`pgbouncer` :16432, `pg-replica` :15436). Step 0 proxies only what exists: `pg-directory` (:15437), `pg-shard-2..4` (:15442-15444), `redis-rl-1..4` (:16401-16404), `redis-cache-1..3` (:16411-16413).
+- **Ring Redis nodes listen on their host port inside the network too** (`redis-rl-2` is `redis-rl-2:6402`), like `redis-cache` (:6390): one address works from the host and from containers.
+- **Test databases** come from `infra/compose/postgres/init-test-db.sh` (docker-entrypoint-initdb.d, `EP_TEST_DB`), so it runs only on an empty volume. Every Stage 6 Postgres has `eventpulse` + `eventpulse_test` (`directory` + `directory_test` on pg-directory).
+- **Migration runner.** `tools/pg-migrate/src/cli.ts` drives node-pg-migrate programmatically (`runner`), one target after the other, stopping at the first failure. Targets are the compose host ports with `POSTGRES_USER` / `POSTGRES_PASSWORD` from `infra/compose/.env` (overrides `SHARD_URLS[_TEST]`, `DIRECTORY_URL[_TEST]`); a test target whose database name lacks "test" is refused. The core set keeps its old package scripts (`make migrate`, `make migrate-test`).
+- **Baseline on s1.** Instead of `IF NOT EXISTS` everywhere, the baseline is the trimmed `pg_dump --schema-only` of the 13 tenant tables from the migrated test database, and on a database whose `pgmigrations` contains `0018_webhook_security` (the core database) the runner records it with `fake: true`. A half-built shard is therefore never silently "faked".
+- **`ignorePattern`.** node-pg-migrate treats every file in the directory as a migration; the sets have a README, so the runner passes `ignorePattern: '(\..*|.*\.md)'`.
+- **Monitoring.** A second exporter container, `postgres-exporter-stage6` (:9188), runs in multi-target mode (`/probe?target=...&auth_module=ep`); its config file holds the credentials, so it is written from the environment at container start (busybox image), never committed. Prometheus job `postgres-stage6` (`instance` = `host:5432/db`, `pg_node` = host) and job `redis-ring` (through the existing redis-exporter, label `ring`). Rule files: `rule_files: /etc/prometheus/rules/*.yml` from a directory mount (`infra/compose/prometheus/rules/stage-6.yml`, empty groups), checked by `make prom-rules-check`.
+- **Storage inventory.** `tests/correctness/test/storage-inventory.e2e-spec.ts` allow-lists `shard_pgmigrations`: the core database is shard s1, so it carries that history too.
+- **Dev database.** The core dev database was one migration behind (`0018_webhook_security`); `make migrate-all` applied it before the shard set (the runner needs it to recognize the core database).
+- **Parity test** (`tests/sharding`, `make shard-parity-test`) compares columns (type, nullability, default), constraints, indexes, non-internal triggers and partition keys per tenant table, plus the applied shard migrations. Checked against a deliberate drift (an extra column on s3): it fails with `rules.columns: only on s3: drift integer`, and passes once the column is dropped. The tenant table list lives in `tests/sharding/src/schema.ts` until step 5b moves it to `packages/shard-router`.
+- Make targets added: `migrate-all[-test]`, `migrate-shards[-test]`, `migrate-directory[-test]`, `migrate-status`, `psql-core`, `psql-directory`, `psql-shard N=`, `redis-ring-cli NODE= PORT=`, `shard-parity-test`, `prom-rules-check`.
 
 ### Done when
 
-- [ ] `make infra-up` brings up every new container healthy; exporters scrape all of them.
-- [ ] `make migrate-all` applies the three sets; re-running is a no-op; schema-parity test green.
-- [ ] Stage 5 Postgres-backed e2e suites still pass.
+- [x] `make infra-up` brings up every new container healthy; exporters scrape all of them (`postgres-stage6`: 4 targets up, `redis-ring`: 7 targets up).
+- [x] `make migrate-all` applies the three sets; re-running is a no-op; schema-parity test green (3 tests; drift check proven).
+- [x] Stage 5 Postgres-backed e2e suites still pass (outbox e2e 13, admin-api integration 16, storage inventory 2); `tools/pg-migrate` unit tests 7.
 
 ---
 

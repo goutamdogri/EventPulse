@@ -1,0 +1,16 @@
+# Stage 6 dashboards
+
+One JSON per area, added by the step that builds it (docs/plans/stage-6-server-build-plan.md), imported by hand
+like the Stage 1-5 JSONs (Grafana provisions only `ui-dashboards/`):
+
+| Dashboard | Step |
+| --- | --- |
+| `pgbouncer.json` | 1 |
+| `replica.json` | 2a, 2b |
+| `partitions.json` | 3b |
+| `ring.json` (Redis rings) | 5a |
+| `shards.json` (shard map, routing, scatter-gather) | 5b, 5c |
+| `migration.json` (tenant migrations, rebalance) | 6a, 6b, 9 |
+| `skew.json` | 8 |
+
+Data sources from step 0: Prometheus jobs `postgres-stage6` (directory and shards 2-4) and `redis-ring`.

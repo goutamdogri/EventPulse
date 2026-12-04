@@ -27,6 +27,8 @@ const ALLOWED: Record<string, string> = {
   action_log: 'S5-F8 delivery dedup and state per idempotency key (notifier)',
   endpoint_breaker_state: 'S5-F8 per-instance endpoint breaker mirror (notifier, admin health)',
   webhook_security_audit: 'S5-F9 blocked webhook destinations (admin-api, notifier)',
+  // Stage 6: the core database is also tenant shard s1, so it carries the shard migration set's history too.
+  shard_pgmigrations: 'S6 step 0: node-pg-migrate history of db/shard-migrations (tools/pg-migrate, every shard)',
 };
 
 describe('S4-F9 storage inventory (Postgres)', () => {

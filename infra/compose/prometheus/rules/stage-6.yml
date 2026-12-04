@@ -1,0 +1,5 @@
+# Stage 6 recording rules and alerts (loaded by Prometheus: rule_files in prometheus-config.yml).
+# Filled step by step (docs/plans/stage-6-server-build-plan.md): replica lag (2a), partition maintenance (3b),
+# Redis rings (5a), shard map (5b), migration (6b), skew ratios and alerts (8).
+# Check:  make prom-rules-check   (promtool check rules; promtool test rules once tests exist, step 8)
+groups: []

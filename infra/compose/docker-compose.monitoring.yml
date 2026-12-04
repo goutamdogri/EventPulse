@@ -21,6 +21,7 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - ./prometheus-config.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/rules:/etc/prometheus/rules:ro   # Stage 6: rule_files (a directory mount: edits are seen on reload)
       - prom-data:/prometheus
     command:
       - --config.file=/etc/prometheus/prometheus.yml
@@ -94,6 +95,31 @@ services:
       - "9187:9187"       # for a manual check: curl localhost:9187/metrics
     depends_on:
       postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Stage 6 (step 0): the SAME exporter image in multi-target mode (/probe?target=...&auth_module=ep) for the Stage 6
+  # Postgres instances (pg-directory, pg-shard-2..4): one container, instance label = the database. Prometheus job
+  # postgres-stage6. The exporter's config file needs the credentials, so it is written at start from the env (the
+  # image is busybox-based) instead of being committed.
+  postgres-exporter-stage6:
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.20.1
+    container_name: ep-postgres-exporter-stage6
+    cpuset: *monitoring-cpus
+    environment:
+      PGX_USER: ${POSTGRES_USER}
+      PGX_PASS: ${POSTGRES_PASSWORD}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        printf 'auth_modules:\n  ep:\n    type: userpass\n    userpass:\n      username: "%s"\n      password: "%s"\n    options:\n      sslmode: disable\n' "$$PGX_USER" "$$PGX_PASS" > /tmp/postgres_exporter.yml
+        exec /bin/postgres_exporter --config.file=/tmp/postgres_exporter.yml
+    ports:
+      - "9188:9187"       # curl 'localhost:9188/probe?target=pg-shard-2:5432/eventpulse&auth_module=ep'
+    depends_on:
+      pg-directory:
+        condition: service_healthy
+      pg-shard-2:
         condition: service_healthy
     restart: unless-stopped
 

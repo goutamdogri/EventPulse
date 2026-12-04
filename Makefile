@@ -81,7 +81,7 @@ define toxi_proxy
 	         -d '{"name":"$(1)","listen":"0.0.0.0:$(2)","upstream":"$(3)","enabled":true}' >/dev/null \
 	       && echo 'toxiproxy: proxy "$(1)" created'; }
 endef
-toxiproxy: ## Create the Toxiproxy proxies if missing: "pg" (:15434), "redis" (:16379), "redis-replica" (:16380), "redis-cache" (:16390), "registry" (:18081), "ch" (:18123), "webhook" (:18090)
+toxiproxy: ## Create the Toxiproxy proxies if missing: "pg" (:15434), "redis" (:16379), "redis-replica" (:16380), "redis-cache" (:16390), "registry" (:18081), "ch" (:18123), "webhook" (:18090); Stage 6: "pg-directory" (:15437), "pg-shard-2..4" (:15442-4), "redis-rl-1..4" (:16401-4), "redis-cache-1..3" (:16411-3)
 	$(call toxi_proxy,pg,15434,postgres:5432)
 	$(call toxi_proxy,redis,16379,redis:6379)
 	$(call toxi_proxy,redis-replica,16380,redis-replica:6379)
@@ -89,6 +89,17 @@ toxiproxy: ## Create the Toxiproxy proxies if missing: "pg" (:15434), "redis" (:
 	$(call toxi_proxy,registry,18081,host.docker.internal:8081)
 	$(call toxi_proxy,ch,18123,clickhouse:8123)
 	$(call toxi_proxy,webhook,18090,host.docker.internal:8090)
+	$(call toxi_proxy,pg-directory,15437,pg-directory:5432)
+	$(call toxi_proxy,pg-shard-2,15442,pg-shard-2:5432)
+	$(call toxi_proxy,pg-shard-3,15443,pg-shard-3:5432)
+	$(call toxi_proxy,pg-shard-4,15444,pg-shard-4:5432)
+	$(call toxi_proxy,redis-rl-1,16401,redis-rl-1:6401)
+	$(call toxi_proxy,redis-rl-2,16402,redis-rl-2:6402)
+	$(call toxi_proxy,redis-rl-3,16403,redis-rl-3:6403)
+	$(call toxi_proxy,redis-rl-4,16404,redis-rl-4:6404)
+	$(call toxi_proxy,redis-cache-1,16411,redis-cache-1:6411)
+	$(call toxi_proxy,redis-cache-2,16412,redis-cache-2:6412)
+	$(call toxi_proxy,redis-cache-3,16413,redis-cache-3:6413)
 
 # --- Redis (Stage 5 step 0: "ep-main" = primary + replica + 3 Sentinels; redis-cache = config cache L2) ---
 .PHONY: webhook-security-e2e redis-cli redis-sentinel-info redis-failover redis-failback redis-cache-cli redis-bench redis-test-int cache-test-int cache-e2e ratelimit-e2e limiter-failure-e2e isolation-test seed-isolation-tenants rule-engine-start rules-e2e webhook-sim notifier-start notifier-e2e ratelimit-test-int limiter-bench limiter-bench-smoke
@@ -226,6 +237,38 @@ migrate-test: ## Apply pending migrations to the test database (services/sink-cl
 migrate-new: ## New migration file: make migrate-new NAME=add_something
 	@test -n "$(NAME)" || { echo "usage: make migrate-new NAME=add_something"; exit 2; }
 	$(PGMIGRATE) migrate:new $(NAME)
+
+# --- Stage 6 data layer (docs/plans/stage-6-server-build-plan.md) ---
+# Three migration sets: core (db/migrations, the targets above), shards (db/shard-migrations, EVERY tenant shard:
+# s1 = core :5434, s2..s4 :5442-5444) and directory (db/directory-migrations, pg-directory :5437).
+.PHONY: migrate-all migrate-all-test migrate-shards migrate-shards-test migrate-directory migrate-directory-test migrate-status psql-core psql-directory psql-shard redis-ring-cli shard-parity-test prom-rules-check
+migrate-all: migrate migrate-shards migrate-directory ## Every dev database: core, then every shard, then the directory
+migrate-all-test: migrate-test migrate-shards-test migrate-directory-test ## Every TEST database (eventpulse_test, directory_test)
+migrate-shards: ## db/shard-migrations on every dev shard (s1 = core records the baseline without running it)
+	$(PGMIGRATE) -s migrate:shards
+migrate-shards-test: ## db/shard-migrations on every shard's test database
+	$(PGMIGRATE) -s migrate:shards:test
+migrate-directory: ## db/directory-migrations on pg-directory (directory)
+	$(PGMIGRATE) -s migrate:directory
+migrate-directory-test: ## db/directory-migrations on pg-directory (directory_test)
+	$(PGMIGRATE) -s migrate:directory:test
+migrate-status: ## Applied / pending shard and directory migrations per database (dev)
+	@$(PGMIGRATE) -s migrate:shards:status
+	@$(PGMIGRATE) -s migrate:directory:status
+psql-core: ## psql on the core database (shard s1): make psql-core [DB=eventpulse_test]
+	docker exec -it ep-postgres sh -c 'psql -U "$$POSTGRES_USER" -d $(or $(DB),eventpulse)'
+psql-directory: ## psql on pg-directory: make psql-directory [DB=directory_test]
+	docker exec -it ep-pg-directory sh -c 'psql -U "$$POSTGRES_USER" -d $(or $(DB),directory)'
+psql-shard: ## psql on a shard: make psql-shard N=2 [DB=eventpulse_test] (N=1 is the core database)
+	@test -n "$(N)" || { echo "usage: make psql-shard N=2"; exit 2; }
+	docker exec -it $(if $(filter 1,$(N)),ep-postgres,ep-pg-shard-$(N)) sh -c 'psql -U "$$POSTGRES_USER" -d $(or $(DB),eventpulse)'
+redis-ring-cli: ## redis-cli on a ring node: make redis-ring-cli NODE=rl-2 PORT=6402 (rl-1..4 :6401-4, cache-1..3 :6411-3) [ARGS="info keyspace"]
+	@test -n "$(NODE)" -a -n "$(PORT)" || { echo "usage: make redis-ring-cli NODE=rl-2 PORT=6402"; exit 2; }
+	docker exec -it ep-redis-$(NODE) redis-cli -p $(PORT) $(ARGS)
+shard-parity-test: ## Every shard's tenant schema identical (test databases; make migrate-shards-test first)
+	pnpm --filter @eventpulse/sharding-tests test:int
+prom-rules-check: ## promtool check rules on infra/compose/prometheus/rules (inside the Prometheus container)
+	docker exec ep-prometheus sh -c 'promtool check rules /etc/prometheus/rules/*.yml'
 
 # --- Schemas (S3-F7: schemas/, tools/schema-check, Schema Registry on :8081) ---
 .PHONY: schemas schema-check schema-check-against schema-fixtures
