@@ -32,6 +32,8 @@ All routes under `/v1/admin` need `Authorization: Bearer <ADMIN_API_KEY>` (not a
 | `POST` | `/v1/admin/tenants/:t/api-keys` | `{label?}` → 201 with `api_key` (`epk_...`), **returned once**; only its sha256 (`key_hash`) is stored. |
 | `GET` | `/v1/admin/tenants/:t/api-keys` | `key_hash`, label, created_at, revoked_at. |
 | `DELETE` | `/v1/admin/tenants/:t/api-keys/:keyHash` | Revoke. Revoking an already revoked key is a 200 with no new event. |
+| `GET` | `/v1/admin/tenants/:t/alerts[?state=FIRING]` | S5-F7: every (not deleted) rule with its current alert state (`state`, `alert_id`, `transition_seq`, streaks, `last_window_start`, `cooldown_until`) and `counts` per state. From the rule engine's Redis mirror `alert:{t}:{rule_id}`, else Postgres `alerts` (`source: redis \| postgres \| none`). Never writes the mirror. |
+| `GET` | `/v1/admin/tenants/:t/alerts/history[?rule_id=&limit=100]` | `alert_transitions`, newest first (limit 1..1000). |
 | `GET` | `/v1/admin/tenants/:t/usage?from=&to=` | S5-F3: daily `allowed` / `denied` / `payload` counts written by ingest-api (`usage:{t}:<yyyymmdd>` in the main Redis, `REDIS_*`), UTC days, default the last 7, at most 35. 503 when Redis is down. Read only. |
 | `GET` | `/healthz`, `/readyz`, `/metrics`, `/debug/stats` | `readyz` = Postgres answers and the `config.changed-value` schema id is known. |
 | `GET/POST/DELETE` | `/debug/faults` | Fault injector (needs `DEBUG_FAULTS=true`). |

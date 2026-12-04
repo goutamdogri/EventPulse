@@ -859,10 +859,26 @@ CREATE TABLE alert_transitions (            -- history; UNIQUE makes a replayed 
 - Rule reload: disable a FIRING rule -> one RESOLVED.
 - Absence rule fires when a tenant stops sending while `__probe` keeps the watermark moving.
 
+### 8b.8 Implementation notes (where the build differs from the plan above)
+
+- **Evaluation is driven per rule by the watermark, not per arriving aggregate.** Each rule has a cursor (its last evaluated `window_start`) and walks every closed window, using the assembled totals or the empty window. Without this, an absence rule for a tenant that sends nothing never sees a window to evaluate. A rule without a cursor starts at the earliest assembled closed window of its series, else the latest closed one. `RULE_MAX_GAP_WINDOWS` (1 440) caps one tick per rule.
+- **Ownership:** the leader runs one consumer in group `rule-engine` (a single member gets every partition) with `rebalance_cb` returning the offsets from Postgres. This is equivalent to `assign`-ing all partitions, and the KafkaJS-compatible client's subscribe path is the one the processor already uses. Losing the lock's connection exits the process.
+- **Watermark:** a partition that has not delivered yet holds the watermark, unless it was empty at assignment (start offset = high), so windows never close before a slow partition's pieces arrive.
+- **Tables (`0014_alerts.sql`):** `alerts` gains `last_fired_at`; `alert_transitions` gains `reason` (`rule_disabled` / `rule_changed`); `rule_engine_offsets` is keyed by `(topic, partition)` so tests use their own topics. The optimistic update checks `transition_seq` AND `last_window_start`: the seq alone does not change on every write.
+- **One transaction per tick** (every rule's closed windows), not per window. The memory adopts a tick only after commit. A conflict reloads the states, and the next tick redoes the work.
+- **Rows:** written once a rule leaves "OK, never breached", then on every change including the cursor. A rule that never breached costs nothing.
+- **Duplicates:** replayed windows at or before a rule's cursor are never stepped. They are counted as `suppressed{reason=duplicate}` when they come in again.
+- **Rule reload race:** the `config.changed` consumer pins its start to the topic's end offsets read at assignment, then reloads every rule. "Latest" alone is resolved at the first fetch, so a change published in between was missed, which made the reload test flaky. `/readyz` waits for that assignment.
+- **Redis mirror** `alert:{tenant}:{rule_id}`: written after each commit (best effort, `ep_rule_redis_mirror_errors_total`). Rebuilt from Postgres at start and every `RULE_MIRROR_REFRESH_MS` (60 s; `ep_rule_redis_mirror_refreshes_total`), inside the engine's serial queue, so a refresh copies the latest committed state and never interleaves with a tick. That is the plan's "rebuilt on miss", bounded by the refresh interval: a missing key is back within one refresh. Read by admin-api `GET /v1/admin/tenants/:t/alerts[?state=]` (under `/v1/admin` like every admin route), falling back per rule to Postgres. admin-api never writes the mirror, so a stale copy cannot overwrite a newer state. `GET .../alerts/history` serves `alert_transitions`.
+- **`evaluation_lag_seconds{basis}`:** `window_end` (wall time since the window ended: processor, grace and engine) and `watermark` (since the evaluation watermark closed the window: the engine alone; the engine keeps the last 1 000 watermark moves to know when).
+- **Extra env:** `RULE_TENANTS` (tests), `RULE_MAX_BATCH`, `RULE_TICK_MS`, `RULE_MAX_GAP_WINDOWS`, `RULE_LOCK_NAME`. Port 8060; Prometheus job `eventpulse-rule-engine`.
+- **Crash matrix:** the `rule-engine` scenario (`tests/correctness/src/crash-matrix/scenarios.ts`) reuses the `tests/rules` stream. Regenerated in full (`make crash-matrix`, 25 points, all pass): every rule-engine point loses 0 and stores 0 duplicates of 10 transitions. Recovery is about 31.6 s, dominated by the Kafka consumer-group session timeout: the killed engine stays a group member until it expires, and the restarted one's join waits for it. A shorter `sessionTimeout` for the engine's consumer is a tuning knob for R3, not set here.
+- **Tests:** rule-engine 9 unit; `tests/rules` 7 e2e (`make rules-e2e`): golden + late update + both lag bases, the admin alerts endpoints (mirror and Postgres fallback, the mirror coming back, filter, history), replay (`suppressed{reason=duplicate}` > 0), restart at each of the 3 crash points, reload.
+
 ### Done when
 
-- [ ] Rule engine consumes `aggregates.out`, evaluates closed windows with duration, hysteresis and cooldown.
-- [ ] Replay and restart tests show no duplicate transitions; `docs/rule-engine.md` complete for evaluation.
+- [x] Rule engine consumes `aggregates.out`, evaluates closed windows with duration, hysteresis and cooldown.
+- [x] Replay and restart tests show no duplicate transitions; `docs/rule-engine.md` complete for evaluation.
 
 ---
 

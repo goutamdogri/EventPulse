@@ -1,0 +1,141 @@
+// services/rule-engine (S5-F7, step 8b): evaluates tenants' alert rules on the closed windows of aggregates.out.
+// Plain node:http, like outbox-relay.
+//
+//   GET  /healthz        process alive
+//   GET  /readyz         Postgres answers; the leader also has its rules loaded and its consumer running
+//                        (a standby is ready too: it can take over)
+//   GET  /metrics        ep_rule_* + process metrics
+//   GET  /debug/stats    leader, open windows, watermark per partition, rules, offsets
+//   GET|POST|DELETE /debug/faults   fault injector (only with DEBUG_FAULTS=true)
+//
+// One active engine: a standby polls the advisory lock every RULE_LEADER_POLL_MS. Losing the lock's connection
+// exits the process (a supervisor restarts it as a standby; the new leader re-reads from the saved offsets).
+import { createServer } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import pg from 'pg';
+import { FaultConfigError, FaultInjector, describeCrash } from '@eventpulse/fault-injector';
+import { ConfigChangedSerde } from '@eventpulse/outbox';
+import { closeRedis, createRedis } from '@eventpulse/redis';
+import { RecordSerde, RegistryClient, SUBJECT_AGGREGATES_OUT, latestSchema } from '@eventpulse/schema';
+import type { AggregateRecord } from './assembler.js';
+import { loadConfig } from './config.js';
+import { RuleEngine } from './engine.js';
+import { EngineMetrics } from './metrics.js';
+import { LeaderLock, RuleStore } from './store.js';
+
+const cfg = loadConfig();
+const log = (s: string) => {
+  if (cfg.logEnabled) console.log(s);
+};
+const faults = new FaultInjector(cfg.faults);
+const metrics = new EngineMetrics();
+const pool = new pg.Pool({ connectionString: cfg.databaseUrl, max: 4, connectionTimeoutMillis: 3_000, idleTimeoutMillis: 30_000, application_name: 'rule-engine' });
+pool.on('error', (e) => console.error('[pg idle client error]', e.message));
+const store = new RuleStore(pool, cfg.topic, (id, why) => console.error(`[rule-engine] rule ${id} does not parse (${why}): not evaluated`));
+const registry = new RegistryClient({ url: cfg.registryUrl, timeoutMs: 3_000 });
+const serde = new RecordSerde<AggregateRecord>(registry, { subject: SUBJECT_AGGREGATES_OUT, schema: latestSchema(SUBJECT_AGGREGATES_OUT).parsed });
+const configSerde = new ConfigChangedSerde(registry);
+const redis = cfg.redisMirror ? createRedis(cfg.redis, { profile: 'background', name: 'rule-engine', lazyConnect: false }) : null;
+redis?.on('error', () => undefined);
+
+const engine = new RuleEngine(cfg, { store, metrics, faults, serde, configSerde, redis, log });
+let stopping = false;
+const lock = new LeaderLock(cfg.databaseUrl, cfg.lockName, (why) => {
+  console.error(`[rule-engine] lost leadership (${why}): exiting`);
+  process.exit(1);
+});
+metrics.isLeader.set(0);
+
+function json(res: ServerResponse, status: number, body: unknown) {
+  res.writeHead(status, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(body));
+}
+
+async function readBody(req: IncomingMessage): Promise<any> {
+  let s = '';
+  for await (const c of req) {
+    s += c;
+    if (s.length > 64 * 1024) throw new Error('body too large');
+  }
+  return s ? JSON.parse(s) : {};
+}
+
+async function handle(req: IncomingMessage, res: ServerResponse) {
+  const path = (req.url ?? '/').split('?')[0];
+  if (req.method === 'GET' && path === '/healthz') return json(res, 200, { status: 'ok' });
+  if (req.method === 'GET' && path === '/readyz') {
+    let postgres = false;
+    try {
+      await pool.query('SELECT 1');
+      postgres = true;
+    } catch {
+      /* not ready */
+    }
+    const leaderOk = !lock.leader || (engine.running && engine.rulesReady && engine.configReady);
+    const ok = postgres && leaderOk;
+    return json(res, ok ? 200 : 503, { status: ok ? 'ready' : 'not_ready', checks: { postgres, leader: lock.leader, engine: leaderOk } });
+  }
+  if (req.method === 'GET' && path === '/metrics') {
+    res.writeHead(200, { 'content-type': 'text/plain; version=0.0.4' });
+    return res.end(await metrics.registry.metrics());
+  }
+  if (req.method === 'GET' && path === '/debug/stats') {
+    return json(res, 200, { is_leader: lock.leader, lock: cfg.lockName, topic: cfg.topic, group: cfg.groupId, ...(lock.leader ? engine.stats() : {}), faults: faults.describe() });
+  }
+  if (path === '/debug/faults') {
+    if (!faults.enabled) return json(res, 404, { message: 'fault injection is disabled' });
+    try {
+      if (req.method === 'POST') {
+        const b = await readBody(req);
+        faults.arm({ faults: b.faults, errors: b.errors });
+      } else if (req.method === 'DELETE') faults.disarm();
+      return json(res, 200, faults.describe());
+    } catch (e) {
+      return json(res, e instanceof FaultConfigError ? 400 : 500, { message: (e as Error).message });
+    }
+  }
+  json(res, 404, { message: 'not found' });
+}
+
+const server = createServer((req, res) => {
+  handle(req, res).catch((e) => json(res, 500, { message: (e as Error).message }));
+});
+
+async function becomeLeader() {
+  while (!stopping) {
+    try {
+      if (await lock.tryAcquire()) {
+        metrics.isLeader.set(1);
+        log(`[rule-engine] acquired the lock "${cfg.lockName}"`);
+        await engine.start();
+        return;
+      }
+    } catch (e) {
+      console.error(`[rule-engine] leader attempt failed: ${(e as Error).message}`);
+    }
+    await new Promise((r) => setTimeout(r, cfg.leaderPollMs));
+  }
+}
+
+async function shutdown(signal: string) {
+  if (stopping) return;
+  stopping = true;
+  console.log(`[rule-engine] ${signal}: stopping`);
+  server.close();
+  await engine.stop();
+  await lock.release();
+  if (redis) await closeRedis(redis).catch(() => undefined);
+  await pool.end().catch(() => undefined);
+  process.exit(0);
+}
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('SIGINT', () => void shutdown('SIGINT'));
+
+server.listen(cfg.port, '0.0.0.0', () => {
+  console.log(`rule-engine listening on :${cfg.port} pid=${process.pid} topic=${cfg.topic} lock=${cfg.lockName} grace=${cfg.graceMs}ms`);
+  if (cfg.faults.crashes.length > 0) console.warn(`DEBUG FAULTS ARMED: ${cfg.faults.crashes.map(describeCrash).join(', ')}`);
+});
+void becomeLeader().catch((e) => {
+  console.error(`[rule-engine] cannot start: ${(e as Error).stack ?? e}`);
+  process.exit(1);
+});

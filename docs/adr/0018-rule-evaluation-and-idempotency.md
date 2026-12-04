@@ -1,7 +1,7 @@
 # ADR 0018: Rules evaluate closed windows in event time with a pure per-rule state machine; actions are keyed by (rule_id, alert_id, transition)
 
-- **Status:** Accepted for the model and the state machine (step 8a). The engine's state storage (8b) and the
-  notifier's use of the key (9a) complete it.
+- **Status:** Accepted for the model, the state machine (step 8a) and the engine (8b: state in Postgres, one
+  transaction per tick, offsets up to the low water). The notifier's use of the key (9a) completes it.
 - **Date:** 2026-12-04
 - **Author:** Goutam Dogri
 - **Stage:** 5, requirement S5-F7

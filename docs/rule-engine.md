@@ -90,6 +90,63 @@ stateDiagram-v2
   `seq` counts the transitions of one episode: PENDING 1, FIRING 2, RESOLVED 3. Only FIRING and RESOLVED are
   actions; PENDING and PENDING_CANCELLED are history.
 
+## The engine (`services/rule-engine`, step 8b)
+
+```
+aggregates.out (every partition) ──► Assembler ──► tick ──► Postgres: alert_transitions + alerts (one tx)
+   offsets from rule_engine_offsets     │            │        │
+                                       EvalWatermark │        └─► retire closed windows, save offsets up to the low water
+config.changed (kind=rule) ──────────► reload rule ──┘            └─► Redis mirror alert:{tenant}:{rule_id}
+```
+
+- **One active engine.** A tenant window is spread over several `aggregates.out` partitions (`src_partition` is in
+  the key), so one process must see all of them. The leader holds `pg_try_advisory_lock(hashtext('rule-engine'))`
+  on a dedicated connection; standbys retry every second (`ep_rule_engine_is_leader`). Losing the lock's
+  connection exits the process. Scaling past one leader is a Stage 6 item.
+- **Assembly.** `(tenant, type, window, window_start)` → the latest version of each `src_partition`'s
+  sub-aggregate. A record for a window already evaluated is a **late update**: counted
+  (`ep_rule_late_updates_total`) and never re-evaluated. The number of open windows is bounded
+  (`RULE_MAX_OPEN_WINDOWS`); new windows beyond the bound are dropped and counted (`records{outcome=full}`).
+- **Evaluation watermark** = the minimum over partitions of the latest `watermark_ms` seen on each, and it never
+  goes back.
+  - A partition that has not delivered yet holds it, unless it was empty at assignment.
+  - A partition silent for `RULE_IDLE_PARTITION_MS` is ignored.
+  - A window is **closed** at `window_end + RULE_EVAL_GRACE_MS (5 s) <= watermark`.
+  - When tenants are quiet, the freshness prober's tenant `__probe` keeps the watermark moving. Absence rules
+    depend on it: with no traffic at all, nothing closes.
+- **Driven per rule, not per aggregate.** Every tick, each rule walks every window from its cursor (last evaluated
+  `window_start`) up to the latest closed one, using the assembled totals or the empty window. That is how gaps
+  count and how an absence rule fires for a tenant that sent nothing.
+  - A rule without a cursor starts at the earliest assembled closed window of its series, or at the latest closed
+    one.
+  - At most `RULE_MAX_GAP_WINDOWS` (1 440) windows per rule per tick; the rest are counted as skipped.
+- **State.** `alerts` (Postgres) is authoritative. A row is written only once a rule leaves "OK, never breached",
+  then whenever any field changes, its cursor included. Every write is optimistic on the row as last persisted;
+  a conflict reloads the states, and the next tick redoes the work. The transitions and the rows of one tick are
+  one transaction. Memory adopts a tick only after it commits.
+- **Offsets** are saved in `rule_engine_offsets` up to the **low water**: the smallest offset any open window still
+  needs, per partition. After a crash the engine re-reads exactly the windows it has not evaluated. Windows at or
+  before a rule's cursor are skipped and counted as duplicates (`ep_rule_suppressed_total{reason=duplicate}`).
+- **Rule reload.** All enabled rules are loaded at start and again once the `config.changed` consumer is assigned
+  (closing the race with changes made meanwhile). `config.changed` events of kind `rule` then reload that rule
+  (version guard), and every rule is reloaded every `RULE_FULL_RELOAD_MS` (5 min) as the safety net:
+  - disabled or deleted while FIRING → RESOLVED, `reason=rule_disabled`;
+  - window, metric or event type changed → RESOLVED, `reason=rule_changed`, and evaluation starts over;
+  - threshold changed → the state is kept, and the new values apply from the next window.
+- **Reading alerts:** `GET /v1/admin/tenants/:t/alerts[?state=]` (admin-api) returns every rule with its current
+  state, from the engine's Redis mirror `alert:{tenant}:{rule_id}`, falling back per rule to Postgres `alerts`. It
+  never writes the mirror: only the engine does, after each commit, when it starts and every
+  `RULE_MIRROR_REFRESH_MS` (60 s, in its serial queue, so the copy is always the latest committed state). A key
+  that went missing is back within one refresh. A copy written from a
+  Postgres read could overwrite a newer state. `GET .../alerts/history` lists `alert_transitions`, newest first.
+- **Failover time:** after a crash a standby takes the lock at once (the session lock dies with the connection), but its consumer joins only when the dead member's Kafka session expires: about 30 s in the crash matrix (recovery 31.6 s at every point).
+- **Crash points:** `rule-engine:after-eval-before-tx`, `after-tx-before-offset`, `after-offset` (crash matrix).
+- **Metrics** (`ep_rule_`): `evaluations_total{outcome}`, `evaluation_lag_seconds{basis=window_end|watermark}` (from the window end: processor + grace included; from the moment the watermark closed it: the engine alone),
+  `transitions_total{type}`, `suppressed_total{reason}`, `late_updates_total`, `records_total{outcome}`,
+  `open_windows`, `rules_loaded`, `eval_watermark_ms`, `reloads_total{source}`, `ticks_total{trigger}`,
+  `gap_skipped_windows_total`, `engine_is_leader`. `/debug/stats` shows the leader, open windows, watermark per
+  partition, positions and saved offsets, and the rules with their state.
+
 ### Idempotency key (completed in 9a)
 
 An alert episode is identified by `alert_id = rule_id:window_start` of its first breaching window. The same windows
@@ -98,6 +155,17 @@ exactly once: a replay of `aggregates.out`, a restarted engine or a second engin
 and the notifier (9a) delivers each key at most once. `seq` orders the transitions within an episode.
 
 ## Tests
+
+`tests/rules` (`make rules-e2e`) runs a scripted `aggregates.out` stream: 12 one-minute windows with two source
+partitions and early + final versions, `__probe` records on every partition, and two rules. It checks:
+- the golden: the transitions written equal the state machine run window by window, and a late update is counted
+  and not re-evaluated;
+- replay: offsets reset → zero new rows, duplicates counted;
+- a restart after a crash at each of the three crash points equals the uninterrupted run;
+- disabling the FIRING absence rule through the admin API gives exactly one RESOLVED (`rule_disabled`).
+
+The same stream is the crash matrix's `rule-engine` scenario.
+
 
 `packages/rules`:
 - every row of the transition table;

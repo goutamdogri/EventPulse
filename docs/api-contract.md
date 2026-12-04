@@ -222,6 +222,8 @@ Resources under `/v1/admin/tenants/:tenantId`:
   `DELETE /:id[?force=true]` (409 while enabled rules use it, unless forced).
 - `rules`: `POST` (409 at `max_rules`), `GET[?enabled=]`, `GET /:id`, `PUT /:id`, `PATCH /:id {enabled}`, `DELETE /:id`.
 - `api-keys`: `POST` (201, the key returned this once), `GET`, `DELETE /:keyHash` (revoke).
+- `alerts` (S5-F7): `GET[?state=OK|PENDING|FIRING|RESOLVED]` every rule's current alert state and `counts` (from the rule
+  engine's Redis mirror, Postgres when it misses: `source`); `GET /history[?rule_id=&limit=]` the transitions, newest first.
 - `usage` (S5-F3): `GET ?from=YYYY-MM-DD&to=YYYY-MM-DD` (UTC days, inclusive; default the last 7, at most 35):
   `{tenant, from, to, days: [{date, allowed, denied, payload}], totals}`. `allowed` = passed the ingest limit check,
   `denied` = 429, `payload` = 413. Written by ingest-api every 100 ms (`usage:{tenant}:<yyyymmdd>` in the main Redis,

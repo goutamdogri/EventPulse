@@ -45,7 +45,7 @@ export interface NodeProcess {
   kill(): Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
 }
 
-function spawnService(name: string, dir: string, env: Record<string, string>): NodeProcess {
+export function spawnService(name: string, dir: string, env: Record<string, string>): NodeProcess {
   const port = nextPort++;
   const log: string[] = [];
   const proc = spawn(process.execPath, ['dist/main.js'], {

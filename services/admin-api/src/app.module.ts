@@ -21,11 +21,13 @@ import { TenantConfigService } from './tenant-config/tenant-config.service.js';
 import { Logger } from '@nestjs/common';
 import { createRedis } from '@eventpulse/redis';
 import { UsageController } from './usage/usage.controller.js';
+import { AlertsController } from './alerts/alerts.controller.js';
+import { AlertsService } from './alerts/alerts.service.js';
 import { USAGE_REDIS, UsageService } from './usage/usage.service.js';
 
 @Module({
   imports: [ConfigModule, DbModule],
-  controllers: [TenantConfigController, LimitsController, RulesController, EndpointsController, ApiKeysController, UsageController, ObservabilityController, FaultsController],
+  controllers: [TenantConfigController, LimitsController, RulesController, EndpointsController, ApiKeysController, UsageController, AlertsController, ObservabilityController, FaultsController],
   providers: [
     AdminMetrics,
     ConfigSerdeService,
@@ -36,6 +38,7 @@ import { USAGE_REDIS, UsageService } from './usage/usage.service.js';
     EndpointsService,
     ApiKeysService,
     UsageService,
+    AlertsService,
     {
       // S5-F3: the main Redis (ep-main), read only, for the usage counters ingest-api writes.
       provide: USAGE_REDIS,

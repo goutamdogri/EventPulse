@@ -1,0 +1,420 @@
+// S5-F7 (step 8b): the rule engine at runtime, once it is the leader.
+//
+//   aggregates.out (every partition, offsets from rule_engine_offsets)
+//     -> Assembler (tenant windows, latest version per src_partition) + EvalWatermark
+//     -> tick: Evaluator walks every rule over its closed windows (packages/rules state machine)
+//     -> one Postgres transaction: alert_transitions (new ones) + alerts rows        [crash: after-eval-before-tx]
+//     -> retire the closed windows; save offsets up to the low water                 [crash: after-tx-before-offset]
+//     -> Redis mirror (best effort)                                                  [crash: after-offset]
+//   config.changed (kind=rule) -> reload that rule; a full reload every RULE_FULL_RELOAD_MS
+//
+// Everything that touches the in-memory state runs one at a time (serial()): batches, timer ticks, rule changes.
+// A failed write leaves memory as it was (the Evaluator only adopts a tick after it is persisted); a conflicting
+// write reloads the states from Postgres, and the next tick redoes the work (replayed windows are duplicates).
+import { hostname } from 'node:os';
+import type { Redis } from 'ioredis';
+import type { FaultInjector } from '@eventpulse/fault-injector';
+import { KafkaJS, RdKafkaErrors, createKafka } from '@eventpulse/kafka-config';
+import type { Consumer } from '@eventpulse/kafka-config';
+import { HEADER_KIND } from '@eventpulse/outbox';
+import type { ConfigChangedSerde } from '@eventpulse/outbox';
+import type { RecordSerde } from '@eventpulse/schema';
+import { Assembler, EvalWatermark } from './assembler.js';
+import type { AggregateRecord } from './assembler.js';
+import { Evaluator } from './evaluator.js';
+import type { StateWrite, TenantTransition } from './evaluator.js';
+import type { EngineConfig } from './config.js';
+import type { EngineMetrics } from './metrics.js';
+import { StateConflictError } from './store.js';
+import type { RuleStore } from './store.js';
+
+type TopicPartition = { topic: string; partition: number; offset?: number };
+
+export interface EngineDeps {
+  store: RuleStore;
+  metrics: EngineMetrics;
+  faults: FaultInjector;
+  serde: RecordSerde<AggregateRecord>;
+  configSerde: ConfigChangedSerde;
+  redis: Redis | null;
+  log: (s: string) => void;
+  now?: () => number;
+}
+
+export class RuleEngine {
+  readonly asm: Assembler;
+  readonly wm: EvalWatermark;
+  readonly evaluator: Evaluator;
+  private consumer: Consumer | null = null;
+  private configConsumer: Consumer | null = null;
+  private chain: Promise<unknown> = Promise.resolve();
+  /** next offset after the last record processed, per partition */
+  private readonly positions = new Map<number, bigint>();
+  private readonly savedOffsets = new Map<number, bigint>();
+  private readonly assigned = new Set<number>();
+  private timers: NodeJS.Timeout[] = [];
+  /** When the evaluation watermark reached each value (bounded): the watermark basis of the lag metric. */
+  private readonly wmHistory: { wm: number; at: number }[] = [];
+  private readonly now: () => number;
+  running = false;
+  rulesReady = false;
+  /** The config.changed consumer has its assignment (changes from now on are seen). */
+  configReady = false;
+  lastError: string | null = null;
+  readonly counts = { records: 0, ticks: 0, transitions: 0, conflicts: 0, writeErrors: 0, undecodable: 0 };
+
+  constructor(
+    readonly cfg: EngineConfig,
+    private readonly d: EngineDeps,
+  ) {
+    this.now = d.now ?? Date.now;
+    this.asm = new Assembler(cfg.maxOpenWindows);
+    this.wm = new EvalWatermark(cfg.idlePartitionMs);
+    this.evaluator = new Evaluator(cfg.graceMs, cfg.maxGapWindows);
+  }
+
+  /** Everything that reads or changes engine state, one at a time. */
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const p = this.chain.then(fn, fn);
+    this.chain = p.catch(() => undefined);
+    return p;
+  }
+
+  private get tenants(): string[] | undefined {
+    return this.cfg.tenants.length > 0 ? this.cfg.tenants : undefined;
+  }
+
+  async start(): Promise<void> {
+    this.running = true;
+    await this.serial(async () => {
+      const rows = await this.d.store.loadRules(this.tenants);
+      this.evaluator.seedPersisted(await this.d.store.loadStates());
+      for (const r of rows) if (r.rule) this.evaluator.upsert(r.rule);
+      this.d.metrics.reloads.labels('start').inc();
+      this.d.metrics.rulesLoaded.set(this.evaluator.rulesLoaded);
+      this.rulesReady = true;
+      await this.mirrorAll();
+      this.d.log(`[rule-engine] leader: ${this.evaluator.rulesLoaded} rules loaded${this.tenants ? ` (tenants ${this.tenants.join(',')})` : ''}`);
+    });
+    await this.startConsumer();
+    await this.startConfigConsumer();
+    this.timers.push(setInterval(() => void this.serial(() => this.tick('timer')).catch((e) => this.fail(e)), this.cfg.tickMs));
+    this.timers.push(setInterval(() => void this.fullReload().catch((e) => this.fail(e)), this.cfg.fullReloadMs));
+    // The mirror is ephemeral (Redis restarted, a key evicted or deleted): copy every state from Postgres again. In
+    // the serial queue, so it never interleaves with a tick: what it copies is the latest committed state.
+    if (this.d.redis && this.cfg.mirrorRefreshMs > 0) {
+      this.timers.push(setInterval(() => void this.serial(() => this.mirrorAll()).catch((e) => this.fail(e)), this.cfg.mirrorRefreshMs));
+    }
+  }
+
+  private fail(e: unknown) {
+    this.lastError = (e as Error).message;
+    console.error(`[rule-engine] ${(e as Error).stack ?? e}`);
+  }
+
+  private async startConsumer(): Promise<void> {
+    const admin = createKafka(this.cfg.kafka).admin();
+    await admin.connect();
+    const highs = new Map((await admin.fetchTopicOffsets(this.cfg.topic)).map((o: any) => [Number(o.partition), BigInt(o.high)]));
+    await admin.disconnect();
+    this.consumer = createKafka(this.cfg.kafka).consumer({
+      kafkaJS: { groupId: this.cfg.groupId, fromBeginning: true, autoCommit: false, partitionAssigners: [KafkaJS.PartitionAssigners.roundRobin], allowAutoTopicCreation: false },
+      'js.consumer.max.batch.size': this.cfg.maxBatch,
+      rebalance_cb: (err: { code: number }, assignment: TopicPartition[]) => this.onRebalance(err, assignment, highs),
+    } as any);
+    await this.consumer.connect();
+    await this.consumer.subscribe({ topics: [this.cfg.topic] });
+    await this.consumer.run({
+      eachBatchAutoResolve: false,
+      eachBatch: async (payload: any) => {
+        const { batch } = payload;
+        if (batch.messages.length === 0) return;
+        await this.serial(() => this.onBatch(batch.partition, batch.messages));
+        payload.resolveOffset(batch.messages.at(-1).offset);
+      },
+    });
+  }
+
+  private async onRebalance(err: { code: number }, assignment: TopicPartition[], highs: Map<number, bigint>): Promise<TopicPartition[] | undefined> {
+    const parts = assignment.filter((tp) => tp.topic === this.cfg.topic).map((tp) => tp.partition);
+    if (err.code === RdKafkaErrors.ERR__ASSIGN_PARTITIONS) {
+      const saved = await this.d.store.loadOffsets();
+      for (const p of parts) {
+        this.assigned.add(p);
+        const from = saved.has(p) ? BigInt(saved.get(p)!) : 0n;
+        if (saved.has(p)) this.savedOffsets.set(p, from);
+        this.wm.assign(p, this.now(), from >= (highs.get(p) ?? 0n));
+      }
+      this.d.log(`[rule-engine] assigned ${parts.map((p) => `${p}@${saved.get(p) ?? 'start'}`).join(', ')}`);
+      return assignment.map((tp) => (tp.topic === this.cfg.topic && saved.has(tp.partition) ? { ...tp, offset: Number(saved.get(tp.partition)) } : tp));
+    }
+    if (err.code === RdKafkaErrors.ERR__REVOKE_PARTITIONS) {
+      for (const p of parts) {
+        this.assigned.delete(p);
+        this.wm.revoke(p);
+      }
+      this.d.log(`[rule-engine] revoked ${parts.join(', ')}`);
+    }
+    return undefined;
+  }
+
+  private async startConfigConsumer(): Promise<void> {
+    this.configConsumer = createKafka(this.cfg.kafka).consumer({
+      kafkaJS: { groupId: this.cfg.configGroupId, fromBeginning: false, autoCommit: true, allowAutoTopicCreation: false },
+      // No gap between the start-up load and the first event read: on assignment, pin the start to the topic's end
+      // offsets as read NOW, then reload every rule. A change published before that read is in the reload; one
+      // published after it is consumed. ("latest" alone is resolved later, at the first fetch: a change in between
+      // was missed, seen as a flaky reload test.)
+      rebalance_cb: async (err: { code: number }, assignment: TopicPartition[]) => {
+        if (err.code !== RdKafkaErrors.ERR__ASSIGN_PARTITIONS) return undefined;
+        if (this.configReady) return assignment;
+        const admin = createKafka(this.cfg.kafka).admin();
+        let ends = new Map<number, number>();
+        try {
+          await admin.connect();
+          ends = new Map((await admin.fetchTopicOffsets(this.cfg.configTopic)).map((o: any) => [Number(o.partition), Number(o.high)]));
+        } finally {
+          await admin.disconnect().catch(() => undefined);
+        }
+        this.configReady = true;
+        void this.fullReload().catch((e) => this.fail(e));
+        return assignment.map((tp) => (ends.has(tp.partition) ? { ...tp, offset: ends.get(tp.partition) } : tp));
+      },
+    } as any);
+    await this.configConsumer.connect();
+    await this.configConsumer.subscribe({ topics: [this.cfg.configTopic] });
+    await this.configConsumer.run({
+      eachMessage: async ({ message }: any) => {
+        const kind = message.headers?.[HEADER_KIND]?.toString();
+        if (kind !== undefined && kind !== 'rule') return; // skip without decoding
+        if (!message.value) return;
+        let e;
+        try {
+          e = await this.d.configSerde.decode(message.value);
+        } catch (x) {
+          this.d.log(`[rule-engine] config.changed not decodable: ${(x as Error).message}`);
+          return;
+        }
+        if (e.kind !== 'rule' || !e.entityId) return;
+        if (this.tenants && !this.tenants.includes(e.tenantId)) return;
+        await this.ruleChanged(e.entityId, 'config_changed');
+      },
+    });
+  }
+
+  /** One batch of one partition: decode, assemble, then evaluate. Never throws for a bad record. */
+  private async onBatch(partition: number, messages: { offset: string; value: Buffer | null }[]): Promise<void> {
+    const now = this.now();
+    await this.d.serde.prefetch(messages.map((m) => m.value)); // registry down: throws, the batch comes again (nothing applied)
+    for (const m of messages) {
+      const offset = BigInt(m.offset);
+      this.positions.set(partition, offset + 1n);
+      this.counts.records++;
+      if (!m.value) continue;
+      let r: AggregateRecord;
+      try {
+        r = this.d.serde.decode(m.value);
+      } catch {
+        this.counts.undecodable++;
+        this.d.metrics.records.labels('undecodable').inc();
+        continue;
+      }
+      const outcome = this.asm.add(normalize(r), partition, offset);
+      this.d.metrics.records.labels(outcome).inc();
+      if (outcome === 'late') this.d.metrics.lateUpdates.inc();
+      this.wm.seen(partition, r.watermark_ms === null ? null : Number(r.watermark_ms), now);
+    }
+    await this.tick('batch');
+  }
+
+  /** Evaluate every closed window; persist; retire; save offsets. */
+  private async tick(trigger: 'batch' | 'timer' | 'reload'): Promise<void> {
+    if (!this.rulesReady) return;
+    const now = this.now();
+    const evalWm = this.wm.value(now);
+    this.d.metrics.openWindows.set(this.asm.openWindows);
+    if (evalWm === null) return;
+    this.d.metrics.evalWatermark.set(evalWm);
+    const lastWm = this.wmHistory.at(-1);
+    if (!lastWm || evalWm > lastWm.wm) {
+      this.wmHistory.push({ wm: evalWm, at: now });
+      if (this.wmHistory.length > 1_000) this.wmHistory.splice(0, this.wmHistory.length - 1_000);
+    }
+    this.d.metrics.ticks.labels(trigger).inc();
+    this.counts.ticks++;
+    const res = this.evaluator.tick(this.asm, evalWm);
+    if (res.transitions.length > 0 || res.writes.length > 0) this.d.faults.hit('rule-engine:after-eval-before-tx', { rows: res.transitions.length });
+    let inserted: TenantTransition[];
+    try {
+      inserted = await this.d.store.persist(res.transitions, res.writes);
+    } catch (e) {
+      if (e instanceof StateConflictError) {
+        this.counts.conflicts++;
+        this.d.metrics.evaluations.labels('conflict').inc(res.evaluated);
+        this.evaluator.reset(await this.d.store.loadStates());
+        this.d.log(`[rule-engine] ${e.message}: states reloaded, the next tick redoes it`);
+        return;
+      }
+      this.counts.writeErrors++;
+      this.d.metrics.evaluations.labels('error').inc(res.evaluated);
+      throw e;
+    }
+    this.evaluator.commit(res);
+    this.d.metrics.evaluations.labels('ok').inc(res.evaluated);
+    for (const [k, v] of Object.entries(res.suppressed)) if (v > 0) this.d.metrics.suppressed.labels(k).inc(v);
+    if (res.gapSkipped > 0) this.d.metrics.gapSkipped.inc(res.gapSkipped);
+    this.countTransitions(inserted);
+    for (const end of res.evaluatedEnds) {
+      this.d.metrics.evaluationLag.labels('window_end').observe(Math.max(0, now - end) / 1000);
+      // watermark: from the moment the evaluation watermark closed the window to its evaluation (the engine's own delay)
+      const closedAt = this.wmHistory.find((h) => h.wm >= end + this.cfg.graceMs)?.at ?? now;
+      this.d.metrics.evaluationLag.labels('watermark').observe(Math.max(0, now - closedAt) / 1000);
+    }
+    this.asm.retire(this.evaluator.closedForRetire(evalWm));
+    this.d.metrics.openWindows.set(this.asm.openWindows);
+    if (res.transitions.length > 0 || res.writes.length > 0) this.d.faults.hit('rule-engine:after-tx-before-offset', { rows: inserted.length });
+    if (await this.saveOffsets()) this.d.faults.hit('rule-engine:after-offset');
+    await this.mirror(res.writes);
+  }
+
+  /** Only transitions that were new rows (a replayed one is a no-op in Postgres and is not counted). */
+  private countTransitions(inserted: TenantTransition[]) {
+    this.counts.transitions += inserted.length;
+    for (const t of inserted) this.d.metrics.transitions.labels(t.transition).inc();
+  }
+
+  /** Offsets up to the low water of each assigned partition; true when something was saved. */
+  private async saveOffsets(): Promise<boolean> {
+    const out = new Map<number, bigint>();
+    for (const p of this.assigned) {
+      const lw = this.asm.lowWater(p);
+      const pos = this.positions.get(p);
+      const next = lw ?? pos;
+      if (next === undefined) continue;
+      if (this.savedOffsets.get(p) === next) continue;
+      out.set(p, next);
+    }
+    if (out.size === 0) return false;
+    await this.d.store.saveOffsets(out);
+    for (const [p, o] of out) this.savedOffsets.set(p, o);
+    // Kafka's own group offsets: lag monitoring only (Postgres is what a restart uses).
+    if (this.consumer) {
+      void Promise.resolve(this.consumer.commitOffsets([...out].map(([partition, offset]) => ({ topic: this.cfg.topic, partition, offset: String(offset) })))).catch(() => undefined);
+    }
+    return true;
+  }
+
+  /** config.changed kind=rule, or a full reload, for one rule. */
+  ruleChanged(ruleId: string, source: 'config_changed' | 'full'): Promise<void> {
+    return this.serial(async () => {
+      const row = await this.d.store.loadRule(ruleId);
+      const live = row && row.enabled && !row.deleted && row.rule && (!this.tenants || this.tenants.includes(row.tenant_id));
+      const r = live ? this.evaluator.upsert(row!.rule!) : this.evaluator.remove(ruleId);
+      await this.applyChange(r.transitions, r.writes);
+      this.d.metrics.reloads.labels(source).inc();
+      this.d.metrics.rulesLoaded.set(this.evaluator.rulesLoaded);
+      if (source === 'config_changed') this.d.log(`[rule-engine] rule ${ruleId} ${live ? 'loaded' : 'removed'} (v${row?.version ?? '-'})`);
+    });
+  }
+
+  private async applyChange(transitions: TenantTransition[], writes: StateWrite[]): Promise<void> {
+    if (transitions.length === 0 && writes.length === 0) return;
+    try {
+      const inserted = await this.d.store.persist(transitions, writes);
+      this.evaluator.markPersisted(writes);
+      this.countTransitions(inserted);
+      await this.mirror(writes);
+    } catch (e) {
+      if (!(e instanceof StateConflictError)) throw e;
+      this.evaluator.reset(await this.d.store.loadStates());
+    }
+  }
+
+  /** Every RULE_FULL_RELOAD_MS: the safety net for a lost config.changed. */
+  fullReload(): Promise<void> {
+    return this.serial(async () => {
+      const rows = await this.d.store.loadRules(this.tenants);
+      const live = new Set(rows.filter((r) => r.rule).map((r) => r.rule_id));
+      for (const id of this.evaluator.ruleIds()) {
+        if (live.has(id)) continue;
+        const r = this.evaluator.remove(id);
+        await this.applyChange(r.transitions, r.writes);
+      }
+      for (const row of rows) {
+        if (!row.rule) continue;
+        const r = this.evaluator.upsert(row.rule);
+        await this.applyChange(r.transitions, r.writes);
+      }
+      this.d.metrics.reloads.labels('full').inc();
+      this.d.metrics.rulesLoaded.set(this.evaluator.rulesLoaded);
+    });
+  }
+
+  /** Redis alert:{tenant}:{rule_id}: an ephemeral copy for fast reads; Postgres stays authoritative. */
+  private async mirror(writes: StateWrite[]): Promise<void> {
+    const redis = this.d.redis;
+    if (!redis || writes.length === 0) return;
+    try {
+      const p = redis.pipeline();
+      for (const w of writes) {
+        const s = w.state;
+        p.hset(`alert:{${w.tenant_id}}:${w.rule_id}`, { state: s.state, alert_id: s.alertId ?? '', breach_streak: s.breachStreak, clear_streak: s.clearStreak, last_window_start: s.lastWindowStart ?? '', cooldown_until: s.cooldownUntil ?? '', seq: s.seq, rule_version: w.rule_version });
+      }
+      await p.exec();
+    } catch {
+      this.d.metrics.mirrorErrors.inc();
+    }
+  }
+
+  /** Every loaded rule's state as committed in Postgres -> the mirror (at start, then every RULE_MIRROR_REFRESH_MS). */
+  private async mirrorAll(): Promise<void> {
+    if (!this.d.redis) return;
+    const states = await this.d.store.loadStates(this.evaluator.ruleIds());
+    const writes = [...states].filter(([id]) => this.evaluator.rule(id)).map(([id, state]) => ({ rule_id: id, tenant_id: this.evaluator.rule(id)!.tenant_id, rule_version: this.evaluator.rule(id)!.version, state, expected: null }));
+    await this.mirror(writes);
+    this.d.metrics.mirrorRefreshes.inc();
+  }
+
+  stats() {
+    const now = this.now();
+    return {
+      host: hostname(),
+      running: this.running,
+      rules_ready: this.rulesReady,
+      config_ready: this.configReady,
+      rules_loaded: this.evaluator.rulesLoaded,
+      open_windows: this.asm.openWindows,
+      eval_watermark_ms: this.wm.value(now),
+      partitions: this.wm.snapshot(now),
+      positions: Object.fromEntries([...this.positions].map(([p, o]) => [p, String(o)])),
+      saved_offsets: Object.fromEntries([...this.savedOffsets].map(([p, o]) => [p, String(o)])),
+      counts: this.counts,
+      last_error: this.lastError,
+      rules: this.evaluator.snapshot(),
+    };
+  }
+
+  async stop(): Promise<void> {
+    this.running = false;
+    for (const t of this.timers) clearInterval(t);
+    await this.chain.catch(() => undefined);
+    await Promise.all([this.consumer?.disconnect().catch(() => undefined), this.configConsumer?.disconnect().catch(() => undefined)]);
+  }
+}
+
+/** Avro longs / timestamp-millis may decode as numbers or bigints depending on the writer: plain numbers here. */
+function normalize(r: AggregateRecord): AggregateRecord {
+  const n = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+  return {
+    ...r,
+    window_start: Number(r.window_start),
+    window_end: Number(r.window_end),
+    cnt: Number(r.cnt),
+    value_cnt: Number(r.value_cnt),
+    sum_value: Number(r.sum_value),
+    min_value: n(r.min_value),
+    max_value: n(r.max_value),
+    version: Number(r.version),
+    watermark_ms: n(r.watermark_ms),
+  };
+}

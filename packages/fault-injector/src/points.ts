@@ -39,6 +39,10 @@ export const CRASH_POINTS = [
   { name: 'processor:after-checkpoint-before-emit', component: 'processor', description: 'processor: checkpoint committed with pending emissions in it, those emissions not produced' },
   { name: 'processor:after-emit-before-checkpoint', component: 'processor', description: 'processor: aggregate records acked by aggregates.out, the newer state not checkpointed' },
   { name: 'processor:after-side-output-before-checkpoint', component: 'processor', description: 'processor: late records acked by events.late, the newer state not checkpointed' },
+  // Stage 5 (S5-F7): the rule engine (aggregates.out -> alerts / alert_transitions, offsets in Postgres).
+  { name: 'rule-engine:after-eval-before-tx', component: 'rule-engine', description: 'rule-engine: closed windows evaluated in memory (transitions computed), nothing written' },
+  { name: 'rule-engine:after-tx-before-offset', component: 'rule-engine', description: 'rule-engine: alert states and transitions committed, consumer offsets not saved' },
+  { name: 'rule-engine:after-offset', component: 'rule-engine', description: 'rule-engine: states, transitions and offsets committed' },
 ] as const satisfies readonly CrashPointInfo[];
 
 export type CrashPointName = (typeof CRASH_POINTS)[number]['name'];

@@ -28,6 +28,7 @@ import { OutboxLane, metricValue, waitHttpReady } from '../outbox.js';
 import { AggProbe, ChProbe, aggRecord, fixedEvents as chFixedEvents, produceAggregates, produceFixed as chProduceFixed, spawnChSink } from '../../../../services/sink-clickhouse/test/helpers.js';
 import type { ChSinkProcess } from '../../../../services/sink-clickhouse/test/helpers.js';
 import { pipeline as streamPipeline, streamEvents } from '../../../stream/src/pipeline.js';
+import { ABSENCE_RULE, RulesLane, THRESHOLD_RULE, golden, produce as produceRuleStream, script as ruleScript } from '../../../rules/src/harness.js';
 import { metricValue as promValue, produceGolden, readTopic as readStreamTopic, groupOffsets as streamGroupOffsets } from '../../../stream/src/processes.js';
 
 export type Scenario = (point: CrashPointInfo, store: StoreProbe) => Promise<CrashResult>;
@@ -591,6 +592,54 @@ async function readCheckpoint(processorId: string): Promise<{ checkpointId: numb
   }
 }
 
+// rule-engine (S5-F7): the scripted aggregates.out stream of tests/rules (12 windows, two rules, 10 transitions); the
+// engine (batches of 4 records) is killed at the point on its 2nd hit and restarted. Every transition of the
+// uninterrupted run must be in alert_transitions exactly once. "Sent" = transitions expected; "stored at crash" =
+// transitions written when it died, "committed" = offsets saved; "processed again" = windows the restarted engine
+// re-read and skipped as already evaluated (ep_rule_suppressed_total{reason=duplicate}).
+async function ruleEngineScenario(point: CrashPointInfo): Promise<CrashResult> {
+  const l = await RulesLane.create();
+  try {
+    await l.addRule(THRESHOLD_RULE(l.endpointId));
+    await l.addRule(ABSENCE_RULE(l.endpointId));
+    const want = golden(l.rules);
+    await produceRuleStream(l.topic, ruleScript(l.tenant));
+    const lock = `cm-${randomUUID().slice(0, 8)}`;
+    const crashing = l.engine(lock, { DEBUG_FAULTS: 'true', FAULTS: `${point.name}@2` });
+    const exit = await Promise.race([crashing.exited, sleep(60_000).then(() => null)]);
+    const crashed = exit?.signal === 'SIGKILL' && crashing.log.join('').includes(`CRASH_AT=${point.name}`);
+    if (!crashed) throw new Error(`${point.name}: rule-engine did not crash there (exit ${JSON.stringify(exit)})\n${crashing.log.join('').slice(-3000)}`);
+    const atCrash = (await l.transitions()).length;
+    const offsets = await l.lane.pool.query('SELECT coalesce(sum(next_offset), 0)::int AS n FROM rule_engine_offsets WHERE topic = $1', [l.topic]);
+    const t0 = Date.now();
+    const engine = l.engine(lock);
+    const got = await l.waitTransitions(want, 60_000);
+    const recoveryMs = Date.now() - t0;
+    const key = (r: { rule_id: string; alert_id: string; seq: number; transition: string }) => `${r.rule_id}|${r.alert_id}|${r.seq}|${r.transition}`;
+    const wantKeys = new Set(want.map(key));
+    const gotKeys = got.map(key);
+    const duplicates = await metricValue(engine, 'ep_rule_suppressed_total');
+    await engine.stop();
+    return {
+      point: point.name,
+      component: point.component,
+      description: point.description,
+      sent: want.length,
+      duplicatesProduced: 0,
+      storedAtCrash: atCrash,
+      committedAtCrash: offsets.rows[0].n,
+      duplicatesProcessed: duplicates,
+      duplicatesStored: gotKeys.length - new Set(gotKeys).size + gotKeys.filter((k) => !wantKeys.has(k)).length,
+      lost: [...wantKeys].filter((k) => !gotKeys.includes(k)).length,
+      recoveryMs,
+      crashed,
+      notes: `transitions at crash ${atCrash} of ${want.length}; restarted engine skipped ${duplicates} re-read windows`,
+    };
+  } finally {
+    await l.cleanup();
+  }
+}
+
 export const SCENARIOS: Readonly<Record<string, Scenario>> = {
   api: apiScenario,
   dlq: dlqScenario,
@@ -600,4 +649,5 @@ export const SCENARIOS: Readonly<Record<string, Scenario>> = {
   'raw-sink': rawSinkScenario,
   'agg-sink': aggSinkScenario,
   processor: processorScenario,
+  'rule-engine': ruleEngineScenario,
 };

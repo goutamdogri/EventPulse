@@ -1,0 +1,25 @@
+{
+  "name": "@eventpulse/rules-tests",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 5 rule engine suite (S5-F7, step 8b): scripted aggregates.out -> alerts, replay, restart at every crash point, rule reload, absence; later the notifier (9a-9c).",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "pretest:e2e": "pnpm --filter @eventpulse/admin-api --filter @eventpulse/outbox-relay --filter @eventpulse/rule-engine build",
+    "test:e2e": "vitest run --config ./vitest.config.e2e.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@eventpulse/fault-injector": "workspace:*",
+    "@eventpulse/kafka-config": "workspace:*",
+    "@eventpulse/rules": "workspace:*",
+    "@eventpulse/schema": "workspace:*",
+    "@types/node": "^24.19.2",
+    "@types/pg": "^8.23.1",
+    "ioredis": "^6.1.0",
+    "pg": "^8.23.1",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}
