@@ -1,0 +1,256 @@
+{
+  "suite": "ratelimit-unit",
+  "generatedAt": "2026-12-04T09:12:16.921Z",
+  "commit": "80a85134",
+  "dirty": true,
+  "sourceHash": "6069522a11b071c7c294008d78854e2b41715968950f815ff91bdc0bb552545b",
+  "success": true,
+  "numTotalTests": 49,
+  "tests": [
+    {
+      "file": "packages/ratelimit/src/lease.spec.ts",
+      "title": "LeaseLimiter (fake clock, in-memory bucket) spends locally: one lease call per LEASE_SIZE requests while tokens last",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/lease.spec.ts",
+      "title": "LeaseLimiter (fake clock, in-memory bucket) never spends more than it leased; an empty bucket denies locally until a whole lease has refilled",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/lease.spec.ts",
+      "title": "LeaseLimiter (fake clock, in-memory bucket) leased tokens expire after LEASE_TTL_MS and are not returned",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/lease.spec.ts",
+      "title": "LeaseLimiter (fake clock, in-memory bucket) single-flight: concurrent misses of one tenant never run two lease calls at once",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/lease.spec.ts",
+      "title": "LeaseLimiter (fake clock, in-memory bucket) cost above the burst is never satisfiable and costs no Redis call; cost > lease size leases the need",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/lease.spec.ts",
+      "title": "LeaseLimiter (fake clock, in-memory bucket) adaptive size: ~ observed rate x LEASE_TARGET_MS, capped at burst / nodes",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/lease.spec.ts",
+      "title": "LeaseLimiter (fake clock, in-memory bucket) metrics",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/lease.spec.ts",
+      "title": "LeaseLimiter (fake clock, in-memory bucket) env: LIMITER_MODE, LEASE_SIZE / LEASE_TARGET_MS + LEASE_NODES, LEASE_TTL_MS",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/lease.spec.ts",
+      "title": "lease bound (property) N nodes sharing one bucket: allowed in ANY interval <= rate x T + burst + nodes x (LEASE_SIZE + maxCost - 1)",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/limiter.spec.ts",
+      "title": "token bucket (rate 10/s, burst 5) a fresh bucket is full: burst allowed, then denied with an exact Retry-After",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/limiter.spec.ts",
+      "title": "token bucket (rate 10/s, burst 5) refills at the rate, up to the burst",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/limiter.spec.ts",
+      "title": "token bucket (rate 10/s, burst 5) full burst, then exactly the steady rate",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/limiter.spec.ts",
+      "title": "token bucket (rate 10/s, burst 5) cost > 1, and cost above the burst is never satisfiable (-1) and changes nothing",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/limiter.spec.ts",
+      "title": "token bucket (rate 10/s, burst 5) fractional rates (0.5/s): Retry-After of 2 s per token",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/limiter.spec.ts",
+      "title": "token bucket (rate 10/s, burst 5) time going back (a failover to an older clock) neither refills nor goes negative",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/limiter.spec.ts",
+      "title": "fixed window (limit 10 per 1000 ms) limit per window; Retry-After = the window end; denied requests do not count",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/limiter.spec.ts",
+      "title": "fixed window (limit 10 per 1000 ms) cost > limit is never satisfiable",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/limiter.spec.ts",
+      "title": "sliding window counter (limit 10 per 1000 ms) weights the previous window by its overlap; exact Retry-After within the window",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/limiter.spec.ts",
+      "title": "sliding window counter (limit 10 per 1000 ms) Retry-After in the next window when the current one is full by itself",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/limiter.spec.ts",
+      "title": "sliding window counter (limit 10 per 1000 ms) cost > limit is never satisfiable",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/limiter.spec.ts",
+      "title": "sliding log (limit 10 per 1000 ms, exact) never more than the limit in any window; Retry-After = when the oldest needed entry leaves",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/limiter.spec.ts",
+      "title": "sliding log (limit 10 per 1000 ms, exact) cost > limit is never satisfiable",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/limiter.spec.ts",
+      "title": "fixed-window boundary (PRD: the 2x burst) fixed window admits 2 x limit within 2 ms across a boundary; token bucket, sliding window and log do not",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/limiter.spec.ts",
+      "title": "params rate in milli-tokens, window limit = floor(rate x window)",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/limiter.spec.ts",
+      "title": "params rejects specs that would break integer math or make no sense",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/limiter.spec.ts",
+      "title": "params keys carry the tenant as a hash tag",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/limiter.spec.ts",
+      "title": "factory, env, metrics LIMITER_ALGORITHM picks a drop-in implementation",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/limiter.spec.ts",
+      "title": "factory, env, metrics counts decisions by algorithm and outcome",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/limiter.spec.ts",
+      "title": "memory bounds keys expire like PEXPIRE and the map never exceeds maxKeys",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/limiter.spec.ts",
+      "title": "memory bounds a flood of tenants is bounded by maxKeys",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/properties.spec.ts",
+      "title": "properties [G19.bucket-bound] token bucket: units spent in ANY interval [a, b] <= rate x (b - a) + burst",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/properties.spec.ts",
+      "title": "properties [G19.bucket-balance] token bucket: the balance is never negative and never above the burst",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/properties.spec.ts",
+      "title": "properties [G19.retry-after-exact] token bucket: Retry-After is exact from any state (retry - 1 denied, retry allowed)",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/properties.spec.ts",
+      "title": "properties sliding log: never more than the limit inside any window",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/properties.spec.ts",
+      "title": "properties fixed window: never more than the limit inside one window index",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/properties.spec.ts",
+      "title": "properties every algorithm: remaining >= 0, and a denial says when (> 0) or never (-1)",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/resilient.spec.ts",
+      "title": "ResilientLimiter (S5-F4) Redis healthy: decisions come from Redis, nothing falls back",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/resilient.spec.ts",
+      "title": "ResilientLimiter (S5-F4) [G21.open] open: every request is allowed (source failopen, remaining unknown), counted by reason",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/resilient.spec.ts",
+      "title": "ResilientLimiter (S5-F4) [G21.closed] closed: LimiterUnavailableError (503) with the configured Retry-After; reason conn when refused",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/resilient.spec.ts",
+      "title": "ResilientLimiter (S5-F4) [G21.local] local: each node enforces its fraction of the limit (1/3 by default) while Redis is down",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/resilient.spec.ts",
+      "title": "ResilientLimiter (S5-F4) [G21.breaker] breaker: 5 consecutive failures open it; while open Redis is not called; a probe per second; recovery closes it and drops the local state",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/resilient.spec.ts",
+      "title": "ResilientLimiter (S5-F4) breaker: > 50 % errors in 10 s (with >= 20 calls) opens it even without 5 in a row",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/resilient.spec.ts",
+      "title": "ResilientLimiter (S5-F4) a bad spec is the caller bug: rethrown, no fallback, the breaker stays closed",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/resilient.spec.ts",
+      "title": "ResilientLimiter (S5-F4) local fraction math and error classification",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/resilient.spec.ts",
+      "title": "ResilientLimiter (S5-F4) config from env: defaults, fraction from expected nodes, validation",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/usage.spec.ts",
+      "title": "usage keys and ranges (S5-F3) UTC day and key",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/usage.spec.ts",
+      "title": "usage keys and ranges (S5-F3) range: default 7 days up to today; explicit; at most 35 days; bad input",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/usage.spec.ts",
+      "title": "UsageRecorder aggregates per tenant-day and writes one pipeline (HINCRBY per non-zero field + EXPIRE)",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/usage.spec.ts",
+      "title": "UsageRecorder a failed flush drops its counts (reported), never throws; a full pending map drops new tenants",
+      "status": "passed"
+    }
+  ]
+}

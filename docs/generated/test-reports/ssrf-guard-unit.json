@@ -1,0 +1,516 @@
+{
+  "suite": "ssrf-guard-unit",
+  "generatedAt": "2026-12-04T09:12:17.606Z",
+  "commit": "80a85134",
+  "dirty": true,
+  "sourceHash": "6069522a11b071c7c294008d78854e2b41715968950f815ff91bdc0bb552545b",
+  "success": true,
+  "numTotalTests": 101,
+  "tests": [
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 0.0.0.0 -> this_network",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 0.1.2.3 -> this_network",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 10.0.0.5 -> private",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 10.255.255.255 -> private",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 100.64.0.1 -> cgnat",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 100.127.255.254 -> cgnat",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 127.0.0.1 -> loopback",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 127.1.2.3 -> loopback",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 169.254.169.254 -> metadata",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 169.254.1.1 -> link_local",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 172.16.0.1 -> private",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 172.31.255.255 -> private",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 192.0.0.8 -> ietf_reserved",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 192.0.2.1 -> documentation",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 192.88.99.1 -> relay_6to4",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 192.168.1.10 -> private",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 198.18.0.1 -> benchmark",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 198.19.255.255 -> benchmark",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 198.51.100.7 -> documentation",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 203.0.113.9 -> documentation",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 224.0.0.1 -> multicast",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 239.255.255.250 -> multicast",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 240.0.0.1 -> reserved",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 255.255.255.255 -> broadcast",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range :: -> unspecified",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range ::1 -> loopback",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range ::7f00:1 -> ipv4_compatible",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range fc00::1 -> unique_local",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range fd12:3456::1 -> unique_local",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range fd00:ec2::254 -> metadata",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range fe80::1 -> link_local",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range fe80::1%eth0 -> link_local",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range fec0::1 -> site_local",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range ff02::1 -> multicast",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 2001:db8::1 -> documentation",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 100::1 -> discard",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 2001:0:4136:e378::1 -> teredo",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 64:ff9b:1::1 -> nat64_local",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range ::ffff:127.0.0.1 -> loopback",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range ::ffff:7f00:1 -> loopback",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range ::ffff:169.254.169.254 -> metadata",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range ::ffff:10.0.0.1 -> private",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 64:ff9b::7f00:1 -> loopback",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 64:ff9b::a9fe:a9fe -> metadata",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 2002:c0a8:010a::1 -> private",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 2002:7f00:1:: -> loopback",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 0x7f.0.0.1 -> loopback",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 2130706433 -> loopback",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 93.184.216.34 is reachable",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 8.8.8.8 is reachable",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 1.1.1.1 is reachable",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 172.32.0.1 is reachable",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 100.128.0.1 is reachable",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 198.20.0.1 is reachable",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 2606:4700::1111 is reachable",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range ::ffff:8.8.8.8 is reachable",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 64:ff9b::808:808 is reachable",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range 2002:0808:0808::1 is reachable",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range not an IP: invalid_ip",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.ip-table] isBlockedIp: every built-in range deny list blocks on top; allow list (dev) lets a range through, deny still wins",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://hooks.example.com/x -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://hooks.example.com:8443/x -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://hooks.example.com./x -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://BÜCHER.example/x -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://93.184.216.34/x -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl not a url -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl http://hooks.example.com/x -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl ftp://hooks.example.com/x -> { allowHttp: true, allowedPorts: 'any', deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://user:pw@hooks.example.com/x -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://hooks.example.com:22/x -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl http://hooks.example.com/x -> { allowHttp: true, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://127.0.0.1:22/ -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://127.0.0.1/ -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://10.0.0.5/ -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://169.254.169.254/latest/meta-data -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://[::1]/ -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://[::ffff:127.0.0.1]/ -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://[64:ff9b::a9fe:a9fe]/ -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://[fd00:ec2::254]/ -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://2130706433/ -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://0x7f000001/ -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://0177.0.0.1/ -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://127.1/ -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://0/ -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://localhost/ -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://api.localhost/ -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://metadata.google.internal/ -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://printer.local/ -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://intranet/ -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://under_score.example.com/ -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.com/ -> { allowHttp: false, allowedPorts: Set{ 443, 8443 }, deny: [], allow: [], maxRedirects: 2 }",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl IDN hosts are checked as punycode",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl redirects resolve relative to the hop and a https -> http downgrade is blocked, even where http is allowed",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.url-table] validateUrl allow list (dev) lets the sim on loopback through",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "policy from env defaults and parsing",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "policy from env dev escape hatches are refused in production",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.resolve-all] resolveAndValidate every address must pass: one private address blocks the host",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.resolve-all] resolveAndValidate a sequence answers the n-th lookup with the n-th answer (rebinding)",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.pinning] safeLookup (undici connect) connects to the validated address only; a rebinding answer is blocked at connect",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "[G24.pinning] safeLookup (undici connect) dns.lookup call shapes: callback only, family number, all:true",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ssrf-guard/src/ssrf.spec.ts",
+      "title": "redactUrl drops the query string",
+      "status": "passed"
+    }
+  ]
+}

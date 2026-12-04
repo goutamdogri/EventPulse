@@ -4,7 +4,7 @@
 // Postgres (docs/design/storage-after-stage-4.md), not in ClickHouse.
 import { Pool } from 'pg';
 
-/** What Postgres holds after Stage 4, and why (docs/design/storage-after-stage-4.md). */
+/** What Postgres holds after Stage 4 (and Stage 5's control-plane tables), and why (docs/design/storage-after-stage-4.md). */
 const ALLOWED: Record<string, string> = {
   tenants: 'S3-F4 tenant registry (admin-api)',
   tenant_config: 'S3-F4 per-tenant config, versioned (admin-api)',
@@ -16,6 +16,17 @@ const ALLOWED: Record<string, string> = {
   processor_state: 'S4-F5 processor window state, same transaction as the checkpoint',
   pgmigrations: 'node-pg-migrate history (tools/pg-migrate)',
   events_stage3_archive: 'Stage 1-3 events, archived by 0011 until make pg-drop-archive',
+  // Stage 5: configuration and control-plane state, written transactionally with the outbox; no event data.
+  tenant_limits: 'S5-F1 per-tenant limits (admin-api, read through the config cache)',
+  rules: 'S5-F6 alert rule definitions (admin-api)',
+  webhook_endpoints: 'S5-F6 webhook endpoints with encrypted signing secrets (admin-api)',
+  alerts: 'S5-F7 current alert state per rule (rule engine; Redis mirror is ephemeral)',
+  alert_transitions: 'S5-F7 FIRING / RESOLVED history, unique per transition (rule engine, same tx as its action)',
+  rule_engine_offsets: 'S5-F7 aggregates.out offsets stored with the rule engine writes',
+  actions: 'S5-F8 one row per action, written with its transition and outbox row (rule engine)',
+  action_log: 'S5-F8 delivery dedup and state per idempotency key (notifier)',
+  endpoint_breaker_state: 'S5-F8 per-instance endpoint breaker mirror (notifier, admin health)',
+  webhook_security_audit: 'S5-F9 blocked webhook destinations (admin-api, notifier)',
 };
 
 describe('S4-F9 storage inventory (Postgres)', () => {

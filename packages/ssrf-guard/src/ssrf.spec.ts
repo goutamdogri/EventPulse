@@ -9,7 +9,7 @@ import { mapResolver, resolveAndValidate } from './resolve.js';
 import { SsrfBlockedError, findSsrfError, safeLookup } from './lookup.js';
 import { redactUrl } from './audit.js';
 
-describe('isBlockedIp: every built-in range', () => {
+describe('[G24.ip-table] isBlockedIp: every built-in range', () => {
   it.each([
     ['0.0.0.0', 'this_network'], ['0.1.2.3', 'this_network'],
     ['10.0.0.5', 'private'], ['10.255.255.255', 'private'],
@@ -55,7 +55,7 @@ describe('isBlockedIp: every built-in range', () => {
   });
 });
 
-describe('validateUrl', () => {
+describe('[G24.url-table] validateUrl', () => {
   const p = DEFAULT_POLICY;
   const dev: SsrfPolicy = { ...p, allowHttp: true, allowedPorts: 'any' };
   it.each([
@@ -132,7 +132,7 @@ describe('policy from env', () => {
   });
 });
 
-describe('resolveAndValidate', () => {
+describe('[G24.resolve-all] resolveAndValidate', () => {
   it('every address must pass: one private address blocks the host', async () => {
     const r = mapResolver({ 'ok.example.com': ['93.184.216.34', '2606:4700::1111'], 'mixed.example.com': ['93.184.216.34', '192.168.1.10'], 'priv.example.com': ['192.168.1.10'], 'empty.example.com': [] });
     expect(await resolveAndValidate('ok.example.com', {}, r)).toMatchObject({ ok: true });
@@ -150,7 +150,7 @@ describe('resolveAndValidate', () => {
   });
 });
 
-describe('safeLookup (undici connect)', () => {
+describe('[G24.pinning] safeLookup (undici connect)', () => {
   let server: ReturnType<typeof createServer>;
   let port = 0;
   beforeAll(async () => {

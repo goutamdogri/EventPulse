@@ -46,7 +46,7 @@ describe('webhook security (S5-F9)', () => {
 
   const audits = async () => (await l.rules.lane.pool.query('SELECT stage, url, resolved_ips, reason, endpoint_id FROM webhook_security_audit WHERE tenant_id = $1 ORDER BY id', [l.tenant])).rows;
 
-  it('registration: loopback, private, metadata, IPv6 loopback and a name resolving to a private address are refused, audited and counted', async () => {
+  it('[G24.register] registration: loopback, private, metadata, IPv6 loopback and a name resolving to a private address are refused, audited and counted', async () => {
     const cases: [string, string, string[]][] = [
       ['https://127.0.0.1/hook', 'loopback', ['127.0.0.1']],
       ['https://10.0.0.5/hook', 'private', ['10.0.0.5']],
@@ -67,7 +67,7 @@ describe('webhook security (S5-F9)', () => {
     expect(n.rows[0].n).toBe(0);
   });
 
-  it('redirect: a validated receiver redirecting to http://127.0.0.1:8090 is blocked at the redirect stage -> DLQ ssrf_blocked, audited', async () => {
+  it('[G24.redirect] redirect: a validated receiver redirecting to http://127.0.0.1:8090 is blocked at the redirect stage -> DLQ ssrf_blocked, audited', async () => {
     const ep = await l.endpoint('/redir', { url: `http://hooks.example.test:${l.sim.port}/redir` });
     l.sim.setMode('redirect:http://127.0.0.1:8090/', '/redir');
     const a = l.action(ep);
@@ -80,7 +80,7 @@ describe('webhook security (S5-F9)', () => {
     expect(await metricSeries(notifier, 'ep_webhook_ssrf_blocked_total', 'stage="redirect",reason="loopback"')).toBe(1);
   });
 
-  it('DNS rebinding: public at registration, 127.0.0.1 at connect -> blocked at the connect stage, nothing reaches 127.0.0.1', async () => {
+  it('[G24.rebinding] DNS rebinding: public at registration, 127.0.0.1 at connect -> blocked at the connect stage, nothing reaches 127.0.0.1', async () => {
     const r = await l.rules.call('POST', '/endpoints', { url: `http://rebind.example.test:${l.sim.port}/rebind` });
     expect(r.status).toBe(201); // admin-api saw 93.184.216.34
     const ep = r.body.endpoint_id;
@@ -94,7 +94,7 @@ describe('webhook security (S5-F9)', () => {
     expect(await metricSeries(notifier, 'ep_webhook_ssrf_blocked_total', 'stage="connect",reason="loopback"')).toBe(1);
   });
 
-  it('signatures: every delivery verifies at the receiver with the endpoint secret; after rotate-secret both secrets verify during the overlap, then only the new one', async () => {
+  it('[G23.signed] signatures: every delivery verifies at the receiver with the endpoint secret; after rotate-secret both secrets verify during the overlap, then only the new one', async () => {
     const ep = await l.endpoint('/signed');
     const oldSecret = l.secrets.get(ep)!;
     const deliver = async () => {

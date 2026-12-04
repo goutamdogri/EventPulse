@@ -1,6 +1,6 @@
 import { Registry } from '@prometheus-io/client';
 import type { DecodedConfigChanged } from '@eventpulse/outbox';
-import { ConfigInvalidator, GapTracker, InvalidationMetrics, invalidatorConfigFromEnv } from './index.js';
+import { ConfigInvalidator, GapTracker, InvalidationMetrics, invalidatorConfigFromEnv, pinAssignment } from './index.js';
 import type { Invalidatable } from './index.js';
 
 class Spy implements Invalidatable {
@@ -90,6 +90,19 @@ describe('ConfigInvalidator.handle', () => {
   it('group id: one per service, host and process', () => {
     const t = make(async () => ev({}));
     expect(t.inv.groupId).toMatch(new RegExp(`^cfg-inval-ingest-api-.+-${process.pid}$`));
+  });
+});
+
+describe('pinAssignment (start without a gap)', () => {
+  it('every assigned partition starts at the tracked position: the end offsets read at start, then after each consumed message', () => {
+    const g = new GapTracker(30_000, 0);
+    g.start([{ partition: 0, high: '5' }, { partition: 1, high: '0' }]);
+    g.consumed(0, '7');
+    expect(pinAssignment([{ topic: 't', partition: 0 }, { topic: 't', partition: 1 }, { topic: 't', partition: 2 }], g.positionsSnapshot())).toEqual([
+      { topic: 't', partition: 0, offset: 8 },
+      { topic: 't', partition: 1, offset: 0 },
+      { topic: 't', partition: 2 },
+    ]);
   });
 });
 

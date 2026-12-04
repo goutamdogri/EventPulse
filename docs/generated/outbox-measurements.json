@@ -1,11 +1,11 @@
 {
   "single_leader_failover": {
     "changes": 1000,
-    "messages": 1004,
-    "republished_after_kill": 4,
+    "messages": 1000,
+    "republished_after_kill": 0,
     "order_violations": 0,
-    "published_by_standby": 662,
-    "measured_at": "2026-12-03T11:50:40.142Z"
+    "published_by_standby": 613,
+    "measured_at": "2026-12-04T09:56:20.662Z"
   },
   "multi_mode_ordering": {
     "changes": 1000,
@@ -21,76 +21,76 @@
       "stale": 0
     },
     "final_version": 1000,
-    "measured_at": "2026-12-03T11:50:50.954Z"
+    "measured_at": "2026-12-04T09:56:29.775Z"
   },
   "publish_latency_listen": {
     "changes": 100,
-    "p50_ms": 7.3,
-    "p99_ms": 54.6,
-    "max_ms": 62.1,
+    "p50_ms": 4.7,
+    "p99_ms": 45.1,
+    "max_ms": 54.4,
     "note": "created_at is the transaction start of the change, published_at the transaction start of the publishing cycle",
-    "measured_at": "2026-12-03T11:50:59.229Z"
+    "measured_at": "2026-12-04T09:56:37.950Z"
   },
   "publish_latency_poll_200ms": {
     "changes": 100,
-    "p50_ms": 109.7,
-    "p99_ms": 212.2,
-    "max_ms": 238.9,
+    "p50_ms": 114.8,
+    "p99_ms": 221.2,
+    "max_ms": 235.9,
     "note": "created_at is the transaction start of the change, published_at the transaction start of the publishing cycle",
-    "measured_at": "2026-12-03T11:51:04.383Z"
+    "measured_at": "2026-12-04T09:56:42.918Z"
   },
   "kafka_down_30s": {
-    "changes": 715,
-    "backlog_max": 660,
+    "changes": 730,
+    "backlog_max": 675,
     "oldest_age_max_s": 29.8,
-    "failed_cycles": 10,
+    "failed_cycles": 9,
     "drain_ms_after_brokers_healthy": 7,
     "republished": 0,
     "lost": 0,
     "order_violations": 0,
-    "measured_at": "2026-12-03T07:33:22.776Z"
+    "measured_at": "2026-12-04T10:00:02.923Z"
   },
   "cache_invalidation_limits": {
     "changes": 8,
     "lag_ms": [
-      65,
-      45,
-      88,
+      67,
+      25,
+      25,
       24,
-      66,
+      24,
       23,
-      23,
+      24,
       23
     ],
     "p50_ms": 24,
-    "max_ms": 88,
+    "max_ms": 67,
     "target_ms": 2000,
     "invalidator": {
       "flush_ready-start": 1,
       "flush_ready": 1,
       "limits_applied": 8
     },
-    "measured_at": "2026-12-03T13:41:05.683Z"
+    "measured_at": "2026-12-04T10:03:44.267Z"
   },
   "cache_invalidation_api_key_revoke": {
     "revokes": 3,
     "lag_ms": [
-      25,
-      24,
-      24
+      27,
+      26,
+      48
     ],
-    "max_ms": 25,
+    "max_ms": 48,
     "target_ms": 2000,
-    "measured_at": "2026-12-03T13:41:09.667Z"
+    "measured_at": "2026-12-04T10:03:48.299Z"
   },
   "cache_invalidation_lost": {
     "ttl_ms": 3000,
     "jitter": 0.2,
     "bound_ms": 3600,
-    "stale_served_until_ms": 3500,
-    "fresh_after_ms": 3522,
-    "poll_ms": 3515,
-    "measured_at": "2026-12-03T13:41:13.815Z"
+    "stale_served_until_ms": 2407,
+    "fresh_after_ms": 2430,
+    "poll_ms": 2423,
+    "measured_at": "2026-12-04T10:03:51.561Z"
   },
   "cache_invalidation_hit_ratio": {
     "requests": 500,
@@ -98,22 +98,22 @@
     "origin_loads": 0,
     "same_unknown_key_200x_origin_loads": 1,
     "distinct_unknown_keys_200_origin_loads": 200,
-    "measured_at": "2026-12-03T13:41:15.099Z"
+    "measured_at": "2026-12-04T10:03:52.755Z"
   },
   "rate_limit_ingest_burst": {
-    "burst_ms": 93,
+    "burst_ms": 103,
     "first_accepted": 20,
-    "after_1s_ms": 20,
+    "after_1s_ms": 23,
     "second_accepted": 10,
     "rate": 10,
     "burst": 20,
-    "measured_at": "2026-12-03T15:37:24.052Z"
+    "measured_at": "2026-12-04T10:04:02.876Z"
   },
   "rate_limit_limits_change": {
-    "raise_lag_ms": 39,
-    "lower_lag_ms": 54,
+    "raise_lag_ms": 41,
+    "lower_lag_ms": 57,
     "target_ms": 2000,
-    "measured_at": "2026-12-03T15:37:26.322Z"
+    "measured_at": "2026-12-04T10:04:05.156Z"
   },
   "rate_limit_multi_node_direct": {
     "nodes": 3,
@@ -121,18 +121,18 @@
     "burst": 100,
     "offered_per_s": 500,
     "sent": 10000,
-    "accepted": 2099,
-    "denied": 7901,
+    "accepted": 2100,
+    "denied": 7900,
     "other": {},
     "perNode": [
-      696,
-      705,
-      698
+      697,
+      689,
+      714
     ],
-    "seconds": 19.998006055,
-    "scheduleLagMs": 2.1547480000008363,
-    "sustained_per_s": 99.96,
-    "measured_at": "2026-12-03T15:05:29.844Z"
+    "seconds": 19.998159592999997,
+    "scheduleLagMs": 1.883021000001463,
+    "sustained_per_s": 100.01,
+    "measured_at": "2026-12-04T10:15:34.453Z"
   },
   "rate_limit_multi_node_lease": {
     "nodes": 3,
@@ -141,21 +141,21 @@
     "lease_size": 10,
     "offered_per_s": 500,
     "sent": 10000,
-    "accepted": 2096,
-    "denied": 7904,
+    "accepted": 2097,
+    "denied": 7903,
     "other": {},
     "perNode": [
-      707,
-      701,
-      688
+      700,
+      695,
+      702
     ],
-    "seconds": 19.999052257999995,
-    "scheduleLagMs": 2.5678160000024945,
+    "seconds": 19.998753106000002,
+    "scheduleLagMs": 0.0947470000028261,
     "ideal": 2100,
     "bound": 2130,
-    "lease_calls": 809,
-    "admitted_per_lease_call": 2.59,
-    "measured_at": "2026-12-03T15:05:56.325Z"
+    "lease_calls": 807,
+    "admitted_per_lease_call": 2.6,
+    "measured_at": "2026-12-04T10:16:00.971Z"
   },
   "rate_limit_usage": {
     "totals": {
@@ -163,6 +163,6 @@
       "denied": 124,
       "payload": 1
     },
-    "measured_at": "2026-12-03T15:37:27.916Z"
+    "measured_at": "2026-12-04T10:04:06.753Z"
   }
 }

@@ -19,7 +19,7 @@
 // The version passed to invalidate() is the event's (tenants.config_version): no load of an older snapshot can be
 // cached afterwards, on any node (packages/cache, version guard).
 import { hostname } from 'node:os';
-import { configInvalidationGroup, createKafka } from '@eventpulse/kafka-config';
+import { RdKafkaErrors, configInvalidationGroup, createKafka } from '@eventpulse/kafka-config';
 import type { Consumer, KafkaClientConfig } from '@eventpulse/kafka-config';
 import { HEADER_KIND, HEADER_VERSION } from '@eventpulse/outbox';
 import type { DecodedConfigChanged } from '@eventpulse/outbox';
@@ -137,9 +137,17 @@ export class ConfigInvalidator {
     await this.admin.connect();
     this.gap.start(await this.admin.fetchTopicOffsets(this.o.topic));
     this.flushAll('ready-start'); // whatever this process cached before it listened
+    // Pin every assigned partition to the position the gap tracker holds (the end offsets read just above, then the
+    // next offset after each consumed message). Without it "latest" is resolved lazily at the first fetch, and a
+    // config.changed produced in between was skipped while the tracker still reported the node caught up: the e2e
+    // lost the first change after start now and then (found at the Stage 5 close-out). Same fix as the notifier's.
     this.consumer = kafka.consumer({
       kafkaJS: { groupId: this.groupId, fromBeginning: false, autoCommit: false, allowAutoTopicCreation: false },
-    });
+      rebalance_cb: (err: { code: number }, assignment: { topic: string; partition: number; offset?: number }[]) => {
+        if (err.code !== RdKafkaErrors.ERR__ASSIGN_PARTITIONS) return undefined;
+        return pinAssignment(assignment, this.gap.positionsSnapshot());
+      },
+    } as any);
     await this.consumer.connect();
     await this.consumer.subscribe({ topics: [this.o.topic] });
     await this.consumer.run({
@@ -221,4 +229,9 @@ export class ConfigInvalidator {
     this.o.metrics?.events.labels(kind, outcome).inc();
     return outcome;
   }
+}
+
+/** The assignment with each partition's offset set to the tracked position (partitions the tracker does not know: unchanged, "latest"). */
+export function pinAssignment<T extends { partition: number; offset?: number }>(assignment: T[], positions: Record<number, string>): T[] {
+  return assignment.map((tp) => (positions[tp.partition] !== undefined ? { ...tp, offset: Number(positions[tp.partition]) } : tp));
 }

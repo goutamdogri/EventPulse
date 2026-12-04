@@ -1,9 +1,11 @@
 # Failure policy (Stage 5)
 
-What each Stage 5 component does when one of its dependencies is slow or down, and why. Every PRD row is here
-(step 6). Rows owned by later steps say so and are filled by them. "Measured effect" holds the test numbers for now
-and is refined by the experiments (R3 Redis failover, R10 webhook failures). Decisions:
-[ADR 0016](adr/0016-limiter-failure-policy.md) (limiter), [ADR 0017](adr/0017-cache-invalidation.md) (cache).
+What each Stage 5 component does when one of its dependencies is slow or down, and why. Every PRD row is here,
+each with its policy, rationale and the effect measured by the tests (complete at the Stage 5 close-out, step 11);
+the experiments refine the numbers (R3 Redis failover, R10 webhook failures). Decisions:
+[ADR 0016](adr/0016-limiter-failure-policy.md) (limiter), [ADR 0017](adr/0017-cache-invalidation.md) (cache),
+[ADR 0019](adr/0019-notifier-retries-breakers-bulkheads.md) (notifier), [ADR 0020](adr/0020-webhook-security.md)
+(webhook destinations). The guarantees these back are G19 to G25 in [delivery guarantees](delivery-guarantees.md).
 
 | Dependency | Failure | Policy | Rationale | Measured effect |
 | --- | --- | --- | --- | --- |

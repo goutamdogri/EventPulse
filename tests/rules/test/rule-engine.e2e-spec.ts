@@ -41,7 +41,7 @@ describe('rule engine (S5-F7)', () => {
     await l?.cleanup();
   });
 
-  it('golden: the transitions written equal the state machine run window by window; a late update is not re-evaluated', async () => {
+  it('[G22.golden] golden: the transitions written equal the state machine run window by window; a late update is not re-evaluated', async () => {
     const of = (id: string) => want.filter((r) => r.rule_id === id).map((r) => r.transition);
     expect(of(thresholdId)).toEqual(['PENDING', 'FIRING', 'RESOLVED', 'PENDING', 'FIRING', 'RESOLVED', 'PENDING', 'PENDING_CANCELLED']);
     expect(of(absenceId)).toEqual(['PENDING', 'FIRING']);
@@ -127,7 +127,7 @@ describe('rule engine (S5-F7)', () => {
     expect((await l.call('GET', '/alerts/history?limit=0')).status).toBe(400);
   });
 
-  it('replay: offsets reset, the whole stream read again -> zero new transitions, duplicates counted', async () => {
+  it('[G22.replay] replay: offsets reset, the whole stream read again -> zero new transitions, duplicates counted', async () => {
     const before = await l.transitions();
     await l.resetOffsets();
     const engine = l.engine(`replay-${randomUUID().slice(0, 6)}`);
@@ -148,7 +148,7 @@ describe('rule engine (S5-F7)', () => {
   }, 120_000);
 
   for (const point of CRASH_POINTS.filter((p) => p.component === 'rule-engine')) {
-    it(`restart after a crash at ${point.name}: the transitions equal the uninterrupted run`, async () => {
+    it(`[G22.restart] restart after a crash at ${point.name}: the transitions equal the uninterrupted run`, async () => {
       await l.resetEngineState();
       const lock = `crash-${randomUUID().slice(0, 6)}`;
       const crashing = l.engine(lock, { DEBUG_FAULTS: 'true', FAULTS: `${point.name}@2` });
@@ -170,7 +170,7 @@ describe('rule engine (S5-F7)', () => {
     }, 120_000);
   }
 
-  it('reload: disabling the FIRING absence rule through the admin API resolves it once (rule_disabled)', async () => {
+  it('[G22.reload] reload: disabling the FIRING absence rule through the admin API resolves it once (rule_disabled)', async () => {
     const engine = l.engine(`reload-${randomUUID().slice(0, 6)}`);
     await l.waitTransitions(want);
     const ready = Date.now() + 30_000; // config.changed consumer assigned: changes from now on are seen
@@ -198,7 +198,7 @@ describe('rule engine (S5-F7)', () => {
     await l.stopEngines();
   }, 120_000);
 
-  it('alert storm: action rate 1/min -> the first action pending, the rest suppressed (recorded), one storm summary per minute', async () => {
+  it('[G22.storm] alert storm: action rate 1/min -> the first action pending, the rest suppressed (recorded), one storm summary per minute', async () => {
     const limits = { rate_per_s: 100, burst: 200, max_payload_bytes: 65_536, max_inflight: 64, action_rate_per_min: 1, action_concurrency: 4, max_rules: 100 };
     expect((await l.call('PUT', '/limits', limits)).status).toBe(200);
     await l.resetEngineState();

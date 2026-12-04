@@ -12,7 +12,7 @@
 // Pass: for every normal tenant p99(flood, on) <= p99(baseline) x (1 + ISOLATION_BOUND) (0.20), zero 429 and zero 5xx
 // for normal tenants, and the flood tenant's accepted rate after its burst within 10 % of its limit. Latency is
 // measured at the client from each request's scheduled send time (open loop), 202s only.
-// Report: docs/generated/test-reports/isolation.json (API CPU, Redis CPU, events per partition, per-tenant numbers).
+// Report: docs/generated/isolation.json (API CPU, Redis CPU, events per partition, per-tenant numbers).
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -34,7 +34,7 @@ const BOUND = Number(process.env.ISOLATION_BOUND ?? 0.2);
 /** Discarded load at the phase's own rates before measuring: a fresh node's first seconds (Kafka connections,
  *  partition metadata, JIT) are not what the bound is about. */
 const WARMUP_S = Number(process.env.WARMUP_S ?? 5);
-const REPORT = resolve(import.meta.dirname, '../../../docs/generated/test-reports/isolation.json');
+const REPORT = resolve(import.meta.dirname, '../../../docs/generated/isolation.json');
 
 const limits = (rate: number, burst: number) => ({ rate_per_s: rate, burst, max_payload_bytes: 4_096, max_inflight: 64, action_rate_per_min: 60, action_concurrency: 4, max_rules: 100 });
 
@@ -171,7 +171,7 @@ describe(`noisy neighbor (S5-F10): ${NORMAL_TENANTS} tenants x ${NORMAL_RPS}/s, 
     }
   }
 
-  it('baseline, flood with limits off, flood with limits on: normal tenants keep their p99 within the bound', async () => {
+  it('[G25.noisy-neighbor] baseline, flood with limits off, flood with limits on: normal tenants keep their p99 within the bound', async () => {
     const base = await phase('baseline', { flood: false, limits: true });
     const off = await phase('flood_limits_off', { flood: true, limits: false });
     const on = await phase('flood_limits_on', { flood: true, limits: true });

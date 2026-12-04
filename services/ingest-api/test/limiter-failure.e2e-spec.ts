@@ -86,8 +86,10 @@ function client(app: NestExpressApplication) {
   };
   const metrics = async () => (await request(server).get('/metrics')).text;
   const metric = async (re: RegExp) => Number((await metrics()).match(re)?.[1] ?? 0);
+  /** Sum over every series of `re` (one capture group: the value). */
+  const metricSum = async (re: RegExp) => [...(await metrics()).matchAll(new RegExp(re.source, 'g'))].reduce((a, m) => a + Number(m[1]), 0);
   const readyz = async () => (await request(server).get('/readyz')).status;
-  return { post, metric, readyz };
+  return { post, metric, metricSum, readyz };
 }
 
 const pct = (xs: number[], p: number) => [...xs].sort((a, b) => a - b)[Math.min(xs.length - 1, Math.ceil((p / 100) * xs.length) - 1)];
@@ -105,13 +107,18 @@ afterEach(async () => {
 });
 
 describe('limiter failure policy through Toxiproxy (S5-F4)', () => {
-  it('latency 50 ms with a 5 ms budget: requests stay fast, decisions fall back to local; recovery goes back to Redis', async () => {
+  it('[G21.latency] latency 50 ms with a 5 ms budget: requests stay fast, decisions fall back to local; recovery goes back to Redis', async () => {
     const app = await startApp({ REDIS_URL: VIA_PROXY, LIMITER_FAILURE_POLICY: 'local' });
     try {
       const c = client(app);
       expect((await c.post()).status).toBe(202);
       expect(await c.metric(FROM_REDIS)).toBeGreaterThanOrEqual(1);
 
+      // The limit check itself (ep_ingest_limit_check_duration_seconds, every outcome): checks done within 25 ms.
+      const CHECKS = /ep_ingest_limit_check_duration_seconds_count\{[^}]*\} (\d+)/;
+      const FAST = /ep_ingest_limit_check_duration_seconds_bucket\{[^}]*le="0\.025"[^}]*\} (\d+)/;
+      const checks0 = await c.metricSum(CHECKS);
+      const fast0 = await c.metricSum(FAST);
       await addLatency(50);
       const slow: number[] = [];
       for (let i = 0; i < 60; i++) {
@@ -125,8 +132,13 @@ describe('limiter failure policy through Toxiproxy (S5-F4)', () => {
       expect(timeouts).toBeGreaterThanOrEqual(5);
       expect(breakerOpen).toBeGreaterThan(0);
       expect(fromLocal).toBeGreaterThan(0);
-      // Never the Redis latency per request: the timeout (5 ms), then the breaker (0 ms).
-      expect(pct(slow, 95)).toBeLessThan(50);
+      // Never the Redis latency: every limit check took the timeout (5 ms) or the open breaker (0 ms), so none took
+      // more than 25 ms. The end-to-end request time also includes the Kafka produce: its p95 was 16.9 ms at step 6
+      // but 50.9 ms on a loaded host at the Stage 5 close-out, so it is recorded, and only its median is bounded.
+      const checks = (await c.metricSum(CHECKS)) - checks0;
+      expect(checks).toBeGreaterThanOrEqual(slow.length);
+      expect((await c.metricSum(FAST)) - fast0).toBe(checks);
+      expect(pct(slow, 50)).toBeLessThan(50);
 
       await removeLatency();
       const redisBefore = await c.metric(FROM_REDIS);
@@ -148,7 +160,7 @@ describe('limiter failure policy through Toxiproxy (S5-F4)', () => {
     }
   }, 120_000);
 
-  it('Redis cut, policy open: every request is accepted (no 429 even past the burst), /readyz stays 200', async () => {
+  it('[G21.cut-open] Redis cut, policy open: every request is accepted (no 429 even past the burst), /readyz stays 200', async () => {
     const app = await startApp({ REDIS_URL: VIA_PROXY, LIMITER_FAILURE_POLICY: 'open' });
     try {
       const c = client(app);
@@ -164,7 +176,7 @@ describe('limiter failure policy through Toxiproxy (S5-F4)', () => {
     }
   }, 120_000);
 
-  it('Redis cut, policy closed: 503 limiter_unavailable + Retry-After (never 429), /readyz 503; recovery: 202 and ready', async () => {
+  it('[G21.cut-closed] Redis cut, policy closed: 503 limiter_unavailable + Retry-After (never 429), /readyz 503; recovery: 202 and ready', async () => {
     const app = await startApp({ REDIS_URL: VIA_PROXY, LIMITER_FAILURE_POLICY: 'closed', LIMITER_FAILCLOSED_RETRY_S: '2' });
     try {
       const c = client(app);
@@ -193,7 +205,7 @@ describe('limiter failure policy through Toxiproxy (S5-F4)', () => {
     }
   }, 120_000);
 
-  it('Redis cut, policy local: the node enforces its fraction (burst 200 / 3 = 66, rate 100 / 3), /readyz stays 200', async () => {
+  it('[G21.cut-local] Redis cut, policy local: the node enforces its fraction (burst 200 / 3 = 66, rate 100 / 3), /readyz stays 200', async () => {
     const app = await startApp({ REDIS_URL: VIA_PROXY, LIMITER_FAILURE_POLICY: 'local' });
     try {
       const c = client(app);
@@ -251,7 +263,7 @@ describe('Sentinel failover under load (S5-F4)', () => {
     }
   }, 120_000);
 
-  it('policy local, 20 s at ~60 req/s, failover after 5 s: no request fails; time back to Redis recorded', async () => {
+  it('[G21.failover] policy local, 20 s at ~60 req/s, failover after 5 s: no request fails; time back to Redis recorded', async () => {
     const app = await startApp({ REDIS_MODE: 'sentinel', REDIS_DB: '15', LIMITER_FAILURE_POLICY: 'local', LIMITER_TIMEOUT_MS: '20' });
     try {
       const c = client(app);

@@ -279,7 +279,9 @@ describe('S3-F4 two relays', () => {
       await waitFor(async () => (await a.json('/debug/stats')).relay.published === 20, 20_000, 'published');
       await waitFor(async () => (await lane.counts()).rows === 0, 10_000, 'retention deleted the published rows');
       await waitFor(async () => (await metricValue(a, 'ep_outbox_unpublished')) === 0, 5_000, 'gauge 0');
-      expect(await metricValue(a, 'ep_outbox_retention_deleted_total')).toBe(20);
+      // Retention is table-wide: published rows other lanes left in the shared test database are deleted too (24 at
+      // the Stage 5 close-out run). This lane's 20 are gone (rows === 0 above); the counter covers at least them.
+      expect(await metricValue(a, 'ep_outbox_retention_deleted_total')).toBeGreaterThanOrEqual(20);
       const b = lane.relay();
       await waitHttpReady(b);
       const t0 = Date.now();

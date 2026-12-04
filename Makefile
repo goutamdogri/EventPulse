@@ -38,7 +38,7 @@ help: ## List targets
 
 # --- Pipeline ---
 .PHONY: up down lag audit reset retire-pg-sink pg-drop-archive
-up: ## Whole pipeline: containers (ClickHouse too), topics, migrations, schemas, tenants, build, ingest-api, admin-api, outbox-relay, sink-clickhouse, processor, query-api
+up: ## Whole pipeline: containers (ClickHouse too), topics, migrations, schemas, tenants, build, ingest-api, admin-api, outbox-relay, sink-clickhouse, processor, query-api, rule-engine, notifier (+ webhook-sim in dev; WEBHOOK_SIM=0 skips it)
 	scripts/up.sh
 down: ## Stop the services gracefully (containers keep running)
 	scripts/down.sh
@@ -117,18 +117,23 @@ ratelimit-e2e: migrate-test ## Ingest rate limit end to end (S5-F1): admin-api +
 limiter-failure-e2e: toxiproxy ## Limiter failure policy (S5-F4): Toxiproxy latency / cut per policy, recovery, a Sentinel failover under load (fails back after) -> docs/generated/limiter-failure.json
 	pnpm --filter @eventpulse/ingest-api build >/dev/null
 	cd services/ingest-api && npx vitest run --config ./vitest.config.e2e.ts test/limiter-failure.e2e-spec.ts
-isolation-test: migrate-test ## Noisy neighbor (S5-F10): baseline / flood limits off / flood limits on, 60 s phases (SHORT=1: 20 s) -> docs/generated/test-reports/isolation.json
+isolation-test: migrate-test ## Noisy neighbor (S5-F10): baseline / flood limits off / flood limits on, 60 s phases (SHORT=1: 20 s) -> docs/generated/isolation.json
 	pnpm --filter @eventpulse/isolation-tests pretest:e2e >/dev/null
 	cd tests/isolation && $(if $(SHORT),SHORT=1) npx vitest run --config ./vitest.config.e2e.ts test/noisy-neighbor.e2e-spec.ts
+isolation-e2e: migrate-test ## tests/isolation (G19 multi-node, G25 noisy neighbor; SHORT=1: 20 s phases); writes the isolation-e2e report and docs/generated/isolation.json
+	@mkdir -p $(REPORT_TMP)
+	pnpm --filter @eventpulse/isolation-tests pretest:e2e >/dev/null
+	$(if $(SHORT),SHORT=1) pnpm --filter @eventpulse/isolation-tests test:e2e $(call json_report,isolation-e2e); $(call stamp,isolation-e2e)
 seed-isolation-tenants: ## Tenants + keys for loadtests/k6/multi-tenant.js (dev database, admin API on :8020) -> .run/isolation-tenants.env
 	scripts/seed-isolation-tenants.sh $(N)
 rule-engine-start: ## Rule engine on :8060 (services/rule-engine/.env), foreground (S5-F7)
 	pnpm --filter @eventpulse/rule-engine build >/dev/null && cd services/rule-engine && node --env-file=.env dist/main.js
-rules-e2e: migrate-test ## Rule engine end to end (S5-F7): scripted aggregates.out -> golden transitions, replay, restart at every crash point, reload, absence
+rules-e2e: migrate-test ## tests/rules end to end (S5-F7..F9, G22-G24): rule engine, notifier, webhook security; writes the rules-e2e report
+	@mkdir -p $(REPORT_TMP)
 	pnpm --filter @eventpulse/rules-tests pretest:e2e >/dev/null
-	cd tests/rules && npx vitest run --config ./vitest.config.e2e.ts
-webhook-sim: ## Webhook receiver with runtime modes on :8090 (S5-F8): POST /_control {mode, path?}, GET /_received
-	cd tools/webhook-sim && node src/cli.ts --port $(or $(PORT),8090)
+	pnpm --filter @eventpulse/rules-tests test:e2e $(call json_report,rules-e2e); $(call stamp,rules-e2e)
+webhook-sim: ## Webhook receiver with runtime modes on :8090 (S5-F8): POST /_control {mode, path?}, GET /_received; ARGS="--secrets whsec_..." verifies signatures (S5-F9)
+	pnpm --filter @eventpulse/webhook-signing build >/dev/null && cd tools/webhook-sim && node src/cli.ts --port $(or $(PORT),8090) $(ARGS)
 notifier-start: ## Notifier on :8070 (services/notifier/.env), foreground (S5-F8)
 	pnpm --filter @eventpulse/notifier build >/dev/null && cd services/notifier && node --env-file=.env dist/main.js
 webhook-security-e2e: migrate-test ## Webhook security suite (S5-F9): SSRF blocks at register / redirect / connect (DNS rebinding), signatures and secret rotation at the sim
@@ -293,7 +298,7 @@ api-multi-stop: ## Stop the nodes started by api-multi (SIGTERM, graceful drain)
 	@for f in .run/api-multi/*.pid; do [ -f "$$f" ] || continue; kill -TERM $$(cat $$f) 2>/dev/null && echo "stopped $$(basename $$f .pid)"; done; true
 
 # --- Tests ---
-.PHONY: test test-e2e test-e2e-ch stream stream-test stream-e2e correctness crash-matrix test-all guarantees
+.PHONY: test test-e2e test-e2e-ch stream stream-test stream-e2e correctness crash-matrix test-all guarantees stage5-unit
 test: ## Unit tests of every package, service, tool and the correctness suite (no infrastructure)
 	pnpm --filter "./packages/*" build >/dev/null
 	pnpm $(UNIT_PACKAGES) --workspace-concurrency=1 test
@@ -322,7 +327,15 @@ correctness: toxiproxy migrate-test ch-migrate-test ## Correctness suite (crash 
 	$(CORRECTNESS) test:e2e $(call json_report,correctness); $(call stamp,correctness)
 crash-matrix: toxiproxy migrate-test ch-migrate-test ## Only the crash matrix; one point: make crash-matrix ONLY=raw-sink:after-insert-before-commit
 	$(if $(ONLY),CRASH_MATRIX_ONLY=$(ONLY)) $(CORRECTNESS) crash-matrix
-test-all: test stream-test test-e2e stream-e2e correctness guarantees ## Everything above, in order
+stage5-unit: ## Stage 5 unit tables that prove guarantees (G19 limiter properties, G21 policies, G24 SSRF ranges); writes ratelimit-unit, ssrf-guard-unit
+	@mkdir -p $(REPORT_TMP)
+	pnpm --filter @eventpulse/ratelimit --filter @eventpulse/ssrf-guard build >/dev/null
+	pnpm --filter @eventpulse/ratelimit test $(call json_report,ratelimit-unit); $(call stamp,ratelimit-unit)
+	pnpm --filter @eventpulse/ssrf-guard test $(call json_report,ssrf-guard-unit); $(call stamp,ssrf-guard-unit)
+test-all: test stream-test stage5-unit test-e2e stream-e2e correctness ## Everything above, in order (Stage 5: + rules-e2e, isolation-e2e SHORT=1), then guarantees
+	$(MAKE) rules-e2e
+	$(MAKE) isolation-e2e SHORT=1
+	$(MAKE) guarantees
 guarantees: ## Every claim of docs/delivery-guarantees.md proved by a passing, current test; crash matrix complete; no Postgres events outside the archive (what CI runs)
 	pnpm --filter @eventpulse/fault-injector build >/dev/null
 	scripts/check-no-pg-events.sh

@@ -45,7 +45,7 @@ describe('notifier (S5-F8)', () => {
     await l?.cleanup();
   });
 
-  it('the PRD matrix: success; transient then success via tier 1; permanent -> DLQ with class; timeout -> tiers then DLQ; big response capped; duplicate -> one effective delivery', async () => {
+  it('[G23.matrix] the PRD matrix: success; transient then success via tier 1; permanent -> DLQ with class; timeout -> tiers then DLQ; big response capped; duplicate -> one effective delivery', async () => {
     const ok = await l.endpoint('/ok');
     const flaky = await l.endpoint('/flaky');
     const bad = await l.endpoint('/bad');
@@ -81,7 +81,7 @@ describe('notifier (S5-F8)', () => {
     await l.stop();
   }, 180_000);
 
-  it('an endpoint disabled through the admin API: its actions go to the DLQ without a request (config.changed invalidates the cache)', async () => {
+  it('[G23.disabled] an endpoint disabled through the admin API: its actions go to the DLQ without a request (config.changed invalidates the cache)', async () => {
     const ep = await l.endpoint('/off');
     l.notifier(`notifier-e2e-${randomUUID().slice(0, 6)}`);
     const first = l.action(ep);
@@ -99,7 +99,7 @@ describe('notifier (S5-F8)', () => {
     await l.stop();
   }, 120_000);
 
-  it('circuit breaker: 503 endpoint -> opens after 5; further actions deferred WITHOUT attempts; once the sim is ok a half-open probe closes it and everything is delivered', async () => {
+  it('[G23.breaker] circuit breaker: 503 endpoint -> opens after 5; further actions deferred WITHOUT attempts; once the sim is ok a half-open probe closes it and everything is delivered', async () => {
     const ep = await l.endpoint('/down', { max_concurrency: 4 });
     l.sim.setMode('status:503', '/down');
     const actions = Array.from({ length: 12 }, () => l.action(ep));
@@ -137,7 +137,7 @@ describe('notifier (S5-F8)', () => {
     await l.stop();
   }, 120_000);
 
-  it('bulkhead: one tenant\'s endpoint hangs; 3 healthy tenants keep their delivery latency (p99 within 2x baseline); the hung endpoint never exceeds its cap', async () => {
+  it('[G25.notifier-bulkhead] bulkhead: one tenant\'s endpoint hangs; 3 healthy tenants keep their delivery latency (p99 within 2x baseline); the hung endpoint never exceeds its cap', async () => {
     const healthy: string[] = [];
     const healthyTenants: string[] = [];
     for (let i = 0; i < 3; i++) {
@@ -188,7 +188,7 @@ describe('notifier (S5-F8)', () => {
     await l.stop();
   }, 180_000);
 
-  it('DLQ replay (dlq-replay --source-topic): a fixed endpoint gets the action once; replaying an already-delivered key is skipped', async () => {
+  it('[G23.dlq-replay] DLQ replay (dlq-replay --source-topic): a fixed endpoint gets the action once; replaying an already-delivered key is skipped', async () => {
     const ep = await l.endpoint('/replay');
     l.sim.setMode('status:400', '/replay');
     const a = l.action(ep);
@@ -212,7 +212,7 @@ describe('notifier (S5-F8)', () => {
     await l.stop();
   }, 120_000);
 
-  it('the whole pipeline: rule engine -> outbox -> notifier -> receiver; every actions row ends delivered, none left pending', async () => {
+  it('[G23.pipeline] the whole pipeline: rule engine -> outbox -> notifier -> receiver; every actions row ends delivered, none left pending', async () => {
     const rules = l.rules;
     expect((await rules.call('PUT', `/endpoints/${rules.endpointId}`, { url: l.sim.url('/pipeline') })).status).toBe(200);
     await rules.addRule(THRESHOLD_RULE(rules.endpointId));
@@ -236,7 +236,7 @@ describe('notifier (S5-F8)', () => {
   }, 180_000);
 
   for (const point of CRASH_POINTS.filter((p) => p.component === 'notifier')) {
-    it(`restart after a crash at ${point.name}: every action delivered, one effective delivery per key`, async () => {
+    it(`[G23.restart] restart after a crash at ${point.name}: every action delivered, one effective delivery per key`, async () => {
       const path = `/crash-${point.name.split(':')[1]}`;
       const ep = await l.endpoint(path);
       const actions = Array.from({ length: 20 }, () => l.action(ep));

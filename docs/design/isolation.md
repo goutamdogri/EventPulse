@@ -2,7 +2,7 @@
 
 **Claim:** while one tenant floods the ingest API, every other tenant's ingest p99 stays within **20 %** of its
 baseline. It is stated on numbers from `tests/isolation/test/noisy-neighbor.e2e-spec.ts`
-(`make isolation-test [SHORT=1]`, report `docs/generated/test-reports/isolation.json`), never without them.
+(`make isolation-test [SHORT=1]`, report `docs/generated/isolation.json`), never without them.
 
 ## How it is measured
 

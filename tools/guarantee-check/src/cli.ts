@@ -39,7 +39,7 @@ function check(): number {
   const reports: StampedReport[] = existsSync(REPORTS)
     ? readdirSync(REPORTS)
         .filter((f) => f.endsWith('.json'))
-        .map((f) => JSON.parse(readFileSync(resolve(REPORTS, f), 'utf8')))
+        .map((f) => ({ ...JSON.parse(readFileSync(resolve(REPORTS, f), 'utf8')), __file: f }))
     : [];
   const r = checkGuarantees({
     doc: readFileSync(DOC, 'utf8'),
@@ -55,7 +55,7 @@ function check(): number {
     console.log(`${c.ok ? 'ok  ' : 'FAIL'} ${c.id.padEnd(4)} ${c.title}`);
     for (const ref of c.refs) console.log(`       ${ref.status === 'ok' ? 'ok' : ref.status.toUpperCase().padEnd(7)} ${ref.id} (${ref.tests} test${ref.tests === 1 ? '' : 's'})`);
   }
-  for (const rep of reports) console.log(`report ${rep.suite}: ${rep.tests.length} tests, made at ${rep.commit}${rep.dirty ? '+dirty' : ''} on ${rep.generatedAt}`);
+  for (const rep of reports.filter((x) => Array.isArray(x.tests))) console.log(`report ${rep.suite}: ${rep.tests.length} tests, made at ${rep.commit}${rep.dirty ? '+dirty' : ''} on ${rep.generatedAt}`);
   if (r.ok) {
     console.log(`\nguarantee-check: OK (${r.claims.length} claims, every one proved by passing tests; crash matrix complete, current, 0 lost, 0 stored twice)`);
     return 0;

@@ -19,7 +19,7 @@ function run(algorithm: 'token' | 'fixed' | 'sliding' | 'sliding-log', spec: { r
 }
 
 describe('properties', () => {
-  it('token bucket: units spent in ANY interval [a, b] <= rate x (b - a) + burst', () => {
+  it('[G19.bucket-bound] token bucket: units spent in ANY interval [a, b] <= rate x (b - a) + burst', () => {
     fc.assert(
       fc.property(tokenSpec, steps, (spec, seq) => {
         const { out } = run('token', spec, seq);
@@ -39,7 +39,7 @@ describe('properties', () => {
     );
   });
 
-  it('token bucket: the balance is never negative and never above the burst', () => {
+  it('[G19.bucket-balance] token bucket: the balance is never negative and never above the burst', () => {
     fc.assert(
       fc.property(tokenSpec, steps, (spec, seq) => {
         let t = 0;
@@ -58,7 +58,7 @@ describe('properties', () => {
     );
   });
 
-  it('token bucket: Retry-After is exact from any state (retry - 1 denied, retry allowed)', () => {
+  it('[G19.retry-after-exact] token bucket: Retry-After is exact from any state (retry - 1 denied, retry allowed)', () => {
     fc.assert(
       fc.property(tokenSpec, steps, fc.integer({ min: 1, max: 8 }), (spec, seq, cost) => {
         const p = tokenParams(spec);

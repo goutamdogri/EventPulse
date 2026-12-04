@@ -92,7 +92,7 @@ describe('cache invalidation (S5-F5)', () => {
     if (eventsTopic) await deleteTopic(eventsTopic);
   });
 
-  it(`a limits change reaches ingest-api within ${TARGET_MS} ms`, async () => {
+  it(`[G20.invalidation-lag] a limits change reaches ingest-api within ${TARGET_MS} ms`, async () => {
     const ingest = lane.ingest({ KAFKA_TOPIC: eventsTopic, CFG_INVAL_PROBE_MS: '200' });
     await waitHttpReady(ingest);
     await waitInvalidatorReady(ingest);
@@ -111,7 +111,7 @@ describe('cache invalidation (S5-F5)', () => {
     expect(s.invalidator.counts.limits_applied).toBeGreaterThanOrEqual(8);
   });
 
-  it(`a revoked API key is refused within ${TARGET_MS} ms`, async () => {
+  it(`[G20.revoke] a revoked API key is refused within ${TARGET_MS} ms`, async () => {
     const ingest = lane.ingest({ KAFKA_TOPIC: eventsTopic, CFG_INVAL_PROBE_MS: '200' });
     await waitHttpReady(ingest);
     await waitInvalidatorReady(ingest);
@@ -131,7 +131,7 @@ describe('cache invalidation (S5-F5)', () => {
     expect(Math.max(...lags)).toBeLessThan(TARGET_MS);
   });
 
-  it('a lost invalidation is bounded by the TTL: ceil(CFG_TTL_MS x (1 + jitter))', async () => {
+  it('[G20.lost-invalidation] a lost invalidation is bounded by the TTL: ceil(CFG_TTL_MS x (1 + jitter))', async () => {
     const ttlMs = 3_000;
     const jitter = 0.2;
     const bound = Math.ceil(ttlMs * (1 + jitter));

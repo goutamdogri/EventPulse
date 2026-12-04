@@ -57,8 +57,14 @@ describe('end-to-end freshness (the active prober)', () => {
     });
     await waitReady(query);
 
+    // At least 60 s AND 30 rounds: a round waits for its slowest path (~2 s), so a fixed 62 s gave 29 or 30 rounds
+    // depending on the run (29 at the Stage 5 close-out). Up to 120 s; the assertions below still need 30.
     await sleep(62_000);
-    const f = (await query.get('/v1/freshness', probeKey)).body;
+    let f = (await query.get('/v1/freshness', probeKey)).body;
+    for (let waited = 62_000; f.rounds < 30 && waited < 120_000; waited += 1_000) {
+      await sleep(1_000);
+      f = (await query.get('/v1/freshness', probeKey)).body;
+    }
     const m = await (await fetch(`http://localhost:${query.port}/metrics`)).text();
     const report = {
       generatedAt: new Date().toISOString(),
@@ -78,5 +84,5 @@ describe('end-to-end freshness (the active prober)', () => {
       expect(f.paths[path].timeouts, path).toBe(0);
     }
     expect(m).toMatch(/ep_freshness_seconds_count\{path="processor"\} [1-9]/);
-  });
+  }, 240_000); // start-up + 60 s of markers, up to 120 s until 30 rounds
 });

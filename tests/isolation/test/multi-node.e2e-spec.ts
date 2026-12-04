@@ -129,7 +129,7 @@ describe(`multi-node rate limiting: ${NODES} ingest nodes, one tenant at ${RATE}
     return nodes;
   }
 
-  it(`direct: the aggregate admitted rate is ${RATE}/s +-5 % (after the burst)`, async () => {
+  it(`[G19.multi-node-direct] direct: the aggregate admitted rate is ${RATE}/s +-5 % (after the burst)`, async () => {
     const nodes = await startNodes({ LIMITER_MODE: 'direct' });
     const r = await offer(nodes, key);
     const sustained = (r.accepted - BURST) / r.seconds;
@@ -143,7 +143,7 @@ describe(`multi-node rate limiting: ${NODES} ingest nodes, one tenant at ${RATE}
     for (const a of r.perNode) expect(a).toBeGreaterThan((r.accepted / NODES) * 0.8);
   });
 
-  it(`lease (LEASE_SIZE ${LEASE_SIZE}): admitted within burst + rate x T + nodes x LEASE_SIZE`, async () => {
+  it(`[G19.multi-node-lease] lease (LEASE_SIZE ${LEASE_SIZE}): admitted within burst + rate x T + nodes x LEASE_SIZE`, async () => {
     const nodes = await startNodes({ LIMITER_MODE: 'lease', LEASE_SIZE: String(LEASE_SIZE) });
     const r = await offer(nodes, key);
     const ideal = BURST + RATE * r.seconds;

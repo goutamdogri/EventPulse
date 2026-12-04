@@ -86,7 +86,7 @@ describe('per-tenant token bucket at ingest (S5-F1)', () => {
     if (eventsTopic) await deleteTopic(eventsTopic);
   });
 
-  it('rate 10, burst 20: a burst of 30 gives exactly 20 accepted, then ~10 more after 1 s', async () => {
+  it('[G19.burst] rate 10, burst 20: a burst of 30 gives exactly 20 accepted, then ~10 more after 1 s', async () => {
     const t0 = Date.now();
     const first = await Promise.all(Array.from({ length: 30 }, () => post(ingest, key)));
     const burstMs = Date.now() - t0;
@@ -126,7 +126,7 @@ describe('per-tenant token bucket at ingest (S5-F1)', () => {
     expect(metrics).toContain(`ep_ingest_payload_rejected_total{tenant="${lane.tenant}",by="header"} 1`);
   });
 
-  it(`a limits change through the admin API is enforced within ${TARGET_MS} ms`, async () => {
+  it(`[G20.limits-change] a limits change through the admin API is enforced within ${TARGET_MS} ms`, async () => {
     // Drain the bucket (rate 10), then raise the limit: 5 accepted in a row is impossible at 10/s with an empty
     // bucket, so the first 5-in-a-row after the PUT is the new limit at work.
     let drained = false;

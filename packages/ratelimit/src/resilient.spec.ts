@@ -48,7 +48,7 @@ describe('ResilientLimiter (S5-F4)', () => {
     expect(await registry.metrics()).not.toMatch(/ep_ratelimit_fallback_total\{/);
   });
 
-  it('open: every request is allowed (source failopen, remaining unknown), counted by reason', async () => {
+  it('[G21.open] open: every request is allowed (source failopen, remaining unknown), counted by reason', async () => {
     const { lim, redis, registry } = setup('open');
     redis.mode = 'timeout';
     const d = await lim.consume('t', SPEC);
@@ -60,7 +60,7 @@ describe('ResilientLimiter (S5-F4)', () => {
     expect(text).toMatch(/ep_ratelimit_decisions_total\{algorithm="token",decision="allowed",source="failopen"\} 101/);
   });
 
-  it('closed: LimiterUnavailableError (503) with the configured Retry-After; reason conn when refused', async () => {
+  it('[G21.closed] closed: LimiterUnavailableError (503) with the configured Retry-After; reason conn when refused', async () => {
     const { lim, redis } = setup('closed', { failClosedRetryS: 2 });
     redis.mode = 'refuse';
     const e = await lim.consume('t', SPEC).catch((x) => x);
@@ -69,7 +69,7 @@ describe('ResilientLimiter (S5-F4)', () => {
     expect(lim.healthy).toBe(false);
   });
 
-  it('local: each node enforces its fraction of the limit (1/3 by default) while Redis is down', async () => {
+  it('[G21.local] local: each node enforces its fraction of the limit (1/3 by default) while Redis is down', async () => {
     const { lim, redis, clock } = setup('local');
     redis.mode = 'refuse';
     expect(await allowedOf(lim, 50)).toBe(10); // burst 30 / 3
@@ -79,7 +79,7 @@ describe('ResilientLimiter (S5-F4)', () => {
     expect(await allowedOf(lim, 50, 'other')).toBe(9);
   });
 
-  it('breaker: 5 consecutive failures open it; while open Redis is not called; a probe per second; recovery closes it and drops the local state', async () => {
+  it('[G21.breaker] breaker: 5 consecutive failures open it; while open Redis is not called; a probe per second; recovery closes it and drops the local state', async () => {
     const { lim, redis, clock, registry } = setup('local');
     redis.mode = 'timeout';
     for (let i = 0; i < 20; i++) await lim.consume('t', SPEC);
