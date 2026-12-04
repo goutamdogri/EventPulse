@@ -68,6 +68,15 @@ invalidate(k, v):  L1 delete + in-process min version
 - **Version-guarded populate (lost-update race):** a reader that loaded version 7 just before the change to 8 cannot
   write 7 back after the invalidation, neither in L1 nor in L2 (Lua: populate only if `loaded ≥ GET ver:`). The
   version passed is the event's `tenants.config_version`, for API keys too.
+- **Min-version loads (Stage 6, S6-F2):** cache misses read the core **replica** when it is fresh enough
+  (`packages/pg` ReadRouter, routes `cfg.snapshot`, `auth.api_key`, `notifier.endpoint`). The guard above keeps an
+  old version out of the cache, but it would still be *returned* to the caller, and every miss would read the same
+  stale version until the replica caught up. So the cache passes its highest invalidated version to the loader
+  (`LoadContext.minVersion`) and the loader asks the router for at least that version: a replica row below it is
+  replaced by a primary read (`ep_pg_read_route_total{reason="min_version"}`). Unknown tenants and keys are confirmed
+  on the primary (`primaryOnEmpty`), so a key created a moment ago authenticates at once. Proved under real lag in
+  `tests/correctness/test/read-routing.e2e-spec.ts` (replay paused on the replica); with `minVersion` forced to 0 the
+  same test fails (the old limits keep being served). Details: [postgres-notes.md](postgres-notes.md#read-routing-s6-f2-step-2b).
 - **Readiness flushes:** L1 is cleared when the consumer starts (anything cached before it listened) and again on its
   first "caught up" probe (closes the window while the group is being assigned partitions).
 - **Gaps:** a probe every `CFG_INVAL_PROBE_MS` (1 s) compares the consumer's positions with the topic's high

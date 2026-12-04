@@ -8,7 +8,8 @@ import { TOPIC_CONFIG_CHANGED } from '@eventpulse/outbox';
 import { DEFAULT_TENANT_LIMITS } from '@eventpulse/tenant-config';
 import { parseMasterKey } from '@eventpulse/webhook-signing';
 import { redisConfigFromEnv } from '@eventpulse/redis';
-import { pgUrlsFromEnv } from '@eventpulse/pg';
+import { pgUrlsFromEnv, readRoutingFromEnv } from '@eventpulse/pg';
+import type { ReadRoutingConfig } from '@eventpulse/pg';
 import type { RedisConfig } from '@eventpulse/redis';
 import type { MasterKey } from '@eventpulse/webhook-signing';
 import { loadResolver, loadSsrfPolicy } from '@eventpulse/ssrf-guard';
@@ -21,12 +22,11 @@ export interface AppConfig {
   /** Authorization: Bearer <ADMIN_API_KEY>. Separate from the tenant keys of ingest-api. */
   adminApiKey: string;
   databaseUrl: string;
-  /** S6-F2: the read replica (tolerant reads, lag probe); default DATABASE_URL's PgBouncer <db>_ro. */
-  databaseUrlReplica?: string;
+  /** S6-F2: tolerant reads: the replica (DATABASE_URL_REPLICA, default PgBouncer <db>_ro; READ_REPLICA=off),
+   * REPLICA_MAX_LAG_MS, LAG_PROBE_MS (packages/pg readRoutingFromEnv). */
+  readRouting: ReadRoutingConfig;
   /** S6-F2: replication heartbeat write interval on the primary (0 = off). */
   heartbeatIntervalMs: number;
-  /** S6-F2: replica staleness probe interval (0 = off). */
-  lagProbeMs: number;
   pgPoolMax: number;
   pgStatementTimeoutMs: number;
   bodyLimit: string;
@@ -63,14 +63,13 @@ export interface AppConfig {
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
   const adminApiKey = env.ADMIN_API_KEY ?? '';
   if (adminApiKey.length < 16) throw new Error('ADMIN_API_KEY must be set (at least 16 characters)');
-  const { url: databaseUrl, replicaUrl: databaseUrlReplica } = pgUrlsFromEnv(env as NodeJS.ProcessEnv);
+  const { url: databaseUrl } = pgUrlsFromEnv(env as NodeJS.ProcessEnv);
   return {
     port: envInt(env, 'PORT', 8020, 0),
     adminApiKey,
     databaseUrl,
-    databaseUrlReplica,
+    readRouting: readRoutingFromEnv(env),
     heartbeatIntervalMs: envInt(env, 'HEARTBEAT_INTERVAL_MS', 1_000, 0),
-    lagProbeMs: envInt(env, 'LAG_PROBE_MS', 1_000, 0),
     pgPoolMax: envInt(env, 'PG_POOL_MAX', 5, 1),
     pgStatementTimeoutMs: envInt(env, 'PG_STATEMENT_TIMEOUT_MS', 5_000, 0),
     bodyLimit: env.BODY_LIMIT || '16kb',

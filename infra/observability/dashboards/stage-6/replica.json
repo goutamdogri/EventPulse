@@ -386,7 +386,7 @@
     },
     {
       "type": "row",
-      "title": "Slots and conflicts",
+      "title": "Read routing (step 2b)",
       "id": 10,
       "collapsed": false,
       "gridPos": {
@@ -399,8 +399,8 @@
     },
     {
       "type": "timeseries",
-      "title": "WAL retained by each slot",
-      "description": "Alert ReplicationSlotWalRetainedHigh above 1 GiB; the slot is invalidated at max_slot_wal_keep_size (4 GB).",
+      "title": "Reads by target and reason (/s)",
+      "description": "ep_pg_read_route_total: replica ok = served by the replica; primary with lag / probe_down / no_replica = the replica was skipped; min_version / not_found / rejected / replica_error = the replica answered but the primary was read instead.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -411,6 +411,165 @@
         "w": 12,
         "x": 0,
         "y": 27
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "stacking": {
+              "mode": "normal"
+            },
+            "fillOpacity": 30
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (target, reason) (rate(ep_pg_read_route_total[1m]))",
+          "legendFormat": "{{target}} {{reason}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Share of tolerant reads served by the replica",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 12,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 27
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (service) (rate(ep_pg_read_route_total{class=\"tolerant\",target=\"replica\"}[5m])) / clamp_min(sum by (service) (rate(ep_pg_read_route_total{class=\"tolerant\"}[5m])), 1e-9)",
+          "legendFormat": "{{service}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Freshness fallbacks by route (/min)",
+      "description": "The replica answered, but older than the caller needed (min_version), nothing for a lookup of something just created (not_found), refused by the call site (rejected), or failed (replica_error).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 13,
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 35
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "60 * sum by (route, reason) (rate(ep_pg_read_route_total{reason=~\"min_version|not_found|rejected|replica_error\"}[5m]))",
+          "legendFormat": "{{route}} {{reason}}"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Slots and conflicts",
+      "id": 14,
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 43
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "WAL retained by each slot",
+      "description": "Alert ReplicationSlotWalRetainedHigh above 1 GiB; the slot is invalidated at max_slot_wal_keep_size (4 GB).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 15,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 44
       },
       "fieldConfig": {
         "defaults": {
@@ -451,12 +610,12 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "id": 12,
+      "id": 16,
       "gridPos": {
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 27
+        "y": 44
       },
       "fieldConfig": {
         "defaults": {

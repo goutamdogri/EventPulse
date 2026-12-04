@@ -6,10 +6,10 @@
 //
 // Every create / revoke emits config.changed kind api_key (entity_id = key hash, deleted on revoke), so the
 // services' auth caches (packages/tenant-auth) can drop a revoked key at once instead of after AUTH_CACHE_TTL_MS.
+import { READ_ROUTER, adminRead } from '../common/reads.js';
+import type { ReadRouter } from '@eventpulse/pg';
 import { createHash, randomBytes } from 'node:crypto';
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
-import type { Pool } from 'pg';
-import { PG_POOL } from '../db.module.js';
 import { invalid, isPlainObject } from '../common/http.js';
 import { TenantWriteService } from '../common/tenant-write.service.js';
 import { meta } from '../endpoints/endpoints.service.js';
@@ -38,14 +38,14 @@ const view = (r: Record<string, unknown>): ApiKeyView => ({
 @Injectable()
 export class ApiKeysService {
   constructor(
-    @Inject(PG_POOL) private readonly pool: Pool,
+    @Inject(READ_ROUTER) private readonly reads: ReadRouter,
     private readonly writer: TenantWriteService,
   ) {}
 
   async list(tenantId: string): Promise<{ tenant_id: string; api_keys: ApiKeyView[] }> {
-    const t = await this.pool.query('SELECT 1 FROM tenants WHERE tenant_id = $1', [tenantId]);
+    const t = await this.reads.read('SELECT 1 FROM tenants WHERE tenant_id = $1', [tenantId], { route: 'api_keys.tenant_exists', class: adminRead(), primaryOnEmpty: true });
     if (t.rowCount === 0) throw new NotFoundException(`unknown tenant ${tenantId}`);
-    const r = await this.pool.query('SELECT * FROM api_keys WHERE tenant_id = $1 ORDER BY created_at, key_hash', [tenantId]);
+    const r = await this.reads.read('SELECT * FROM api_keys WHERE tenant_id = $1 ORDER BY created_at, key_hash', [tenantId], { route: 'api_keys.list', class: adminRead() });
     return { tenant_id: tenantId, api_keys: r.rows.map(view) };
   }
 

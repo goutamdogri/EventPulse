@@ -536,6 +536,9 @@ importers:
       '@eventpulse/cache':
         specifier: workspace:*
         version: link:../cache
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../pg
       pg:
         specifier: ^8.23.1
         version: 8.23.1
@@ -558,6 +561,9 @@ importers:
       '@eventpulse/cache':
         specifier: workspace:*
         version: link:../cache
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../pg
     devDependencies:
       '@types/node':
         specifier: ^24.19.2
@@ -719,6 +725,9 @@ importers:
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
       '@eventpulse/ratelimit':
         specifier: workspace:*
         version: link:../../packages/ratelimit
@@ -990,6 +999,9 @@ importers:
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
       '@eventpulse/tenant-auth':
         specifier: workspace:*
         version: link:../../packages/tenant-auth

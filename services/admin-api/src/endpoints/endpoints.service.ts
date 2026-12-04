@@ -14,6 +14,8 @@
 //
 // The secret is never in a response after the create (or a rotate), never in a log and never in config.changed: the notifier
 // reads secret_enc from Postgres and decrypts it itself.
+import { READ_ROUTER, adminRead } from '../common/reads.js';
+import type { ReadRouter } from '@eventpulse/pg';
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, PreconditionFailedException, ServiceUnavailableException } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
 import { ENDPOINT_ID_RE, newEndpointId } from '@eventpulse/rules';
@@ -121,6 +123,7 @@ export interface WriteMeta {
 export class EndpointsService {
   constructor(
     @Inject(PG_POOL) private readonly pool: Pool,
+    @Inject(READ_ROUTER) private readonly reads: ReadRouter,
     @Inject(CONFIG) private readonly cfg: AppConfig,
     private readonly writer: TenantWriteService,
     private readonly metrics: AdminMetrics,
@@ -155,7 +158,7 @@ export class EndpointsService {
 
   async list(tenantId: string): Promise<{ tenant_id: string; endpoints: EndpointView[] }> {
     await this.tenantExists(this.pool, tenantId);
-    const r = await this.pool.query(`SELECT ${COLS} FROM webhook_endpoints WHERE tenant_id = $1 AND deleted_at IS NULL ORDER BY endpoint_id`, [tenantId]);
+    const r = await this.reads.read(`SELECT ${COLS} FROM webhook_endpoints WHERE tenant_id = $1 AND deleted_at IS NULL ORDER BY endpoint_id`, [tenantId], { route: 'endpoints.list', class: adminRead() });
     return { tenant_id: tenantId, endpoints: r.rows.map(endpointView) };
   }
 
@@ -165,18 +168,15 @@ export class EndpointsService {
    */
   async health(tenantId: string, id: string) {
     const ep = await this.get(tenantId, id); // 404 for an unknown / deleted endpoint
-    const b = await this.pool.query(
+    const b = await this.reads.read(
       `SELECT instance, state, consecutive_failures, cooldown_ms, half_open_at, changed_at FROM endpoint_breaker_state WHERE endpoint_id = $1 ORDER BY instance`,
-      [id],
-    );
-    const d = await this.pool.query(
+      [id], { route: 'endpoints.health_breakers', class: 'tolerant' });
+    const d = await this.reads.read(
       `SELECT status, count(*)::int AS n, max(updated_at) AS last FROM action_log WHERE endpoint_id = $1 AND updated_at > now() - interval '1 hour' GROUP BY status`,
-      [id],
-    );
-    const last = await this.pool.query(
+      [id], { route: 'endpoints.health_deliveries', class: 'tolerant' });
+    const last = await this.reads.read(
       `SELECT last_status_code, last_error, updated_at FROM action_log WHERE endpoint_id = $1 AND last_error IS NOT NULL ORDER BY updated_at DESC LIMIT 1`,
-      [id],
-    );
+      [id], { route: 'endpoints.health_last_error', class: 'tolerant' });
     const rank = { closed: 0, 'half-open': 1, open: 2 } as Record<string, number>;
     const worst = b.rows.reduce((w: string, r: any) => (rank[r.state] > rank[w] ? r.state : w), 'closed');
     return {
@@ -190,7 +190,7 @@ export class EndpointsService {
 
   async get(tenantId: string, id: string): Promise<EndpointView> {
     await this.tenantExists(this.pool, tenantId);
-    const r = ENDPOINT_ID_RE.test(id) ? await this.pool.query(ONE_SQL, [tenantId, id]) : { rows: [] };
+    const r = ENDPOINT_ID_RE.test(id) ? await this.reads.read(ONE_SQL, [tenantId, id], { route: 'endpoints.get', class: adminRead() }) : { rows: [] };
     if (!r.rows[0]) throw new NotFoundException(`unknown endpoint ${id}`);
     return endpointView(r.rows[0]);
   }

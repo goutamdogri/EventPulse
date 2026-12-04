@@ -25,6 +25,7 @@ import { AlertsController } from './alerts/alerts.controller.js';
 import { AlertsService } from './alerts/alerts.service.js';
 import { USAGE_REDIS, UsageService } from './usage/usage.service.js';
 import { ReplicationService } from './replication.service.js';
+import { READ_ROUTER } from './common/reads.js';
 
 @Module({
   imports: [ConfigModule, DbModule],
@@ -41,6 +42,8 @@ import { ReplicationService } from './replication.service.js';
     UsageService,
     AlertsService,
     ReplicationService,
+    // S6-F2: every read goes through the router (common/reads.ts)
+    { provide: READ_ROUTER, inject: [ReplicationService], useFactory: (r: ReplicationService) => r.reads.router },
     {
       // S5-F3: the main Redis (ep-main), read only, for the usage counters ingest-api writes.
       provide: USAGE_REDIS,

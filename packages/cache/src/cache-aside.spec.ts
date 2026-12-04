@@ -244,6 +244,38 @@ describe('cross-node lease', () => {
   });
 });
 
+describe('LoadContext.minVersion (S6-F2: loaders that may read a lagging replica)', () => {
+  it('the loader is told the highest version announced by invalidations of that key on this node', async () => {
+    const seen: number[] = [];
+    const c = cache(async (key, ctx) => {
+      seen.push(ctx.minVersion);
+      return { value: { name: key }, version: Math.max(ctx.minVersion, 1) };
+    });
+    await c.get('acme');
+    await c.invalidate('acme', 7);
+    await c.get('acme');
+    await c.invalidate('acme', 5); // an older (reordered) event does not lower it
+    await c.get('acme');
+    await c.invalidate('acme', null, 'manual'); // unversioned: no new requirement
+    await c.get('acme');
+    await c.get('other');
+    expect(seen).toEqual([0, 7, 7, 7, 0]);
+  });
+
+  it('a loader that honours it never returns the replaced version, so the caller is not served it either', async () => {
+    const replicaVersion = 4; // the replica has not replayed the write yet
+    const primaryVersion = 5;
+    const c = cache(async (key, ctx) => {
+      const v = replicaVersion >= ctx.minVersion ? replicaVersion : primaryVersion; // what ReadRouter minVersion does
+      return { value: { name: `${key}@${v}` }, version: v };
+    });
+    expect(await c.get('acme')).toEqual({ name: 'acme@4' });
+    await c.invalidate('acme', 5);
+    expect(await c.get('acme')).toEqual({ name: 'acme@5' });
+    expect((await c.peek('acme')).l1?.ver).toBe(5);
+  });
+});
+
 describe('version-guarded populate (lost-update race)', () => {
   it('a slow load of version 4 that finishes after invalidate(5) is returned but not cached, in L1 or L2', async () => {
     const l2 = new MemoryL2();

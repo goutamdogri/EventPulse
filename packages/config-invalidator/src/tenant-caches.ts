@@ -10,7 +10,8 @@
 //
 // The invalidator starts in the background and retries: a node whose consumer is not running yet still serves, with
 // the TTL as the staleness bound, and its first caught-up probe flushes L1.
-import { createPool } from '@eventpulse/pg';
+import { createPool, createReplicaReads } from '@eventpulse/pg';
+import type { ReadRoutingConfig, ReplicaReads } from '@eventpulse/pg';
 import pg from 'pg';
 import type { Registry } from '@prometheus-io/client';
 import { CacheMetrics, redisL2 } from '@eventpulse/cache';
@@ -31,6 +32,8 @@ import { InvalidationMetrics } from './metrics.js';
 export interface TenantCachesOptions {
   service: string;
   databaseUrl?: string;
+  /** S6-F2: the replica for tolerant loads (packages/pg readRoutingFromEnv); absent = every load on the primary. */
+  readRouting?: ReadRoutingConfig;
   /** Connections of the cache's origin pool (CACHE_PG_POOL_MAX, default 4). */
   pgPoolMax?: number;
   authSource: AuthSource;
@@ -56,6 +59,8 @@ export class TenantCacheUnavailableError extends Error {
 
 export class TenantCaches {
   readonly pool?: pg.Pool;
+  /** S6-F2: the cache origin's reads (replica when fresh, primary otherwise). */
+  readonly reads?: ReplicaReads;
   readonly redis?: Redis;
   readonly cfgCache?: CacheAside<TenantConfig>;
   readonly keyCache?: CacheAside<string>;
@@ -76,8 +81,17 @@ export class TenantCaches {
       this.redis.on('error', () => undefined);
     }
     const deps = { l2: this.redis ? redisL2(this.redis) : undefined, metrics };
-    if (this.pool && o.cfg) this.cfgCache = createTenantConfigCache(this.pool, o.shared, o.cfg, deps);
-    if (this.pool && o.authSource === 'postgres') this.keyCache = createApiKeyCache(this.pool, o.shared, o.keys, deps);
+    if (this.pool) {
+      this.reads = createReplicaReads({
+        service: `${o.service}-cache`,
+        primary: this.pool,
+        config: o.readRouting ?? { maxLagMs: 0, probeMs: 1_000 },
+        registry: o.registry,
+        poolMax: o.pgPoolMax ?? 4,
+      });
+    }
+    if (this.reads && o.cfg) this.cfgCache = createTenantConfigCache(this.reads.router, o.shared, o.cfg, deps);
+    if (this.reads && o.authSource === 'postgres') this.keyCache = createApiKeyCache(this.reads.router, o.shared, o.keys, deps);
     this.resolver = resolverFor(o.authSource, { pool: this.pool, apiKeys: o.apiKeys, cache: this.keyCache });
     if (o.invalidator.enabled && (this.cfgCache || this.keyCache)) {
       this.invalidator = new ConfigInvalidator({
@@ -96,6 +110,7 @@ export class TenantCaches {
 
   /** Start the invalidation consumer in the background; retried every 5 s until it runs. */
   start(): void {
+    this.reads?.start(); // S6-F2: the replica lag probe (idempotent)
     if (!this.invalidator || this.stopped) return;
     this.invalidator.start().then(
       () => {
@@ -118,6 +133,7 @@ export class TenantCaches {
     this.cfgCache?.close();
     this.keyCache?.close();
     if (this.redis) await closeRedis(this.redis).catch(() => undefined);
+    await this.reads?.stop();
     await this.pool?.end().catch(() => undefined);
   }
 
@@ -136,13 +152,14 @@ export class TenantCaches {
     return cache.peek(k);
   }
 
-  stats(): { caches: CacheStats[]; l2: string; invalidator: ReturnType<ConfigInvalidator['status']> | null; invalidatorStartError?: string; lostInvalidationBoundMs?: number } {
+  stats(): { caches: CacheStats[]; l2: string; invalidator: ReturnType<ConfigInvalidator['status']> | null; invalidatorStartError?: string; lostInvalidationBoundMs?: number; replica: unknown } {
     return {
       caches: [this.cfgCache, this.keyCache].filter((c): c is CacheAside<any> => !!c).map((c) => c.stats()),
       l2: this.redis ? this.redis.status : 'off',
       invalidator: this.invalidator?.status() ?? null,
       invalidatorStartError: this.startError,
       lostInvalidationBoundMs: this.o.cfg ? lostInvalidationBoundMs(this.o.cfg) : undefined,
+      replica: this.reads?.probe ? { maxLagMs: this.o.readRouting?.maxLagMs, ...this.reads.probe.current } : null,
     };
   }
 }

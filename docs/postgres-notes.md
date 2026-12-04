@@ -105,3 +105,72 @@ Operations (promotion, fencing, rebuilding, lag): [runbooks/failover.md](runbook
   the same exporter scrapes shards and the directory too.
 - **PgBouncer during a promotion** holds clients (`PAUSE` / `RESUME`) and `server_login_retry = 1`: with the default
   (15 s) PgBouncer kept failing clients with a cached login error for 15 s after it had already been repointed.
+
+## Read routing (S6-F2, step 2b)
+
+`packages/pg` `ReadRouter`: every read that may use the replica names its call site (`route`) and its class.
+
+- **primary**: always the primary.
+- **tolerant**: the replica when it is fresh enough, else the primary. Before the query: a replica is configured
+  (`DATABASE_URL_REPLICA`, default PgBouncer `<db>_ro`; `READ_REPLICA=off` turns it off), the lag probe has a reading
+  younger than 3 × `LAG_PROBE_MS`, and that reading is ≤ `REPLICA_MAX_LAG_MS` (3000). After the query, the replica's
+  answer is replaced by a primary read when the replica errored (`replica_error`), when it found nothing and the call
+  site sets `primaryOnEmpty` (`not_found`), when its row's version is below the caller's `minVersion`
+  (`min_version`), or when the call site's `accept()` refuses it (`rejected`).
+- **admin**: admin-api's own resources: primary by default (read-your-writes), tolerant for a request with
+  `?consistency=eventual` (anything else than `strong` / `eventual` is a 400).
+
+`REPLICA_MAX_LAG_MS` must stay above the heartbeat interval: the probe's reading is an upper bound that includes up to
+one interval (about 1 s when healthy).
+
+**The min-version path (cache populate race).** A `config.changed` invalidation for version N reaches a node before
+the replica has replayed N. Without care, the cache's next miss reads N-1 from the replica; the version guard (Stage 5)
+refuses to cache it, but the caller is still served N-1, and every miss repeats that until the replica catches up.
+Now the cache passes the highest invalidated version to its loader (`packages/cache` `LoadContext.minVersion`) and the
+loader asks the router for at least that version: N-1 from the replica is replaced by a primary read.
+
+Every HTTP response of admin-api and query-api that read Postgres carries `X-EP-Read-Source: primary | replica | mixed`
+(absent when nothing was read from Postgres, e.g. served from cache). Metric:
+`ep_pg_read_route_total{service,route,class,target,reason}` (dashboard `stage-6/replica.json`, row *Read routing*).
+
+### Every routed read
+
+Kept in sync with the code by `tests/sharding/test/read-routes.spec.ts` (a route in the code missing here, or listed
+here and gone from the code, fails it).
+
+| Route | Where | Class | Checks after a replica read | Why |
+| --- | --- | --- | --- | --- |
+| `cfg.snapshot` | packages/tenant-config (ingest-api config cache origin) | tolerant | minVersion (invalidation), primaryOnEmpty | Cached anyway; min-version closes the populate race; a new tenant is found at once |
+| `auth.api_key` | packages/tenant-auth (ingest-api, query-api key cache origin) | tolerant | minVersion (invalidation), primaryOnEmpty | A just-created key authenticates at once; a revocation the replica has not replayed is read from the primary |
+| `tenant_config.get` | admin-api | admin | | read-your-writes |
+| `limits.tenant_exists` | admin-api | admin | primaryOnEmpty | a tenant created a moment ago is not a 404 |
+| `limits.get` | admin-api | admin | | read-your-writes |
+| `rules.tenant_exists` | admin-api | admin | primaryOnEmpty | as above |
+| `rules.list` | admin-api | admin | | read-your-writes |
+| `rules.get` | admin-api | admin | | read-your-writes |
+| `endpoints.list` | admin-api | admin | | read-your-writes |
+| `endpoints.get` | admin-api | admin | | read-your-writes |
+| `api_keys.tenant_exists` | admin-api | admin | primaryOnEmpty | as above |
+| `api_keys.list` | admin-api | admin | | read-your-writes |
+| `usage.tenant_exists` | admin-api (usage dashboard) | tolerant | primaryOnEmpty | dashboard; a new tenant is not a 404 |
+| `alerts.tenant_exists` | admin-api (alerts dashboard) | tolerant | primaryOnEmpty | as above |
+| `alerts.rules` | admin-api | tolerant | | dashboard: seconds of staleness are fine |
+| `alerts.current` | admin-api | tolerant | | dashboard |
+| `alerts.transitions` | admin-api | tolerant | | dashboard (history) |
+| `endpoints.health_breakers` | admin-api (endpoint health) | tolerant | | dashboard |
+| `endpoints.health_deliveries` | admin-api | tolerant | | dashboard |
+| `endpoints.health_last_error` | admin-api | tolerant | | dashboard |
+| `notifier.endpoint` | notifier (endpoint cache origin) | dynamic: primary right after this call folded in a secret rotation, else tolerant | minVersion (endpoint version from the invalidation), primaryOnEmpty, accept: no rotation due | Signing must never use a secret the primary already dropped |
+| `notifier.is_delivered` | notifier | primary | | the dedup decision must see the latest delivery |
+| `notifier.action_concurrency` | notifier | tolerant | | a cap changed seconds ago may apply a moment later |
+| `notifier.dlq_sizes` | notifier | tolerant | | a gauge |
+
+### Reads that are not routed (primary by construction)
+
+| Component | Reads | Why primary |
+| --- | --- | --- |
+| admin-api `TenantWriteService` and every write path | inside the write transaction | the transaction is on the primary |
+| admin-api `endpoints.tenantExists` helper, readyz | request pool | before a write (create / update) or a primary health check |
+| rule-engine (`RuleStore`: rule reload, alert state, offsets) | primary pool | a rule reload must match the `config.changed` it reacts to; offsets and alert state are written in the same transactions |
+| outbox-relay, processor (checkpoints), sink-clickhouse (DLQ) | primary pool | writers and control paths |
+| notifier writes (`action_log`, breakers, audit, auto-disable) | primary pool | writes |

@@ -18,6 +18,7 @@ export function createTenantCaches(cfg: AppConfig, m: QueryMetrics): TenantCache
   return new TenantCaches({
     service: 'query-api',
     databaseUrl: cfg.auth.databaseUrl,
+    readRouting: cfg.auth.readRouting, // S6-F2
     pgPoolMax: cfg.cache.pgPoolMax,
     authSource: cfg.auth.source,
     apiKeys: cfg.auth.apiKeys,

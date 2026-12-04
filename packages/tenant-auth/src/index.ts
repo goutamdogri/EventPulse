@@ -15,6 +15,7 @@
 
 import { createHash } from 'node:crypto';
 import type { Pool } from 'pg';
+import type { ReadRouter } from '@eventpulse/pg';
 import { CacheAside, envNumber, sharedCacheOptions } from '@eventpulse/cache';
 import type { CacheDeps, CacheEnvConfig } from '@eventpulse/cache';
 
@@ -85,7 +86,29 @@ export function apiKeyCacheConfigFromEnv(env: Env = process.env): ApiKeyCacheCon
  * key:{sha256(key)} -> tenant id | null. Stale-while-error is off: a key must never outlive a failing store.
  * ttlMs 0 = no caching (no L1, no L2; single-flight and the origin cap still apply): every request reads Postgres.
  */
-export function createApiKeyCache(pool: Pick<Pool, 'query'>, shared: CacheEnvConfig, c: ApiKeyCacheConfig, deps: CacheDeps = {}, clock?: { now(): number }): CacheAside<string> {
+/** Anything with packages/pg ReadRouter's read(). */
+export type KeyReads = Pick<ReadRouter, 'read'>;
+const isReads = (q: Pick<Pool, 'query'> | KeyReads): q is KeyReads => typeof (q as KeyReads).read === 'function';
+
+/**
+ * S6-F2: with a ReadRouter the lookup is a TOLERANT read (route auth.api_key) that
+ *   - confirms "no such key" on the primary (a key created a moment ago must authenticate at once), and
+ *   - never accepts a tenant version older than the last invalidation announced (a revocation the replica has not
+ *     replayed yet is read from the primary).
+ */
+async function keyRow(q: Pick<Pool, 'query'> | KeyReads, hash: string, minVersion: number): Promise<Record<string, any> | undefined> {
+  if (!isReads(q)) return (await q.query(API_KEY_SQL, [hash])).rows[0];
+  const r = await q.read(API_KEY_SQL, [hash], {
+    route: 'auth.api_key',
+    class: 'tolerant',
+    minVersion,
+    versionOf: (row: Record<string, any>) => Number(row.config_version ?? 0),
+    primaryOnEmpty: true,
+  });
+  return r.rows[0] as Record<string, any> | undefined;
+}
+
+export function createApiKeyCache(pool: Pick<Pool, 'query'> | KeyReads, shared: CacheEnvConfig, c: ApiKeyCacheConfig, deps: CacheDeps = {}, clock?: { now(): number }): CacheAside<string> {
   const off = c.ttlMs === 0;
   return new CacheAside<string>(
     {
@@ -98,9 +121,8 @@ export function createApiKeyCache(pool: Pick<Pool, 'query'>, shared: CacheEnvCon
       staleMaxAgeMs: 0,
       refreshAhead: false,
       clock,
-      load: async (hash) => {
-        const r = await pool.query(API_KEY_SQL, [hash]);
-        const row = r.rows[0];
+      load: async (hash, ctx) => {
+        const row = await keyRow(pool, hash, ctx.minVersion);
         if (!row) return null;
         return { value: row.revoked ? null : (row.tenant_id as string), version: Number(row.config_version ?? 0) };
       },

@@ -81,6 +81,14 @@ REPLICA = dashboard("ep-stage6-replica", "EventPulse Stage 6 - Core read replica
         {"title": "Lag seen by the services (app-side probe, s)", "unit": "s", "desc": "ep_pg_replica_observed_lag_seconds: what the read router compares with REPLICA_MAX_LAG_MS (step 2b). probe_up 0 = probe failing or the replica URL reaches a primary.",
          "targets": [q("max by (service) (ep_pg_replica_observed_lag_seconds)", "{{service}}"), q("min by (service) (ep_pg_replica_probe_up)", "probe up {{service}}")]},
     ]),
+    ("Read routing (step 2b)", [
+        {"title": "Reads by target and reason (/s)", "unit": "reqps", "stack": True, "desc": "ep_pg_read_route_total: replica ok = served by the replica; primary with lag / probe_down / no_replica = the replica was skipped; min_version / not_found / rejected / replica_error = the replica answered but the primary was read instead.",
+         "targets": [q("sum by (target, reason) (rate(ep_pg_read_route_total[1m]))", "{{target}} {{reason}}")]},
+        {"title": "Share of tolerant reads served by the replica", "unit": "percentunit",
+         "targets": [q('sum by (service) (rate(ep_pg_read_route_total{class="tolerant",target="replica"}[5m])) / clamp_min(sum by (service) (rate(ep_pg_read_route_total{class="tolerant"}[5m])), 1e-9)', "{{service}}")]},
+        {"title": "Freshness fallbacks by route (/min)", "w": 24, "desc": "The replica answered, but older than the caller needed (min_version), nothing for a lookup of something just created (not_found), refused by the call site (rejected), or failed (replica_error).",
+         "targets": [q('60 * sum by (route, reason) (rate(ep_pg_read_route_total{reason=~"min_version|not_found|rejected|replica_error"}[5m]))', "{{route}} {{reason}}")]},
+    ]),
     ("Slots and conflicts", [
         {"title": "WAL retained by each slot", "unit": "bytes", "desc": "Alert ReplicationSlotWalRetainedHigh above 1 GiB; the slot is invalidated at max_slot_wal_keep_size (4 GB).",
          "targets": [q("max by (slot_name) (pg_replication_slots_pg_wal_lsn_diff)", "{{slot_name}}")]},

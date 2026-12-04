@@ -24,6 +24,7 @@ export function createTenantCaches(cfg: AppConfig, registry: Registry, redisMetr
   return new TenantCaches({
     service: 'ingest-api',
     databaseUrl: cfg.auth.databaseUrl,
+    readRouting: cfg.auth.readRouting, // S6-F2
     pgPoolMax: cfg.cache.pgPoolMax,
     authSource: cfg.auth.source,
     apiKeys: cfg.apiKeys,

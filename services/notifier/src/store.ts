@@ -2,6 +2,8 @@
 // the auto-disable of a gone endpoint (one admin-style write: endpoint row + config.changed through the outbox).
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
+import { primaryOnlyRouter } from '@eventpulse/pg';
+import type { ReadRouter } from '@eventpulse/pg';
 import { CONTENT_TYPE_CONFIG_AVRO, HEADER_EVENT_ID, HEADER_KIND, HEADER_VERSION, enqueue } from '@eventpulse/outbox';
 import type { ConfigChangedSerde } from '@eventpulse/outbox';
 import { limitsForEvent, loadTenantSnapshot } from '@eventpulse/tenant-config';
@@ -31,14 +33,26 @@ export type LogStatus = 'delivering' | 'delivered' | 'failed' | 'dlq';
 
 const ENDPOINT_COLS = 'endpoint_id, tenant_id, url, description, enabled, max_concurrency, timeout_ms, version, created_at, updated_at';
 
+const ENDPOINT_ROW_SQL =
+  'SELECT endpoint_id, tenant_id, url, enabled, deleted_at, timeout_ms, max_concurrency, version, secret_enc, secret_next_enc, secret_overlap_until FROM webhook_endpoints WHERE endpoint_id = $1';
+
+/** S5-F9 + S6-F2: a row whose rotation overlap is over but not folded in yet (the replica may not have the promotion). */
+const promotionDue = (x: { secret_next_enc: unknown; secret_overlap_until: Date | null } | undefined, now = Date.now()) =>
+  !!x && x.secret_next_enc !== null && x.secret_overlap_until !== null && x.secret_overlap_until.getTime() <= now;
+
 export class NotifierStore {
+  readonly reads: ReadRouter;
   constructor(
     readonly pool: pg.Pool,
     private readonly configTopic: string,
     private readonly configSerde: ConfigChangedSerde | null,
     /** S5-F9: WEBHOOK_SECRET_KEY, to decrypt the endpoints' signing secrets. */
     private readonly masterKey: MasterKey | null = null,
-  ) {}
+    /** S6-F2: read routing (packages/pg); default every read on the primary. */
+    reads?: ReadRouter,
+  ) {
+    this.reads = reads ?? primaryOnlyRouter('notifier', pool);
+  }
 
   /**
    * One delivery attempt begins: insert the log row, or bump attempts on an existing one, unless it is delivered
@@ -73,7 +87,8 @@ export class NotifierStore {
 
   /** Is this action delivered already? (a duplicate message, or a retry copy whose key was delivered meanwhile) */
   async isDelivered(key: string): Promise<boolean> {
-    const r = await this.pool.query(`SELECT 1 FROM action_log WHERE idempotency_key = $1 AND status = 'delivered'`, [key]);
+    // primary: the dedup decision must see the latest delivery (a replica behind it would re-deliver)
+    const r = await this.reads.read(`SELECT 1 FROM action_log WHERE idempotency_key = $1 AND status = 'delivered'`, [key], { route: 'notifier.is_delivered', class: 'primary' });
     return (r.rowCount ?? 0) > 0;
   }
 
@@ -108,7 +123,8 @@ export class NotifierStore {
 
   /** tenant_limits.action_concurrency (default when the tenant has no row). */
   async actionConcurrency(tenantId: string, def: number): Promise<number> {
-    const r = await this.pool.query('SELECT action_concurrency FROM tenant_limits WHERE tenant_id = $1', [tenantId]);
+    // tolerant: a cap that changed seconds ago may apply a moment later (it is also cached by the caller)
+    const r = await this.reads.read('SELECT action_concurrency FROM tenant_limits WHERE tenant_id = $1', [tenantId], { route: 'notifier.action_concurrency', class: 'tolerant' });
     return r.rows[0] ? Number(r.rows[0].action_concurrency) : def;
   }
 
@@ -125,16 +141,28 @@ export class NotifierStore {
 
   /** Dead letters of the actions DLQ not replayed yet (ep_notifier_dlq_size / _oldest_age_seconds). */
   async dlqSizes(dlqTopic: string): Promise<{ size: number; oldestAgeS: number }> {
-    const r = await this.pool.query(`SELECT count(*)::int AS n, coalesce(extract(epoch FROM now() - min(first_failed_at)), 0) AS age FROM dlq_meta WHERE dlq_topic = $1 AND replayed_at IS NULL`, [dlqTopic]);
+    // tolerant: a gauge
+    const r = await this.reads.read(`SELECT count(*)::int AS n, coalesce(extract(epoch FROM now() - min(first_failed_at)), 0) AS age FROM dlq_meta WHERE dlq_topic = $1 AND replayed_at IS NULL`, [dlqTopic], { route: 'notifier.dlq_sizes', class: 'tolerant' });
     return { size: r.rows[0].n, oldestAgeS: Number(r.rows[0].age) };
   }
 
-  async loadEndpoint(endpointId: string): Promise<EndpointRow | null> {
-    await this.promoteSecret(endpointId); // S5-F9: a finished rotation overlap is folded in first (lazy drop of the old secret)
-    const r = await this.pool.query(
-      'SELECT endpoint_id, tenant_id, url, enabled, deleted_at, timeout_ms, max_concurrency, version, secret_enc, secret_next_enc, secret_overlap_until FROM webhook_endpoints WHERE endpoint_id = $1',
-      [endpointId],
-    );
+  /**
+   * S6-F2: route notifier.endpoint. Tolerant (the replica when fresh), but:
+   *   - never older than minVersion (the endpoint version the last config.changed announced: the cache passes it),
+   *   - an unknown endpoint is confirmed on the primary (created a moment ago),
+   *   - after this call folded in a rotation (promoteSecret wrote), or when the replica's row shows a rotation that is
+   *     due, the primary is read: signing must never use a secret the primary has already dropped.
+   */
+  async loadEndpoint(endpointId: string, minVersion = 0): Promise<EndpointRow | null> {
+    const promoted = await this.promoteSecret(endpointId); // S5-F9: a finished rotation overlap is folded in first (lazy drop of the old secret)
+    const r = await this.reads.read<Record<string, any>>(ENDPOINT_ROW_SQL, [endpointId], {
+      route: 'notifier.endpoint',
+      class: promoted ? 'primary' : 'tolerant',
+      minVersion,
+      versionOf: (row) => Number(row.version),
+      primaryOnEmpty: true,
+      accept: (rows) => !promotionDue(rows[0] as never),
+    });
     const x = r.rows[0];
     if (!x) return null;
     const dec = (b: Buffer | null) => {

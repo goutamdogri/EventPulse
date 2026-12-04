@@ -1,4 +1,6 @@
 import { Global, Module } from '@nestjs/common';
+import { readRoutingFromEnv } from '@eventpulse/pg';
+import type { ReadRoutingConfig } from '@eventpulse/pg';
 import {
   KEY_MODES,
   TOPIC_EVENTS_RAW,
@@ -128,7 +130,7 @@ export interface AppConfig {
   port: number;
   apiKeys: Map<string, string>; // key -> tenant (static, AUTH_SOURCE=env or the fallback)
   /** S4-F8 (packages/tenant-auth): env = API_KEYS only (default); postgres = api_keys (DATABASE_URL), API_KEYS as fallback. */
-  auth: { source: AuthSource; databaseUrl?: string; cacheTtlMs: number };
+  auth: { source: AuthSource; databaseUrl?: string; cacheTtlMs: number; /** S6-F2: cache origin reads on the replica when fresh */ readRouting: ReadRoutingConfig };
   /**
    * S5-F5 (packages/cache, packages/config-invalidator): tenant config (cfg:{tenant}) and API keys (key:{sha256})
    * through L1 + redis-cache, invalidated by config.changed. Needs DATABASE_URL; without it only API_KEYS work.
@@ -250,7 +252,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   return {
     port: envInt(env, 'PORT', 8000, 0),
     apiKeys,
-    auth: { source: authSource, databaseUrl: env.DATABASE_URL || undefined, cacheTtlMs: envInt(env, 'AUTH_CACHE_TTL_MS', 30_000, 0) },
+    auth: { source: authSource, databaseUrl: env.DATABASE_URL || undefined, cacheTtlMs: envInt(env, 'AUTH_CACHE_TTL_MS', 30_000, 0), readRouting: readRoutingFromEnv(env) },
     cache: {
       shared: cacheConfigFromEnv(env),
       cfg: tenantConfigCacheConfigFromEnv(env),

@@ -7,7 +7,7 @@
 //   GET|POST|DELETE /debug/faults   fault injector (only with DEBUG_FAULTS=true)
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { createPool } from '@eventpulse/pg';
+import { createPool, createReplicaReads } from '@eventpulse/pg';
 import { CacheAside } from '@eventpulse/cache';
 import { FaultConfigError, FaultInjector, describeCrash } from '@eventpulse/fault-injector';
 import { createKafka } from '@eventpulse/kafka-config';
@@ -33,7 +33,9 @@ pool.on('error', (e) => console.error('[pg idle client error]', e.message));
 const registry = new RegistryClient({ url: cfg.registryUrl, timeoutMs: 3_000 });
 const serde = new RecordSerde<ActionRecord>(registry, { subject: SUBJECT_ACTIONS_PENDING, schema: latestSchema(SUBJECT_ACTIONS_PENDING).parsed });
 const configSerde = new ConfigChangedSerde(registry);
-const store = new NotifierStore(pool, cfg.configTopic, configSerde, cfg.webhookSecretKey);
+// S6-F2: tolerant reads (endpoint lookups, gauges) on the replica when fresh; every write on the primary pool
+const replicaReads = createReplicaReads({ service: 'notifier', primary: pool, config: cfg.readRouting, registry: metrics.registry });
+const store = new NotifierStore(pool, cfg.configTopic, configSerde, cfg.webhookSecretKey, replicaReads.router);
 // The endpoint cache: in process (L1 only), ep:{endpoint_id}, versioned by webhook_endpoints.version.
 const endpoints = new CacheAside<EndpointRow>({
   name: 'ep',
@@ -49,8 +51,8 @@ const endpoints = new CacheAside<EndpointRow>({
   originQueueTimeoutMs: 2_000,
   originTimeoutMs: 2_000,
   staleRetryMs: 1_000,
-  load: async (id) => {
-    const r = await store.loadEndpoint(id);
+  load: async (id, ctx) => {
+    const r = await store.loadEndpoint(id, ctx.minVersion);
     return r ? { value: r, version: r.version } : null;
   },
 });
@@ -133,6 +135,7 @@ async function shutdown(signal: string) {
   server.close();
   await notifier.stop();
   await Promise.all([tierProducer.disconnect().catch(() => undefined), dlqSink.disconnect().catch(() => undefined)]);
+  await replicaReads.stop();
   await pool.end().catch(() => undefined);
   process.exit(0);
 }
@@ -146,6 +149,7 @@ server.listen(cfg.port, '0.0.0.0', () => {
 void (async () => {
   await configSerde.init().catch(() => undefined); // only needed to emit (auto-disable); decode works without it
   await Promise.all([tierProducer.connect(), dlqSink.connect()]);
+  replicaReads.start();
   await notifier.start();
   log('[notifier] consuming');
 })().catch((e) => {

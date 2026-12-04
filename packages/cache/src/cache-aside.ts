@@ -297,7 +297,8 @@ export class CacheAside<T> {
     }
     const t0 = performance.now();
     const c0 = this.clock.now();
-    const load = Promise.resolve().then(() => this.o.load(key));
+    const minVersion = this.guards.peek(key)?.minVer ?? 0; // S6-F2: the loader may read a lagging replica
+    const load = Promise.resolve().then(() => this.o.load(key, { minVersion }));
     const settled = load.finally(() => this.releaseSlot());
     settled.catch(() => undefined);
     let timer: NodeJS.Timeout | undefined;

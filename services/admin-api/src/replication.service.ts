@@ -1,17 +1,17 @@
-// Stage 6 (step 2a, S6-F2): admin-api writes the replication heartbeat on the primary and probes the replica's lag.
+// Stage 6 (S6-F2): admin-api writes the replication heartbeat on the primary (step 2a) and routes its reads (step 2b).
 //
 //   HEARTBEAT_INTERVAL_MS   UPDATE replication_heartbeat every N ms on the primary (default 1000; 0 = off). Several
-//                           admin-api instances may all write: the last write wins, harmless. (Step 3b also runs one in
-//                           partition-maint, so the heartbeat does not depend on admin-api alone.)
-//   DATABASE_URL_REPLICA    the replica (default: DATABASE_URL's PgBouncer <db>_ro entry; none for a direct URL)
-//   LAG_PROBE_MS            probe the replica's staleness every N ms (default 1000; 0 = off)
+//                           admin-api instances may all write: the last write wins, harmless.
+//   DATABASE_URL_REPLICA / READ_REPLICA / REPLICA_MAX_LAG_MS / LAG_PROBE_MS
+//                           the replica, its lag probe and the ReadRouter (packages/pg createReplicaReads)
 //
-// The replica pool and the probe are what step 2b's read router uses for tolerant reads.
+// READ_ROUTER (common/reads.ts) is this service's router: every read of admin-api goes through it.
 
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { OnApplicationShutdown, OnModuleInit } from '@nestjs/common';
 import type { Pool } from 'pg';
-import { HeartbeatWriter, LagMetrics, ReplicaLagProbe, createPool } from '@eventpulse/pg';
+import { HeartbeatWriter, LagMetrics, ReadRouterMetrics, createReplicaReads } from '@eventpulse/pg';
+import type { ReplicaReads } from '@eventpulse/pg';
 import { CONFIG } from './config.js';
 import type { AppConfig } from './config.js';
 import { PG_POOL } from './db.module.js';
@@ -20,35 +20,39 @@ import { AdminMetrics } from './observability/metrics.js';
 @Injectable()
 export class ReplicationService implements OnModuleInit, OnApplicationShutdown {
   private readonly log = new Logger('Replication');
-  readonly replicaPool?: Pool;
   readonly heartbeat: HeartbeatWriter;
-  readonly probe?: ReplicaLagProbe;
+  readonly reads: ReplicaReads;
 
   constructor(@Inject(PG_POOL) primary: Pool, @Inject(CONFIG) private readonly cfg: AppConfig, metrics: AdminMetrics) {
     const lag = new LagMetrics(metrics.registry);
     this.heartbeat = new HeartbeatWriter(primary, 'admin-api', cfg.heartbeatIntervalMs, lag);
-    if (cfg.databaseUrlReplica) {
-      this.replicaPool = createPool({ url: cfg.databaseUrlReplica, name: 'admin-api:replica', max: cfg.pgPoolMax, queryTimeoutMs: cfg.pgStatementTimeoutMs, onIdleError: () => undefined });
-      this.probe = new ReplicaLagProbe(this.replicaPool, 'admin-api', cfg.lagProbeMs, lag);
-    }
+    this.reads = createReplicaReads({
+      service: 'admin-api',
+      primary,
+      config: cfg.readRouting,
+      metrics: { lag, router: new ReadRouterMetrics(metrics.registry) },
+      poolMax: cfg.pgPoolMax,
+      queryTimeoutMs: cfg.pgStatementTimeoutMs,
+    });
   }
 
   onModuleInit() {
     this.heartbeat.start();
-    this.probe?.start();
-    this.log.log(`heartbeat every ${this.cfg.heartbeatIntervalMs} ms; replica ${this.cfg.databaseUrlReplica ? `probe every ${this.cfg.lagProbeMs} ms` : 'not configured'}`);
+    this.reads.start();
+    const r = this.cfg.readRouting;
+    this.log.log(`heartbeat every ${this.cfg.heartbeatIntervalMs} ms; replica ${r.replicaUrl ? `on (max lag ${r.maxLagMs} ms, probe every ${r.probeMs} ms)` : 'off: every read on the primary'}`);
   }
 
   async onApplicationShutdown() {
     this.heartbeat.stop();
-    this.probe?.stop();
-    await this.replicaPool?.end().catch(() => undefined);
+    await this.reads.stop();
   }
 
   stats() {
+    const r = this.cfg.readRouting;
     return {
       heartbeat: { interval_ms: this.cfg.heartbeatIntervalMs, last_ok_at: this.heartbeat.lastOkAt, last_error: this.heartbeat.lastError },
-      replica: this.probe ? { probe_ms: this.cfg.lagProbeMs, ...this.probe.current } : null,
+      replica: this.reads.probe ? { max_lag_ms: r.maxLagMs, probe_ms: r.probeMs, ...this.reads.probe.current } : null,
     };
   }
 }

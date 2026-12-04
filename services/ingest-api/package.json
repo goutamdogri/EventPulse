@@ -31,6 +31,7 @@
     "@eventpulse/fault-injector": "workspace:*",
     "@eventpulse/idempotency": "workspace:*",
     "@eventpulse/kafka-config": "workspace:*",
+    "@eventpulse/pg": "workspace:*",
     "@eventpulse/ratelimit": "workspace:*",
     "@eventpulse/redis": "workspace:*",
     "@eventpulse/retry": "workspace:*",

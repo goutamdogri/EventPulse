@@ -9,12 +9,13 @@
 // Every write: TenantWriteService (tenant lock, the row, a config.changed with kind rule and the rule as the API
 // returns it; a delete carries deleted=true and no entity). The tenant lock also makes the max_rules count exact:
 // two concurrent creates of one tenant cannot both see room for one more.
+import { READ_ROUTER, adminRead } from '../common/reads.js';
+import type { ReadRouter } from '@eventpulse/pg';
 import { ConflictException, Inject, Injectable, NotFoundException, PreconditionFailedException } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
 import { RULE_ID_RE, newRuleId, parseRule } from '@eventpulse/rules';
 import type { RuleDefinition } from '@eventpulse/rules';
 import { effectiveLimits } from '@eventpulse/tenant-config';
-import { PG_POOL } from '../db.module.js';
 import { invalid, isPlainObject } from '../common/http.js';
 import { TenantWriteService } from '../common/tenant-write.service.js';
 import { ifMatchOk } from '../tenant-config/if-match.js';
@@ -37,27 +38,26 @@ function parseBody(body: unknown): { def: RuleDefinition; enabled: boolean | und
 @Injectable()
 export class RulesService {
   constructor(
-    @Inject(PG_POOL) private readonly pool: Pool,
+    @Inject(READ_ROUTER) private readonly reads: ReadRouter,
     private readonly writer: TenantWriteService,
   ) {}
 
   private async tenantExists(tenantId: string) {
-    const t = await this.pool.query('SELECT 1 FROM tenants WHERE tenant_id = $1', [tenantId]);
+    const t = await this.reads.read('SELECT 1 FROM tenants WHERE tenant_id = $1', [tenantId], { route: 'rules.tenant_exists', class: adminRead(), primaryOnEmpty: true });
     if (t.rowCount === 0) throw new NotFoundException(`unknown tenant ${tenantId}`);
   }
 
   async list(tenantId: string, enabled: boolean | undefined): Promise<{ tenant_id: string; rules: RuleView[] }> {
     await this.tenantExists(tenantId);
-    const r = await this.pool.query(
+    const r = await this.reads.read(
       `SELECT ${RULE_COLS} FROM rules WHERE tenant_id = $1 AND deleted_at IS NULL AND ($2::boolean IS NULL OR enabled = $2) ORDER BY rule_id`,
-      [tenantId, enabled ?? null],
-    );
+      [tenantId, enabled ?? null], { route: 'rules.list', class: adminRead() });
     return { tenant_id: tenantId, rules: r.rows.map(ruleView) };
   }
 
   async get(tenantId: string, id: string): Promise<RuleView> {
     await this.tenantExists(tenantId);
-    const r = RULE_ID_RE.test(id) ? await this.pool.query(`SELECT ${RULE_COLS} FROM rules WHERE tenant_id = $1 AND rule_id = $2 AND deleted_at IS NULL`, [tenantId, id]) : { rows: [] };
+    const r = RULE_ID_RE.test(id) ? await this.reads.read(`SELECT ${RULE_COLS} FROM rules WHERE tenant_id = $1 AND rule_id = $2 AND deleted_at IS NULL`, [tenantId, id], { route: 'rules.get', class: adminRead() }) : { rows: [] };
     if (!r.rows[0]) throw new NotFoundException(`unknown rule ${id}`);
     return ruleView(r.rows[0]);
   }
