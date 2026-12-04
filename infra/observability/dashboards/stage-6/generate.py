@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage 6 dashboards, one per step that adds metrics (step 1: pgbouncer).
+"""Stage 6 dashboards, one per step that adds metrics (step 1: pgbouncer, step 2a: replica).
 
 Same rendering as stage-5/generate.py (Grafana 13, schemaVersion 39, datasource uid "prometheus"), reused from there so
 both stages look alike; tags say stage-6. Imported by hand like the other stage JSONs:
@@ -58,6 +58,37 @@ PGBOUNCER = dashboard("ep-stage6-pgbouncer", "EventPulse Stage 6 - PgBouncer (S6
     ]),
 ])
 
-for name, d in [("pgbouncer", PGBOUNCER)]:
+CORE = 'server=~"postgres(-replica)?:5432"'
+
+REPLICA = dashboard("ep-stage6-replica", "EventPulse Stage 6 - Core read replica and failover (S6-F2)",
+    "The core pair postgres / postgres-replica: who is primary, lag in seconds (heartbeat) and bytes (WAL), slot WAL, "
+    "replay conflicts, the services' own lag probe. scripts/pg-failover.sh, docs/runbooks/failover.md. S3.", [
+    ("Roles", [
+        {"title": "Primary / standby per node", "type": "stat", "w": 8, "desc": "ep_pg_replica_in_recovery: 0 = primary, 1 = standby. Two zeros = split brain (alert CoreSplitBrain).",
+         "targets": [q(f"ep_pg_replica_in_recovery{{{CORE}}}", "{{server}}")]},
+        {"title": "Standbys streaming", "type": "stat", "w": 8, "desc": "Connected standbys of the current primary (ReplicaNotStreaming when 0).",
+         "targets": [q('sum(ep_pg_replication_streaming{state="streaming"}) or vector(0)', "streaming")]},
+        {"title": "Heartbeat age per node (s)", "w": 8, "unit": "s", "desc": "now() - replication_heartbeat.ts on each node. Primary ~ the write interval (1 s); a rising primary age = nobody writes it (ReplicationHeartbeatStale).",
+         "targets": [q(f"ep_pg_heartbeat_age_seconds{{{CORE}}}", "{{role}} {{server}}")]},
+    ]),
+    ("Lag", [
+        {"title": "Replica lag, seconds (heartbeat)", "unit": "s", "desc": "ep:pg_replica_lag_seconds = replica heartbeat age - primary heartbeat age. ReplicaLagHigh above 5 s for 2 min.",
+         "targets": [q("ep:pg_replica_lag_seconds", "{{server}}")]},
+        {"title": "Replica lag, bytes (WAL sent but not replayed)", "unit": "bytes",
+         "targets": [q("ep:pg_replica_lag_bytes", "{{application_name}}")]},
+        {"title": "pg_stat_replication write / replay lag (s)", "unit": "s", "desc": "Measured by Postgres when WAL is applied; 0 when idle and caught up.",
+         "targets": [q("max by (application_name) (ep_pg_replication_replay_lag_seconds)", "replay {{application_name}}"), q("max by (application_name) (ep_pg_replication_write_lag_seconds)", "write {{application_name}}")]},
+        {"title": "Lag seen by the services (app-side probe, s)", "unit": "s", "desc": "ep_pg_replica_observed_lag_seconds: what the read router compares with REPLICA_MAX_LAG_MS (step 2b). probe_up 0 = probe failing or the replica URL reaches a primary.",
+         "targets": [q("max by (service) (ep_pg_replica_observed_lag_seconds)", "{{service}}"), q("min by (service) (ep_pg_replica_probe_up)", "probe up {{service}}")]},
+    ]),
+    ("Slots and conflicts", [
+        {"title": "WAL retained by each slot", "unit": "bytes", "desc": "Alert ReplicationSlotWalRetainedHigh above 1 GiB; the slot is invalidated at max_slot_wal_keep_size (4 GB).",
+         "targets": [q("max by (slot_name) (pg_replication_slots_pg_wal_lsn_diff)", "{{slot_name}}")]},
+        {"title": "Replica queries cancelled by replay (/min)", "desc": "pg_stat_database_conflicts on the standby: snapshot = vacuum removed rows a replica query needed (hot_standby_feedback off).",
+         "targets": [q(f"60 * rate(ep_pg_replica_conflicts_snapshot{{{CORE}}}[5m])", "snapshot {{server}}"), q(f"60 * rate(ep_pg_replica_conflicts_lock{{{CORE}}}[5m])", "lock {{server}}"), q(f"60 * rate(ep_pg_replica_conflicts_bufferpin{{{CORE}}}[5m])", "bufferpin {{server}}")]},
+    ]),
+])
+
+for name, d in [("pgbouncer", PGBOUNCER), ("replica", REPLICA)]:
     (HERE / f"{name}.json").write_text(json.dumps(d, indent=2) + "\n")
     print(f"wrote {name}.json: {sum(1 for p in d['panels'] if p['type'] != 'row')} panels")

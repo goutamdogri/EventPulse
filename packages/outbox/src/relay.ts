@@ -151,11 +151,15 @@ export interface RelayStats {
   retentionDeleted: number;
 }
 
+/** How often the relay retries LISTEN after losing its session (S6-F2). */
+export const RELISTEN_INTERVAL_MS = 5_000;
+
 export class PollingRelay {
   private stopping = false;
   private leader = false;
   private lockClient?: PoolClient;
   private listenClient?: PoolClient;
+  private lastListenAttempt = 0;
   private wake?: () => void;
   /** A NOTIFY arrived while a cycle was running: the next sleep returns at once instead of losing it. */
   private notified = false;
@@ -211,6 +215,7 @@ export class PollingRelay {
   private async run(): Promise<void> {
     if (this.opts.listen) await this.startListening();
     while (!this.stopping) {
+      await this.maybeRelisten();
       if (this.opts.mode === 'single' && !(await this.ensureLeader())) {
         await this.sleep(this.opts.standbyPollMs);
         continue;
@@ -282,19 +287,28 @@ export class PollingRelay {
         return false;
       }
     }
+    let c: PoolClient | undefined;
     try {
-      const c = await this.sessionPool.connect();
+      c = await this.sessionPool.connect();
+      // S6-F2: a checked-out client has no error listener of the pool's; one that errors while we wait on it (the
+      // server going away in a failover) must not take the process down with an unhandled 'error' event.
+      const onEarlyError = () => undefined;
+      c.on('error', onEarlyError);
       const got = (await c.query('SELECT pg_try_advisory_lock($1) AS ok', [this.opts.lockKey])).rows[0].ok === true;
       if (!got) {
+        c.off('error', onEarlyError);
         c.release();
         return false;
       }
-      c.on('error', () => void this.lostLeadership('lock session error'));
-      this.lockClient = c;
+      c.off('error', onEarlyError);
+      const lock = c;
+      lock.on('error', () => void this.lostLeadership('lock session error'));
+      this.lockClient = lock;
       this.setLeader(true);
       this.log(`[relay] leader (advisory lock ${this.opts.lockKey})`);
       return true;
     } catch (e) {
+      c?.release(true); // destroy: its session state (a half-taken lock?) is unknown
       this.log(`[relay] cannot try the leader lock: ${(e as Error).message}`);
       return false;
     }
@@ -330,20 +344,36 @@ export class PollingRelay {
   }
 
   private async startListening() {
+    this.lastListenAttempt = Date.now();
+    let c: PoolClient | undefined;
     try {
-      const c = await this.sessionPool.connect();
-      c.on('notification', () => {
+      c = await this.sessionPool.connect();
+      const client = c;
+      client.on('notification', () => {
         this.notified = true;
         this.wake?.();
       });
-      c.on('error', () => {
-        if (this.listenClient === c) this.listenClient = undefined; // polling still works; no LISTEN until restart
+      client.on('error', () => {
+        // polling still works; the run loop LISTENs again (S6-F2: after a failover the session is gone)
+        if (this.listenClient === client) {
+          this.listenClient = undefined;
+          client.release(true);
+        }
       });
-      await c.query(`LISTEN ${OUTBOX_CHANNEL}`);
-      this.listenClient = c;
+      await client.query(`LISTEN ${OUTBOX_CHANNEL}`);
+      this.listenClient = client;
     } catch (e) {
-      this.log(`[relay] LISTEN ${OUTBOX_CHANNEL} failed, polling only: ${(e as Error).message}`);
+      if (c && this.listenClient !== c) c.release(true);
+      this.log(`[relay] LISTEN ${OUTBOX_CHANNEL} failed, polling only for now: ${(e as Error).message}`);
     }
+  }
+
+  /** S6-F2: LISTEN again after the session was lost (failover), at most every RELISTEN_INTERVAL_MS. */
+  private async maybeRelisten() {
+    if (!this.opts.listen || this.listenClient || this.stopping) return;
+    if (Date.now() - this.lastListenAttempt < RELISTEN_INTERVAL_MS) return;
+    await this.startListening();
+    if (this.listenClient) this.log(`[relay] LISTEN ${OUTBOX_CHANNEL} again`);
   }
 
   private async maybeRetention() {

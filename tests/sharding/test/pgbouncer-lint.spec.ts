@@ -57,10 +57,14 @@ describe('PgBouncer transaction-mode lint (S6-F3)', () => {
 
   it('the session holders take their session from the session pool / URL', () => {
     const relay = sources.find((s) => s.file === 'packages/outbox/src/relay.ts')!.text;
-    expect(relay.match(/this\.sessionPool\.connect\(\)/g)?.length).toBe(2); // leader lock + LISTEN
-    // the lock query and the LISTEN follow a sessionPool connect, never a request-pool one
-    expect(relay).toMatch(/this\.sessionPool\.connect\(\);\s*\n\s*const got = \(await c\.query\('SELECT pg_try_advisory_lock/);
-    expect(relay).toMatch(/this\.sessionPool\.connect\(\);\s*\n\s*c\.on\('notification'/);
+    // the functions that take the leader lock and LISTEN get their client from sessionPool, never from the request pool
+    const body = (name: string) => relay.match(new RegExp(`private async ${name}\\(\\)[\\s\\S]*?\\n  }\\n`))?.[0] ?? '';
+    for (const [fn, needle] of [['ensureLeader', 'pg_try_advisory_lock'], ['startListening', 'LISTEN ']] as const) {
+      const b = body(fn);
+      expect(b, fn).toContain(needle);
+      expect(b, fn).toContain('this.sessionPool.connect()');
+      expect(b, fn).not.toContain('this.pool.connect()');
+    }
     const ruleMain = readFileSync(resolve(ROOT, 'services/rule-engine/src/main.ts'), 'utf8');
     expect(ruleMain).toMatch(/new LeaderLock\(cfg\.databaseUrlSession/);
     const relayMain = readFileSync(resolve(ROOT, 'services/outbox-relay/src/main.ts'), 'utf8');

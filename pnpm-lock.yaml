@@ -1274,6 +1274,9 @@ importers:
         specifier: ^8.23.1
         version: 8.23.1
     devDependencies:
+      '@prometheus-io/client':
+        specifier: ^0.16.1
+        version: 0.16.1
       '@types/node':
         specifier: ^24.19.2
         version: 24.19.2

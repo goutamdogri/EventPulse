@@ -24,8 +24,9 @@ share its CPU, memory and disk: Stage 6 numbers show mechanisms and relative beh
 
 | Container | Host port | Role | Memory limit |
 | --- | --- | --- | --- |
-| `ep-postgres` | 5434 | core database AND tenant shard `s1` (unchanged) | 2 GB |
+| `ep-postgres` | 5434 | core database AND tenant shard `s1`; node 1 of the core pair (initial primary) | 2 GB |
 | `ep-pgbouncer` | 6432 | PgBouncer 1.26 in front of every Postgres (step 1, S6-F3): `<db>` transaction pool, `<db>_session` session pool; [docs/postgres-notes.md](../docs/postgres-notes.md) | 128 MB |
+| `ep-postgres-replica` | 5436 | hot standby of the core database (step 2a, S6-F2); either core node can be primary: `make pg-failover-status`, [runbooks/failover.md](../docs/runbooks/failover.md) | 1 GB |
 | `ep-pg-directory` | 5437 | control plane: shard registry, placements, overrides, epoch (from step 5b) | 256 MB |
 | `ep-pg-shard-2`, `-3` | 5442, 5443 | tenant shards `s2`, `s3` | 384 MB each |
 | `ep-pg-shard-4` | 5444 | spare shard `s4` (added and drained by the rebalance, step 9) | 384 MB |

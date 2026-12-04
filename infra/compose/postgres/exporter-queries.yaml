@@ -1,0 +1,55 @@
+# Stage 6 (step 2a, S6-F2): replication lag queries for postgres_exporter (PG_EXPORTER_EXTEND_QUERY_PATH), on every
+# core node it scrapes ("postgres" through job postgres, "postgres-replica" through job postgres-stage6). Role-agnostic:
+# each query returns rows only where it applies, so the metrics follow a failover. The built-in collectors already
+# give pg_stat_replication_pg_wal_lsn_diff (bytes behind, per standby) and pg_replication_slots_* (retained WAL).
+#
+#   ep_pg_replication_replay_lag_seconds{application_name}   on the primary: pg_stat_replication.replay_lag (NULL ->
+#                                                            0 when the standby is idle and caught up)
+#   ep_pg_replication_streaming{application_name,state}      on the primary: 1 per connected standby
+#   ep_pg_heartbeat_age_seconds{role}                        on every node: now() - replication_heartbeat.ts; on the
+#                                                            primary ~ the heartbeat interval, on the replica that
+#                                                            plus its lag. ReplicaLagHigh uses replica minus primary.
+#   ep_pg_replica_conflicts_total{reason}                    on a replica: queries cancelled by replay, by cause
+ep_pg_replication:
+  query: |
+    SELECT application_name,
+           state,
+           coalesce(extract(epoch FROM replay_lag), 0)::float8 AS replay_lag_seconds,
+           coalesce(extract(epoch FROM write_lag), 0)::float8  AS write_lag_seconds,
+           1::float8 AS streaming
+      FROM pg_stat_replication
+  metrics:
+    - application_name: {usage: LABEL, description: "standby name"}
+    - state: {usage: LABEL, description: "walsender state"}
+    - replay_lag_seconds: {usage: GAUGE, description: "Time between a commit on the primary and its replay on the standby (0 when idle)"}
+    - write_lag_seconds: {usage: GAUGE, description: "Time between a commit and its WAL written on the standby"}
+    - streaming: {usage: GAUGE, description: "1 per standby connected to this primary"}
+ep_pg_heartbeat:
+  query: |
+    -- the same exporter also scrapes shards and the directory, which have no heartbeat table: the table is read
+    -- through dynamic SQL (query_to_xml) only where it exists, and those databases return no row (no scrape error)
+    SELECT role, age_seconds FROM (
+      SELECT CASE WHEN pg_is_in_recovery() THEN 'replica' ELSE 'primary' END AS role,
+             CASE WHEN to_regclass('public.replication_heartbeat') IS NOT NULL THEN
+               (xpath('/row/a/text()', query_to_xml(
+                 'SELECT extract(epoch FROM (now() - ts))::float8 AS a FROM public.replication_heartbeat WHERE id = 1',
+                 false, true, '')))[1]::text::float8
+             END AS age_seconds
+    ) h WHERE age_seconds IS NOT NULL
+  metrics:
+    - role: {usage: LABEL, description: "primary | replica"}
+    - age_seconds: {usage: GAUGE, description: "now() - the heartbeat row's ts as seen on this node"}
+ep_pg_replica:
+  query: |
+    SELECT coalesce(sum(confl_snapshot), 0)::float8 AS conflicts_snapshot,
+           coalesce(sum(confl_lock), 0)::float8 AS conflicts_lock,
+           coalesce(sum(confl_bufferpin), 0)::float8 AS conflicts_bufferpin,
+           coalesce(sum(confl_deadlock), 0)::float8 AS conflicts_deadlock,
+           CASE WHEN pg_is_in_recovery() THEN 1 ELSE 0 END::float8 AS in_recovery
+      FROM pg_stat_database_conflicts
+  metrics:
+    - conflicts_snapshot: {usage: COUNTER, description: "Replica queries cancelled: the rows they needed were removed by replay (vacuum)"}
+    - conflicts_lock: {usage: COUNTER, description: "Replica queries cancelled: a replayed lock"}
+    - conflicts_bufferpin: {usage: COUNTER, description: "Replica queries cancelled: buffer pin"}
+    - conflicts_deadlock: {usage: COUNTER, description: "Replica queries cancelled: deadlock with replay"}
+    - in_recovery: {usage: GAUGE, description: "1 on a standby"}

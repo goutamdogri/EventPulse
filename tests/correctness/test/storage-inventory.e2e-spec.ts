@@ -29,6 +29,7 @@ const ALLOWED: Record<string, string> = {
   webhook_security_audit: 'S5-F9 blocked webhook destinations (admin-api, notifier)',
   // Stage 6: the core database is also tenant shard s1, so it carries the shard migration set's history too.
   shard_pgmigrations: 'S6 step 0: node-pg-migrate history of db/shard-migrations (tools/pg-migrate, every shard)',
+  replication_heartbeat: 'S6-F2: one row rewritten every second on the primary; replica staleness = now() - ts (packages/pg)',
 };
 
 describe('S4-F9 storage inventory (Postgres)', () => {

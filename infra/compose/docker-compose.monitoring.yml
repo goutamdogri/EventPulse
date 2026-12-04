@@ -91,6 +91,9 @@ services:
     cpuset: *monitoring-cpus
     environment:
       DATA_SOURCE_NAME: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
+      PG_EXPORTER_EXTEND_QUERY_PATH: /etc/ep-postgres/exporter-queries.yaml   # Stage 6 (S6-F2): replication lag
+    volumes:
+      - ./postgres/exporter-queries.yaml:/etc/ep-postgres/exporter-queries.yaml:ro
     ports:
       - "9187:9187"       # for a manual check: curl localhost:9187/metrics
     depends_on:
@@ -109,6 +112,9 @@ services:
     environment:
       PGX_USER: ${POSTGRES_USER}
       PGX_PASS: ${POSTGRES_PASSWORD}
+      PG_EXPORTER_EXTEND_QUERY_PATH: /etc/ep-postgres/exporter-queries.yaml   # Stage 6 (S6-F2): replication lag
+    volumes:
+      - ./postgres/exporter-queries.yaml:/etc/ep-postgres/exporter-queries.yaml:ro
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |

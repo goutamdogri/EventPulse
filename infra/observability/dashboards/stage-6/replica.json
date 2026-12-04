@@ -1,0 +1,511 @@
+{
+  "uid": "ep-stage6-replica",
+  "title": "EventPulse Stage 6 - Core read replica and failover (S6-F2)",
+  "description": "The core pair postgres / postgres-replica: who is primary, lag in seconds (heartbeat) and bytes (WAL), slot WAL, replay conflicts, the services' own lag probe. scripts/pg-failover.sh, docs/runbooks/failover.md. S3.",
+  "tags": [
+    "eventpulse",
+    "stage-6"
+  ],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "templating": {
+    "list": []
+  },
+  "annotations": {
+    "list": []
+  },
+  "editable": true,
+  "panels": [
+    {
+      "type": "row",
+      "title": "Roles",
+      "id": 1,
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "type": "stat",
+      "title": "Primary / standby per node",
+      "description": "ep_pg_replica_in_recovery: 0 = primary, 1 = standby. Two zeros = split brain (alert CoreSplitBrain).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 2,
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "ep_pg_replica_in_recovery{server=~\"postgres(-replica)?:5432\"}",
+          "legendFormat": "{{server}}"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Standbys streaming",
+      "description": "Connected standbys of the current primary (ReplicaNotStreaming when 0).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 3,
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum(ep_pg_replication_streaming{state=\"streaming\"}) or vector(0)",
+          "legendFormat": "streaming"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Heartbeat age per node (s)",
+      "description": "now() - replication_heartbeat.ts on each node. Primary ~ the write interval (1 s); a rising primary age = nobody writes it (ReplicationHeartbeatStale).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 4,
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "ep_pg_heartbeat_age_seconds{server=~\"postgres(-replica)?:5432\"}",
+          "legendFormat": "{{role}} {{server}}"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Lag",
+      "id": 5,
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 9
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Replica lag, seconds (heartbeat)",
+      "description": "ep:pg_replica_lag_seconds = replica heartbeat age - primary heartbeat age. ReplicaLagHigh above 5 s for 2 min.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 6,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 10
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "ep:pg_replica_lag_seconds",
+          "legendFormat": "{{server}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Replica lag, bytes (WAL sent but not replayed)",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 7,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 10
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "ep:pg_replica_lag_bytes",
+          "legendFormat": "{{application_name}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "pg_stat_replication write / replay lag (s)",
+      "description": "Measured by Postgres when WAL is applied; 0 when idle and caught up.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 8,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 18
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "max by (application_name) (ep_pg_replication_replay_lag_seconds)",
+          "legendFormat": "replay {{application_name}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "max by (application_name) (ep_pg_replication_write_lag_seconds)",
+          "legendFormat": "write {{application_name}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Lag seen by the services (app-side probe, s)",
+      "description": "ep_pg_replica_observed_lag_seconds: what the read router compares with REPLICA_MAX_LAG_MS (step 2b). probe_up 0 = probe failing or the replica URL reaches a primary.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 9,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 18
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "max by (service) (ep_pg_replica_observed_lag_seconds)",
+          "legendFormat": "{{service}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "min by (service) (ep_pg_replica_probe_up)",
+          "legendFormat": "probe up {{service}}"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Slots and conflicts",
+      "id": 10,
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 26
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "WAL retained by each slot",
+      "description": "Alert ReplicationSlotWalRetainedHigh above 1 GiB; the slot is invalidated at max_slot_wal_keep_size (4 GB).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 11,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 27
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "max by (slot_name) (pg_replication_slots_pg_wal_lsn_diff)",
+          "legendFormat": "{{slot_name}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Replica queries cancelled by replay (/min)",
+      "description": "pg_stat_database_conflicts on the standby: snapshot = vacuum removed rows a replica query needed (hot_standby_feedback off).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 12,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 27
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "60 * rate(ep_pg_replica_conflicts_snapshot{server=~\"postgres(-replica)?:5432\"}[5m])",
+          "legendFormat": "snapshot {{server}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "60 * rate(ep_pg_replica_conflicts_lock{server=~\"postgres(-replica)?:5432\"}[5m])",
+          "legendFormat": "lock {{server}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "C",
+          "expr": "60 * rate(ep_pg_replica_conflicts_bufferpin{server=~\"postgres(-replica)?:5432\"}[5m])",
+          "legendFormat": "bufferpin {{server}}"
+        }
+      ]
+    }
+  ]
+}

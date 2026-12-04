@@ -24,6 +24,7 @@ import { UsageController } from './usage/usage.controller.js';
 import { AlertsController } from './alerts/alerts.controller.js';
 import { AlertsService } from './alerts/alerts.service.js';
 import { USAGE_REDIS, UsageService } from './usage/usage.service.js';
+import { ReplicationService } from './replication.service.js';
 
 @Module({
   imports: [ConfigModule, DbModule],
@@ -39,6 +40,7 @@ import { USAGE_REDIS, UsageService } from './usage/usage.service.js';
     ApiKeysService,
     UsageService,
     AlertsService,
+    ReplicationService,
     {
       // S5-F3: the main Redis (ep-main), read only, for the usage counters ingest-api writes.
       provide: USAGE_REDIS,

@@ -1,5 +1,61 @@
 # Stage 6 recording rules and alerts (loaded by Prometheus: rule_files in prometheus-config.yml).
 # Filled step by step (docs/plans/stage-6-server-build-plan.md): replica lag (2a), partition maintenance (3b),
 # Redis rings (5a), shard map (5b), migration (6b), skew ratios and alerts (8).
-# Check:  make prom-rules-check   (promtool check rules; promtool test rules once tests exist, step 8)
-groups: []
+# Check: make prom-rules-check (syntax), make prom-rules-test (promtool unit tests in ../tests/).
+groups:
+  # Step 2a (S6-F2): the core pair "postgres" / "postgres-replica". Metrics from postgres_exporter
+  # (infra/compose/postgres/exporter-queries.yaml + built-in collectors) on both nodes, whichever is the primary.
+  - name: stage-6-replication
+    rules:
+      # Seconds the replica is behind, from the heartbeat (works when idle): replica age minus primary age. The
+      # primary's own age (~ heartbeat interval) is subtracted, so a stopped heartbeat writer does not look like lag.
+      # clamp_min 0: the two nodes are scraped a few ms apart, which alone gives -0.1 s when healthy.
+      - record: ep:pg_replica_lag_seconds
+        expr: |
+          clamp_min(
+            max by (server) (ep_pg_heartbeat_age_seconds{role="replica", server=~"postgres(-replica)?:5432"})
+              - on() group_left() min(ep_pg_heartbeat_age_seconds{role="primary", server=~"postgres(-replica)?:5432"}),
+            0)
+      # Bytes of WAL the primary has sent beyond what the standby replayed (built-in pg_stat_replication collector).
+      - record: ep:pg_replica_lag_bytes
+        expr: max by (application_name) (pg_stat_replication_pg_wal_lsn_diff)
+      - alert: ReplicaLagHigh
+        expr: ep:pg_replica_lag_seconds > 5
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "Core replica {{ $labels.server }} is {{ $value | humanize }}s behind the primary"
+          description: "Tolerant reads above REPLICA_MAX_LAG_MS go to the primary (step 2b). Causes: write burst, long replica query blocking replay, slow disk."
+          runbook_url: docs/runbooks/failover.md#replica-lag
+      - alert: ReplicaNotStreaming
+        expr: (sum(ep_pg_replication_streaming{state="streaming"}) or vector(0)) < 1
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "No standby is streaming from the core primary"
+          description: "The replica is down, disconnected or fenced, or a failover left no replica (scripts/pg-failover.sh rebuild-replica)."
+          runbook_url: docs/runbooks/failover.md#replica-not-streaming
+      - alert: ReplicationSlotWalRetainedHigh
+        expr: max by (slot_name) (pg_replication_slots_pg_wal_lsn_diff) > 1073741824
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Slot {{ $labels.slot_name }} retains {{ $value | humanize1024 }}B of WAL"
+          description: "The standby of this slot is gone or far behind; at max_slot_wal_keep_size (4 GB) the slot is invalidated and the standby needs a rebuild."
+          runbook_url: docs/runbooks/failover.md#slot-wal
+      - alert: ReplicationHeartbeatStale
+        expr: min(ep_pg_heartbeat_age_seconds{role="primary", server=~"postgres(-replica)?:5432"}) > 30
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "Nobody writes the replication heartbeat ({{ $value | humanize }}s old on the primary)"
+          description: "admin-api (HEARTBEAT_INTERVAL_MS) is down: the read routers' lag probes see growing staleness and send tolerant reads to the primary."
+          runbook_url: docs/runbooks/failover.md#heartbeat
+      - alert: CoreSplitBrain
+        expr: count(ep_pg_replica_in_recovery{server=~"postgres(-replica)?:5432"} == 0) > 1
+        for: 0m
+        labels: {severity: critical}
+        annotations:
+          summary: "Both core nodes accept writes"
+          description: "A returning old primary was started without fencing. Stop the one that is not core_primary in pg-directory NOW."
+          runbook_url: docs/runbooks/failover.md#split-brain

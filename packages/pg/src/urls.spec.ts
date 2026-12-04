@@ -1,4 +1,4 @@
-import { deriveSessionUrl, isPgBouncerUrl, pgUrlsFromEnv } from './urls.js';
+import { deriveReplicaUrl, deriveSessionUrl, isPgBouncerUrl, pgUrlsFromEnv } from './urls.js';
 
 describe('session URL derivation', () => {
   it('PgBouncer URL -> <db>_session on the same host and port', () => {
@@ -16,10 +16,21 @@ describe('session URL derivation', () => {
 
   it('pgUrlsFromEnv', () => {
     expect(pgUrlsFromEnv({ DATABASE_URL: 'postgres://u@h:6432/db' })).toEqual({
-      url: 'postgres://u@h:6432/db', sessionUrl: 'postgres://u@h:6432/db_session', directUrl: 'postgres://u@h:6432/db', viaPgBouncer: true,
+      url: 'postgres://u@h:6432/db', sessionUrl: 'postgres://u@h:6432/db_session', directUrl: 'postgres://u@h:6432/db',
+      replicaUrl: 'postgres://u@h:6432/db_ro', viaPgBouncer: true,
     });
+    expect(pgUrlsFromEnv({ DATABASE_URL: 'postgres://u@h:5434/db' }).replicaUrl).toBeUndefined();
     const e = pgUrlsFromEnv({ DATABASE_URL: 'postgres://u@h:6432/db', DATABASE_URL_DIRECT: 'postgres://u@h:5434/db', PGBOUNCER_PORT: '6432' });
     expect(e.directUrl).toBe('postgres://u@h:5434/db');
     expect(() => pgUrlsFromEnv({})).toThrow(/DATABASE_URL is required/);
+  });
+});
+
+describe('replica URL derivation (S6-F2)', () => {
+  it('PgBouncer URL -> <db>_ro; direct URL -> none; explicit wins', () => {
+    expect(deriveReplicaUrl('postgres://u:p@localhost:6432/eventpulse_test')).toBe('postgres://u:p@localhost:6432/eventpulse_test_ro');
+    expect(deriveReplicaUrl('postgres://u:p@localhost:6432/eventpulse_session')).toBe('postgres://u:p@localhost:6432/eventpulse_ro');
+    expect(deriveReplicaUrl('postgres://u:p@localhost:5434/eventpulse')).toBeUndefined();
+    expect(deriveReplicaUrl('postgres://u:p@localhost:5434/eventpulse', 'postgres://u:p@localhost:5436/eventpulse')).toBe('postgres://u:p@localhost:5436/eventpulse');
   });
 });

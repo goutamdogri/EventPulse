@@ -81,7 +81,7 @@ define toxi_proxy
 	         -d '{"name":"$(1)","listen":"0.0.0.0:$(2)","upstream":"$(3)","enabled":true}' >/dev/null \
 	       && echo 'toxiproxy: proxy "$(1)" created'; }
 endef
-toxiproxy: ## Create the Toxiproxy proxies if missing: "pg" (:15434), "redis" (:16379), "redis-replica" (:16380), "redis-cache" (:16390), "registry" (:18081), "ch" (:18123), "webhook" (:18090); Stage 6: "pg-directory" (:15437), "pgbouncer" (:16432), "pg-shard-2..4" (:15442-4), "redis-rl-1..4" (:16401-4), "redis-cache-1..3" (:16411-3)
+toxiproxy: ## Create the Toxiproxy proxies if missing: "pg" (:15434), "redis" (:16379), "redis-replica" (:16380), "redis-cache" (:16390), "registry" (:18081), "ch" (:18123), "webhook" (:18090); Stage 6: "pg-directory" (:15437), "pgbouncer" (:16432), "pg-replica" (:15436), "pg-shard-2..4" (:15442-4), "redis-rl-1..4" (:16401-4), "redis-cache-1..3" (:16411-3)
 	$(call toxi_proxy,pg,15434,postgres:5432)
 	$(call toxi_proxy,redis,16379,redis:6379)
 	$(call toxi_proxy,redis-replica,16380,redis-replica:6379)
@@ -91,6 +91,7 @@ toxiproxy: ## Create the Toxiproxy proxies if missing: "pg" (:15434), "redis" (:
 	$(call toxi_proxy,webhook,18090,host.docker.internal:8090)
 	$(call toxi_proxy,pg-directory,15437,pg-directory:5432)
 	$(call toxi_proxy,pgbouncer,16432,pgbouncer:6432)
+	$(call toxi_proxy,pg-replica,15436,postgres-replica:5432)
 	$(call toxi_proxy,pg-shard-2,15442,pg-shard-2:5432)
 	$(call toxi_proxy,pg-shard-3,15443,pg-shard-3:5432)
 	$(call toxi_proxy,pg-shard-4,15444,pg-shard-4:5432)
@@ -242,7 +243,7 @@ migrate-new: ## New migration file: make migrate-new NAME=add_something
 # --- Stage 6 data layer (docs/plans/stage-6-server-build-plan.md) ---
 # Three migration sets: core (db/migrations, the targets above), shards (db/shard-migrations, EVERY tenant shard:
 # s1 = core :5434, s2..s4 :5442-5444) and directory (db/directory-migrations, pg-directory :5437).
-.PHONY: migrate-all migrate-all-test migrate-shards migrate-shards-test migrate-directory migrate-directory-test migrate-status psql-core psql-directory psql-shard redis-ring-cli shard-parity-test sharding-int pgbouncer-admin pgbouncer-pools prom-rules-check
+.PHONY: migrate-all migrate-all-test migrate-shards migrate-shards-test migrate-directory migrate-directory-test migrate-status psql-core psql-directory psql-shard redis-ring-cli shard-parity-test sharding-int pgbouncer-admin pgbouncer-pools prom-rules-check prom-rules-test pg-failover-status pg-failover-promote pg-failover-rebuild pg-failover-drill
 migrate-all: migrate migrate-shards migrate-directory ## Every dev database: core, then every shard, then the directory
 migrate-all-test: migrate-test migrate-shards-test migrate-directory-test ## Every TEST database (eventpulse_test, directory_test)
 migrate-shards: ## db/shard-migrations on every dev shard (s1 = core records the baseline without running it)
@@ -278,6 +279,16 @@ pgbouncer-pools: ## PgBouncer pools at a glance: clients active/waiting, server 
 	@docker exec ep-pgbouncer sh -c 'PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1 -p 6432 -U "$$POSTGRES_USER" pgbouncer -c "SHOW POOLS"'
 prom-rules-check: ## promtool check rules on infra/compose/prometheus/rules (inside the Prometheus container)
 	docker exec ep-prometheus sh -c 'promtool check rules /etc/prometheus/rules/*.yml'
+prom-rules-test: ## promtool unit tests of the alert and recording rules (infra/compose/prometheus/tests/*.test.yml)
+	docker run --rm -v "$(CURDIR)/infra/compose/prometheus:/w:ro" --entrypoint promtool prom/prometheus:v3.15.0 test rules $$(cd infra/compose/prometheus && ls tests/*.test.yml | sed 's|^|/w/|')
+pg-failover-status: ## Core pair: which node the directory marks primary, each node's role, streaming state and lag, PgBouncer's core hosts
+	scripts/pg-failover.sh status
+pg-failover-promote: ## FENCE the core primary (stop it) and promote the standby; repoint PgBouncer (S6-F2, docs/runbooks/failover.md)
+	scripts/pg-failover.sh promote
+pg-failover-rebuild: ## Rejoin the fenced old primary as a standby of the new one (pg_rewind)
+	scripts/pg-failover.sh rebuild-replica
+pg-failover-drill: ## Scripted drill: promote, writes through PgBouncer, old primary refuses to start, rewind, failback, rewind
+	scripts/pg-failover.sh drill
 
 # --- Schemas (S3-F7: schemas/, tools/schema-check, Schema Registry on :8081) ---
 .PHONY: schemas schema-check schema-check-against schema-fixtures

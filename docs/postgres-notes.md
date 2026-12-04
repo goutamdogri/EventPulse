@@ -1,8 +1,8 @@
 # Postgres notes (Stage 6)
 
 How the services reach Postgres and what that implies. Sections are added by the Stage 6 steps that build them
-(`docs/plans/stage-6-server-build-plan.md`): pooling (step 1), read routing (step 2b), partitioning and retention
-(steps 3a, 3b).
+(`docs/plans/stage-6-server-build-plan.md`): pooling (step 1), the read replica (step 2a), read routing (step 2b),
+partitioning and retention (steps 3a, 3b).
 
 Realism note: every Postgres, PgBouncer and service runs on one machine. Numbers here show mechanisms and relative
 behavior, not capacity.
@@ -21,7 +21,7 @@ PgBouncer (`ep-pgbouncer`, :6432) fronts every Postgres:
 
 | PgBouncer database | Postgres | Mode | `pool_size` |
 | --- | --- | --- | --- |
-| `eventpulse`, `eventpulse_test` | `postgres` (core, shard s1) | transaction | 20 each |
+| `eventpulse`, `eventpulse_test` | `postgres` (core, shard s1; the current core PRIMARY, step 2a) | transaction | 20 each |
 | `eventpulse_session`, `eventpulse_test_session` | `postgres` | session | 6 each |
 | `directory`, `directory_test` | `pg-directory` | transaction | 8 each |
 | `directory_session`, `directory_test_session` | `pg-directory` | session | 3 each |
@@ -78,3 +78,30 @@ Every row was found in this codebase or proved by `tests/sharding/test/pgbouncer
 | ingest-api, query-api (config / API key cache origin) | yes (`packages/config-invalidator`) | | |
 | tools/pg-migrate | | | yes |
 | tools (dlq-replay, processor-reset, audit) | whatever `DATABASE_URL` they get (both work) | | |
+
+## The read replica (S6-F2, step 2a)
+
+Operations (promotion, fencing, rebuilding, lag): [runbooks/failover.md](runbooks/failover.md).
+
+- **Topology.** `postgres` and `postgres-replica` are the same image with the same settings (either can be primary),
+  started through `infra/compose/postgres/node-entrypoint.sh`, which takes the role from `pg-directory` `core_primary`.
+  Asynchronous streaming replication through a physical slot per node (`ep_postgres`, `ep_postgres_replica`).
+- **Settings that matter.** `wal_log_hints=on` (pg_rewind), `wal_keep_size=512MB` (WAL a rewound node needs from
+  before its slot existed), `max_slot_wal_keep_size=4GB` (a gone standby cannot fill the disk),
+  `hot_standby_feedback=off` (replica queries can be cancelled by replay; knob `PG_HOT_STANDBY_FEEDBACK`),
+  `max_standby_streaming_delay=30s` (knob `PG_MAX_STANDBY_STREAMING_DELAY`), `track_commit_timestamp=on`.
+- **Lag, three ways.**
+
+| Where | Metric | Meaning |
+| --- | --- | --- |
+| Postgres (built-in exporter collector) | `pg_stat_replication_pg_wal_lsn_diff`, rule `ep:pg_replica_lag_bytes` | WAL bytes sent but not replayed, per standby |
+| Heartbeat (exporter query) | `ep_pg_heartbeat_age_seconds{role}`, rule `ep:pg_replica_lag_seconds` | replica heartbeat age - primary heartbeat age; meaningful when idle |
+| Application (packages/pg `ReplicaLagProbe`) | `ep_pg_replica_observed_lag_seconds{service}` | now() - heartbeat on the replica, as each service sees it; an upper bound (includes one heartbeat interval, ~1 s when healthy). What the read router uses (step 2b), independent of Prometheus |
+
+  `pg_stat_replication.replay_lag` (`ep_pg_replication_replay_lag_seconds`) is also exported; it is only updated when
+  WAL is applied, so it reads 0 when idle and does not grow while replay is stalled.
+- **Heartbeat.** `replication_heartbeat` (core, `db/migrations/0019`), rewritten every second by admin-api
+  (`HEARTBEAT_INTERVAL_MS`). The exporter query reads it through `query_to_xml` only where the table exists, because
+  the same exporter scrapes shards and the directory too.
+- **PgBouncer during a promotion** holds clients (`PAUSE` / `RESUME`) and `server_login_retry = 1`: with the default
+  (15 s) PgBouncer kept failing clients with a cached login error for 15 s after it had already been repointed.

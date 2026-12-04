@@ -129,6 +129,10 @@ scrape_configs:
       auth_module: [ep]
     static_configs:
       - targets: ["pg-directory:5432/directory", "pg-shard-2:5432/eventpulse", "pg-shard-3:5432/eventpulse", "pg-shard-4:5432/eventpulse"]
+      # Stage 6 (step 2a): the core pair's second node (replica, or primary after a failover); node 1 is job postgres
+      - targets: ["postgres-replica:5432/eventpulse"]
+        labels:
+          core_node: postgres-replica
     relabel_configs:
       - source_labels: [__address__]
         target_label: __param_target

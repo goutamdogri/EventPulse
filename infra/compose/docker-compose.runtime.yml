@@ -5,7 +5,8 @@
 #   ClickHouse (Stage 4 analytics store),
 #   Stage 6 (step 0): pg-directory (control plane), pg-shard-2..4 (tenant shards; s1 is "postgres"; s4 is a spare),
 #   redis-rl-1..4 (limiter ring, noeviction; rl-4 spare), redis-cache-1..3 (cache ring, allkeys-lru; cache-3 spare),
-#   Stage 6 (step 1): pgbouncer (:6432) in front of every Postgres.
+#   Stage 6 (step 1): pgbouncer (:6432) in front of every Postgres; (step 2a) postgres-replica (:5436), hot standby
+#   of the core database, fenced failover through scripts/pg-failover.sh.
 # Kafka, its topics and the Schema Registry are in docker-compose.kafka.yml (a separate project).
 # Observability is in docker-compose.monitoring.yml, test tooling (Toxiproxy) in docker-compose.test.yml.
 #
@@ -59,19 +60,43 @@ x-redis-ring-node: &redis-ring-node
   restart: unless-stopped
 
 services:
+  # Stage 6 (step 2a, S6-F2): node 1 of the core pair (initial PRIMARY). Both nodes start through
+  # postgres/node-entrypoint.sh, which reads the primary marker in pg-directory (core_primary) and starts this node as
+  # primary, as a standby, or not at all (FENCED: a returning old primary). The replication settings are the same on
+  # both nodes, so either can be the primary (scripts/pg-failover.sh promote | rebuild-replica).
+  #   wal_log_hints=on       pg_rewind can rejoin an old primary without a fresh base backup
+  #   wal_keep_size, max_slot_wal_keep_size   a slot keeps WAL for a stopped standby, at most 4 GB (then the slot is
+  #                          invalidated and the standby needs a rebuild: better than a full disk)
+  #   hot_standby_feedback   off (default): a long replica query can be cancelled by replay instead of bloating the
+  #                          primary (S3 knob: PG_HOT_STANDBY_FEEDBACK=on)
+  #   max_standby_streaming_delay   how long replay waits for a conflicting replica query before cancelling it
   postgres:
     image: postgres:15
     container_name: ep-postgres
     cpuset: *postgres-cpus
-    environment:
+    environment: &core-node-env
       POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in infra/compose/.env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in infra/compose/.env}
       POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in infra/compose/.env}
-    command: >
+      EP_NODE: postgres
+      EP_DEFAULT_PRIMARY: postgres
+    entrypoint: ["/etc/ep-postgres/node-entrypoint.sh"]
+    command: &core-node-command >
       postgres
       -c shared_preload_libraries=pg_stat_statements
       -c max_connections=100
       -c log_min_duration_statement=200
+      -c hba_file=/etc/ep-postgres/pg_hba.conf
+      -c wal_level=replica
+      -c max_wal_senders=10
+      -c max_replication_slots=10
+      -c wal_keep_size=512MB
+      -c max_slot_wal_keep_size=4GB
+      -c wal_log_hints=on
+      -c hot_standby=on
+      -c hot_standby_feedback=${PG_HOT_STANDBY_FEEDBACK:-off}
+      -c max_standby_streaming_delay=${PG_MAX_STANDBY_STREAMING_DELAY:-30s}
+      -c track_commit_timestamp=on
     cpus: 2
     mem_limit: 2g
     shm_size: 512m
@@ -79,6 +104,10 @@ services:
       - "5434:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./postgres:/etc/ep-postgres:ro
+    depends_on:
+      pg-directory:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 2s
@@ -233,6 +262,37 @@ services:
       interval: 2s
       timeout: 2s
       retries: 30
+    restart: unless-stopped
+
+  # Stage 6 (step 2a, S6-F2): node 2 of the core pair, initially a hot standby of "postgres" (streaming replication
+  # through slot ep_postgres_replica, created by node-entrypoint.sh; first start = pg_basebackup). Serves the
+  # tolerant reads (PgBouncer eventpulse_ro / eventpulse_test_ro, step 2b). Same settings as the primary, since
+  # scripts/pg-failover.sh promote can make it the primary. Host port 5436.
+  postgres-replica:
+    image: postgres:15
+    container_name: ep-postgres-replica
+    cpuset: *postgres-cpus
+    environment:
+      <<: *core-node-env
+      EP_NODE: postgres-replica
+    entrypoint: ["/etc/ep-postgres/node-entrypoint.sh"]
+    command: *core-node-command
+    cpus: 1
+    mem_limit: 1g
+    shm_size: 256m
+    ports:
+      - "5436:5432"
+    volumes:
+      - pgreplica:/var/lib/postgresql/data
+      - ./postgres:/etc/ep-postgres:ro
+    depends_on:
+      pg-directory:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 2s
+      timeout: 2s
+      retries: 300
     restart: unless-stopped
 
   # Stage 6 (step 0): the control plane (shard registry, tenant placements, pinned overrides, map epoch, ring
@@ -405,6 +465,7 @@ services:
       - "6432:6432"
     volumes:
       - ./pgbouncer:/etc/pgbouncer-template:ro
+      - pgbouncer-state:/state     # S6-F2: core-hosts (current core primary / replica), written by scripts/pg-failover.sh
     depends_on:
       postgres:
         condition: service_healthy
@@ -525,6 +586,10 @@ volumes:
     name: eventpulse-w1-pg-data
   pgdata:
     name: eventpulse-postgres-data
+  pgreplica:
+    name: eventpulse-postgres-replica-data
+  pgbouncer-state:
+    name: eventpulse-pgbouncer-state
   chdata:
     name: eventpulse-chdata
   sentinel1:

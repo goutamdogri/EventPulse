@@ -1,0 +1,104 @@
+# promtool unit tests for rules/stage-6.yml (make prom-rules-test). Synthetic series, fire and not-fire cases.
+rule_files:
+  - ../rules/stage-6.yml
+evaluation_interval: 15s
+tests:
+  # Step 2a: the replica falls 10 s behind (heartbeat age 11 s vs 1 s on the primary) for 3 minutes.
+  - interval: 15s
+    input_series:
+      - series: 'ep_pg_heartbeat_age_seconds{role="primary",server="postgres:5432"}'
+        values: '1x20'
+      - series: 'ep_pg_heartbeat_age_seconds{role="replica",server="postgres-replica:5432"}'
+        values: '1x4 11x16'
+      - series: 'ep_pg_replication_streaming{application_name="postgres-replica",state="streaming",server="postgres:5432"}'
+        values: '1x20'
+    promql_expr_test:
+      - expr: ep:pg_replica_lag_seconds
+        eval_time: 30s
+        exp_samples:
+          - labels: 'ep:pg_replica_lag_seconds{server="postgres-replica:5432"}'
+            value: 0
+      - expr: ep:pg_replica_lag_seconds
+        eval_time: 2m
+        exp_samples:
+          - labels: 'ep:pg_replica_lag_seconds{server="postgres-replica:5432"}'
+            value: 10
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ReplicaLagHigh
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: ReplicaLagHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, server: "postgres-replica:5432"}
+            exp_annotations:
+              summary: "Core replica postgres-replica:5432 is 10s behind the primary"
+              description: "Tolerant reads above REPLICA_MAX_LAG_MS go to the primary (step 2b). Causes: write burst, long replica query blocking replay, slow disk."
+              runbook_url: docs/runbooks/failover.md#replica-lag
+      - eval_time: 4m
+        alertname: ReplicaNotStreaming
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: CoreSplitBrain
+        exp_alerts: []
+
+  # A stopped heartbeat writer ages BOTH nodes equally: that is not lag (no ReplicaLagHigh), it is a stale heartbeat.
+  - interval: 15s
+    input_series:
+      - series: 'ep_pg_heartbeat_age_seconds{role="primary",server="postgres:5432"}'
+        values: '100+15x20'
+      - series: 'ep_pg_heartbeat_age_seconds{role="replica",server="postgres-replica:5432"}'
+        values: '100+15x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ReplicaLagHigh
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: ReplicationHeartbeatStale
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Nobody writes the replication heartbeat (340s old on the primary)"
+              description: "admin-api (HEARTBEAT_INTERVAL_MS) is down: the read routers' lag probes see growing staleness and send tolerant reads to the primary."
+              runbook_url: docs/runbooks/failover.md#heartbeat
+      # no standby series at all: not streaming
+      - eval_time: 2m
+        alertname: ReplicaNotStreaming
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "No standby is streaming from the core primary"
+              description: "The replica is down, disconnected or fenced, or a failover left no replica (scripts/pg-failover.sh rebuild-replica)."
+              runbook_url: docs/runbooks/failover.md#replica-not-streaming
+
+  # A slot holding 2 GiB for 6 minutes; both core nodes out of recovery (split brain); shards are ignored.
+  - interval: 1m
+    input_series:
+      - series: 'pg_replication_slots_pg_wal_lsn_diff{slot_name="ep_postgres_replica"}'
+        values: '2147483648x8'
+      - series: 'ep_pg_replica_in_recovery{server="postgres:5432"}'
+        values: '0x8'
+      - series: 'ep_pg_replica_in_recovery{server="postgres-replica:5432"}'
+        values: '1 1 0x6'
+      - series: 'ep_pg_replica_in_recovery{server="pg-shard-2:5432"}'
+        values: '0x8'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: ReplicationSlotWalRetainedHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, slot_name: ep_postgres_replica}
+            exp_annotations:
+              summary: "Slot ep_postgres_replica retains 2GiB of WAL"
+              description: "The standby of this slot is gone or far behind; at max_slot_wal_keep_size (4 GB) the slot is invalidated and the standby needs a rebuild."
+              runbook_url: docs/runbooks/failover.md#slot-wal
+      - eval_time: 1m
+        alertname: CoreSplitBrain
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: CoreSplitBrain
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "Both core nodes accept writes"
+              description: "A returning old primary was started without fencing. Stop the one that is not core_primary in pg-directory NOW."
+              runbook_url: docs/runbooks/failover.md#split-brain
