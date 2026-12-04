@@ -790,9 +790,15 @@ importers:
       '@eventpulse/outbox':
         specifier: workspace:*
         version: link:../../packages/outbox
+      '@eventpulse/retry':
+        specifier: workspace:*
+        version: link:../../packages/retry
       '@eventpulse/schema':
         specifier: workspace:*
         version: link:../../packages/schema
+      '@eventpulse/sink-common':
+        specifier: workspace:*
+        version: link:../../packages/sink-common
       '@eventpulse/tenant-config':
         specifier: workspace:*
         version: link:../../packages/tenant-config

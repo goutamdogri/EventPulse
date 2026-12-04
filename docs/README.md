@@ -32,6 +32,7 @@
 | [0016](adr/0016-limiter-failure-policy.md) | Limiter failure policy: 5 ms budget + breaker in front of Redis; ingest falls back to a local 1/N bucket, outbound actions fail open, `closed` = 503 |
 | [0017](adr/0017-cache-invalidation.md) | Config cache: event-driven delete on `config.changed` with a version guard, TTL (5 min ± 20 %) as the safety net |
 | [0018](adr/0018-rule-evaluation-and-idempotency.md) | Rules evaluate closed windows in event time with a pure per-rule state machine; actions keyed by (rule_id, alert_id, transition) |
+| [0019](adr/0019-notifier-retries-breakers-bulkheads.md) | Notifier failures through retry topics and a DLQ; per-endpoint breakers (deferral without attempts); caps that defer, never block |
 
 ## Design
 

@@ -127,6 +127,35 @@ export class EndpointsService {
     return { tenant_id: tenantId, endpoints: r.rows.map(endpointView) };
   }
 
+  /**
+   * S5-F8 (9c): how the endpoint is doing. Breakers: one row per notifier instance (each keeps its own live breaker
+   * and mirrors it to endpoint_breaker_state); `state` is the worst of them. Deliveries: action_log of the last hour.
+   */
+  async health(tenantId: string, id: string) {
+    const ep = await this.get(tenantId, id); // 404 for an unknown / deleted endpoint
+    const b = await this.pool.query(
+      `SELECT instance, state, consecutive_failures, cooldown_ms, half_open_at, changed_at FROM endpoint_breaker_state WHERE endpoint_id = $1 ORDER BY instance`,
+      [id],
+    );
+    const d = await this.pool.query(
+      `SELECT status, count(*)::int AS n, max(updated_at) AS last FROM action_log WHERE endpoint_id = $1 AND updated_at > now() - interval '1 hour' GROUP BY status`,
+      [id],
+    );
+    const last = await this.pool.query(
+      `SELECT last_status_code, last_error, updated_at FROM action_log WHERE endpoint_id = $1 AND last_error IS NOT NULL ORDER BY updated_at DESC LIMIT 1`,
+      [id],
+    );
+    const rank = { closed: 0, 'half-open': 1, open: 2 } as Record<string, number>;
+    const worst = b.rows.reduce((w: string, r: any) => (rank[r.state] > rank[w] ? r.state : w), 'closed');
+    return {
+      endpoint_id: id,
+      enabled: ep.enabled,
+      breaker: { state: worst, instances: b.rows },
+      deliveries_last_hour: Object.fromEntries(d.rows.map((r: any) => [r.status, r.n])),
+      last_error: last.rows[0] ?? null,
+    };
+  }
+
   async get(tenantId: string, id: string): Promise<EndpointView> {
     await this.tenantExists(this.pool, tenantId);
     const r = ENDPOINT_ID_RE.test(id) ? await this.pool.query(ONE_SQL, [tenantId, id]) : { rows: [] };

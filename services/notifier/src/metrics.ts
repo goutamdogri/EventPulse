@@ -11,6 +11,15 @@ export class NotifierMetrics {
   readonly results: Counter<string>;
   readonly disabled: Counter<string>;
   readonly undecodable: Counter<string>;
+  readonly retries: Counter<string>;
+  readonly dlq: Counter<string>;
+  readonly dlqSize: Gauge<string>;
+  readonly dlqOldest: Gauge<string>;
+  readonly breakerState: Gauge<string>;
+  readonly breakerTransitions: Counter<string>;
+  readonly deferred: Counter<string>;
+  readonly workersBusy: Gauge<string>;
+  readonly held: Gauge<string>;
   private readonly seen = new Set<string>();
 
   constructor(readonly endpointLabelMax = 100) {
@@ -21,8 +30,17 @@ export class NotifierMetrics {
     this.latency = new Histogram({ name: 'ep_notifier_delivery_latency_seconds', help: 'From the created_at of the action (the transition) to the 2xx: "condition met to webhook received".', buckets: [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120, 300], registers });
     this.duplicates = new Counter({ name: 'ep_notifier_duplicates_suppressed_total', help: 'actions.pending messages whose action was delivered already (action_log): skipped.', registers });
     this.inflight = new Gauge({ name: 'ep_notifier_inflight', help: 'HTTP attempts in flight, by endpoint.', labelNames: ['endpoint'], registers });
-    this.results = new Counter({ name: 'ep_notifier_actions_total', help: 'Actions finished by this process, by result: delivered | failed | dlq | duplicate | undecodable.', labelNames: ['result'], registers });
+    this.results = new Counter({ name: 'ep_notifier_actions_total', help: 'Actions handled by this process, by result: delivered | retry | dlq | deferred | duplicate | undecodable.', labelNames: ['result'], registers });
     this.disabled = new Counter({ name: 'ep_notifier_endpoints_disabled_total', help: 'Endpoints disabled after ENDPOINT_GONE_DISABLE consecutive 410s (config.changed emitted).', registers });
+    this.retries = new Counter({ name: 'ep_notifier_retry_total', help: 'Actions sent to a retry tier after a transient failure (not deferrals), by tier.', labelNames: ['tier'], registers });
+    this.dlq = new Counter({ name: 'ep_notifier_dlq_total', help: 'Actions dead-lettered to actions.dlq, by reason (http_4xx, timeout_exhausted, expired, endpoint_disabled, ...).', labelNames: ['reason'], registers });
+    this.dlqSize = new Gauge({ name: 'ep_notifier_dlq_size', help: 'Dead letters in actions.dlq not replayed yet (dlq_meta).', registers });
+    this.dlqOldest = new Gauge({ name: 'ep_notifier_dlq_oldest_age_seconds', help: 'Age of the oldest unreplayed actions.dlq dead letter (first failure).', registers });
+    this.breakerState = new Gauge({ name: 'ep_notifier_breaker_state', help: 'Breaker of an endpoint in this process: 0 closed, 1 half-open, 2 open.', labelNames: ['endpoint'], registers });
+    this.breakerTransitions = new Counter({ name: 'ep_notifier_breaker_transitions_total', help: 'Endpoint breaker transitions, by the state entered.', labelNames: ['to'], registers });
+    this.deferred = new Counter({ name: 'ep_notifier_deferred_total', help: 'Actions put back on tier 1 WITHOUT an attempt: breaker open, endpoint cap or tenant cap full, or another copy of the same key in flight here.', labelNames: ['reason'], registers });
+    this.held = new Gauge({ name: 'ep_notifier_held_records', help: 'Retry-tier records held in memory until their not_before (NOTIFIER_MAX_DELAYED bounds it).', registers });
+    this.workersBusy = new Gauge({ name: 'ep_notifier_workers_busy', help: 'NOTIFIER_WORKERS in use.', registers });
     this.undecodable = new Counter({ name: 'ep_notifier_undecodable_total', help: 'actions.pending messages that do not decode (skipped, offset committed).', registers });
   }
 

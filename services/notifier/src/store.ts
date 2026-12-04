@@ -60,21 +60,30 @@ export class NotifierStore {
     }
   }
 
-  /** failed: 9b's end state for permanent errors and exhausted in-process retries (9c routes them to retry tiers / DLQ). */
-  async markFailed(a: ActionRecord, status: number | null, error: string): Promise<void> {
-    await this.pool.query(`UPDATE action_log SET status = 'failed', last_status_code = $2, last_error = $3, updated_at = now() WHERE idempotency_key = $1 AND status <> 'delivered'`, [a.idempotency_key, status, error.slice(0, 500)]);
+  /** Is this action delivered already? (a duplicate message, or a retry copy whose key was delivered meanwhile) */
+  async isDelivered(key: string): Promise<boolean> {
+    const r = await this.pool.query(`SELECT 1 FROM action_log WHERE idempotency_key = $1 AND status = 'delivered'`, [key]);
+    return (r.rowCount ?? 0) > 0;
   }
 
-  /** dlq: nothing to deliver to (endpoint disabled / deleted / unknown). */
-  async markDlq(a: ActionRecord, reason: string): Promise<void> {
+  /** 9c: a transient failure, the action now waits on a retry tier (attempts and the last error kept). */
+  async markRetrying(a: ActionRecord, status: number | null, error: string): Promise<void> {
+    await this.pool.query(`UPDATE action_log SET status = 'retrying', last_status_code = $2, last_error = $3, updated_at = now() WHERE idempotency_key = $1 AND status <> 'delivered'`, [a.idempotency_key, status, error.slice(0, 500)]);
+  }
+
+  /**
+   * dlq (both tables): a permanent error, transient retries exhausted, expired, or nothing to deliver to (endpoint
+   * disabled / deleted / unknown). `status` / `error`: the last attempt's, when there was one.
+   */
+  async markDlq(a: ActionRecord, reason: string, status: number | null = null): Promise<void> {
     const c = await this.pool.connect();
     try {
       await c.query('BEGIN');
       await c.query(
         `INSERT INTO action_log (idempotency_key, action_id, endpoint_id, tenant_id, status, attempts, last_error)
          VALUES ($1, $2, $3, $4, 'dlq', 0, $5)
-         ON CONFLICT (idempotency_key) DO UPDATE SET status = 'dlq', last_error = $5, updated_at = now() WHERE action_log.status <> 'delivered'`,
-        [a.idempotency_key, a.action_id, a.endpoint_id, a.tenant_id, reason],
+         ON CONFLICT (idempotency_key) DO UPDATE SET status = 'dlq', last_error = $5, last_status_code = coalesce($6, action_log.last_status_code), updated_at = now() WHERE action_log.status <> 'delivered'`,
+        [a.idempotency_key, a.action_id, a.endpoint_id, a.tenant_id, reason.slice(0, 500), status],
       );
       await c.query(`UPDATE actions SET status = 'dlq' WHERE idempotency_key = $1 AND status = 'pending'`, [a.idempotency_key]);
       await c.query('COMMIT');
@@ -84,6 +93,29 @@ export class NotifierStore {
     } finally {
       c.release();
     }
+  }
+
+  /** tenant_limits.action_concurrency (default when the tenant has no row). */
+  async actionConcurrency(tenantId: string, def: number): Promise<number> {
+    const r = await this.pool.query('SELECT action_concurrency FROM tenant_limits WHERE tenant_id = $1', [tenantId]);
+    return r.rows[0] ? Number(r.rows[0].action_concurrency) : def;
+  }
+
+  /** Mirror one endpoint breaker of this instance (9c: shared view for the other instances and the admin API). */
+  async saveBreaker(b: { endpointId: string; tenantId: string; instance: string; state: string; failures: number; cooldownMs: number; halfOpenAt: number | null }): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO endpoint_breaker_state (endpoint_id, instance, tenant_id, state, consecutive_failures, cooldown_ms, half_open_at, changed_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, now())
+       ON CONFLICT (endpoint_id, instance) DO UPDATE SET state = EXCLUDED.state, consecutive_failures = EXCLUDED.consecutive_failures,
+         cooldown_ms = EXCLUDED.cooldown_ms, half_open_at = EXCLUDED.half_open_at, changed_at = now()`,
+      [b.endpointId, b.instance, b.tenantId, b.state, b.failures, Math.round(b.cooldownMs), b.halfOpenAt === null ? null : new Date(b.halfOpenAt)],
+    );
+  }
+
+  /** Dead letters of the actions DLQ not replayed yet (ep_notifier_dlq_size / _oldest_age_seconds). */
+  async dlqSizes(dlqTopic: string): Promise<{ size: number; oldestAgeS: number }> {
+    const r = await this.pool.query(`SELECT count(*)::int AS n, coalesce(extract(epoch FROM now() - min(first_failed_at)), 0) AS age FROM dlq_meta WHERE dlq_topic = $1 AND replayed_at IS NULL`, [dlqTopic]);
+    return { size: r.rows[0].n, oldestAgeS: Number(r.rows[0].age) };
   }
 
   async loadEndpoint(endpointId: string): Promise<EndpointRow | null> {

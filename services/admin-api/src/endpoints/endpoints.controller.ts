@@ -15,6 +15,12 @@ export class EndpointsController {
     return this.svc.list(tenantParam(tenantId));
   }
 
+  /** S5-F8: breaker state (per notifier instance) and the last hour of deliveries. */
+  @Get(':endpointId/health')
+  health(@Param('tenantId') tenantId: string, @Param('endpointId') id: string) {
+    return this.svc.health(tenantParam(tenantId), id);
+  }
+
   @Get(':endpointId')
   async get(@Param('tenantId') tenantId: string, @Param('endpointId') id: string, @Res({ passthrough: true }) res: Response) {
     const v = await this.svc.get(tenantParam(tenantId), id);

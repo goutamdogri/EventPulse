@@ -109,5 +109,24 @@ describe('CircuitBreaker', () => {
     b.onSuccess(); // closed
     expect(seen).toEqual(['open', 'half-open', 'closed']);
   });
-});
 
+  it('S5-F8: a failed half-open probe doubles the cooldown up to maxCooldownMs; a success resets it; halfOpenAt', () => {
+    t = 0;
+    const b = new CircuitBreaker(1, 1_000, () => t, { maxCooldownMs: 3_000 });
+    expect(b.halfOpenAt).toBeNull();
+    b.onFailure(); // open at 0, half-open at 1000
+    expect(b.halfOpenAt).toBe(1_000);
+    t = 1_000;
+    expect(b.tryAcquire()).toBe(true);
+    b.onFailure(); // probe failed at 1000: cooldown 2000
+    expect([b.currentCooldownMs, b.halfOpenAt]).toEqual([2_000, 3_000]);
+    t = 3_000;
+    b.tryAcquire();
+    b.onFailure(); // 4000 -> capped at 3000
+    expect(b.currentCooldownMs).toBe(3_000);
+    t = 6_000;
+    b.tryAcquire();
+    b.onSuccess();
+    expect([b.state(), b.currentCooldownMs, b.halfOpenAt]).toEqual(['closed', 1_000, null]);
+  });
+});

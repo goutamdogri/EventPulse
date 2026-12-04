@@ -176,6 +176,21 @@ COMMIT
   - **Failure policy:** the limiter fails **open** (`docs/failure-policy.md`).
 - Metrics: `ep_rule_actions_total{status=pending|suppressed|storm}`, `ep_rule_actions_suppressed_total`.
 
+### Delivery semantics
+
+- **At least once, one effective delivery per key.** The notifier ([notifier](notifier.md)) can deliver an action
+  more than once: after a crash between the 2xx and its mark, or after a DLQ replay of a key delivered meanwhile.
+  Every delivery carries `Idempotency-Key: rule_id:alert_id:transition`, which never changes across attempts,
+  tiers, replays or engine restarts. A receiver that dedups by it applies each action once.
+- **Order is per endpoint, until a retry.** `actions.pending` is keyed by endpoint, so one endpoint's actions are
+  first tried in order. A failed one waits on a retry tier while later ones go ahead, and so does a deferred one
+  (breaker open, cap full). So a RESOLVED can arrive before the FIRING of the same episode. The payload carries
+  `alert_id` and `seq` (FIRING 2, RESOLVED 3): **receivers order by `seq` within an `alert_id`** and ignore a
+  transition older than one they have.
+- **Nothing is dropped silently.** An action that cannot be delivered ends in `actions.dlq` (`actions.status = dlq`)
+  with its class, code and attempts. An action over the tenant's rate is recorded as `suppressed` and summarized by a
+  storm action.
+
 ### Idempotency key (completed in 9a)
 
 An alert episode is identified by `alert_id = rule_id:window_start` of its first breaching window. The same windows

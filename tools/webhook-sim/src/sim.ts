@@ -109,6 +109,10 @@ export interface SimStats {
   /** Deliveries without an Idempotency-Key. */
   withoutKey: number;
   byStatus: Record<string, number>;
+  /** Most requests in flight at once (per path when asked for one path): bulkhead checks (S5-F8, 9c). */
+  maxConcurrent: number;
+  /** In flight right now. */
+  inflight: number;
 }
 
 export interface SimOptions {
@@ -147,6 +151,8 @@ export async function startSim(o: SimOptions = {}): Promise<Sim> {
   /** keys that got a 2xx */
   const delivered = new Set<string>();
   const hanging = new Set<ServerResponse>();
+  /** path -> in flight now / max in flight */
+  const conc = new Map<string, { now: number; max: number }>();
 
   const toMode = (m: Mode | string) => (typeof m === 'string' ? parseMode(m) : m);
 
@@ -181,7 +187,17 @@ export async function startSim(o: SimOptions = {}): Promise<Sim> {
       if (okKeys.has(d.idempotencyKey)) duplicates++;
       else if (ok) okKeys.add(d.idempotencyKey);
     }
-    return { deliveries: rs.length, effective: okKeys.size, duplicates, withoutKey, byStatus };
+    return { deliveries: rs.length, effective: okKeys.size, duplicates, withoutKey, byStatus, maxConcurrent: 0, inflight: 0 };
+  };
+  const withConc = (s: SimStats, path?: string): SimStats => {
+    if (path) return { ...s, maxConcurrent: conc.get(path)?.max ?? 0, inflight: conc.get(path)?.now ?? 0 };
+    let max = 0;
+    let now = 0;
+    for (const c of conc.values()) {
+      max = Math.max(max, c.max);
+      now += c.now;
+    }
+    return { ...s, maxConcurrent: max, inflight: now };
   };
 
   async function control(req: IncomingMessage, res: ServerResponse, path: string) {
@@ -192,10 +208,11 @@ export async function startSim(o: SimOptions = {}): Promise<Sim> {
         records.length = 0;
         seen.clear();
         delivered.clear();
+        conc.clear();
         return json(res, 200, { cleared: true });
       }
       const rs = q ? records.filter((r) => r.path === q) : records;
-      return json(res, 200, { stats: statsOf(rs), deliveries: rs });
+      return json(res, 200, { stats: withConc(statsOf(rs), q), deliveries: rs });
     }
     if (path === '/_control' && req.method === 'POST') {
       try {
@@ -215,6 +232,18 @@ export async function startSim(o: SimOptions = {}): Promise<Sim> {
   }
 
   async function deliver(req: IncomingMessage, res: ServerResponse, path: string) {
+    const c = conc.get(path) ?? { now: 0, max: 0 };
+    conc.set(path, c);
+    c.now++;
+    c.max = Math.max(c.max, c.now);
+    let counted = true;
+    const out = () => {
+      if (!counted) return;
+      counted = false;
+      c.now--;
+    };
+    res.once('finish', out);
+    res.once('close', out);
     const header = req.headers['x-sim-mode'];
     let mode: Mode;
     try {
@@ -324,10 +353,11 @@ export async function startSim(o: SimOptions = {}): Promise<Sim> {
       records.length = 0;
       seen.clear();
       delivered.clear();
+      conc.clear();
       pathModes.clear();
       defaultMode = o.defaultMode ?? { kind: 'ok' };
     },
-    stats: (path) => statsOf(path ? records.filter((r) => r.path === path) : records),
+    stats: (path) => withConc(statsOf(path ? records.filter((r) => r.path === path) : records), path),
     received: (path) => (path ? records.filter((r) => r.path === path) : [...records]),
     async close() {
       for (const r of hanging) r.destroy();

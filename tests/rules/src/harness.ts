@@ -137,8 +137,8 @@ export class RulesLane {
     return this.lane.tenant;
   }
 
-  async call(method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> {
-    const r = await fetch(this.admin.url(`/v1/admin/tenants/${this.tenant}${path}`), { method, headers: { authorization: `Bearer ${ADMIN_KEY}`, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  async call(method: string, path: string, body?: unknown, tenant = this.tenant): Promise<{ status: number; body: any }> {
+    const r = await fetch(this.admin.url(`/v1/admin/tenants/${tenant}${path}`), { method, headers: { authorization: `Bearer ${ADMIN_KEY}`, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: r.status, body: await r.json().catch(() => null) };
   }
 

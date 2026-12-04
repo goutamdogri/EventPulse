@@ -643,7 +643,8 @@ async function ruleEngineScenario(point: CrashPointInfo): Promise<CrashResult> {
 
 // notifier (S5-F8): NOTIFIER_N actions to one endpoint (webhook-sim); the notifier is killed at the point on its
 // 10th hit and restarted. Every action must end delivered, with ONE effective delivery per Idempotency-Key at the
-// receiver. "Processed again" = deliveries the receiver saw twice and dropped by key (after-deliver-before-mark).
+// receiver. "Processed again" = deliveries the receiver saw twice and dropped by key (possible at both points:
+// actions run concurrently, so a crash also kills 2xx-answered deliveries that were not marked yet).
 export const NOTIFIER_N = 40;
 
 async function notifierScenario(point: CrashPointInfo): Promise<CrashResult> {
@@ -662,7 +663,7 @@ async function notifierScenario(point: CrashPointInfo): Promise<CrashResult> {
     const effectiveAtCrash = l.sim.stats('/matrix').effective;
     const t0 = Date.now();
     l.notifier(group);
-    const log = await l.waitFinal(keys, 60_000);
+    const log = await l.waitFinal(keys, 180_000); // main + 3 tier groups wait for the dead member's session to expire
     const recoveryMs = Date.now() - t0;
     const s = l.sim.stats('/matrix');
     const delivered = [...log.values()].filter((r) => r.status === 'delivered').length;

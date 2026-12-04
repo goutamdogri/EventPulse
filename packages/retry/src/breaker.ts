@@ -15,6 +15,8 @@
 export type BreakerState = 'closed' | 'open' | 'half-open';
 
 export interface BreakerOptions {
+  /** A failed half-open probe doubles the cooldown, up to this (S5-F8 notifier: 30 s doubling to 5 min). Default: fixed. */
+  maxCooldownMs?: number;
   /** Open when more than `threshold` (0-1) of the calls in the last `windowMs` failed, if there were >= `minCalls`. */
   errorRate?: { threshold: number; windowMs: number; minCalls: number };
   /** Called on every transition (metrics: ep_ratelimit_breaker_state). */
@@ -34,20 +36,39 @@ export class CircuitBreaker {
   private slotStart = Number.NaN;
   private slot = 0;
   private lastReported: BreakerState = 'closed';
+  /** The current cooldown: cooldownMs, doubled by each failed probe up to maxCooldownMs, reset by a success. */
+  private cooldown: number;
 
   constructor(
     private readonly failureThreshold: number,
     private readonly cooldownMs: number,
     private readonly now: () => number = Date.now,
     private readonly o: BreakerOptions = {},
-  ) {}
+  ) {
+    this.cooldown = cooldownMs;
+  }
+
+  /** When an open breaker lets its next probe through (event time of now()); null when closed. */
+  get halfOpenAt(): number | null {
+    return this.st === 'closed' ? null : this.openedAt + this.cooldown;
+  }
+
+  /** The cooldown the breaker is using now (ms). */
+  get currentCooldownMs(): number {
+    return this.cooldown;
+  }
+
+  /** Consecutive failures counted while closed. */
+  get consecutiveFailures(): number {
+    return this.failures;
+  }
 
   get enabled() {
     return this.failureThreshold > 0;
   }
 
   state(): BreakerState {
-    if (this.st === 'open' && this.now() - this.openedAt >= this.cooldownMs) return 'half-open';
+    if (this.st === 'open' && this.now() - this.openedAt >= this.cooldown) return 'half-open';
     return this.st;
   }
 
@@ -68,9 +89,15 @@ export class CircuitBreaker {
   onSuccess(): void {
     this.failures = 0;
     this.probeTaken = false;
+    this.cooldown = this.cooldownMs;
     if (this.st === 'closed') this.count(true);
     else this.resetWindow();
     this.set('closed');
+  }
+
+  /** Give back a half-open probe slot that was taken but not used (the call was abandoned before reaching the dependency). */
+  cancelProbe(): void {
+    this.probeTaken = false;
   }
 
   /** Open now (the health check saw Kafka down). Each call restarts the cooldown. No-op when disabled. */
@@ -83,7 +110,9 @@ export class CircuitBreaker {
   onFailure(): void {
     if (!this.enabled) return;
     this.failures++;
-    if (this.st === 'half-open' || this.failures >= this.failureThreshold || (this.st === 'closed' && this.count(false))) this.open();
+    const probeFailed = this.st === 'half-open';
+    if (probeFailed && this.o.maxCooldownMs !== undefined) this.cooldown = Math.min(this.cooldown * 2, Math.max(this.cooldownMs, this.o.maxCooldownMs));
+    if (probeFailed || this.failures >= this.failureThreshold || (this.st === 'closed' && this.count(false))) this.open();
   }
 
   /** Error rate in the current window (0 without calls). */

@@ -10,7 +10,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import pg from 'pg';
 import { CacheAside } from '@eventpulse/cache';
 import { FaultConfigError, FaultInjector, describeCrash } from '@eventpulse/fault-injector';
+import { createKafka } from '@eventpulse/kafka-config';
 import { ConfigChangedSerde } from '@eventpulse/outbox';
+import { DlqMetaStore, DlqPublisher } from '@eventpulse/sink-common';
 import { RecordSerde, RegistryClient, SUBJECT_ACTIONS_PENDING, latestSchema } from '@eventpulse/schema';
 import type { ActionRecord } from './body.js';
 import { loadConfig } from './config.js';
@@ -26,7 +28,7 @@ const log = (s: string) => {
 };
 const faults = new FaultInjector(cfg.faults);
 const metrics = new NotifierMetrics(cfg.endpointLabelMax);
-const pool = new pg.Pool({ connectionString: cfg.databaseUrl, max: 8, connectionTimeoutMillis: 3_000, idleTimeoutMillis: 30_000, application_name: 'notifier' });
+const pool = new pg.Pool({ connectionString: cfg.databaseUrl, max: 16, connectionTimeoutMillis: 3_000, idleTimeoutMillis: 30_000, application_name: 'notifier' });
 pool.on('error', (e) => console.error('[pg idle client error]', e.message));
 const registry = new RegistryClient({ url: cfg.registryUrl, timeoutMs: 3_000 });
 const serde = new RecordSerde<ActionRecord>(registry, { subject: SUBJECT_ACTIONS_PENDING, schema: latestSchema(SUBJECT_ACTIONS_PENDING).parsed });
@@ -52,7 +54,22 @@ const endpoints = new CacheAside<EndpointRow>({
     return r ? { value: r, version: r.version } : null;
   },
 });
-const notifier = new Notifier(cfg, { store, metrics, faults, serde, configSerde, deliverer: new Deliverer(cfg.connectTimeoutMs, cfg.maxResponseBytes), endpoints, log });
+// 9c: retry tiers (one idempotent producer, acks=all) and the actions DLQ (packages/sink-common: dead letters with
+// the original bytes + dlq.* headers, one dlq_meta row per source record).
+const tierProducer = createKafka(cfg.kafka).producer({ kafkaJS: { acks: -1, idempotent: true, allowAutoTopicCreation: false }, 'linger.ms': 2, 'message.timeout.ms': 15_000 } as any);
+const dlqSink = new DlqPublisher(cfg.kafka, cfg.dlqTopic, { sourceTopic: cfg.topic, groupId: cfg.groupId });
+const notifier = new Notifier(cfg, {
+  store,
+  metrics,
+  faults,
+  serde,
+  configSerde,
+  deliverer: new Deliverer(cfg.connectTimeoutMs, cfg.maxResponseBytes),
+  endpoints,
+  tiers: { send: async (topic, m) => void (await tierProducer.send({ topic, messages: [m] as any })) },
+  dlq: { sink: dlqSink, recorder: new DlqMetaStore(pool) },
+  log,
+});
 
 function json(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'content-type': 'application/json' });
@@ -87,7 +104,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return res.end(await metrics.registry.metrics());
   }
   if (req.method === 'GET' && path === '/debug/stats') {
-    return json(res, 200, { ...notifier.stats(), topic: cfg.topic, group: cfg.groupId, config: { connect_timeout_ms: cfg.connectTimeoutMs, max_response_bytes: cfg.maxResponseBytes, in_process_retries: cfg.inProcessRetries, gone_disable: cfg.goneDisable }, faults: faults.describe() });
+    return json(res, 200, { ...notifier.stats(), topic: cfg.topic, group: cfg.groupId, config: { connect_timeout_ms: cfg.connectTimeoutMs, max_response_bytes: cfg.maxResponseBytes, tiers: cfg.tiers, dlq_topic: cfg.dlqTopic, max_age_ms: cfg.maxAgeMs, breaker: cfg.breaker, workers: cfg.workers, cap_defer_ms: cfg.capDeferMs, gone_disable: cfg.goneDisable }, faults: faults.describe() });
   }
   if (path === '/debug/faults') {
     if (!faults.enabled) return json(res, 404, { message: 'fault injection is disabled' });
@@ -115,6 +132,7 @@ async function shutdown(signal: string) {
   console.log(`[notifier] ${signal}: stopping`);
   server.close();
   await notifier.stop();
+  await Promise.all([tierProducer.disconnect().catch(() => undefined), dlqSink.disconnect().catch(() => undefined)]);
   await pool.end().catch(() => undefined);
   process.exit(0);
 }
@@ -127,6 +145,7 @@ server.listen(cfg.port, '0.0.0.0', () => {
 });
 void (async () => {
   await configSerde.init().catch(() => undefined); // only needed to emit (auto-disable); decode works without it
+  await Promise.all([tierProducer.connect(), dlqSink.connect()]);
   await notifier.start();
   log('[notifier] consuming');
 })().catch((e) => {

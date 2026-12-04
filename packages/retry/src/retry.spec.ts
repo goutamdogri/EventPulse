@@ -67,6 +67,8 @@ describe('classifier: one table for the whole system', () => {
       TRANSIENT_SYSTEMIC: 'block',
       SYSTEMIC_CONFIG: 'block',
       UNKNOWN: 'retry_tier',
+      PERMANENT_DELIVERY: 'dlq',
+      TRANSIENT_DELIVERY: 'retry_tier',
     });
     expect(isBlocking('TRANSIENT_SYSTEMIC') && isBlocking('SYSTEMIC_CONFIG') && !isBlocking('TRANSIENT_RECORD')).toBe(true);
     expect(isRetriable('TRANSIENT_RECORD') && isRetriable('UNKNOWN') && !isRetriable('PERMANENT_DB')).toBe(true);

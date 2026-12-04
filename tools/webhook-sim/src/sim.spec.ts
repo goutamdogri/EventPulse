@@ -77,4 +77,12 @@ describe('webhook-sim (S5-F8, 9b)', () => {
     await fetch(sim.url('/_control'), { method: 'POST', body: JSON.stringify({ reset: true }) });
     expect((await post('/gone', 'z')).status).toBe(200);
   });
+
+  it('reports the most requests in flight at once per path (bulkheads)', async () => {
+    sim.setMode('slow:150', '/c');
+    await Promise.all([post('/c', 'a'), post('/c', 'b'), post('/c', 'c')]);
+    expect(sim.stats('/c')).toMatchObject({ maxConcurrent: 3, inflight: 0 });
+    await post('/d', 'x');
+    expect(sim.stats('/d').maxConcurrent).toBe(1);
+  });
 });

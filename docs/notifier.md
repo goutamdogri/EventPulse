@@ -32,13 +32,13 @@ actions.pending ──► notifier ──► action_log (Postgres) ──► POS
 
 4. **Classify:**
 
-   | Result | Kind | What happens (9b) |
+   | Result | Kind | What happens |
    | --- | --- | --- |
    | 2xx | success | `delivered` (`action_log` and `actions`) |
-   | 408, 429, 5xx, timeout, connection error | transient | retried in process up to `NOTIFIER_INPROCESS_RETRIES` (3), backoff 200 ms × 2ⁿ with jitter, or the receiver's `Retry-After` on 429 / 503 (capped at 10 s); then `failed` |
-   | 3xx | permanent | `failed` (`redirect_not_followed`) |
-   | 410 | permanent | `failed`; `ENDPOINT_GONE_DISABLE` (3) in a row disables the endpoint (below) |
-   | other 4xx | permanent | `failed`, no retry |
+   | 408, 429, 5xx, timeout, connection error | transient | next retry tier (`Retry-After` honored), after tier 3 the DLQ (below) |
+   | 3xx | permanent | DLQ (`redirect_not_followed`) |
+   | 410 | permanent | DLQ; `ENDPOINT_GONE_DISABLE` (3) in a row disables the endpoint (below) |
+   | other 4xx | permanent | DLQ at once, no retry |
 
 5. **Mark, then commit** the offset.
 
@@ -50,6 +50,48 @@ admin-api would, in one transaction:
 - write `config.changed` kind `endpoint` (with the full tenant snapshot) through the outbox.
 
 Every service then sees the endpoint disabled.
+
+## Retries, breakers, bulkheads, DLQ (step 9c, [ADR 0019](adr/0019-notifier-retries-breakers-bulkheads.md))
+
+```
+actions.pending ─┐                            ┌─ 2xx ─────────────► delivered
+actions.retry.1 ─┼─► caps? breaker? ─► POST ──┼─ transient ───────► actions.retry.k+1 (or the DLQ after tier 3)
+actions.retry.2 ─┤    │ full / open           └─ permanent ───────► actions.dlq
+actions.retry.3 ─┘    └─► actions.retry.1, due later, NOT an attempt
+```
+
+- **Retry tiers** `actions.retry.1..3` (`ACTION_RETRY_DELAYS_MS` 10 s / 60 s / 5 min, full jitter):
+  - a transient failure moves the action one tier up, due at its delay or at the receiver's `Retry-After` if later
+    (capped at 1 h);
+  - each tier has its own consumer group (`notifier-retry-<n>`). A record not due yet is held in memory until its
+    `not_before` (offset uncommitted) while the consumer reads on, so one endpoint's long deferrals never block
+    others' retries on the same partition (head of line). Past `NOTIFIER_MAX_DELAYED` (10 000) the partition pauses
+    instead; `ep_notifier_held_records`.
+- **Records keep their history:** the original bytes, the first-consumed origin and the tier attempts (`retry.*`,
+  `notifier.tier_attempts`) survive every tier.
+- **DLQ `actions.dlq`:** permanent errors at once; transient ones after tier 3 (`<reason>_exhausted`); `expired`
+  past `ACTION_MAX_AGE_MS` (24 h); `endpoint_disabled` / `endpoint_unknown`; `undecodable`.
+  - It reuses the sink's DLQ writer: the original bytes plus `dlq.*` headers, and one `dlq_meta` row per source
+    record.
+  - `actions.status` and `action_log.status` become `dlq`.
+  - Replay with `dlq-replay replay --source-topic actions.dlq --execute`: back to `actions.pending` with the same
+    idempotency key, so a key delivered meanwhile is skipped.
+- **Breaker per endpoint:**
+  - **Opens** after 5 transient failures in a row, or > 50 % of at least 10 attempts in 60 s.
+  - **Probes** once after 30 s, doubling to 5 min per failed probe; a permanent answer counts as "up".
+  - **While open**, actions are deferred to tier 1, due at `halfOpenAt`, **without an attempt**.
+  - **Per instance:** each instance has its own live breaker and mirrors it to `endpoint_breaker_state`;
+    `GET /v1/admin/tenants/:t/endpoints/:id/health` shows every instance's state and the last hour of deliveries.
+- **Bulkheads:**
+  - **Caps:** per endpoint (`max_concurrency`) and per tenant (`tenant_limits.action_concurrency`), tried without
+    waiting. Over a cap the action is deferred (`CAP_DEFER_MS` 1 s).
+  - **Global pool:** the consumer only waits for `NOTIFIER_WORKERS` (32).
+  - **Commits:** a partition's actions run concurrently, and offsets are committed in order up to the first
+    unfinished one (`CommitTracker`), so a hung endpoint never stalls the partition.
+- **Metrics:**
+  - `retry_total{tier}`, `dlq_total{reason}`, `dlq_size`, `dlq_oldest_age_seconds`;
+  - `breaker_state{endpoint}`, `breaker_transitions_total{to}`;
+  - `deferred_total{reason=breaker|endpoint_cap|tenant_cap}`, `workers_busy`.
 
 ## Delivery guarantee
 

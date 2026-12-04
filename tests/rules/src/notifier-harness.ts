@@ -23,26 +23,58 @@ const fakeUlid = () => Array.from({ length: 26 }, () => ULID[Math.floor(Math.ran
 export class NotifierLane {
   private procs: NodeProcess[] = [];
 
+  private readonly oldTopics: string[] = [];
+
   private constructor(
     readonly rules: RulesLane,
     readonly sim: Sim,
-    readonly topic: string,
+    public topic: string,
+    /** 9c: this lane's actions.retry.1..3 and actions.dlq */
+    public retryTopics: string[],
+    public dlqTopic: string,
   ) {}
+
+  /**
+   * New actions / retry / DLQ topics for the next test: every test starts new consumer groups FROM THE BEGINNING, so
+   * shared topics would make it re-read every earlier test's records (a hung endpoint's backlog included).
+   */
+  async freshTopics(): Promise<void> {
+    const id = randomUUID().slice(0, 8);
+    this.oldTopics.push(this.topic, ...this.retryTopics, this.dlqTopic);
+    this.topic = await createTopicNamed(`actions-notifier-${id}`, 3);
+    const retry = [];
+    for (let i = 1; i <= 3; i++) retry.push(await createTopicNamed(`actions-notifier-${id}-retry-${i}`, 3));
+    this.retryTopics = retry;
+    this.dlqTopic = await createTopicNamed(`actions-notifier-${id}-dlq`, 1);
+  }
 
   static async create(): Promise<NotifierLane> {
     const rules = await RulesLane.create();
     const sim = await startSim();
-    const topic = await createTopicNamed(`actions-notifier-${randomUUID()}`, 3);
-    return new NotifierLane(rules, sim, topic);
+    const id = randomUUID().slice(0, 8);
+    const topic = await createTopicNamed(`actions-notifier-${id}`, 3);
+    const retryTopics = [];
+    for (let i = 1; i <= 3; i++) retryTopics.push(await createTopicNamed(`actions-notifier-${id}-retry-${i}`, 3));
+    const dlqTopic = await createTopicNamed(`actions-notifier-${id}-dlq`, 1);
+    return new NotifierLane(rules, sim, topic, retryTopics, dlqTopic);
+  }
+
+  private readonly extraTenants: string[] = [];
+
+  /** Another tenant of the lane (bulkhead tests), removed by cleanup. */
+  async tenantNamed(name: string): Promise<string> {
+    const t = await this.rules.lane.addTenant(`${name}_${randomUUID().slice(0, 6)}`);
+    this.extraTenants.push(t);
+    return t;
   }
 
   get tenant() {
     return this.rules.tenant;
   }
 
-  /** An endpoint of the lane's tenant at sim path `path`. */
-  async endpoint(path: string, over: Record<string, unknown> = {}): Promise<string> {
-    const r = await this.rules.call('POST', '/endpoints', { url: this.sim.url(path), ...over });
+  /** An endpoint of the lane's tenant (or `tenant`) at sim path `path`. */
+  async endpoint(path: string, over: Record<string, unknown> = {}, tenant = this.tenant): Promise<string> {
+    const r = await this.rules.call('POST', '/endpoints', { url: this.sim.url(path), ...over }, tenant);
     if (r.status !== 201) throw new Error(`endpoint: ${r.status} ${JSON.stringify(r.body)}`);
     return r.body.endpoint_id;
   }
@@ -70,8 +102,11 @@ export class NotifierLane {
       ACTIONS_TOPIC: this.topic,
       NOTIFIER_GROUP_ID: group,
       CONFIG_TOPIC: this.rules.lane.topic,
-      NOTIFIER_RETRY_BACKOFF_MS: '50',
-      NOTIFIER_INPROCESS_RETRIES: '3',
+      ACTION_RETRY_TOPICS: this.retryTopics.join(','),
+      ACTION_RETRY_DELAYS_MS: '300,600,1200', // seconds to minutes in production; full jitter
+      ACTION_DLQ_TOPIC: this.dlqTopic,
+      NOTIFIER_RETRY_GROUP_PREFIX: `${group}-retry-`,
+      NOTIFIER_INSTANCE: group,
       ...env,
     });
     this.procs.push(p);
@@ -79,16 +114,19 @@ export class NotifierLane {
   }
 
   async log(keys?: string[]): Promise<Map<string, { status: string; attempts: number; last_status_code: number | null; last_error: string | null }>> {
-    const r = await this.rules.lane.pool.query('SELECT idempotency_key, status, attempts, last_status_code, last_error FROM action_log WHERE tenant_id = $1 AND ($2::text[] IS NULL OR idempotency_key = ANY($2))', [this.tenant, keys ?? null]);
+    // by key when keys are given (any tenant of the lane), else the lane tenant's
+    const r = keys
+      ? await this.rules.lane.pool.query('SELECT idempotency_key, status, attempts, last_status_code, last_error FROM action_log WHERE idempotency_key = ANY($1)', [keys])
+      : await this.rules.lane.pool.query('SELECT idempotency_key, status, attempts, last_status_code, last_error FROM action_log WHERE tenant_id = $1', [this.tenant]);
     return new Map(r.rows.map((x) => [x.idempotency_key, x]));
   }
 
-  /** Until every key has a final status (delivered / failed / dlq). */
+  /** Until every key has a final status (delivered / dlq). */
   async waitFinal(keys: string[], timeoutMs = 60_000) {
     const until = Date.now() + timeoutMs;
     for (;;) {
       const l = await this.log(keys);
-      if (keys.every((k) => ['delivered', 'failed', 'dlq'].includes(l.get(k)?.status ?? ''))) return l;
+      if (keys.every((k) => ['delivered', 'dlq'].includes(l.get(k)?.status ?? ''))) return l;
       if (Date.now() > until) throw new Error(`not final after ${timeoutMs} ms: ${JSON.stringify(Object.fromEntries(l))}`);
       await sleep(200);
     }
@@ -101,9 +139,18 @@ export class NotifierLane {
 
   async cleanup() {
     await Promise.all(this.procs.map((p) => p.kill()));
-    await this.rules.lane.pool.query('DELETE FROM action_log WHERE tenant_id = $1', [this.tenant]).catch(() => undefined);
+    await this.rules.lane.pool.query('DELETE FROM action_log WHERE tenant_id = $1 OR endpoint_id IN (SELECT endpoint_id FROM webhook_endpoints WHERE tenant_id = ANY($2))', [this.tenant, this.extraTenants]).catch(() => undefined);
+    await this.rules.lane.pool.query('DELETE FROM endpoint_breaker_state WHERE tenant_id = ANY($1)', [this.extraTenants]).catch(() => undefined);
+    await this.rules.lane.pool.query('DELETE FROM dlq_meta WHERE dlq_topic = ANY($1)', [[this.dlqTopic, ...this.oldTopics]]).catch(() => undefined);
+    await this.rules.lane.pool.query('DELETE FROM endpoint_breaker_state WHERE tenant_id = ANY($1)', [[this.tenant]]).catch(() => undefined);
     await this.sim.close();
-    await deleteTopic(this.topic);
+    for (const t of [this.topic, ...this.retryTopics, this.dlqTopic, ...this.oldTopics]) await deleteTopic(t);
     await this.rules.cleanup();
   }
+}
+
+/** dead letters of this lane's DLQ */
+export async function deadLetters(l: NotifierLane): Promise<{ error_class: string; error_code: string; attempts: number; source_topic: string; failed_topic: string; replayed_at: Date | null }[]> {
+  const r = await l.rules.lane.pool.query('SELECT error_class, error_code, attempts, source_topic, failed_topic, replayed_at FROM dlq_meta WHERE dlq_topic = $1 ORDER BY id', [l.dlqTopic]);
+  return r.rows;
 }

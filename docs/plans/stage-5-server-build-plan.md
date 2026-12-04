@@ -1058,10 +1058,43 @@ CREATE TABLE action_log (
 - Bulkhead test: one tenant's endpoint in `hang` mode + 3 healthy tenants -> healthy tenants' delivery latency p99 within 2x of baseline, hung endpoint inflight never exceeds its cap.
 - DLQ replay -> delivered once; replay of an already-delivered key -> skipped.
 
+### 9c.6 Implementation notes (where the build differs from the plan above)
+
+- **Classes:** `packages/retry` gains `PERMANENT_DELIVERY` (dlq) and `TRANSIENT_DELIVERY` (retry_tier), so a dead letter names an HTTP delivery failure rather than a parse or database class. `route()` does the tier choice; `services/notifier/src/router.ts` adds Retry-After (capped by `NOTIFIER_RETRY_AFTER_MAX_MS`, 1 h), `expired` and deferrals. Tier attempts travel in `notifier.tier_attempts`, because `retry.attempt` cannot say 0 for a deferral from the main topic.
+- **One end state: delivered or dlq** (closes the 9b gap). 9b's `failed` is gone: permanent errors go to the DLQ, transient ones wait on a tier (`action_log.status = 'retrying'`). `actions.status` ends `delivered` or `dlq`. The pipeline e2e (rule engine → outbox → notifier) checks every `actions` row ends delivered, none pending.
+- **Migration `0017_notifier_resilience.sql`**, not `0016` (already committed): `endpoint_breaker_state` (one row per endpoint and instance) and the `retrying` status.
+- **Tier consumers hold not-yet-due records in memory, rather than pausing the partition.** Pausing blocked everything behind one record: one dead endpoint's breaker deferrals (due minutes later) delayed other endpoints' retries on the same tier partition, seen in the e2e (partition paused "not due for 106088 ms"). Each held record's offset stays uncommitted; `NOTIFIER_MAX_DELAYED` (10 000) bounds the memory, and pausing is the fallback (`ep_notifier_held_records`).
+- **Non-blocking pipeline:**
+  - **Concurrency:** a partition's actions run concurrently; the consumer only waits for the worker pool (`NOTIFIER_WORKERS`, 32).
+  - **Commits:** offsets are committed in order (`CommitTracker`). A re-delivered offset (in flight or committed) is skipped: a bug found by its unit test, where an empty list let it be tracked twice.
+  - **Same key twice:** two copies of one key in flight in one process are not delivered twice; the second is deferred (`in_flight`), a bug the PRD matrix test found.
+- **Order of checks:** in-flight key → expired / endpoint state (the delivered check only before a dead letter) → **breaker** → endpoint cap → tenant cap → `beginAttempt` (dedup) → POST.
+  - **No database work on deferrals:** a stuck tenant's backlog wakes repeatedly, and its queries competed with every other tenant's deliveries in the bulkhead test.
+  - **Probe slot:** a half-open probe that then finds a cap full is handed back (`CircuitBreaker.cancelProbe()`).
+- **Deferral delay** is `CAP_DEFER_MS` × 2ⁿ for the record's n-th deferral, up to 30 s, jittered 0.5–1×. A breaker deferral is due at `halfOpenAt`. Deferrals never use an attempt.
+- **Breaker:** the shared `CircuitBreaker` gained `maxCooldownMs` (a failed probe doubles the cooldown: 30 s → 5 min), `halfOpenAt`, `currentCooldownMs` and `cancelProbe()`. A permanent answer (4xx) counts as "up". It is mirrored to `endpoint_breaker_state` on every change; `GET /v1/admin/tenants/:t/endpoints/:id/health` shows each instance's state, the worst state, the last hour of deliveries and the last error.
+- **Fetch wait:** `NOTIFIER_FETCH_MAX_WAIT_MS` (100 ms) on every notifier consumer. The default fetch wait added up to ~500 ms to delivery latency, and to its run-to-run noise.
+- **Postgres pool** 16 (was 8).
+- **DLQ replay:** `dlq-replay replay --source-topic actions.dlq` (= `--dlq-topic`, with an actions pre-check that decodes `actions.pending-value`). It replays into `dlq_meta.source_topic` = `actions.pending`, the first-consumed origin kept across tiers. A replayed key delivered meanwhile is skipped by the notifier.
+- **Topics:** `actions.retry.1..3` (6 partitions) and `actions.dlq` (3) are in kafka-init, created on the running cluster. Tests use per-test topics (`NotifierLane.freshTopics()`): every test starts new consumer groups from the beginning and would re-read earlier tests' records.
+- **webhook-sim** reports the most requests in flight per path (`maxConcurrent`), used by the bulkhead test.
+- **Bulkhead test bound:** 2× baseline p99 **or baseline + 150 ms, whichever is larger**. On this host a 120-sample p99 varies 80–300 ms at baseline alone (Kafka fetch and produce timing), while a broken bulkhead costs healthy tenants seconds (the hung endpoint's timeout is 2 s). Measured, last 3 runs:
+  - healthy p99 baseline 77–116 ms, with one endpoint hung 75–90 ms;
+  - the hung endpoint never above its cap of 2 in flight;
+  - zero `tenant_cap` deferrals for healthy tenants (`action_concurrency` 16 so the test measures the neighbour, not their own cap).
+- **Breaker test expectation:** one action can use its 4 attempts (main + 3 tiers) before the endpoint reaches 5 failures in a row. So "everything delivered" is "delivered, or at most one DLQ'd with 4 attempts and `TRANSIENT_DELIVERY:http_503_exhausted`". With the breaker open, the endpoint got exactly 5 requests in total and deferrals cost no attempts.
+- **Crash tests:**
+  - **Duplicates at either point:** a receiver-side duplicate is possible at both crash points now, because a crash also kills concurrent deliveries that answered 2xx and were not marked. The guarantee stays one effective delivery per key.
+  - **Slower recovery:** it waits for four consumer groups' sessions (main + 3 tiers) to expire.
+- **Tests:**
+  - **Unit:** notifier 21 (12 on behaviour: routing, breaker deferral and recovery, cooldown doubling, caps, in-flight dedup, undecodable / expired / disabled to the DLQ; 9 on the pure router, commit tracker and caps); retry 48; webhook-sim 7.
+  - **`tests/rules`:** 17 e2e (8 notifier): the PRD matrix, endpoint disabled, breaker, bulkhead, DLQ replay (delivered once, replay of a delivered key skipped), the full pipeline, a restart at each crash point.
+  - **Crash matrix:** the two notifier scenarios pass on the 9c notifier.
+
 ### Done when
 
-- [ ] Retry tiers with backoff and jitter, per-endpoint breakers, per-endpoint and per-tenant caps, DLQ and replay all working and tested.
-- [ ] Failure-policy webhook row, ADR 0019 and delivery semantics written.
+- [x] Retry tiers with backoff and jitter, per-endpoint breakers, per-endpoint and per-tenant caps, DLQ and replay all working and tested.
+- [x] Failure-policy webhook row, ADR 0019 and delivery semantics written.
 
 ---
 
