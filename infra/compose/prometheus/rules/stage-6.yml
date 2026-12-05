@@ -1,6 +1,8 @@
 # Stage 6 recording rules and alerts (loaded by Prometheus: rule_files in prometheus-config.yml).
 # Filled step by step (docs/plans/stage-6-server-build-plan.md): replica lag (2a), partition maintenance (3b),
 # Redis rings (5a), shard map (5b), migration (6b), skew ratios and alerts (8).
+# Step 8: every skew rule groups by `env`: only the integration tests' scrape job sets it (env="test"), so test
+# processes routing with directory_test never mix with the dev processes in one ratio.
 # Check: make prom-rules-check (syntax), make prom-rules-test (promtool unit tests in ../tests/).
 groups:
   # Step 2a (S6-F2): the core pair "postgres" / "postgres-replica". Metrics from postgres_exporter
@@ -124,7 +126,7 @@ groups:
           description: "Only the tenants (limiter) or keys (cache) this node owns are affected: their limiter decisions follow LIMITER_FAILURE_POLICY on that node's breaker, their cache reads go to the origin."
           runbook_url: docs/runbooks/redis-add-node.md#node-down
       - alert: RingMembershipSkew
-        expr: max by (ring) (ep_ring_epoch) - min by (ring) (ep_ring_epoch) > 0
+        expr: ep:ring_epoch_skew > 0
         for: 5m
         labels: {severity: warning}
         annotations:
@@ -159,14 +161,7 @@ groups:
           summary: "{{ $labels.job }} {{ $labels.instance }}: shard map not confirmed by the directory for {{ $value | humanizeDuration }}"
           description: "The directory is unreachable from this process: placed tenants keep routing from the cached map, new tenants cannot be created (503 directory_unavailable) and map changes are not seen."
           runbook_url: docs/shard-directory.md#directory-down
-      - alert: ShardMapEpochSkew
-        expr: max(ep_shard_map_epoch) - min(ep_shard_map_epoch) > 0
-        for: 5m
-        labels: {severity: warning}
-        annotations:
-          summary: "shard routers disagree on the map epoch for 5 minutes"
-          description: "A router missed config.changed kind=shard_map AND its poll (SHARD_MAP_POLL_MS) is failing: it routes with an older map."
-          runbook_url: docs/shard-directory.md#skew
+      # Step 8 renamed ShardMapEpochSkew (5m) to RouterEpochSkew (2m) and moved it to the skew group below.
       - alert: ScatterGatherPartial
         expr: sum by (mode) (increase(ep_scatter_partial_total[10m])) > 0
         for: 0m
@@ -220,3 +215,131 @@ groups:
           summary: "{{ $labels.job }} keeps hitting the moved fence on {{ $labels.shard }}"
           description: "Its shard map does not learn the move (event and poll both failing?): every write pays a failed attempt and a refresh. Compare ep_shard_map_epoch across services."
           runbook_url: docs/runbooks/tenant-migration.md#fenced
+
+  # Step 8 (S6-F8): skew per Kafka partition, per Postgres shard, per Redis ring node, and between routers.
+  # A skew ratio is max / avg over the members of one group (a topic's partitions, the active shards, a ring's nodes):
+  # 1 = perfectly even, N = everything on one of N members. The average divides only when > 0 (idle = no ratio).
+  # Hot member named by topk(1, ...) in the alert's labels. docs/runbooks/skew.md.
+  - name: stage-6-skew
+    rules:
+      # --- Kafka partitions. Bytes per partition from the producer's client statistics (ingest-api,
+      # ep_ingest_produced_bytes_total: every partition of the topic, idle ones at 0); messages per partition from
+      # the broker offsets (kafka-exporter: every producer of every topic); lag per partition per consumer group.
+      - record: ep:kafka_partition_bytes:rate5m
+        expr: sum by (env, topic, partition) (rate(ep_ingest_produced_bytes_total[5m]))
+      - record: ep:kafka_partition_bytes:skew
+        expr: max by (env, topic) (ep:kafka_partition_bytes:rate5m) / (avg by (env, topic) (ep:kafka_partition_bytes:rate5m) > 0)
+      - record: ep:kafka_partition_messages:rate5m
+        expr: sum by (env, topic, partition) (rate(kafka_topic_partition_current_offset[5m]))
+      - record: ep:kafka_partition_messages:skew
+        expr: max by (env, topic) (ep:kafka_partition_messages:rate5m) / (avg by (env, topic) (ep:kafka_partition_messages:rate5m) > 0)
+      - record: ep:kafka_partition_lag:skew
+        expr: max by (env, topic, consumergroup) (kafka_consumergroup_lag) / clamp_min(avg by (env, topic, consumergroup) (kafka_consumergroup_lag), 1)
+
+      # --- Postgres shards. Load = tenant routings of every service (ep_shard_route_total, all pool kinds), counted
+      # only for shards the routers see as active or draining (a retired shard's flat counter must not lower the
+      # average). Tenants per shard from the routers' maps (ep_shard_tenants; every router reports the same).
+      - record: ep:shard_load:rate5m
+        expr: |
+          sum by (env, shard) (rate(ep_shard_route_total[5m]))
+            and on (env, shard) max by (env, shard) (ep_shard_tenants{state=~"active|draining"})
+      - record: ep:shard_load:skew
+        expr: max by (env) (ep:shard_load:rate5m) / (avg by (env) (ep:shard_load:rate5m) > 0)
+      - record: ep:shard_tenants:count
+        expr: max by (env, shard) (ep_shard_tenants{state="active"})
+      - record: ep:shard_tenants:skew
+        expr: max by (env) (ep:shard_tenants:count) / (avg by (env) (ep:shard_tenants:count) > 0)
+
+      # --- Redis ring nodes. Commands per node (redis-exporter, job redis-ring: instance = the node id, ring =
+      # limiter | cache), keys per node, counted only for nodes the processes write to (ownership > 0: a spare or a
+      # draining node is left out).
+      - record: ep:ring_node_ops:rate5m
+        expr: |
+          sum by (env, ring, node) (label_replace(rate(redis_commands_processed_total{job="redis-ring"}[5m]), "node", "$1", "instance", "(.*)"))
+            and on (env, ring, node) (max by (env, ring, node) (ep_ring_ownership_ratio) > 0)
+      - record: ep:ring_node_ops:skew
+        expr: max by (env, ring) (ep:ring_node_ops:rate5m) / (avg by (env, ring) (ep:ring_node_ops:rate5m) > 0)
+      - record: ep:ring_node_keys:count
+        expr: |
+          sum by (env, ring, node) (label_replace(redis_db_keys{job="redis-ring"}, "node", "$1", "instance", "(.*)"))
+            and on (env, ring, node) (max by (env, ring, node) (ep_ring_ownership_ratio) > 0)
+      - record: ep:ring_node_keys:skew
+        expr: max by (env, ring) (ep:ring_node_keys:count) / (avg by (env, ring) (ep:ring_node_keys:count) > 0)
+
+      # --- Routers: epochs apart (shard map: every router of every service; rings: per ring).
+      - record: ep:router_epoch_skew
+        expr: max by (env) (ep_shard_map_epoch) - min by (env) (ep_shard_map_epoch)
+      - record: ep:ring_epoch_skew
+        expr: max by (env, ring) (ep_ring_epoch) - min by (env, ring) (ep_ring_epoch)
+
+      - alert: KafkaPartitionSkewHigh
+        expr: |
+          topk by (env, topic) (1, ep:kafka_partition_bytes:rate5m)
+            and on (env, topic) (ep:kafka_partition_bytes:skew > 2)
+            and on (env, topic) (sum by (env, topic) (ep:kafka_partition_bytes:rate5m) > 1024)
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.topic }} partition {{ $labels.partition }} gets {{ $value | humanize1024 }}B/s, over 2x the topic's average"
+          description: "One key (a tenant, with KAFKA_KEY_MODE=tenant) sends more than its share: that partition and the processor lane that owns it fall behind first. Find the tenant (ep_ratelimit_requests_total by tenant) and salt it (PUT /v1/admin/tenants/:id/salting) if the detector has not."
+          runbook_url: docs/runbooks/skew.md#kafka-partition
+      - alert: KafkaPartitionLagSkewHigh
+        expr: |
+          (ep:kafka_partition_lag:skew > 5)
+            and on (env, topic, consumergroup) (max by (env, topic, consumergroup) (kafka_consumergroup_lag) > 1000)
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.consumergroup }} on {{ $labels.topic }}: the most lagging partition is {{ $value | humanize }}x the average"
+          description: "Lag concentrated on a few partitions: a hot key, or one slow consumer instance owning them. Compare with KafkaPartitionSkewHigh and the per-partition lag panel."
+          runbook_url: docs/runbooks/skew.md#kafka-lag
+      - alert: ShardLoadSkewHigh
+        expr: |
+          topk by (env) (1, ep:shard_load:rate5m)
+            and on (env) (ep:shard_load:skew > 1.5)
+            and on (env) (sum by (env) (ep:shard_load:rate5m) > 1)
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "shard {{ $labels.shard }} takes {{ $value | humanize }} routings/s, over 1.5x the shards' average"
+          description: "Tenant traffic is uneven across shards. If tenants per shard are even too (ShardKeyBalancedLoadImbalanced), one or a few heavy tenants are the cause: move them (tenant-migrator) rather than adding a shard."
+          runbook_url: docs/runbooks/skew.md#shard-load
+      - alert: ShardKeyBalancedLoadImbalanced
+        expr: |
+          topk by (env) (1, ep:shard_load:rate5m)
+            and on (env) (ep:shard_load:skew > 1.5)
+            and on (env) (ep:shard_tenants:skew < 1.2)
+            and on (env) (sum by (env) (ep:shard_load:rate5m) > 1)
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "shard {{ $labels.shard }} is hot while tenants per shard are even"
+          description: "Placement balances tenant counts, not load (the S11 signature): a few heavy tenants make a shard hot. Rebalancing by count does not help; move the heavy tenants."
+          runbook_url: docs/runbooks/skew.md#key-balanced-load-imbalanced
+      - alert: RingNodeSkewHigh
+        expr: |
+          topk by (env, ring) (1, ep:ring_node_ops:rate5m)
+            and on (env, ring) (ep:ring_node_ops:skew > 2)
+            and on (env, ring) (sum by (env, ring) (ep:ring_node_ops:rate5m) > 10)
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "ring {{ $labels.ring }}: node {{ $labels.node }} runs {{ $value | humanize }} commands/s, over 2x the ring's average"
+          description: "A hot tenant ({tenant} hash tag: all its limiter keys on one node) or uneven ownership (ep_ring_ownership_ratio, vnodes per weight). Keys per node (ep:ring_node_keys:skew) tell the two apart."
+          runbook_url: docs/runbooks/skew.md#ring-node
+      - alert: RouterEpochSkew
+        expr: ep:router_epoch_skew > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "shard routers disagree on the map epoch for 2 minutes"
+          description: "A router missed config.changed kind=shard_map AND its poll (SHARD_MAP_POLL_MS) is failing: it routes with an older map. Stale routers hit the moved fence (FencedWritesAfterCutover) on every write of a moved tenant."
+          runbook_url: docs/runbooks/skew.md#router-epoch
+      - alert: HotTenantDetected
+        expr: max by (env, tenant, source) (ep_hot_tenant_buckets) > 0
+        for: 1m
+        labels: {severity: info}
+        annotations:
+          summary: "tenant {{ $labels.tenant }} is salted over {{ $value }} buckets ({{ $labels.source }})"
+          description: "Its events.raw keys are tenant:bucket: per-tenant order is per bucket only, and every window of it is merged from up to K partials (docs/hot-tenants.md)."
+          runbook_url: docs/runbooks/skew.md#hot-tenant

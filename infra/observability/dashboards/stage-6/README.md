@@ -11,6 +11,6 @@ like the Stage 1-5 JSONs (Grafana provisions only `ui-dashboards/`):
 | `ring.json` (generate.py, Redis rings) | 5a |
 | `shards.json` (generate.py: shard map, routing; scatter-gather in 5c) | 5b, 5c |
 | `migration.json` (generate.py: states, copy, catch-up, verification, cutover freeze, fences, cleanup; rebalance in 9) | 6a, 6b, 9 |
-| `skew.json` | 8 |
+| `skew.json` (generate.py: skew ratios, partition heatmaps, shards, ring nodes, epochs, hot tenants) | 8 |
 
 Data sources from step 0: Prometheus jobs `postgres-stage6` (directory and shards 2-4) and `redis-ring`.

@@ -85,7 +85,7 @@ within `SHARD_MAP_POLL_MS`; nothing to replay (the outbox kept the changes made 
 
 ## Skew
 
-Alert `ShardMapEpochSkew`: routers disagree on the epoch for 5 minutes, i.e. one missed the event and its poll fails.
+Alert `RouterEpochSkew` (step 8; `ShardMapEpochSkew` before, 5 minutes): routers disagree on the epoch for 2 minutes, i.e. one missed the event and its poll fails.
 Check that process's log (`[shard-router] map refresh failed`) and its connection to the directory.
 
 ## Environment

@@ -93,7 +93,17 @@ export class RingRedis implements RedisRouter {
     this.draining = drainingOf(this.cur);
     o.metrics?.epoch.labels(this.name).set(this.cur.epoch);
     o.metrics?.windowActive.labels(this.name).set(0);
+    this.exportOwnership(null);
     this.connectAll();
+  }
+
+  /** Step 8: ep_ring_ownership_ratio of the current membership (the write ring); nodes that left lose their series. */
+  private exportOwnership(before: VersionedRing | null): void {
+    const g = this.o.metrics?.ownership;
+    if (!g) return;
+    const own = this.cur.writeRing.ownership();
+    for (const n of before?.membership.nodes ?? []) if (!this.cur.membership.nodes.some((x) => x.id === n.id)) g.remove(this.name, n.id);
+    for (const n of this.cur.membership.nodes) g.labels(this.name, n.id).set(own.get(n.id) ?? 0);
   }
 
   private connectAll(): void {
@@ -187,6 +197,7 @@ export class RingRedis implements RedisRouter {
     count('applied');
     this.o.metrics?.epoch.labels(this.name).set(next.epoch);
     this.o.metrics?.windowActive.labels(this.name).set(this.windowMs > 0 ? 1 : 0);
+    this.exportOwnership(before);
     this.o.log?.(`[ring ${this.name}] epoch ${before.epoch} -> ${next.epoch} (${next.membership.nodes.map((n) => `${n.id}${n.state === 'draining' ? '(draining)' : ''}`).join(', ')}); strategy ${this.strategy}, window ${this.windowMs} ms`);
     this.connectAll(); // a node added by this change starts connecting now, before traffic reaches it
     clearTimeout(this.windowTimer);

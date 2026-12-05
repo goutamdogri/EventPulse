@@ -41,6 +41,9 @@ export class KafkaMetrics {
   readonly failed: Counter<string>;
   readonly http503: Counter<string>;
   readonly clientTxBytes: Counter<string>;
+  /** S6-F8 (step 8): per Kafka partition, from client statistics (topics[].partitions[].txmsgs / txbytes). */
+  readonly producedMessages: Counter<string>;
+  readonly producedBytes: Counter<string>;
 
   // Plain mirrors for a cheap, synchronous-ish /debug/stats.
   private readonly flushes: Record<string, number> = {};
@@ -57,6 +60,8 @@ export class KafkaMetrics {
     brokers: {},
   };
   private lastTxBytes = 0; // librdkafka's tx_bytes is cumulative; the counter gets the delta
+  /** "topic/partition" -> the last cumulative txmsgs / txbytes seen (deltas go to the counters) */
+  private readonly lastPartition = new Map<string, { msgs: number; bytes: number }>();
   private live?: LiveSources;
 
   constructor(registry: Registry) {
@@ -94,6 +99,10 @@ export class KafkaMetrics {
     this.http503 = new Counter({ name: 'ep_http_503_total', help: '503 responses, by reason.', labelNames: ['reason'], registers });
 
     this.clientTxBytes = new Counter({ name: 'ep_kafka_client_tx_bytes_total', help: 'Bytes the producer sent to the brokers on the wire, after compression (client statistics tx_bytes, updated every stats interval).', registers });
+    // S6-F8 (step 8): the partition skew of what this producer writes. Every partition of the topic appears (at 0 when
+    // it gets nothing), so a skew ratio max / avg sees the idle partitions too. Labels: topic, partition (bounded).
+    this.producedMessages = new Counter({ name: 'ep_ingest_produced_total', help: 'Messages the producer delivered per topic partition (client statistics txmsgs, updated every KAFKA_STATS_INTERVAL_MS).', labelNames: ['topic', 'partition'], registers });
+    this.producedBytes = new Counter({ name: 'ep_ingest_produced_bytes_total', help: 'Message bytes the producer delivered per topic partition, before compression (client statistics txbytes).', labelNames: ['topic', 'partition'], registers });
 
     // Known label values start at 0, so a clean run shows 0 on the dashboard instead of "No data".
     for (const reason of ['overloaded', 'breaker_open', 'too_large', 'closed', 'queue_timeout']) this.rejected.inc({ reason }, 0);
@@ -182,6 +191,19 @@ export class KafkaMetrics {
       if (tx >= this.lastTxBytes) this.clientTxBytes.inc(tx - this.lastTxBytes); // a new client after a reconnect restarts at 0
       else this.clientTxBytes.inc(tx);
       this.lastTxBytes = tx;
+      for (const [topic, t] of Object.entries<any>(s.topics ?? {})) {
+        for (const [pid, p] of Object.entries<any>(t?.partitions ?? {})) {
+          if (Number(pid) < 0) continue; // -1: librdkafka's "unassigned" queue, not a partition
+          const msgs = typeof p?.txmsgs === 'number' ? p.txmsgs : 0;
+          const bytes = typeof p?.txbytes === 'number' ? p.txbytes : 0;
+          const key = `${topic}/${pid}`;
+          const last = this.lastPartition.get(key) ?? { msgs: 0, bytes: 0 };
+          // a new client after a reconnect restarts at 0: its whole value is new
+          this.producedMessages.inc({ topic, partition: pid }, msgs >= last.msgs ? msgs - last.msgs : msgs);
+          this.producedBytes.inc({ topic, partition: pid }, bytes >= last.bytes ? bytes - last.bytes : bytes);
+          this.lastPartition.set(key, { msgs, bytes });
+        }
+      }
       this.client = { queueMessages: s.msg_cnt ?? 0, queueBytes: s.msg_size ?? 0, brokers };
     } catch {
       /* malformed stats: keep the previous values */

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Stage 6 dashboards, one per step that adds metrics (step 1: pgbouncer, step 2a/2b: replica, step 3b: partitions,
-step 5a: ring, step 5b/5c: shards, step 6a/6b: migration).
+step 5a: ring, step 5b/5c: shards, step 6a/6b: migration, step 8: skew).
 
 Same rendering as stage-5/generate.py (Grafana 13, schemaVersion 39, datasource uid "prometheus"), reused from there so
 both stages look alike; tags say stage-6. Imported by hand like the other stage JSONs:
@@ -157,7 +157,7 @@ SHARDS = dashboard("ep-stage6-shards", "EventPulse Stage 6 - Shard directory and
     "(event / poll / miss), routing per shard and errors. Step 5c adds tenant traffic per shard and scatter-gather. "
     "docs/shard-directory.md.", [
     ("Map", [
-        {"title": "Map epoch per process", "desc": "Every router should show the directory's epoch within the event path (~30 ms measured) or SHARD_MAP_POLL_MS. Alert ShardMapEpochSkew.",
+        {"title": "Map epoch per process", "desc": "Every router should show the directory's epoch within the event path (~30 ms measured) or SHARD_MAP_POLL_MS. Alert RouterEpochSkew (step 8).",
          "targets": [q("ep_shard_map_epoch", "{{job}} {{instance}} {{service}}")]},
         {"title": "Map age (s since the directory confirmed it)", "unit": "s", "desc": "Grows while the directory is down: routing continues from cache, new tenants get 503. Alert ShardMapStale above 60 s.",
          "targets": [q("max by (job, instance, service) (ep_shard_map_age_seconds)", "{{job}} {{instance}} {{service}}")]},
@@ -229,6 +229,77 @@ MIGRATION = dashboard("ep-stage6-migration", "EventPulse Stage 6 - Tenant migrat
     ]),
 ])
 
-for name, d in [("pgbouncer", PGBOUNCER), ("replica", REPLICA), ("partitions", PARTITIONS), ("ring", RING), ("shards", SHARDS), ("migration", MIGRATION)]:
+
+
+def heatmaps(d, titles):
+    """Turn the named timeseries panels into heatmaps of their series (one row per series, e.g. per partition)."""
+    for p in d["panels"]:
+        if p.get("title") in titles:
+            p["type"] = "heatmap"
+            p["options"] = {"calculate": False, "cellGap": 1, "color": {"mode": "scheme", "scheme": "Oranges", "steps": 64},
+                            "yAxis": {"axisPlacement": "left"}, "rowsFrame": {"layout": "auto"}, "legend": {"show": True},
+                            "tooltip": {"mode": "single", "yHistogram": False}}
+    return d
+
+
+SKEW = heatmaps(dashboard("ep-stage6-skew", "EventPulse Stage 6 - Skew (S6-F8)",
+    "Load piling up on one member of a group that should share it: Kafka partitions, Postgres shards, Redis ring nodes, "
+    "and routers on different epochs. Ratios are max / avg over the group (1 = even). Rules in group stage-6-skew; "
+    "docs/runbooks/skew.md. The integration tests' processes carry env=\"test\" and are filtered out here.", [
+    ("Skew ratios", [
+        {"title": "Kafka partition bytes skew by topic", "w": 8, "desc": "ep:kafka_partition_bytes:skew (producer statistics, ingest-api). KafkaPartitionSkewHigh above 2 for 10 min.",
+         "targets": [q('ep:kafka_partition_bytes:skew{env=""}', "{{topic}}"), q('ep:kafka_partition_messages:skew{env=""}', "{{topic}} (msgs, broker offsets)")]},
+        {"title": "Shard load / tenant skew", "w": 8, "desc": "Load skew over 1.5 with tenant skew under 1.2 = ShardKeyBalancedLoadImbalanced (S11): heavy tenants, not too many.",
+         "targets": [q('ep:shard_load:skew{env=""}', "load"), q('ep:shard_tenants:skew{env=""}', "tenants")]},
+        {"title": "Ring node skew (ops, keys)", "w": 8, "desc": "ep:ring_node_ops:skew (RingNodeSkewHigh above 2) and ep:ring_node_keys:skew per ring.",
+         "targets": [q('ep:ring_node_ops:skew{env=""}', "ops {{ring}}"), q('ep:ring_node_keys:skew{env=""}', "keys {{ring}}")]},
+    ]),
+    ("Kafka partitions", [
+        {"title": "Bytes in per partition (heatmap)", "w": 24, "unit": "Bps", "desc": "ep_ingest_produced_bytes_total per partition of events.raw (every ingest-api). A hot tenant unsalted = one bright row.",
+         "targets": [q('sum by (partition) (rate(ep_ingest_produced_bytes_total{env="", topic=~"events.raw.*"}[1m]))', "p{{partition}}")]},
+        {"title": "Consumer lag per partition (heatmap)", "w": 24, "desc": "kafka_consumergroup_lag of events.raw, every group (processor, sink-clickhouse ...).",
+         "targets": [q('sum by (consumergroup, partition) (kafka_consumergroup_lag{topic=~"events.raw.*"})', "{{consumergroup}} p{{partition}}")]},
+        {"title": "Messages in per partition (broker offsets)", "unit": "ops", "desc": "rate(kafka_topic_partition_current_offset): all producers.",
+         "targets": [q('sum by (topic, partition) (rate(kafka_topic_partition_current_offset{topic=~"events.raw.*|aggregates.out.*"}[1m]))', "{{topic}} p{{partition}}")]},
+        {"title": "Events by tenant class (per s)", "unit": "ops", "stack": True, "desc": "ep_ingest_tenant_class_events_total: hot = salted tenants (the hot list).",
+         "targets": [q('sum by (tenant_class) (rate(ep_ingest_tenant_class_events_total{env=""}[1m]))', "{{tenant_class}}")]},
+    ]),
+    ("Postgres shards", [
+        {"title": "Routings per shard (per s)", "unit": "ops", "desc": "ep_shard_route_total of every service (txn | session | read).",
+         "targets": [q('sum by (shard) (rate(ep_shard_route_total{env=""}[1m]))', "{{shard}}")]},
+        {"title": "Tenants per shard", "desc": "ep_shard_tenants (max over the routers: they report the same map).",
+         "targets": [q('max by (shard, state) (ep_shard_tenants{env=""})', "{{shard}} {{state}}")]},
+        {"title": "Tenant transaction p99 per shard (s)", "unit": "s", "desc": "ep_shard_tx_duration_seconds: one withTenantTx attempt, connect .. COMMIT.",
+         "targets": [q(p99("ep_shard_tx_duration_seconds", "shard", "5m", '{env=""}'), "{{shard}}")]},
+        {"title": "Table bytes per database", "unit": "bytes", "desc": "ep_pg_table_bytes (postgres-exporter: partitions folded into their table). postgres = core and s1, pg-shard-N = sN.",
+         "targets": [q('sum by (server) (ep_pg_table_bytes{server!~"pg-directory.*"})', "{{server}}")]},
+        {"title": "PgBouncer server connections per database", "desc": "Connections per shard database (pgbouncer-exporter).",
+         "targets": [q('sum by (database) (pgbouncer_pools_server_active_connections{job="pgbouncer"} + pgbouncer_pools_server_idle_connections{job="pgbouncer"})', "{{database}}")]},
+        {"title": "PgBouncer waiting clients per database", "desc": "cl_waiting > 0: that shard's pool is full.",
+         "targets": [q('sum by (database) (pgbouncer_pools_client_waiting_connections{job="pgbouncer"})', "{{database}}")]},
+    ]),
+    ("Redis ring nodes", [
+        {"title": "Commands per node (per s)", "unit": "ops", "desc": "redis-exporter, job redis-ring (spares included: they should stay near 0).",
+         "targets": [q('sum by (ring, instance) (rate(redis_commands_processed_total{job="redis-ring"}[1m]))', "{{ring}} {{instance}}")]},
+        {"title": "Keys per node", "targets": [q('sum by (ring, instance) (redis_db_keys{job="redis-ring"})', "{{ring}} {{instance}}")]},
+        {"title": "Memory per node", "unit": "bytes", "targets": [q('redis_memory_used_bytes{job="redis-ring"}', "{{ring}} {{instance}}")]},
+        {"title": "Ownership per node (hash space)", "unit": "percentunit", "desc": "ep_ring_ownership_ratio of the write ring; 256 vnodes per weight keeps it within a few % of 1/N.",
+         "targets": [q('max by (ring, node) (ep_ring_ownership_ratio{env=""})', "{{ring}} {{node}}")]},
+        {"title": "Lookups per node (per s, app side)", "unit": "ops", "desc": "ep_ring_lookups_total: keys the processes routed to each node.",
+         "targets": [q('sum by (ring, node) (rate(ep_ring_lookups_total{env=""}[1m]))', "{{ring}} {{node}}")]},
+    ]),
+    ("Routers and hot tenants", [
+        {"title": "Shard map epoch per process", "desc": "RouterEpochSkew when they differ for 2 min.",
+         "targets": [q('ep_shard_map_epoch{env=""}', "{{job}} {{instance}} {{service}}")]},
+        {"title": "Ring epoch per process", "desc": "RingMembershipSkew when they differ for 5 min.",
+         "targets": [q('ep_ring_epoch{env=""}', "{{ring}} {{job}} {{instance}}")]},
+        {"title": "Hot tenants (K)", "desc": "ep_hot_tenant_buckets: the hot list as the ingest nodes salt with it (HotTenantDetected).",
+         "targets": [q('max by (tenant, source) (ep_hot_tenant_buckets{env=""})', "{{tenant}} ({{source}})")]},
+        {"title": "Hot detector decisions (per 5 min)", "desc": "tenant-migrator: salt | unsalt | noop | error | skipped.",
+         "targets": [q("sum by (decision) (increase(ep_hot_detect_decisions_total[5m]))", "{{decision}}")]},
+    ]),
+]), ["Bytes in per partition (heatmap)", "Consumer lag per partition (heatmap)"])
+
+for name, d in [("pgbouncer", PGBOUNCER), ("replica", REPLICA), ("partitions", PARTITIONS), ("ring", RING), ("shards", SHARDS), ("migration", MIGRATION), ("skew", SKEW)]:
     (HERE / f"{name}.json").write_text(json.dumps(d, indent=2) + "\n")
     print(f"wrote {name}.json: {sum(1 for p in d['panels'] if p['type'] != 'row')} panels")

@@ -24,6 +24,7 @@ export class SaltingService implements OnModuleInit, OnApplicationShutdown {
   readonly list?: HotList;
   private ownDirectory?: DirectoryStore;
   private readonly salted: Counter<string>;
+  private readonly byClass: Counter<string>;
   private readonly log = new Logger('Salting');
   private readonly onEvent = (_ringId: string | null, epoch: number | null) => void this.list?.onEvent(epoch).catch(() => undefined);
 
@@ -33,6 +34,9 @@ export class SaltingService implements OnModuleInit, OnApplicationShutdown {
     registry: Registry,
   ) {
     this.salted = new Counter({ name: 'ep_ingest_salted_events_total', help: 'Events produced with a salted key (tenant:bucket), by K (step 7a).', labelNames: ['buckets'], registers: [registry] });
+    // S6-F8 (step 8): the share of traffic from hot (salted) tenants, next to the per-partition skew
+    this.byClass = new Counter({ name: 'ep_ingest_tenant_class_events_total', help: 'Events produced by tenant class: hot (in the hot list, salted) | normal (step 8).', labelNames: ['tenant_class'], registers: [registry] });
+    for (const c of ['hot', 'normal']) this.byClass.labels(c).inc(0);
     if (!cfg.salting.enabled || cfg.keyMode !== 'tenant') return;
     let directory = caches.directory;
     if (!directory && cfg.salting.directoryUrl) directory = this.ownDirectory = openDirectory({ url: cfg.salting.directoryUrl, name: 'ingest-api-hot', max: 1 });
@@ -56,6 +60,7 @@ export class SaltingService implements OnModuleInit, OnApplicationShutdown {
   bucketsFor(tenantId: string): number {
     const k = this.list?.bucketsFor(tenantId) ?? 0;
     if (k > 0) this.salted.labels(String(k)).inc();
+    this.byClass.labels(k > 0 ? 'hot' : 'normal').inc();
     return k;
   }
 

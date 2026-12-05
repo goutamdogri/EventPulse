@@ -62,6 +62,22 @@ describe('HotList', () => {
     expect(l.bucketsFor('hot')).toBe(0);
   });
 
+  it('ep_hot_tenant_buckets has one series per hot tenant; a tenant that leaves the list loses its series (step 8)', async () => {
+    const { d, store } = fakeDirectory();
+    const registry = new Registry();
+    d.tenants = [{ tenant_id: 'a', buckets: 8 }, { tenant_id: 'b', buckets: 4 }];
+    const l = await new HotList({ directory: store, service: 'ingest-api', pollMs: 0, registry }).start();
+    let text = await registry.metrics();
+    expect(text).toContain('ep_hot_tenant_buckets{service="ingest-api",tenant="a",source="manual"} 8');
+    expect(text).toContain('ep_hot_tenant_buckets{service="ingest-api",tenant="b",source="manual"} 4');
+    d.epoch = 11;
+    d.tenants = [{ tenant_id: 'b', buckets: 16 }];
+    await l.poll();
+    text = await registry.metrics();
+    expect(text).not.toContain('tenant="a"');
+    expect(text).toContain('ep_hot_tenant_buckets{service="ingest-api",tenant="b",source="manual"} 16');
+  });
+
   it('directory down: keeps salting with the cached list; never loaded = nothing salted', async () => {
     const { d, store } = fakeDirectory();
     d.tenants = [{ tenant_id: 'hot', buckets: 8 }];

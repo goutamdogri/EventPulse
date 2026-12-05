@@ -121,10 +121,13 @@ export class HotListMetrics {
   readonly epoch: Gauge<string>;
   readonly tenants: Gauge<string>;
   readonly refresh: Counter<string>;
+  /** step 8: one series per hot tenant (the list is small and bounded by the operator / detector) */
+  readonly tenant: Gauge<string>;
   constructor(registry: Registry) {
     const registers = [registry];
     this.epoch = new Gauge({ name: 'ep_hot_list_epoch', help: 'Directory epoch of the hot-tenant list this process salts with (step 7a).', labelNames: ['service'], registers });
     this.tenants = new Gauge({ name: 'ep_hot_list_tenants', help: 'Tenants in the hot-tenant list this process salts with.', labelNames: ['service'], registers });
+    this.tenant = new Gauge({ name: 'ep_hot_tenant_buckets', help: 'K (salt buckets) of each tenant in the hot list this process salts with, by source (auto | manual) (step 8: HotTenantDetected).', labelNames: ['service', 'tenant', 'source'], registers });
     this.refresh = new Counter({ name: 'ep_hot_list_refresh_total', help: 'Hot-list refreshes by trigger (start | event | poll | manual) and result (ok | error | stale).', labelNames: ['service', 'trigger', 'result'], registers });
   }
 }
@@ -137,6 +140,8 @@ const hotListMetricsFor = (r: Registry) => {
 
 export class HotList {
   private buckets = new Map<string, number>();
+  /** tenant -> source of the series exported in ep_hot_tenant_buckets (to remove the ones that left) */
+  private exported = new Map<string, string>();
   private epochValue = -1;
   private loadedAt = 0;
   private timer?: NodeJS.Timeout;
@@ -224,6 +229,12 @@ export class HotList {
         this.lastError = undefined;
         this.m?.epoch.labels(this.o.service).set(s.epoch);
         this.m?.tenants.labels(this.o.service).set(this.buckets.size);
+        if (this.m) {
+          const next = new Map(s.tenants.map((t) => [t.tenantId, t.source]));
+          for (const [t, src] of this.exported) if (next.get(t) !== src) this.m.tenant.remove(this.o.service, t, src);
+          for (const t of s.tenants) this.m.tenant.labels(this.o.service, t.tenantId, t.source).set(t.buckets);
+          this.exported = next;
+        }
         this.m?.refresh.labels(this.o.service, trigger, 'ok').inc();
         if (!sameMap(before, this.buckets)) this.o.log?.(`[hot-list] epoch ${s.epoch}: ${this.buckets.size} salted tenant(s) ${JSON.stringify(this.entries())}`);
       } catch (e) {

@@ -179,6 +179,17 @@ scrape_configs:
       - target_label: __address__
         replacement: redis-exporter:9121
 
+  # Stage 6 (step 8, S6-F8): processes of the integration suites (tests/skew) on fixed ports: 18690 = an ingest-api
+  # under test, 18691 = the test process's own registry (its shard router). env="test" keeps them out of the dev
+  # skew ratios (every stage-6-skew rule groups by env); nothing listens there outside a test run (target DOWN).
+  - job_name: eventpulse-test
+    scrape_interval: 1s
+    scrape_timeout: 1s
+    static_configs:
+      - targets: ["host.docker.internal:18690", "host.docker.internal:18691"]
+        labels:
+          env: test
+
   # K4: kafka-exporter container (leader / ISR / offsets per topic partition). Defined in docker-compose.kafka.yml.
   - job_name: kafka
     scrape_interval: 1s

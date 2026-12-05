@@ -106,4 +106,24 @@ describe('KafkaMetrics (S2-F6)', () => {
     expect(text).not.toContain('broker="-1"');
     expect((await m.snapshot()).http_503_by_reason).toEqual({ kafka_unavailable: 1, shutting_down: 1 });
   });
+
+  it('per-partition produced messages and bytes (S6-F8): deltas of txmsgs / txbytes, idle partitions at 0, -1 skipped', async () => {
+    const { registry, m } = setup();
+    const stats = (p0: [number, number], p1: [number, number]) =>
+      JSON.stringify({ topics: { 'events.raw': { partitions: {
+        '-1': { txmsgs: 0, txbytes: 0 },
+        '0': { txmsgs: p0[0], txbytes: p0[1] },
+        '1': { txmsgs: p1[0], txbytes: p1[1] },
+        '2': { txmsgs: 0, txbytes: 0 },
+      } } } });
+    m.onClientStats(stats([10, 1000], [2, 200]));
+    m.onClientStats(stats([25, 2500], [2, 200]));
+    m.onClientStats(stats([5, 500], [1, 100])); // a new client after a reconnect: starts again at 0
+    const text = await registry.metrics();
+    expect(text).toContain('ep_ingest_produced_total{topic="events.raw",partition="0"} 30');
+    expect(text).toContain('ep_ingest_produced_bytes_total{topic="events.raw",partition="0"} 3000');
+    expect(text).toContain('ep_ingest_produced_total{topic="events.raw",partition="1"} 3');
+    expect(text).toContain('ep_ingest_produced_total{topic="events.raw",partition="2"} 0');
+    expect(text).not.toContain('partition="-1"');
+  });
 });

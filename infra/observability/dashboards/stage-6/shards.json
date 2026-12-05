@@ -38,7 +38,7 @@
     {
       "type": "timeseries",
       "title": "Map epoch per process",
-      "description": "Every router should show the directory's epoch within the event path (~30 ms measured) or SHARD_MAP_POLL_MS. Alert ShardMapEpochSkew.",
+      "description": "Every router should show the directory's epoch within the event path (~30 ms measured) or SHARD_MAP_POLL_MS. Alert RouterEpochSkew (step 8).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

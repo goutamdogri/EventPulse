@@ -10,6 +10,9 @@
 #                                                            primary ~ the heartbeat interval, on the replica that
 #                                                            plus its lag. ReplicaLagHigh uses replica minus primary.
 #   ep_pg_replica_conflicts_total{reason}                    on a replica: queries cancelled by replay, by cause
+#   ep_pg_table_bytes{table}                                 step 8 (S6-F8): table + indexes + TOAST per public table, a
+#                                                            partitioned table summed over its partitions; on every
+#                                                            database scraped (core, shards, directory): data skew
 ep_pg_replication:
   query: |
     SELECT application_name,
@@ -53,3 +56,13 @@ ep_pg_replica:
     - conflicts_bufferpin: {usage: COUNTER, description: "Replica queries cancelled: buffer pin"}
     - conflicts_deadlock: {usage: COUNTER, description: "Replica queries cancelled: deadlock with replay"}
     - in_recovery: {usage: GAUGE, description: "1 on a standby"}
+ep_pg_table:
+  query: |
+    SELECT c.relname AS "table", sum(pg_total_relation_size(t.relid))::float8 AS bytes
+      FROM pg_class c
+      CROSS JOIN LATERAL pg_partition_tree(c.oid) t
+     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') AND NOT c.relispartition
+     GROUP BY c.relname
+  metrics:
+    - table: {usage: LABEL, description: "table name (partitions folded into their parent)"}
+    - bytes: {usage: GAUGE, description: "pg_total_relation_size summed over the table's partition tree"}

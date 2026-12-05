@@ -95,6 +95,23 @@ describe('RingRedis routing', () => {
     expect(ring.applyMembership(ms(['a', 'b'], 1))).toBe('conflict');
     expect(ring.nodes()).toEqual(['a', 'b', 'c']);
   });
+
+  it('ep_ring_ownership_ratio: one series per node summing to 1; a removed node loses its series (step 8)', async () => {
+    const reg = new Registry();
+    const { ring } = mk({ metrics: new RingMetrics(reg) });
+    const read = async () => {
+      const m = (await reg.getSingleMetric('ep_ring_ownership_ratio')!.get()).values;
+      return new Map(m.map((v) => [v.labels.node as string, v.value]));
+    };
+    let own = await read();
+    expect([...own.keys()].sort()).toEqual(['a', 'b', 'c']);
+    expect([...own.values()].reduce((a, b) => a + b, 0)).toBeCloseTo(1, 9);
+    for (const v of own.values()) expect(v).toBeGreaterThan(0.25);
+    ring.applyMembership(nextMembership(ms(['a', 'b', 'c']), { op: 'remove', id: 'c' }));
+    own = await read();
+    expect([...own.keys()].sort()).toEqual(['a', 'b']);
+    expect([...own.values()].reduce((a, b) => a + b, 0)).toBeCloseTo(1, 9);
+  });
 });
 
 describe('RingRedis reshard window', () => {

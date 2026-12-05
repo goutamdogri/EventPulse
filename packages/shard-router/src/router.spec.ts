@@ -67,6 +67,29 @@ describe('ShardRouter: routing', () => {
     expect(['s1', 's2', 's3']).toContain(r.targetShardFor('brand-new').shardId); // the ring, never the spare
   });
 
+  it('step 8 metrics: tenants per non-retired shard (0 when empty), a 0 route series for every routable shard', async () => {
+    const d = new FakeDirectory();
+    d.map.shards.push(shard('s9', 'retired'));
+    d.place('a', 's1');
+    d.place('b', 's1');
+    d.place('c', 's2');
+    const registry = new Registry();
+    const r = new ShardRouter({ directory: d as unknown as DirectoryStore, service: 'svc', pollMs: 0, registry });
+    await r.start();
+    expect(r.tenantsPerShard()).toEqual([
+      { shard: 's1', state: 'active', tenants: 2 },
+      { shard: 's2', state: 'active', tenants: 1 },
+      { shard: 's3', state: 'active', tenants: 0 },
+      { shard: 's4', state: 'spare', tenants: 0 },
+    ]);
+    const text = await registry.metrics();
+    expect(text).toContain('ep_shard_tenants{service="svc",shard="s1",state="active"} 2');
+    expect(text).toContain('ep_shard_tenants{service="svc",shard="s3",state="active"} 0');
+    expect(text).not.toContain('shard="s9"');
+    expect(text).toContain('ep_shard_route_total{shard="s3",kind="txn"} 0');
+    expect(text).not.toContain('ep_shard_route_total{shard="s4"'); // a spare takes no traffic
+  });
+
   it('the ring covers active shards only, by weight', async () => {
     const d = new FakeDirectory();
     d.map.shards = [shard('s1', 'active', 1), shard('s2', 'active', 2), shard('s3', 'draining'), shard('s4', 'spare')];

@@ -12,6 +12,8 @@
 //   ep_limiter_state_migrated_total{ring,result}        first touch of a moved tenant (dual-read, drain):
 //                                                       migrated | present | absent | error
 //   ep_ring_drain_keys_remaining{ring,node}             keys left on a draining node (DBSIZE)
+//   ep_ring_ownership_ratio{ring,node}                  step 8: share of the hash space each node is written to
+//                                                       (HashRing.ownership() of the write ring; 0 while draining)
 import { Counter, Gauge } from '@prometheus-io/client';
 import type { Registry } from '@prometheus-io/client';
 
@@ -24,6 +26,7 @@ export class RingMetrics {
   readonly stateReset: Counter<string>;
   readonly stateMigrated: Counter<string>;
   readonly drainRemaining: Gauge<string>;
+  readonly ownership: Gauge<string>;
 
   constructor(registry: Registry) {
     const registers = [registry];
@@ -39,6 +42,7 @@ export class RingMetrics {
     this.shardOps = new Counter({ name: 'ep_redis_shard_ops_total', help: 'Reshard traffic sent to a ring node, by operation.', labelNames: ['ring', 'node', 'op'], registers });
     this.stateReset = new Counter({ name: 'ep_limiter_state_reset_total', help: 'Moved tenants whose limiter state was not carried to the new owner (a full bucket).', labelNames: ['ring', 'reason'], registers });
     this.stateMigrated = new Counter({ name: 'ep_limiter_state_migrated_total', help: 'First writes of a moved tenant: its state moved from the previous owner (migrated), already there (present), none to move (absent), or the move failed (error).', labelNames: ['ring', 'result'], registers });
+    this.ownership = new Gauge({ name: 'ep_ring_ownership_ratio', help: 'Share of the 2^32 hash space each ring node owns for writes (sums to 1 per ring; 0 for a draining node).', labelNames: ['ring', 'node'], registers });
     this.drainRemaining = new Gauge({ name: 'ep_ring_drain_keys_remaining', help: 'Keys left on a draining ring node.', labelNames: ['ring', 'node'], registers });
   }
 }

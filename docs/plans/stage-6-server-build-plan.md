@@ -1405,13 +1405,53 @@ ep:router_epoch_skew                = max(ep_shard_map_epoch) - min(ep_shard_map
 
 ### 8.6 Implementation notes (where the build differs from the plan above)
 
-*(fill in while building)*
+- **Raw metrics added:** `ep_ingest_produced_total` / `ep_ingest_produced_bytes_total{topic,partition}` from
+  librdkafka's statistics (`topics[].partitions[].txmsgs / txbytes`, every `KAFKA_STATS_INTERVAL_MS`), every partition
+  of the topic present at 0 when idle (a skew ratio must see the idle ones). The plan's `{tenant_class}` split is its
+  own counter, `ep_ingest_tenant_class_events_total{tenant_class=hot|normal}` (one metric cannot carry both label sets).
+  Shard router: `ep_shard_tx_duration_seconds{shard}`, `ep_shard_tenants{service,shard,state}` (from the map each
+  router holds: every router reports the same, rules take `max by (shard)`), and a 0 `ep_shard_route_total` series for
+  every active / draining shard at each map load. Ring: `ep_ring_ownership_ratio{ring,node}` (write ring's
+  `ownership()`). Postgres: `ep_pg_table_bytes{table}` (exporter query, partitions folded into their parent) on core,
+  shards and directory. Hot list: `ep_hot_tenant_buckets{service,tenant,source}` for `HotTenantDetected`.
+- **Kafka bytes come from the producer, not the broker.** kafka-exporter has no bytes per partition; its offsets give
+  messages per partition for every producer (`ep:kafka_partition_messages:skew`, on the dashboard). The alert uses the
+  ingest producer's bytes (events.raw is the topic a tenant can skew), with a 1 KiB/s floor so an idle topic does not
+  alert on noise.
+- **Every skew rule groups by `env`.** Dev and the integration tests share one Prometheus; the tests' processes route
+  with `directory_test` (other epochs, other placements under the same shard ids). The new scrape job
+  `eventpulse-test` (fixed ports 18690 / 18691) labels its targets `env="test"`; production series have no `env`, so
+  for them `by (env)` is one group. The plan's formulas are otherwise as written, plus: the average divides only when
+  > 0, shard load counts only shards a router sees as active / draining (a retired shard's flat counter would lower
+  the average), ring ops / keys count only nodes with write ownership > 0 (spares, draining nodes).
+- **Hot member named by `topk`.** `KafkaPartitionSkewHigh`, `ShardLoadSkewHigh`, `ShardKeyBalancedLoadImbalanced`,
+  `RingNodeSkewHigh` return `topk(1, rate)` of the group when its skew passes, so the alert's labels name the
+  partition / shard / node and its value is that member's rate. If the hottest member changes, its `for` restarts.
+- **Alerts that already existed:** `MigrationStuck` and the plan's `FencedWritesSustained` (= step 6b's
+  `FencedWritesAfterCutover`) are kept as they are. `ShardMapEpochSkew` (5b, 5 min) became `RouterEpochSkew` (2 min,
+  `ep:router_epoch_skew`); `RingMembershipSkew` now reads `ep:ring_epoch_skew`. Runbook `docs/runbooks/skew.md`.
+- **Integration (`tests/skew`, `make skew-int`):** Prometheus evaluates the rule expressions read from `stage-6.yml`
+  with the recording rules inlined and every range shortened to 20 s (instant queries; the `for` is not waited out).
+  The Kafka half uses a flood tenant with half the traffic next to 40 normal tenants on an 8-partition topic, salted
+  with K = 32 for the second phase (K = 8 over 8 partitions leaves the busiest partition near 2x by bucket collisions,
+  step 7a). The shard half replaces the plan's Zipf load with a heavy tenant (25 %) and 12 light ones placed so s2 is
+  hot (62.5 %); moving the heavy tenant to s1 gives 1.31. A pure Zipf load placed by the ring would make the outcome
+  depend on where the ring puts the top tenants, and moving a tenant only clears the skew if it does not recreate it
+  elsewhere. The move is a directory placement change (what a migration's flip writes; the tenant has no rows).
+  `ShardKeyBalancedLoadImbalanced` is checked against `directory_test`'s actual tenant-count skew (other suites' tenants
+  live there).
+- **Measured** (`docs/generated/skew.json`, 20 s windows): flood tenant unsalted, bytes skew 4.47 with the alert naming
+  the flood's partition (184 KB/s vs 4-37 KB/s on the others); salted K = 32, skew 1.68 over all 8 partitions, no
+  alert, `HotTenantDetected` names it. Shards: 794 / 238 / 238 routings/s, load skew 1.875, `ShardLoadSkewHigh` and
+  (tenant skew 1.17 in `directory_test`) `ShardKeyBalancedLoadImbalanced` name s2; after the move 557 / 478 / 239,
+  skew 1.31, no alert. The broker-offset messages skew is `null` in the report: kafka-exporter had not listed the
+  test's short-lived topic within its run (not asserted; the promtool tests cover that rule).
 
 ### Done when
 
-- [ ] Every dimension (partition, shard, ring node, router epoch) has raw metrics and a skew ratio.
-- [ ] Alerts with runbook links; `promtool` tests green; integration checks fire as expected.
-- [ ] Skew dashboard in `stage-6/`.
+- [x] Every dimension (partition, shard, ring node, router epoch) has raw metrics and a skew ratio.
+- [x] Alerts with runbook links; `promtool` tests green; integration checks fire as expected.
+- [x] Skew dashboard in `stage-6/`.
 
 ---
 

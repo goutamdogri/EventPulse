@@ -131,6 +131,15 @@ export class ShardRouter {
     this.clock = o.clock ?? Date.now;
     this.m = o.registry ? shardRouterMetricsFor(o.registry) : undefined;
     this.m?.ages.set(o.service, () => (this.confirmedAt ? (this.clock() - this.confirmedAt) / 1000 : -1));
+    this.m?.placements.set(o.service, () => this.tenantsPerShard());
+  }
+
+  /** Step 8: tenants placed on each shard that is not retired (0 for an empty one), from the map routed with. */
+  tenantsPerShard(): { shard: string; state: string; tenants: number }[] {
+    if (!this.state) return [];
+    const n = new Map<string, number>();
+    for (const p of this.state.placements.values()) n.set(p.shardId, (n.get(p.shardId) ?? 0) + 1);
+    return [...this.state.shards.values()].filter((s) => s.state !== 'retired').map((s) => ({ shard: s.shardId, state: s.state, tenants: n.get(s.shardId) ?? 0 }));
   }
 
   // ------------------------------------------------------------------------------------------------- lifecycle
@@ -182,6 +191,9 @@ export class ShardRouter {
         this.state = buildState(raw);
         this.lastError = undefined;
         this.m?.epoch.labels(this.o.service).set(raw.epoch);
+        // step 8: every routable shard has a route series from the start, so a shard nobody routes to counts as 0 in a
+        // skew ratio (max / avg) instead of being left out of the average
+        for (const s of this.state.shards.values()) if (s.state === 'active' || s.state === 'draining') this.m?.routes.labels(s.shardId, 'txn').inc(0);
         this.m?.refresh.labels(this.o.service, trigger, 'ok').inc();
         this.warmReads();
         if (before !== raw.epoch) this.o.log?.(`[shard-router] map epoch ${before ?? '-'} -> ${raw.epoch} (${trigger}): ${raw.shards.length} shards, ${raw.placements.length} placements`);
@@ -380,7 +392,11 @@ export class ShardRouter {
   /** A transaction on the tenant's shard; fenced writes are retried (retryFenced). */
   async withTenantTx<T>(tenantId: string, fn: (c: PoolClient, shard: ShardInfo) => Promise<T>, opts: TxOptions = {}): Promise<T> {
     return this.retryFenced(tenantId, async (pool, shard) => {
-      const c = await pool.connect();
+      const end = this.m?.txDuration.labels(shard.shardId).startTimer();
+      const c = await pool.connect().catch((e) => {
+        end?.();
+        throw e;
+      });
       let broken = false;
       try {
         await beginTx(c, opts);
@@ -396,6 +412,7 @@ export class ShardRouter {
         throw e;
       } finally {
         c.release(broken);
+        end?.();
       }
     });
   }

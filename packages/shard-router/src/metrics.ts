@@ -11,6 +11,10 @@
 //   ep_fenced_writes_total{shard,reason}               step 6b: moved (EP001, map refreshed, retried once) | frozen
 //                                                       (EP002, retried) | moved_read (a stale read redirected)
 //   ep_scatter_partial_total{mode}                      gathers that missed at least one shard (partial / 503)
+//   ep_shard_tx_duration_seconds{shard}                 step 8: one withTenantTx attempt (connect .. COMMIT)
+//   ep_shard_tenants{service,shard,state}               step 8: tenants placed on each non-retired shard in the map
+//                                                       this process routes with (every router reports the same:
+//                                                       aggregate with max by (shard))
 import { Counter, Gauge, Histogram } from '@prometheus-io/client';
 import type { Registry } from '@prometheus-io/client';
 
@@ -24,8 +28,12 @@ export class ShardRouterMetrics {
   readonly scatterGather: Histogram<string>;
   readonly scatterPartial: Counter<string>;
   readonly fenced: Counter<string>;
+  readonly txDuration: Histogram<string>;
+  readonly tenants: Gauge<string>;
   /** service -> seconds since confirmation, read at scrape time */
   readonly ages = new Map<string, () => number>();
+  /** service -> tenants per shard of its map ({shard, state, tenants}), read at scrape time */
+  readonly placements = new Map<string, () => { shard: string; state: string; tenants: number }[]>();
 
   constructor(registry: Registry) {
     const registers = [registry];
@@ -47,6 +55,18 @@ export class ShardRouterMetrics {
     this.scatterGather = new Histogram({ name: 'ep_scatter_gather_duration_seconds', help: 'A whole scatter-gather (the slowest shard, capped by the per-shard timeout).', labelNames: ['mode'], buckets, registers });
     this.scatterPartial = new Counter({ name: 'ep_scatter_partial_total', help: 'Scatter-gathers that missed at least one shard: partial answers (mode partial) or 503 (all-or-error).', labelNames: ['mode'], registers });
     this.fenced = new Counter({ name: 'ep_fenced_writes_total', help: 'Writes (and reads) a shard fenced for a tenant: moved (EP001: map refreshed, retried once on the new shard), frozen (EP002: retried), moved_read (a stale read redirected).', labelNames: ['shard', 'reason'], registers });
+    this.txDuration = new Histogram({ name: 'ep_shard_tx_duration_seconds', help: 'One tenant transaction on a shard (withTenantTx attempt: connect .. COMMIT / ROLLBACK).', labelNames: ['shard'], buckets, registers });
+    const placements = this.placements;
+    this.tenants = new Gauge({
+      name: 'ep_shard_tenants',
+      help: 'Tenants placed on each shard (not retired) in the map this process routes with. Every router reports the same map: aggregate with max by (shard).',
+      labelNames: ['service', 'shard', 'state'],
+      registers,
+      collect() {
+        this.reset();
+        for (const [service, f] of placements) for (const p of f()) this.labels(service, p.shard, p.state).set(p.tenants);
+      },
+    });
     this.errors = new Counter({ name: 'ep_shard_route_errors_total', help: 'Routings that failed: not_placed | unknown_shard | directory_unavailable.', labelNames: ['reason'], registers });
   }
 }
