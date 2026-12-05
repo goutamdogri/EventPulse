@@ -36,7 +36,12 @@ export interface AggregateMessage {
   processor_id: string;
 }
 
-export function toMessage(r: AggregateRecord, processorId: string, emittedAt: number): AggregateMessage {
+/**
+ * `watermarkMs` (S6-F7, step 7b): the watermark to stamp instead of the record's build-time one (undefined = the
+ * record's own). The processor passes its PUBLISHED watermark (see processor.ts publishedWatermark): a consumer may
+ * treat every window ending at or before it as complete.
+ */
+export function toMessage(r: AggregateRecord, processorId: string, emittedAt: number, watermarkMs?: number | null): AggregateMessage {
   return {
     tenant_id: r.tenantId,
     type: r.type,
@@ -54,7 +59,7 @@ export function toMessage(r: AggregateRecord, processorId: string, emittedAt: nu
     version: r.version,
     is_final: r.isFinal,
     kind: r.kind,
-    watermark_ms: r.watermarkMs,
+    watermark_ms: watermarkMs === undefined ? r.watermarkMs : watermarkMs,
     emitted_at: emittedAt,
     processor_id: processorId,
   };
@@ -94,14 +99,14 @@ export class AggregatePublisher {
     return this.producer.disconnect();
   }
 
-  /** Resolves when every record is acknowledged (acks=all). */
-  async publish(records: readonly AggregateRecord[], now: number): Promise<void> {
+  /** Resolves when every record is acknowledged (acks=all). `watermarkMs`: see toMessage. */
+  async publish(records: readonly AggregateRecord[], now: number, watermarkMs?: number | null): Promise<void> {
     if (records.length === 0) return;
     await this.producer.send({
       topic: this.topic,
       messages: records.map((r) => ({
         key: r.id,
-        value: this.serde.encode(toMessage(r, this.processorId, now)),
+        value: this.serde.encode(toMessage(r, this.processorId, now, watermarkMs)),
         headers: { version: String(r.version), kind: r.kind },
       })) as any,
     });

@@ -138,7 +138,7 @@ version = 2 × contributions + (fired ? 1 : 0)        (contributions = accepted 
 
 - **Finals are identical on every run over the same input in one partition.** They are built when the window fires, and the engine advances to the current watermark *before* merging each event. So an event that arrives after the watermark passed a window's end is never folded into that window's final, whatever batch it shares. The e2e test runs the same log with fetch batches of 1000 and of 37: same finals.
 - **The last record of every window is identical on every run.** It is the final, or its last late update, and the last record equals the SQL reference (e2e and property tests).
-- **Not deterministic:** the set of `early` records (they follow the wall-clock tick), the intermediate `late_update` records (several late events between two collections coalesce into one), and `watermark_ms` in a record (the watermark at the moment it was built). With several partitions, which events count as late also depends on how the partitions interleave (see the cross-partition caveat).
+- **Not deterministic:** the set of `early` records (they follow the wall-clock tick), the intermediate `late_update` records (several late events between two collections coalesce into one), and `watermark_ms` in a record (the processor's published watermark when it was sent, see "Salted tenants"). With several partitions, which events count as late also depends on how the partitions interleave (see the cross-partition caveat).
 
 ### Pending records and the outbox
 
@@ -151,9 +151,30 @@ version = 2 × contributions + (fired ? 1 : 0)        (contributions = accepted 
 
 - `is_final = false`: the window is still open, so the number will grow.
 - `is_final = true`: the watermark passed the window's end. The number can still change for up to `ALLOWED_LATENESS_MS` (a `late_update`, with a higher version), and after that never.
-- `watermark_ms` says how far event time had progressed when the record was built. A reader that keeps the highest version per window always shows the newest number.
+- `watermark_ms` is the processor's published watermark when the record was sent: every final (from any partition of the instance) of a window ending at or before it is already on `aggregates.out` (step 7b). A reader that keeps the highest version per window always shows the newest number.
 
 Metrics: `ep_processor_emits_total{kind,window}`, `ep_processor_reemits_total{window}`, `ep_processor_emit_batch_size`, `ep_processor_emit_latency_seconds` (dirty until acked), `ep_processor_pending_emits{partition}`, `ep_processor_early_emit_coalesced_total`, `ep_processor_emit_errors_total`, `ep_processor_backpressure_pauses_total`.
+
+## Salted tenants (Stage 6, step 7b)
+
+A hot tenant's events are keyed `tenant:bucket` over K buckets ([hot-tenants.md](../hot-tenants.md), ADR 0026), so one
+tenant window is computed by up to K lanes, each emitting its own partial (`src_partition` in the key). Nothing in the
+engine changes: state is keyed `(tenant, type, window, start)` within a partition, the tenant comes from the envelope,
+a partial fires when the GLOBAL watermark (minimum over every partition) passes its end, and dedup is per partition
+(the same `event_id` always gets the same bucket). Readers merge: Path B sums the latest version of each partial
+(`clickhouse/queries/path_b/*.sql`), the rule engine's assembler does the same.
+
+**The stamped watermark.** Lanes publish on their own schedule. Until step 7b each record carried the global watermark
+at build time, so on one output partition a lane could publish records stamped W before another lane published an
+older window's final, and the rule engine (which closes windows by the highest watermark it has seen per partition)
+closed the window without that partial. Now every aggregate record carries the **published watermark**:
+min over the instance's lanes of `publishedWm`, the engine's fired-up-to watermark at the last moment the lane had
+nothing unsent. A lane's own contribution is its previous completed flush, never the send in progress. Cost: the stamp
+lags by one flush. Several instances: each covers its own lanes; `RULE_EVAL_GRACE_MS` covers the rest.
+
+**Cost.** Up to K entries per hot window: `ep_processor_state_entries{partition,window}`,
+`ep_processor_state_bytes_estimate{partition}` grow with K (golden log, hot tenant at 80 %: 2187 entries unsalted,
+4791 at K = 16). Cross-bucket order is not kept (`ordering-salted.e2e-spec.ts`); nothing depends on it.
 
 ## Idempotent emission
 

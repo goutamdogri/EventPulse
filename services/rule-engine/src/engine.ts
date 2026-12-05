@@ -287,7 +287,11 @@ export class RuleEngine {
       const closedAt = this.wmHistory.find((h) => h.wm >= end + this.cfg.graceMs)?.at ?? now;
       this.d.metrics.evaluationLag.labels('watermark').observe(Math.max(0, now - closedAt) / 1000);
     }
-    this.asm.retire(closed);
+    this.asm.retire(closed, (w) => {
+      const cls = w.partials > 1 ? 'hot' : 'normal';
+      this.d.metrics.partialsPerWindow.labels(cls).observe(w.partials);
+      if (w.mergeLagMs !== null) this.d.metrics.mergeLag.labels(cls).observe(w.mergeLagMs / 1000);
+    });
     this.d.metrics.openWindows.set(this.asm.openWindows);
     if (res.transitions.length > 0 || res.writes.length > 0) this.d.faults.hit('rule-engine:after-tx-before-offset', { rows: inserted.length });
     if (this.offsetsSaved(offsets)) this.d.faults.hit('rule-engine:after-offset');

@@ -72,6 +72,11 @@ interface Lane {
   /** Produced by merged batches, not yet acknowledged (aggregate records wait in engine.pending). */
   outbox: { letters: DeadLetter[]; late: LateRecord[] };
   flushing: boolean;
+  /**
+   * S6-F7 (step 7b): the engine's fired-up-to watermark when this lane's pending records were last ALL acknowledged:
+   * every record the lane built for a window ending at or before it is on aggregates.out. -Infinity until then.
+   */
+  publishedWm: number;
   /** Paused because the outbox is too big (MAX_PENDING_EMITS). */
   backpressured: boolean;
   flushErrors: number;
@@ -428,10 +433,14 @@ export class Processor {
       }
       for (;;) {
         const batch = lane.engine.pending.list(this.cfg.emit.batchMax);
-        if (batch.length === 0) break;
+        if (batch.length === 0) {
+          // nothing unsent: everything built up to the engine's fired-up-to watermark is on aggregates.out (step 7b)
+          lane.publishedWm = Math.max(lane.publishedWm, lane.engine.firedUpToMs);
+          break;
+        }
         const now = this.now();
         const send = this.cfg.backfill ? batch.filter((r) => this.inRange(r.windowStart)) : batch;
-        if (send.length > 0) await this.d.agg.publish(send, now);
+        if (send.length > 0) await this.d.agg.publish(send, now, this.publishedWatermark());
         lane.engine.pending.ack(batch);
         if (send.length > 0) this.crash('processor:after-emit-before-checkpoint', send.length);
         this.filtered += batch.length - send.length;
@@ -453,6 +462,23 @@ export class Processor {
       lane.flushing = false;
       this.backpressure(lane);
     }
+  }
+
+  /**
+   * S6-F7 (step 7b): the watermark stamped on aggregate records (watermark_ms): the minimum over this instance's
+   * lanes of their published watermark, so a record stamped W is published AFTER every final, from any lane, of a
+   * window ending at or before W. Stamping the global watermark at build time (Stage 4) was not enough: lanes publish
+   * on their own schedule, so on one aggregates.out partition a lane could publish records stamped W before another
+   * lane published an older window's partial, and a consumer that closes windows by the watermark it has seen (the
+   * rule engine's EvalWatermark) closed it without that partial. A salted tenant's window has partials from up to K
+   * lanes, which made this frequent. The lane's own value is its previous COMPLETED flush (never the send in
+   * progress: a later message of the same send could carry a partial the stamp claims). Non-finite = null.
+   * Several processor instances: this covers this instance's lanes only; RULE_EVAL_GRACE_MS covers the rest.
+   */
+  private publishedWatermark(): number | null {
+    let min = Number.POSITIVE_INFINITY;
+    for (const l of this.lanes.values()) if (!l.fenced && l.publishedWm < min) min = l.publishedWm;
+    return Number.isFinite(min) ? min : null;
   }
 
   /** Pause a partition whose outbox is over MAX_PENDING_EMITS; resume it once it is back under half of that. */
@@ -624,6 +650,7 @@ export class Processor {
       rebuiltAt: new Date().toISOString(),
       outbox: { letters: [], late: [] },
       flushing: false,
+      publishedWm: Number.NEGATIVE_INFINITY,
       backpressured: false,
       flushErrors: 0,
       emitted: 0,

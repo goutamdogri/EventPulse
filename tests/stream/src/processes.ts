@@ -95,8 +95,11 @@ export async function processedEvents(p: ProcessorProcess): Promise<number> {
   }
 }
 
-/** Produce the golden events exactly as the API would encode them (Stage 2 JSON value + received_at header). */
-export async function produceGolden(topic: string, events: GoldenEvent[], keyMode: KeyMode = 'event'): Promise<void> {
+/**
+ * Produce the golden events exactly as the API would encode them (Stage 2 JSON value + received_at header).
+ * S6-F7 (step 7b): `salt` = tenant -> K buckets, keyed tenant:bucket like a hot tenant at ingest-api (keyMode tenant).
+ */
+export async function produceGolden(topic: string, events: GoldenEvent[], keyMode: KeyMode = 'event', salt: Record<string, number> = {}): Promise<void> {
   const producer = createKafka({ ...loadKafkaClientConfig(process.env, 'stream-golden'), logLevel: 'error' }).producer({ kafkaJS: { acks: -1, idempotent: true }, 'linger.ms': 5 } as any);
   await producer.connect();
   try {
@@ -108,6 +111,7 @@ export async function produceGolden(topic: string, events: GoldenEvent[], keyMod
           receivedAt: new Date(e.received_at),
           requestId: 'golden',
           keyMode,
+          saltBuckets: salt[e.tenant_id] ?? 0,
         });
         return { key: enc.key, value: enc.value, headers: enc.headers };
       });

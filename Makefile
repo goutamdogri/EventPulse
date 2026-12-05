@@ -400,7 +400,7 @@ test-e2e-ch: toxiproxy migrate-test ch-migrate-test ## Only the sink-clickhouse 
 stream-test: ## Stream unit + property tests (tests/stream: golden through the engine, bounded-disorder property; G11, G13); writes the stream-unit report
 	@mkdir -p $(REPORT_TMP)
 	$(STREAM) test $(call json_report,stream-unit); $(call stamp,stream-unit)
-stream-e2e: migrate-test ch-migrate-test ## Stream e2e (golden, late, emission, duplicates, replay, recovery, atomicity, freshness; G11-G18) + the processor's checkpoint integration tests; writes stream-e2e, processor-int, then embeds the freshness numbers
+stream-e2e: migrate-test ch-migrate-test ## Stream e2e (golden, late, emission, duplicates, replay, recovery, atomicity, freshness; G11-G18; S6-F7 golden with salting K=1..16, ordering) + the processor's checkpoint integration tests; writes stream-e2e, processor-int, then embeds the freshness numbers
 	@mkdir -p $(REPORT_TMP)
 	$(PROC) test:integration $(call json_report,processor-int); $(call stamp,processor-int)
 	$(STREAM) test:e2e $(call json_report,stream-e2e); $(call stamp,stream-e2e)

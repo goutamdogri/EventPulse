@@ -1314,13 +1314,52 @@ Only the unit, lint and integration tests of the step ran; the full e2e sweep is
 
 ### 7b.5 Implementation notes (where the build differs from the plan above)
 
-*(fill in while building)*
+- **Mostly already in place:** processor state is keyed `(tenant, type, window, start)` per partition with the tenant
+  from the envelope (7a's decode test); a partial is `is_final` when the GLOBAL watermark passes its end (stricter than
+  the plan's "its partition's watermark"); every Path B query (`path_b/windows.sql`, `windows_argmax.sql`,
+  `top_types.sql`, `watermark.sql`) merges over `src_partition`; the rule engine's assembler sums the latest version per
+  `src_partition`, and its evaluation watermark is already the minimum over EVERY aggregates.out partition (which
+  contains the partitions of a tenant's buckets), so no per-tenant completeness rule was added.
+- **Found and fixed: the stamped watermark.** The golden test failed at K = 8 and 16 with ~4400 partials arriving
+  after their window was evaluated (`late` in the assembler). Cause: the processor stamped `watermark_ms` with the
+  global watermark at BUILD time, but lanes publish independently, so on one aggregates.out partition the stamp went
+  backwards ~900 times and the rule engine closed windows before other lanes' partials arrived. Not specific to
+  salting (the unsalted run never streamed: its idle partitions held the watermark until the final flush), but salting
+  makes it frequent (one window, many lanes). Fix (`services/processor`): records carry the **published watermark**,
+  min over the instance's lanes of `publishedWm` (the engine's fired-up-to watermark the last time the lane had nothing
+  unsent; the lane's own previous completed flush, never the send in progress). One flush of lag; several processor
+  instances: each covers its own lanes, the rule engine's grace the rest. Recorded in ADR 0026 and
+  `docs/design/processor.md`.
+- **Golden test** `tests/stream/test/golden-salted.e2e-spec.ts` (report `docs/generated/golden-salted.json`):
+  the golden log SORTED by occurred_at (the shuffled Stage 4 order makes every window late-updated many times, and the
+  rule engine evaluates a window once, so transitions would depend on timing even unsalted), hot tenant at 80 %, 3 %
+  of events re-sent (60 duplicates), 8 partitions, K = 0 (baseline), 1, 4, 8, 16. Path B = reference exactly for
+  every (tenant, type, window); Path A (MVs count every re-sent copy, Stage 4) equals the unsalted run's Path A instead
+  of the reference; the processor's dedup skipped all 60 copies; the rule engine's own Assembler + EvalWatermark +
+  Evaluator, fed aggregates.out partition by partition (ticks every 25 records, grace 5 s), give the same transitions
+  per rule as the unsalted run (214, 5 rules: thresholds on 1m and 5m_s1m, for 2, 1h, absence) and no late partial.
+  Order ACROSS rules depends on the tick and is not compared. Green 3 runs in a row after the fix.
+- **Measured:** aggregate records / window entries 2187 unsalted, 4191 (K=4), 4562 (K=8), 4791 (K=16); state estimate
+  1.0 -> 2.2 MB; hot partials per window mean 3.1 / 3.5 / 3.7 (max 4 / 5 / 6); K = 8 and 16 used 6 of 8 partitions
+  (7a's bucket collision).
+- **Metrics:** `ep_agg_partials_per_window{tenant_class}`, `ep_agg_merge_lag_seconds{tenant_class}` in the rule engine
+  (tenant_class hot = more than one partial; merge lag from each partial's first `is_final` emitted_at:
+  `Assembler.retire(..., onRetired)`). The plan's `ep_processor_state_keys{partition}` is the existing
+  `ep_processor_state_entries{partition,window}` (not duplicated).
+- **Ordering** `tests/stream/test/ordering-salted.e2e-spec.ts`: K = 1, 4, 8; per key one partition and increasing
+  offsets; across buckets the consumer sees descents for K > 1, none for K = 1.
+- ADR `0026-kafka-hot-partition-mitigation.md` (S10 placeholder table); `docs/design/processor.md` "Salted tenants";
+  `docs/hot-tenants.md`. `tests/stream` pretest builds `rules` and `kafka-config` (the golden test imports the rule
+  engine's sources); `produceGolden(topic, events, keyMode, salt)`.
+- **Regression for the stamp change:** the whole stream e2e suite (13 files, 52 tests, with the two new ones) and the
+  rules e2e suite (4 files, 25 tests) passed after the processor change; processor, rule-engine and stream unit tests
+  green. The rest of the e2e sweep is at the close-out.
 
 ### Done when
 
-- [ ] Golden test passes for K = 1, 4, 8, 16; rule-engine transitions identical to the unsalted run.
-- [ ] Ordering loss documented by a test; ADR written.
-- [ ] Partial/merge metrics exported.
+- [x] Golden test passes for K = 1, 4, 8, 16; rule-engine transitions identical to the unsalted run.
+- [x] Ordering loss documented by a test; ADR written.
+- [x] Partial/merge metrics exported.
 
 ---
 

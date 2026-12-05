@@ -29,7 +29,15 @@ Stage 6 close-out.
 ## Ordering
 
 Order is kept per bucket, not across a salted tenant's buckets. Nothing in EventPulse depends on cross-event order
-(Stage 4, ADR 0008: order-insensitive aggregates). Step 7b's ordering test documents the loss.
+(Stage 4, ADR 0008: order-insensitive aggregates). `tests/stream/test/ordering-salted.e2e-spec.ts` documents the loss.
+
+## Merging the partials (step 7b)
+
+The processor emits one partial per (tenant, type, window, start, source partition); Path B and the rule engine sum
+the latest version of each. The processor stamps records with its published watermark, so the rule engine never closes
+a window before every partial of it arrived ([processor design](design/processor.md#salted-tenants-stage-6-step-7b)).
+`tests/stream/test/golden-salted.e2e-spec.ts` checks K = 1, 4, 8, 16 against the SQL reference and the unsalted run's
+rule transitions; metrics `ep_agg_partials_per_window{tenant_class}`, `ep_agg_merge_lag_seconds{tenant_class}`.
 
 ## The hot list
 
@@ -83,5 +91,5 @@ a difference over time). Both count requests that passed the limit check.
 The producer's partitioner hashes the K bucket keys like any keys, so two buckets can land on the same partition. With
 K = P the expected number of distinct partitions is `P(1 - (1 - 1/P)^K)`, about 66 % of P for K = P = 8 (63 % as P grows). Measured: K = 8 over 8
 partitions used 5 partitions, the busiest carrying 40 % of the tenant. A larger K (2-4 x the partition count)
-narrows the gap; choosing the partition explicitly (`(base + bucket) mod P`) would close it. Step 7b and ADR 0026 weigh
-the options.
+narrows the gap; choosing the partition explicitly (`(base + bucket) mod P`) would close it. ADR 0026 weighs
+the options and records the choice (salting kept; the golden runs used 6 of 8 partitions at K = 8 and 16).
