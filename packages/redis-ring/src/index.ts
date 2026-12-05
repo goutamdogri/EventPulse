@@ -17,6 +17,6 @@ export {
   ringsConfigFromEnv,
   writeRingsFile,
 } from './rings-file.js';
-export type { RingsEnvConfig, RingsFile } from './rings-file.js';
-export { RingFollower, openRing } from './open.js';
-export type { OpenRingOptions } from './open.js';
+export type { RingSourceKind, RingsEnvConfig, RingsFile } from './rings-file.js';
+export { RingFollower, directoryRingSource, fileRingSource, openRing } from './open.js';
+export type { OpenRingOptions, RingDirectory, RingSource } from './open.js';

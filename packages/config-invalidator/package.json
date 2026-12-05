@@ -14,7 +14,7 @@
     }
   },
   "scripts": {
-    "build": "pnpm --filter @eventpulse/pg --filter @eventpulse/kafka-config --filter @eventpulse/outbox --filter @eventpulse/cache --filter @eventpulse/redis --filter @eventpulse/hashring --filter @eventpulse/redis-ring --filter @eventpulse/schema --filter @eventpulse/tenant-auth --filter @eventpulse/tenant-config build && tsc -p tsconfig.json",
+    "build": "pnpm --filter @eventpulse/pg --filter @eventpulse/kafka-config --filter @eventpulse/outbox --filter @eventpulse/cache --filter @eventpulse/redis --filter @eventpulse/hashring --filter @eventpulse/redis-ring --filter @eventpulse/shard-router --filter @eventpulse/schema --filter @eventpulse/tenant-auth --filter @eventpulse/tenant-config build && tsc -p tsconfig.json",
     "test": "vitest run"
   },
   "dependencies": {
@@ -25,6 +25,7 @@
     "@eventpulse/redis": "workspace:*",
     "@eventpulse/redis-ring": "workspace:*",
     "@eventpulse/schema": "workspace:*",
+    "@eventpulse/shard-router": "workspace:*",
     "@eventpulse/tenant-auth": "workspace:*",
     "@eventpulse/tenant-config": "workspace:*",
     "@prometheus-io/client": "^0.16.1",

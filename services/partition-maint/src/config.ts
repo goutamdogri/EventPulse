@@ -2,7 +2,9 @@
 //
 //   DATABASE_URL                 the core database (shard s1 too): dlq_meta + the tenant tables. Through PgBouncer.
 //   PARTITION_MAINT_SHARD_URLS   the other tenant shards: "s2=postgres://...,s3=...,s4=..." (tenant tables only).
-//                                From step 5b the shard registry in pg-directory replaces this static list.
+//                                From step 5c the shard registry in pg-directory replaces this static list.
+//   PARTITION_MAINT_DIRECTORY_URL  pg-directory (step 5b: its outbox). Default DIRECTORY_URL, or derived from
+//                                DATABASE_URL through PgBouncer (packages/pg directoryUrlFromEnv); "off" = none.
 //   PORT                         HTTP: /healthz /readyz /metrics /debug/stats /debug/run (POST) /debug/faults (8110)
 //   PARTITION_MAINT_INTERVAL_MS  one pass over every database and table (default 600000 = 10 min; a pass also runs at
 //                                start)
@@ -16,6 +18,7 @@
 import { envBool, envInt } from '@eventpulse/kafka-config';
 import { loadFaultConfig } from '@eventpulse/fault-injector';
 import type { FaultConfig } from '@eventpulse/fault-injector';
+import { directoryUrlFromEnv } from '@eventpulse/pg';
 import { DEFAULT_SPECS, validateSpecs } from './specs.js';
 import type { DbRole, TableSpec } from './specs.js';
 
@@ -51,6 +54,13 @@ export function parseShardUrls(spec: string | undefined): DbTarget[] {
   return out;
 }
 
+function directoryTarget(env: Record<string, string | undefined>): DbTarget[] {
+  const v = env.PARTITION_MAINT_DIRECTORY_URL;
+  if (v === 'off') return [];
+  const url = v || directoryUrlFromEnv(env as NodeJS.ProcessEnv);
+  return url ? [{ id: 'directory', url, roles: ['directory'] }] : [];
+}
+
 function parseNow(v: string | undefined): number | null {
   if (!v) return null;
   const n = /^\d+$/.test(v) ? Number(v) : Date.parse(v);
@@ -68,7 +78,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     port: envInt(env, 'PORT', 8110, 0),
     intervalMs: envInt(env, 'PARTITION_MAINT_INTERVAL_MS', 600_000, 1_000),
     lockTimeoutMs: envInt(env, 'PARTITION_MAINT_LOCK_TIMEOUT_MS', 2_000, 10),
-    databases: [{ id: 'core', url: core, roles: ['core', 'shard'] }, ...parseShardUrls(env.PARTITION_MAINT_SHARD_URLS)],
+    databases: [{ id: 'core', url: core, roles: ['core', 'shard'] }, ...parseShardUrls(env.PARTITION_MAINT_SHARD_URLS), ...directoryTarget(env)],
     specs: env.PARTITION_MAINT_SPECS ? validateSpecs(JSON.parse(env.PARTITION_MAINT_SPECS)) : [...DEFAULT_SPECS],
     fixedNow,
     heartbeatIntervalMs: envInt(env, 'HEARTBEAT_INTERVAL_MS', 1_000, 0),

@@ -9,7 +9,7 @@ like the Stage 1-5 JSONs (Grafana provisions only `ui-dashboards/`):
 | `replica.json` (generate.py) | 2a, 2b |
 | `partitions.json` (generate.py) | 3b |
 | `ring.json` (generate.py, Redis rings) | 5a |
-| `shards.json` (shard map, routing, scatter-gather) | 5b, 5c |
+| `shards.json` (generate.py: shard map, routing; scatter-gather in 5c) | 5b, 5c |
 | `migration.json` (tenant migrations, rebalance) | 6a, 6b, 9 |
 | `skew.json` | 8 |
 

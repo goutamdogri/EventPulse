@@ -1,0 +1,34 @@
+{
+  "name": "@eventpulse/shard-router",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 6 (S6-F5, step 5b): the shard directory (registry, placements, pinned overrides, map epoch, audit, outbox) and the ShardRouter: tenant -> Postgres shard from a cached map, refreshed by config.changed kind=shard_map and a poll, serving from cache while the directory is down.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "pnpm --filter @eventpulse/pg --filter @eventpulse/hashring --filter @eventpulse/outbox build && tsc -p tsconfig.json",
+    "test": "vitest run",
+    "test:integration": "node --env-file-if-exists=../../infra/compose/.env node_modules/vitest/vitest.mjs run --config ./vitest.config.integration.ts"
+  },
+  "dependencies": {
+    "@eventpulse/hashring": "workspace:*",
+    "@eventpulse/outbox": "workspace:*",
+    "@eventpulse/pg": "workspace:*",
+    "@prometheus-io/client": "^0.16.1",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "@types/pg": "^8.23.1",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

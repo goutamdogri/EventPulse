@@ -87,8 +87,10 @@ has no offline queue, so a client still connecting would fail requests.
 ## Consequences
 
 - Adding a node moves ~1/(N+1) of the tenants (the ring, [hashring.md](../hashring.md)), not ~N/(N+1).
-- Memberships live in `.run/redis-rings.json` (seeded from `infra/compose/redis/rings.json`) until step 5b moves
-  them to `pg-directory` with the same shape; every change goes through `shard-migrator ring` (epoch + 1).
+- Memberships live in `pg-directory` `ring_membership` since step 5b (`RING_SOURCE=directory`, default): a change
+  through `shard-migrator ring` (epoch + 1) commits with the map epoch, an audit row and `config.changed kind=ring`,
+  which every follower applies at once (the poll stays as the safety net). The rings file (`.run/redis-rings.json`,
+  seeded from `infra/compose/redis/rings.json`) is the bootstrap at start and the `RING_SOURCE=file` fallback.
 - Two windows do not stack: changes are spaced by the window (runbook).
 - A hot tenant still lands on one node: the ring spreads tenants, not one tenant's load (step 8, skew).
 - `REDIS_RINGS=off` returns any service to the Stage 5 single nodes.

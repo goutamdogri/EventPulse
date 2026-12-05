@@ -217,7 +217,7 @@ tests:
           - exp_labels: {severity: warning, ring: limiter}
             exp_annotations:
               summary: "ring limiter: processes route with different membership epochs"
-              description: "A process has not applied the latest membership for 5 minutes (RING_POLL_MS is seconds): it writes moved keys to their old owner. Check its log for 'membership file not applied'."
+              description: "A process has not applied the latest membership for 5 minutes (RING_POLL_MS is seconds): it writes moved keys to their old owner. Check its log for 'membership from ... not applied'."
               runbook_url: docs/runbooks/redis-add-node.md#skew
       - eval_time: 2m
         alertname: RingMembershipConflict
@@ -241,3 +241,35 @@ tests:
               summary: "ring limiter: 40 moved tenants could not take their limiter state along"
               description: "Each one starts with a full bucket on its new owner (at most one extra burst). The previous or the new owner is failing during a reshard."
               runbook_url: docs/runbooks/redis-add-node.md#state-move-failing
+  # step 5b: shard directory
+  - interval: 1m
+    input_series:
+      - series: 'ep_shard_map_age_seconds{job="admin-api", instance="a", service="admin-api"}'
+        values: '1 2 90 150 210 270 330'
+      - series: 'ep_shard_map_epoch{job="admin-api", instance="a", service="admin-api"}'
+        values: '7 8 8 8 8 8 8 8 8 8'
+      - series: 'ep_shard_map_epoch{job="ingest-api", instance="b", service="ingest-api"}'
+        values: '7 7 7 7 7 7 7 7 7 7'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ShardMapStale
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: ShardMapStale
+        exp_alerts:
+          - exp_labels: {severity: warning, job: admin-api, instance: a, service: admin-api}
+            exp_annotations:
+              summary: "admin-api a: shard map not confirmed by the directory for 4m 30s"
+              description: "The directory is unreachable from this process: placed tenants keep routing from the cached map, new tenants cannot be created (503 directory_unavailable) and map changes are not seen."
+              runbook_url: docs/shard-directory.md#directory-down
+      - eval_time: 4m
+        alertname: ShardMapEpochSkew
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: ShardMapEpochSkew
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "shard routers disagree on the map epoch for 5 minutes"
+              description: "A router missed config.changed kind=shard_map AND its poll (SHARD_MAP_POLL_MS) is failing: it routes with an older map."
+              runbook_url: docs/shard-directory.md#skew

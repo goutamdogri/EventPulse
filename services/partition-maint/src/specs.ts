@@ -5,6 +5,7 @@
 //   database role 'shard'   every tenant shard (the core database is shard s1 too): outbox, alert_transitions,
 //                           action_log, webhook_security_audit
 //   database role 'core'    the core database only: dlq_meta
+//   database role 'directory'  pg-directory (step 5b): its outbox (config.changed kind=shard_map | ring)
 //
 // PARTITION_MAINT_SPECS (JSON array of TableSpec) replaces the defaults: tests and the crash matrix point the service
 // at throw-away tables.
@@ -12,7 +13,7 @@
 import type { Granularity } from './periods.js';
 
 export type Safety = 'none' | 'outbox_unpublished' | 'dlq_unreplayed';
-export type DbRole = 'core' | 'shard';
+export type DbRole = 'core' | 'shard' | 'directory';
 
 export interface TableSpec {
   table: string;
@@ -33,7 +34,7 @@ export interface TableSpec {
 }
 
 export const DEFAULT_SPECS: readonly TableSpec[] = [
-  { table: 'outbox', key: 'created_at', granularity: 'day', premake: 7, retentionDays: 7, safety: 'outbox_unpublished', roles: ['shard'] },
+  { table: 'outbox', key: 'created_at', granularity: 'day', premake: 7, retentionDays: 7, safety: 'outbox_unpublished', roles: ['shard', 'directory'] },
   { table: 'alert_transitions', key: 'window_start', granularity: 'month', premake: 3, retentionDays: 395, safety: 'none', roles: ['shard'] },
   { table: 'action_log', key: 'window_start', granularity: 'month', premake: 3, retentionDays: 183, safety: 'none', roles: ['shard'] },
   { table: 'webhook_security_audit', key: 'at', granularity: 'month', premake: 3, retentionDays: 90, safety: 'none', roles: ['shard'] },
@@ -55,7 +56,7 @@ export function validateSpecs(specs: unknown): TableSpec[] {
     const safety: Safety = s.safety ?? 'none';
     if (!['none', 'outbox_unpublished', 'dlq_unreplayed'].includes(safety)) throw new Error(`${where}: safety none | outbox_unpublished | dlq_unreplayed`);
     const roles: DbRole[] = s.roles ?? ['shard'];
-    if (!roles.every((r) => r === 'core' || r === 'shard')) throw new Error(`${where}: roles core | shard`);
+    if (!roles.every((r) => r === 'core' || r === 'shard' || r === 'directory')) throw new Error(`${where}: roles core | shard | directory`);
     if (seen.has(s.table)) throw new Error(`${where}: table ${s.table} twice`);
     seen.add(s.table);
     return { table: s.table, key: s.key, granularity: s.granularity, premake: s.premake, retentionDays: s.retentionDays, safety, hardRetentionDays: s.hardRetentionDays, roles };

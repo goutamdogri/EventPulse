@@ -21,8 +21,13 @@ import type { KafkaClientConfig } from '@eventpulse/kafka-config';
 import { ConfigChangedSerde } from '@eventpulse/outbox';
 import { closeRedis, createRedis } from '@eventpulse/redis';
 import type { Redis, RedisMetrics } from '@eventpulse/redis';
+import { EventEmitter } from 'node:events';
+import { directoryUrlFromEnv } from '@eventpulse/pg';
 import { openRing } from '@eventpulse/redis-ring';
 import type { RingFollower, RingsEnvConfig } from '@eventpulse/redis-ring';
+import { openDirectory } from '@eventpulse/shard-router';
+import type { DirectoryStore } from '@eventpulse/shard-router';
+import type { DirectoryKind } from '@eventpulse/outbox';
 import { RegistryClient } from '@eventpulse/schema';
 import { createApiKeyCache, resolverFor } from '@eventpulse/tenant-auth';
 import type { ApiKeyCacheConfig, AuthSource, KeyResolver } from '@eventpulse/tenant-auth';
@@ -52,6 +57,11 @@ export interface TenantCachesOptions {
   redisMetrics?: RedisMetrics;
   /** S6-F5: the Redis rings (ringsConfigFromEnv); enabled -> L2 on the "cache" ring. Absent or off: single redis-cache. */
   rings?: RingsEnvConfig;
+  /**
+   * S6-F5 (step 5b): pg-directory (ring memberships with RING_SOURCE=directory). Default: DIRECTORY_URL, or derived
+   * from databaseUrl (packages/pg directoryUrlFromEnv).
+   */
+  directoryUrl?: string;
   log?: (line: string) => void;
 }
 
@@ -69,6 +79,13 @@ export class TenantCaches {
   readonly redis?: Redis;
   /** S6-F5: the cache ring (instead of `redis`) when REDIS_RINGS=on. */
   readonly ring?: RingFollower;
+  /** S6-F5 (step 5b): the directory, read only (rings), shared with the limiter ring of the same process. */
+  readonly directory?: DirectoryStore;
+  /**
+   * config.changed directory events, as the invalidation consumer sees them: 'ring' (ringId, epoch) and 'shard_map'
+   * (epoch). The cache ring follows them itself; other followers of the process (the limiter ring) subscribe.
+   */
+  readonly directoryEvents = new EventEmitter();
   readonly cfgCache?: CacheAside<TenantConfig>;
   readonly keyCache?: CacheAside<string>;
   readonly resolver: KeyResolver;
@@ -85,7 +102,8 @@ export class TenantCaches {
     const metrics = new CacheMetrics(o.registry);
     if (this.pool && o.shared.l2 === 'redis') {
       if (o.rings?.enabled) {
-        this.ring = openRing({ ringId: 'cache', config: o.rings, base: o.shared.redis, profile: 'hot', clientName: 'cache', registry: o.registry, redisMetrics: o.redisMetrics, log: o.log });
+        this.directory = this.openDirectoryFor(o);
+        this.ring = openRing({ ringId: 'cache', config: o.rings, base: o.shared.redis, profile: 'hot', clientName: 'cache', registry: o.registry, redisMetrics: o.redisMetrics, log: o.log, directory: this.directory });
       } else {
         this.redis = createRedis(o.shared.redis, { profile: 'hot', name: 'cache', metrics: o.redisMetrics });
         this.redis.on('error', () => undefined);
@@ -116,8 +134,22 @@ export class TenantCaches {
         probeIntervalMs: o.invalidator.probeIntervalMs,
         metrics: new InvalidationMetrics(o.registry),
         log: o.log,
+        onDirectory: (kind, epoch, ringId) => this.onDirectory(kind, epoch, ringId),
       });
     }
+  }
+
+  /** The directory for ring memberships (RING_SOURCE=directory), or undefined (file source, no URL). */
+  openDirectoryFor(o: TenantCachesOptions): DirectoryStore | undefined {
+    if (this.directory) return this.directory;
+    if (!o.rings?.enabled || o.rings.source !== 'directory') return undefined;
+    const url = o.directoryUrl ?? directoryUrlFromEnv({ ...process.env, DATABASE_URL: o.databaseUrl ?? process.env.DATABASE_URL });
+    return url ? openDirectory({ url, name: o.service, max: 2 }) : undefined;
+  }
+
+  private onDirectory(kind: DirectoryKind, epoch: number | null, ringId: string | null): void {
+    if (kind === 'ring' && (ringId === null || ringId === 'cache')) void this.ring?.poll(true);
+    this.directoryEvents.emit(kind, ringId, epoch);
   }
 
   /** Start the invalidation consumer in the background; retried every 5 s until it runs. */
@@ -147,6 +179,7 @@ export class TenantCaches {
     if (this.redis) await closeRedis(this.redis).catch(() => undefined);
     this.ring?.stop();
     await this.ring?.ring.close();
+    await this.directory?.o.pool.end().catch(() => undefined);
     await this.reads?.stop();
     await this.pool?.end().catch(() => undefined);
   }

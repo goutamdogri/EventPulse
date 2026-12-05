@@ -258,6 +258,9 @@ importers:
       '@eventpulse/schema':
         specifier: workspace:*
         version: link:../schema
+      '@eventpulse/shard-router':
+        specifier: workspace:*
+        version: link:../shard-router
       '@eventpulse/tenant-auth':
         specifier: workspace:*
         version: link:../tenant-auth
@@ -521,6 +524,37 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
 
+  packages/shard-router:
+    dependencies:
+      '@eventpulse/hashring':
+        specifier: workspace:*
+        version: link:../hashring
+      '@eventpulse/outbox':
+        specifier: workspace:*
+        version: link:../outbox
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../pg
+      '@prometheus-io/client':
+        specifier: ^0.16.1
+        version: 0.16.1
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
   packages/sink-common:
     dependencies:
       '@eventpulse/idempotency':
@@ -650,6 +684,9 @@ importers:
       '@eventpulse/fault-injector':
         specifier: workspace:*
         version: link:../../packages/fault-injector
+      '@eventpulse/hashring':
+        specifier: workspace:*
+        version: link:../../packages/hashring
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
@@ -674,6 +711,9 @@ importers:
       '@eventpulse/schema':
         specifier: workspace:*
         version: link:../../packages/schema
+      '@eventpulse/shard-router':
+        specifier: workspace:*
+        version: link:../../packages/shard-router
       '@eventpulse/ssrf-guard':
         specifier: workspace:*
         version: link:../../packages/ssrf-guard
@@ -786,6 +826,9 @@ importers:
       '@eventpulse/schema':
         specifier: workspace:*
         version: link:../../packages/schema
+      '@eventpulse/shard-router':
+        specifier: workspace:*
+        version: link:../../packages/shard-router
       '@eventpulse/tenant-auth':
         specifier: workspace:*
         version: link:../../packages/tenant-auth
@@ -1082,6 +1125,9 @@ importers:
       '@eventpulse/redis-ring':
         specifier: workspace:*
         version: link:../../packages/redis-ring
+      '@eventpulse/shard-router':
+        specifier: workspace:*
+        version: link:../../packages/shard-router
       '@eventpulse/tenant-auth':
         specifier: workspace:*
         version: link:../../packages/tenant-auth
@@ -1170,6 +1216,9 @@ importers:
       '@eventpulse/schema':
         specifier: workspace:*
         version: link:../../packages/schema
+      '@eventpulse/shard-router':
+        specifier: workspace:*
+        version: link:../../packages/shard-router
       '@eventpulse/tenant-config':
         specifier: workspace:*
         version: link:../../packages/tenant-config
@@ -1381,9 +1430,15 @@ importers:
       '@eventpulse/cache':
         specifier: workspace:*
         version: link:../../packages/cache
+      '@eventpulse/config-invalidator':
+        specifier: workspace:*
+        version: link:../../packages/config-invalidator
       '@eventpulse/hashring':
         specifier: workspace:*
         version: link:../../packages/hashring
+      '@eventpulse/kafka-config':
+        specifier: workspace:*
+        version: link:../../packages/kafka-config
       '@eventpulse/outbox':
         specifier: workspace:*
         version: link:../../packages/outbox
@@ -1402,6 +1457,12 @@ importers:
       '@eventpulse/redis-ring':
         specifier: workspace:*
         version: link:../../packages/redis-ring
+      '@eventpulse/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
+      '@eventpulse/shard-router':
+        specifier: workspace:*
+        version: link:../../packages/shard-router
       '@eventpulse/sink-common':
         specifier: workspace:*
         version: link:../../packages/sink-common
@@ -1708,12 +1769,21 @@ importers:
       '@eventpulse/hashring':
         specifier: workspace:*
         version: link:../../packages/hashring
+      '@eventpulse/outbox':
+        specifier: workspace:*
+        version: link:../../packages/outbox
       '@eventpulse/redis':
         specifier: workspace:*
         version: link:../../packages/redis
       '@eventpulse/redis-ring':
         specifier: workspace:*
         version: link:../../packages/redis-ring
+      '@eventpulse/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
+      '@eventpulse/shard-router':
+        specifier: workspace:*
+        version: link:../../packages/shard-router
       ioredis:
         specifier: ^6.1.0
         version: 6.1.0(supports-color@7.2.0)

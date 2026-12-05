@@ -210,3 +210,22 @@ describe('rings file and env', () => {
     expect(() => resolve('zzz')).toThrow(/no address/);
   });
 });
+
+describe('RingFollower with the directory source (step 5b)', () => {
+  it('adopts the directory membership on its first read whatever its epoch, then follows newer epochs only', async () => {
+    const { RingFollower, directoryRingSource } = await import('./open.js');
+    const { ring } = mk(); // bootstrapped from "the file" at epoch 1 with a, b, c
+    ring.applyMembership(ms(['a', 'b', 'c', 'd'], 7)); // a dev file that ran ahead
+    const dir = { rows: [{ ringId: 'limiter', membership: ms(['a', 'b'], 2), addresses: { a: ADDR.a, b: ADDR.b } }], async rings() { return this.rows; }, async ringsVersion() { return this.rows.map((r) => `${r.ringId}:${r.membership.epoch}`).join(','); } };
+    const f = new RingFollower(ring, directoryRingSource(dir), 60_000, { file: { addresses: ADDR, rings: {} } }, undefined, { adopted: false });
+    expect(await f.poll()).toBe('applied');
+    expect(ring.epoch).toBe(2);
+    expect(ring.nodes()).toEqual(['a', 'b']);
+    expect(await f.poll()).toBe('unchanged');
+    dir.rows = [{ ringId: 'limiter', membership: ms(['a'], 1), addresses: {} }]; // an older epoch is never taken once adopted
+    expect(await f.poll()).toBe('stale');
+    dir.rows = [{ ringId: 'limiter', membership: ms(['a', 'b', 'c'], 3), addresses: {} }];
+    expect(await f.poll()).toBe('applied');
+    expect(f.status()).toMatchObject({ source: 'directory', adopted: true });
+  });
+});

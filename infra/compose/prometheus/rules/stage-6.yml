@@ -129,7 +129,7 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "ring {{ $labels.ring }}: processes route with different membership epochs"
-          description: "A process has not applied the latest membership for 5 minutes (RING_POLL_MS is seconds): it writes moved keys to their old owner. Check its log for 'membership file not applied'."
+          description: "A process has not applied the latest membership for 5 minutes (RING_POLL_MS is seconds): it writes moved keys to their old owner. Check its log for 'membership from ... not applied'."
           runbook_url: docs/runbooks/redis-add-node.md#skew
       - alert: RingMembershipConflict
         expr: sum by (ring) (increase(ep_ring_membership_changes_total{result="conflict"}[10m])) > 0
@@ -147,3 +147,23 @@ groups:
           summary: "ring {{ $labels.ring }}: {{ $value }} moved tenants could not take their limiter state along"
           description: "Each one starts with a full bucket on its new owner (at most one extra burst). The previous or the new owner is failing during a reshard."
           runbook_url: docs/runbooks/redis-add-node.md#state-move-failing
+
+  # Step 5b (S6-F5): the shard directory and the shard routers. docs/shard-directory.md
+  - name: stage-6-shard-directory
+    rules:
+      - alert: ShardMapStale
+        expr: max by (job, instance, service) (ep_shard_map_age_seconds) > 60
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.job }} {{ $labels.instance }}: shard map not confirmed by the directory for {{ $value | humanizeDuration }}"
+          description: "The directory is unreachable from this process: placed tenants keep routing from the cached map, new tenants cannot be created (503 directory_unavailable) and map changes are not seen."
+          runbook_url: docs/shard-directory.md#directory-down
+      - alert: ShardMapEpochSkew
+        expr: max(ep_shard_map_epoch) - min(ep_shard_map_epoch) > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "shard routers disagree on the map epoch for 5 minutes"
+          description: "A router missed config.changed kind=shard_map AND its poll (SHARD_MAP_POLL_MS) is failing: it routes with an older map."
+          runbook_url: docs/shard-directory.md#skew

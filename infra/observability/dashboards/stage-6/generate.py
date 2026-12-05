@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Stage 6 dashboards, one per step that adds metrics (step 1: pgbouncer, step 2a/2b: replica, step 3b: partitions,
-step 5a: ring).
+step 5a: ring, step 5b: shards).
 
 Same rendering as stage-5/generate.py (Grafana 13, schemaVersion 39, datasource uid "prometheus"), reused from there so
 both stages look alike; tags say stage-6. Imported by hand like the other stage JSONs:
@@ -152,6 +152,32 @@ RING = dashboard("ep-stage6-ring", "EventPulse Stage 6 - Redis rings (S6-F5)",
     ]),
 ])
 
-for name, d in [("pgbouncer", PGBOUNCER), ("replica", REPLICA), ("partitions", PARTITIONS), ("ring", RING)]:
+SHARDS = dashboard("ep-stage6-shards", "EventPulse Stage 6 - Shard directory and routing (S6-F5)",
+    "pg-directory and packages/shard-router: the map epoch every process routes with, how fresh its map is, refreshes "
+    "(event / poll / miss), routing per shard and errors. Step 5c adds tenant traffic per shard and scatter-gather. "
+    "docs/shard-directory.md.", [
+    ("Map", [
+        {"title": "Map epoch per process", "desc": "Every router should show the directory's epoch within the event path (~30 ms measured) or SHARD_MAP_POLL_MS. Alert ShardMapEpochSkew.",
+         "targets": [q("ep_shard_map_epoch", "{{job}} {{instance}} {{service}}")]},
+        {"title": "Map age (s since the directory confirmed it)", "unit": "s", "desc": "Grows while the directory is down: routing continues from cache, new tenants get 503. Alert ShardMapStale above 60 s.",
+         "targets": [q("max by (job, instance, service) (ep_shard_map_age_seconds)", "{{job}} {{instance}} {{service}}")]},
+        {"title": "Map refreshes (per 5 min)", "desc": "trigger start | event | poll | miss | manual, result ok | error | stale.",
+         "targets": [q("sum by (trigger, result) (increase(ep_shard_map_refresh_total[5m]))", "{{trigger}} {{result}}")]},
+        {"title": "Directory outbox unpublished", "desc": "config.changed kind=shard_map | ring waiting for the directory relay (:8023).",
+         "targets": [q('max by (job, instance) (ep_outbox_unpublished{instance=~".*8023"})', "{{instance}}")]},
+    ]),
+    ("Routing", [
+        {"title": "Routings per shard (per s)", "desc": "ep_shard_route_total by shard and pool kind (txn | session | read).",
+         "targets": [q("sum by (shard, kind) (rate(ep_shard_route_total[1m]))", "{{shard}} {{kind}}")]},
+        {"title": "Routing errors (per 5 min)", "desc": "not_placed (a tenant without a placement), unknown_shard, directory_unavailable (a miss or a placement while the directory is down).",
+         "targets": [q("sum by (reason) (increase(ep_shard_route_errors_total[5m]))", "{{reason}}")]},
+        {"title": "Directory writes (per 5 min)", "desc": "admin-api: tenant creation, shard register / patch, overrides (ep_admin_writes_total).",
+         "targets": [q('sum by (kind, outcome) (increase(ep_admin_writes_total{kind=~"tenant|shard|override"}[5m]))', "{{kind}} {{outcome}}")]},
+        {"title": "Directory database connections", "desc": "pg-directory backends (postgres-exporter-stage6).",
+         "targets": [q('sum by (datname) (pg_stat_database_numbackends{datname=~"directory.*"})', "{{datname}}")]},
+    ]),
+])
+
+for name, d in [("pgbouncer", PGBOUNCER), ("replica", REPLICA), ("partitions", PARTITIONS), ("ring", RING), ("shards", SHARDS)]:
     (HERE / f"{name}.json").write_text(json.dumps(d, indent=2) + "\n")
     print(f"wrote {name}.json: {sum(1 for p in d['panels'] if p['type'] != 'row')} panels")

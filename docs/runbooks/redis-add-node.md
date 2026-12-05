@@ -2,8 +2,10 @@
 
 **What it is:** limiter buckets live on the `limiter` ring (`redis-rl-1..3`, spare `redis-rl-4`, `noeviction`), the
 config cache L2 on the `cache` ring (`redis-cache-1..2`, spare `redis-cache-3`, `allkeys-lru`). Every service
-(ingest-api, query-api, rule-engine) routes a key to its node with the hash ring and follows the membership file
-`.run/redis-rings.json` (every `RING_POLL_MS`, 2 s). Design: [ADR 0023](../adr/0023-redis-client-side-sharding.md).
+(ingest-api, query-api, rule-engine) routes a key to its node with the hash ring and follows the memberships in
+`pg-directory` (`ring_membership`, step 5b): a change is applied at once on `config.changed kind=ring`, or within
+`RING_POLL_MS` (2 s) by the poll. `RING_SOURCE=file` (and `ARGS="... --source file"`) uses the step 5a rings file
+`.run/redis-rings.json` instead. Design: [ADR 0023](../adr/0023-redis-client-side-sharding.md).
 
 ```bash
 make ring-show                                              # epochs, share of the ring, keys per node
@@ -77,13 +79,14 @@ redis-rl-2 --force"`.
 ## Skew
 
 Alert `RingMembershipSkew`: a process routes with an older epoch for 5 min. It writes moved tenants to their old owner:
-those tenants can be over-admitted up to one burst while it lags. Its log says why (`membership file not applied`:
-unreadable file, a node without an address). Fix the file or restart the process (it reads the file at start).
+those tenants can be over-admitted up to one burst while it lags. Its log says why (`membership from directory not applied`:
+the directory unreachable, a node without an address). Fix it or restart the process.
 
 ## Conflict
 
-Alert `RingMembershipConflict`: someone edited the file without bumping the epoch. Processes ignore it. Make the change
-with `make ring` (it bumps the epoch); never edit `.run/redis-rings.json` by hand.
+Alert `RingMembershipConflict`: someone changed a membership without bumping the epoch (by hand, in the directory or
+the rings file). Processes ignore it. Make every change with `make ring` (it bumps the epoch); the directory refuses an
+epoch that is not above the stored one.
 
 ## State move failing
 

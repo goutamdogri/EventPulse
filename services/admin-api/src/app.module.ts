@@ -26,10 +26,12 @@ import { AlertsService } from './alerts/alerts.service.js';
 import { USAGE_REDIS, UsageService } from './usage/usage.service.js';
 import { ReplicationService } from './replication.service.js';
 import { READ_ROUTER } from './common/reads.js';
+import { DirectoryController } from './directory/directory.controller.js';
+import { DirectoryService } from './directory/directory.service.js';
 
 @Module({
   imports: [ConfigModule, DbModule],
-  controllers: [TenantConfigController, LimitsController, RulesController, EndpointsController, ApiKeysController, UsageController, AlertsController, ObservabilityController, FaultsController],
+  controllers: [TenantConfigController, LimitsController, RulesController, EndpointsController, ApiKeysController, UsageController, AlertsController, ObservabilityController, FaultsController, DirectoryController],
   providers: [
     AdminMetrics,
     ConfigSerdeService,
@@ -42,6 +44,7 @@ import { READ_ROUTER } from './common/reads.js';
     UsageService,
     AlertsService,
     ReplicationService,
+    DirectoryService, // S6-F5 (step 5b)
     // S6-F2: every read goes through the router (common/reads.ts)
     { provide: READ_ROUTER, inject: [ReplicationService], useFactory: (r: ReplicationService) => r.reads.router },
     {

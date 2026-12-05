@@ -42,6 +42,8 @@ export interface EngineDeps {
   actions: { outbox: ActionOutbox; allow(tenant: string): Promise<boolean> } | null;
   log: (s: string) => void;
   now?: () => number;
+  /** S6-F5: config.changed kind=ring (its Kafka header): the action limiter's ring follower re-reads the directory now. */
+  onRingChanged?: () => void;
 }
 
 export class RuleEngine {
@@ -189,6 +191,7 @@ export class RuleEngine {
     await this.configConsumer.run({
       eachMessage: async ({ message }: any) => {
         const kind = message.headers?.[HEADER_KIND]?.toString();
+        if (kind === 'ring') return this.d.onRingChanged?.(); // S6-F5: the directory's ring change, no decoding needed
         if (kind !== undefined && kind !== 'rule') return; // skip without decoding
         if (!message.value) return;
         let e;

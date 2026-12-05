@@ -18,7 +18,9 @@
 //   REDIS_RING_DB               database on every ring node (default 0; e2e tests 15)
 //   RING_STRATEGY               immediate | dual-read (default) | drain
 //   RING_DUAL_READ_WINDOW_MS    the reshard window (default 60000)
-//   RING_POLL_MS                how often the file is checked (default 2000)
+//   RING_POLL_MS                how often the source is checked (default 2000)
+//   RING_SOURCE                 directory | file (step 5b; default directory when the service has a directory URL,
+//                               else file): where the memberships come from
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -95,8 +97,11 @@ export function fileVersion(path: string): string | null {
   }
 }
 
+export type RingSourceKind = 'directory' | 'file';
+
 export interface RingsEnvConfig {
   enabled: boolean;
+  source: RingSourceKind;
   file: string;
   addressOverrides: Record<string, string>;
   db: number | null;
@@ -134,8 +139,11 @@ export function ringsConfigFromEnv(env: Env = process.env): RingsEnvConfig {
   const dbRaw = env.REDIS_RING_DB;
   const db = dbRaw === undefined || dbRaw === '' ? null : int(env, 'REDIS_RING_DB', 0, 0);
   if (db !== null && db > 15) throw new RingConfigError(`REDIS_RING_DB must be 0-15, got "${dbRaw}"`);
+  const source = (env.RING_SOURCE || 'directory') as RingSourceKind;
+  if (source !== 'directory' && source !== 'file') throw new RingConfigError(`RING_SOURCE must be directory or file, got "${env.RING_SOURCE}"`);
   return {
     enabled: ['on', '1', 'true'].includes(on),
+    source,
     file: env.REDIS_RINGS_FILE || DEFAULT_RINGS_FILE,
     addressOverrides: parseAddressList(env.REDIS_RING_ADDRESSES ?? ''),
     db,

@@ -88,15 +88,30 @@ class LimiterLifecycle implements OnApplicationShutdown {
   providers: [
     {
       provide: LIMITER_REDIS,
-      inject: [CONFIG, RedisMetrics, LimiterMetrics, Registry],
-      useFactory: (cfg: AppConfig, m: RedisMetrics, lm: LimiterMetrics, registry: Registry): LimiterBackend => {
+      inject: [CONFIG, RedisMetrics, LimiterMetrics, Registry, TENANT_CACHES],
+      useFactory: (cfg: AppConfig, m: RedisMetrics, lm: LimiterMetrics, registry: Registry, caches: TenantCaches): LimiterBackend => {
         const log = new Logger('Limiter');
         // The timeout budget: LIMITER_TIMEOUT_MS as this client's commandTimeout (hot profile: no retries, no queue).
         const redisCfg = { ...cfg.idempotency.redis, commandTimeoutMs: cfg.rateLimit.failure.timeoutMs };
         if (cfg.rings.enabled) {
           // S6-F5: one hot client per ring node, connected at start (a disabled limiter connects on first use: never)
-          const ring = openRing({ ringId: 'limiter', config: cfg.rings, base: redisCfg, profile: 'hot', clientName: 'limiter', registry, redisMetrics: m, log: (l) => log.log(l), eager: cfg.rateLimit.enabled });
-          return { router: ring.ring, ring, close: async () => (ring.stop(), ring.ring.close()) };
+          // S6-F5 (step 5b): memberships from pg-directory (the cache's directory handle), kind=ring events at once
+          const directory = caches.directory ?? caches.openDirectoryFor({ rings: cfg.rings, databaseUrl: cfg.auth.databaseUrl, service: 'ingest-api' } as never);
+          const ring = openRing({ ringId: 'limiter', config: cfg.rings, base: redisCfg, profile: 'hot', clientName: 'limiter', registry, redisMetrics: m, log: (l) => log.log(l), eager: cfg.rateLimit.enabled, directory });
+          const onRing = (ringId: string | null) => {
+            if (ringId === null || ringId === 'limiter') void ring.poll(true);
+          };
+          caches.directoryEvents.on('ring', onRing);
+          return {
+            router: ring.ring,
+            ring,
+            close: async () => {
+              caches.directoryEvents.off('ring', onRing);
+              ring.stop();
+              await ring.ring.close();
+              if (directory && directory !== caches.directory) await directory.o.pool.end().catch(() => undefined);
+            },
+          };
         }
         const c = createRedis(redisCfg, {
           profile: 'hot',

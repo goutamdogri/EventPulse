@@ -53,44 +53,44 @@
   "cache_invalidation_limits": {
     "changes": 8,
     "lag_ms": [
-      110,
-      46,
-      87,
-      88,
-      89,
+      67,
+      23,
       24,
-      66,
-      24
+      24,
+      23,
+      23,
+      24,
+      23
     ],
-    "p50_ms": 66,
-    "max_ms": 110,
+    "p50_ms": 23,
+    "max_ms": 67,
     "target_ms": 2000,
     "invalidator": {
       "flush_ready-start": 1,
       "flush_ready": 1,
       "limits_applied": 8
     },
-    "measured_at": "2026-12-05T00:47:19.651Z"
+    "measured_at": "2026-12-05T02:04:48.452Z"
   },
   "cache_invalidation_api_key_revoke": {
     "revokes": 3,
     "lag_ms": [
       4,
-      68,
+      24,
       24
     ],
-    "max_ms": 68,
+    "max_ms": 24,
     "target_ms": 2000,
-    "measured_at": "2026-12-05T00:47:23.858Z"
+    "measured_at": "2026-12-05T02:04:52.413Z"
   },
   "cache_invalidation_lost": {
     "ttl_ms": 3000,
     "jitter": 0.2,
     "bound_ms": 3600,
-    "stale_served_until_ms": 3071,
-    "fresh_after_ms": 3093,
-    "poll_ms": 3079,
-    "measured_at": "2026-12-05T00:47:27.567Z"
+    "stale_served_until_ms": 2756,
+    "fresh_after_ms": 2778,
+    "poll_ms": 2773,
+    "measured_at": "2026-12-05T02:04:55.808Z"
   },
   "cache_invalidation_hit_ratio": {
     "requests": 500,
@@ -98,22 +98,22 @@
     "origin_loads": 0,
     "same_unknown_key_200x_origin_loads": 1,
     "distinct_unknown_keys_200_origin_loads": 200,
-    "measured_at": "2026-12-05T00:47:28.821Z"
+    "measured_at": "2026-12-05T02:04:57.034Z"
   },
   "rate_limit_ingest_burst": {
-    "burst_ms": 79,
+    "burst_ms": 67,
     "first_accepted": 20,
-    "after_1s_ms": 31,
-    "second_accepted": 10,
+    "after_1s_ms": 25,
+    "second_accepted": 11,
     "rate": 10,
     "burst": 20,
-    "measured_at": "2026-12-05T00:47:39.212Z"
+    "measured_at": "2026-12-05T02:05:07.609Z"
   },
   "rate_limit_limits_change": {
-    "raise_lag_ms": 66,
-    "lower_lag_ms": 57,
+    "raise_lag_ms": 65,
+    "lower_lag_ms": 108,
     "target_ms": 2000,
-    "measured_at": "2026-12-05T00:47:41.527Z"
+    "measured_at": "2026-12-05T02:05:10.061Z"
   },
   "rate_limit_multi_node_direct": {
     "nodes": 3,
@@ -159,10 +159,10 @@
   },
   "rate_limit_usage": {
     "totals": {
-      "allowed": 68,
-      "denied": 124,
+      "allowed": 70,
+      "denied": 127,
       "payload": 1
     },
-    "measured_at": "2026-12-05T00:47:43.120Z"
+    "measured_at": "2026-12-05T02:05:11.654Z"
   }
 }

@@ -8,7 +8,7 @@ import { TOPIC_CONFIG_CHANGED } from '@eventpulse/outbox';
 import { DEFAULT_TENANT_LIMITS } from '@eventpulse/tenant-config';
 import { parseMasterKey } from '@eventpulse/webhook-signing';
 import { redisConfigFromEnv } from '@eventpulse/redis';
-import { pgUrlsFromEnv, readRoutingFromEnv } from '@eventpulse/pg';
+import { directoryUrlFromEnv, pgUrlsFromEnv, readRoutingFromEnv } from '@eventpulse/pg';
 import type { ReadRoutingConfig } from '@eventpulse/pg';
 import type { RedisConfig } from '@eventpulse/redis';
 import type { MasterKey } from '@eventpulse/webhook-signing';
@@ -58,6 +58,13 @@ export interface AppConfig {
   limitsMaxPayloadBytes: number;
   /** S5-F3: REDIS_* (the main Redis, where ingest-api writes the usage counters). Connected on first use. */
   redis: RedisConfig;
+  /**
+   * S6-F5 (step 5b): the shard directory. DIRECTORY_URL (default: derived from DATABASE_URL through PgBouncer,
+   * "directory" / "directory_test"); unset and not derivable = the /v1/admin/shards and placement endpoints answer
+   * 503. SHARD_MAP_POLL_MS: the router's epoch poll (5000). DIRECTORY_CONFIG_TOPIC: topic of the directory's
+   * config.changed rows (default CONFIG_TOPIC).
+   */
+  directory: { url?: string; pollMs: number; topic: string };
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
@@ -90,6 +97,11 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     secretOverlapS: envInt(env, 'WEBHOOK_SECRET_OVERLAP_S', 86_400, 0),
     limitsMaxPayloadBytes: envInt(env, 'LIMITS_MAX_PAYLOAD_BYTES', DEFAULT_TENANT_LIMITS.max_payload_bytes, 256),
     redis: redisConfigFromEnv(env),
+    directory: {
+      url: directoryUrlFromEnv(env as NodeJS.ProcessEnv),
+      pollMs: envInt(env, 'SHARD_MAP_POLL_MS', 5_000, 100),
+      topic: env.DIRECTORY_CONFIG_TOPIC || env.CONFIG_TOPIC || TOPIC_CONFIG_CHANGED,
+    },
   };
 }
 

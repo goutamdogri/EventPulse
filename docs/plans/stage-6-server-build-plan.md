@@ -814,13 +814,42 @@ class ShardRouter {
 
 ### 5b.5 Implementation notes (where the build differs from the plan above)
 
-*(fill in while building)*
+- **Migration `0002_directory.sql`** (0001 is step 2a's `core_primary`). Additions to the sketch: `shards.updated_at`,
+  `ring_membership.addresses` (node id -> URL; the step 5a rings file had them) and a CHECK that the stored epoch is the
+  membership's, `directory_audit.epoch`, the `ep_*` partition helpers (the outbox is partitioned by day like the
+  shards'; partition-maint maintains it with the new database role `directory`).
+- **DSNs carry no credentials:** a service adds its own `DATABASE_URL` user and password (`withCredentials`).
+  `DIRECTORY_URL` defaults to `DATABASE_URL`'s PgBouncer with database `directory` / `directory_test`
+  (`directoryUrlFromEnv`), so a test environment never reaches the dev directory.
+- **No v3 schema:** `kind` is already a string with a default in v2. Directory events use `tenant_id` / key
+  `__directory__`, `version` = the map epoch, an empty snapshot; the rule engine and the notifier already skip by the
+  `kind` header; `ConfigInvalidator` gets `onDirectory(kind, epoch, ringId)`.
+- **Routing reads the placement, never the override.** The sketch's "override > placement" would send traffic to a
+  shard without the data whenever a pin plans a move; `shardFor` = placement (where the data is), `targetShardFor` =
+  override > placement > ring (where it should be, used for new tenants and by the step 6 migrator).
+- **Pinning a placed tenant elsewhere** answers 202 with the planned move (`from`, `to`); no migration row yet: the
+  migrations table comes with step 6a, which turns this into a `PLANNED` migration.
+- **Tenant creation** is new: `POST /v1/admin/tenants` places in the directory first (503 `directory_unavailable` when it
+  is down: nothing created), then the `tenants` row on the core database (step 5c creates it on the placed shard).
+  Also `GET /v1/admin/directory/audit`.
+- **Directory relay:** the outbox-relay build run a second time by `make up` on the directory database (`:8023`, own
+  advisory lock). `make up` also migrates and seeds the directory (`shard-migrator directory seed`: s1 core with its
+  replica, s2, s3 active, s4 spare, and the seed rings).
+- **Ring memberships moved to the directory** (5a.3): `RING_SOURCE=directory` (default). `openRing` bootstraps from the
+  rings file synchronously, then ADOPTS the directory's membership on the first read (whatever its epoch) and follows
+  it; `config.changed kind=ring` polls at once (ingest-api: cache ring via `TenantCaches`, limiter ring via its
+  `directoryEvents`; rule-engine: its config consumer). `shard-migrator ring ...` writes the directory (epoch + 1, audit,
+  event); `--source file` keeps the step 5a file path.
+- **Measured** (`docs/generated/shard-directory.json`): change -> 3 routers on the new epoch via relay, Kafka and the
+  invalidation consumer, median 29 ms, max 58 ms; poll-only router (300 ms poll) median 298 ms.
+- Alerts `ShardMapStale`, `ShardMapEpochSkew` (promtool tested); dashboard `shards.json`; `docs/shard-directory.md`;
+  `make directory-seed[-test]`, `make shards-show`; `sharding-int` seeds directory_test first.
 
 ### Done when
 
-- [ ] Directory schema, epoch, audit and outbox in place; admin endpoints work.
-- [ ] `packages/shard-router` resolves override > placement > ring, refreshes on events and polls, survives directory downtime.
-- [ ] Epoch per instance exported.
+- [x] Directory schema, epoch, audit and outbox in place; admin endpoints work.
+- [x] `packages/shard-router` resolves override > placement > ring, refreshes on events and polls, survives directory downtime.
+- [x] Epoch per instance exported.
 
 ---
 

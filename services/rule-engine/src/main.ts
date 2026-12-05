@@ -18,6 +18,8 @@ import { ConfigChangedSerde } from '@eventpulse/outbox';
 import { closeRedis, createRedis } from '@eventpulse/redis';
 import { LimiterMetrics, ResilientLimiter, createLimiter } from '@eventpulse/ratelimit';
 import { openRing } from '@eventpulse/redis-ring';
+import { openDirectory } from '@eventpulse/shard-router';
+import { directoryUrlFromEnv } from '@eventpulse/pg';
 import { RecordSerde, RegistryClient, SUBJECT_ACTIONS_PENDING, SUBJECT_AGGREGATES_OUT, latestSchema } from '@eventpulse/schema';
 import { ActionLimiter } from './action-limiter.js';
 import type { ActionRecord } from './actions.js';
@@ -46,8 +48,11 @@ redis?.on('error', () => undefined);
 const actionSerde = new RecordSerde<ActionRecord>(registry, { subject: SUBJECT_ACTIONS_PENDING, schema: latestSchema(SUBJECT_ACTIONS_PENDING).parsed });
 // S6-F5 (step 5a): with REDIS_RINGS=on the buckets (rl:tb:{act:<tenant>}) live on the limiter ring, one breaker per node.
 const limiterRedisCfg = { ...cfg.redis, commandTimeoutMs: cfg.actionLimiter.timeoutMs };
+// S6-F5 (step 5b): memberships from pg-directory (RING_SOURCE=directory, DIRECTORY_URL or derived from DATABASE_URL)
+const ringDirectoryUrl = cfg.rings.source === 'directory' ? directoryUrlFromEnv(process.env) : undefined;
+const ringDirectory = cfg.actionRateLimit && cfg.rings.enabled && ringDirectoryUrl ? openDirectory({ url: ringDirectoryUrl, name: 'rule-engine', max: 1 }) : undefined;
 const limiterRing = cfg.actionRateLimit && cfg.rings.enabled
-  ? openRing({ ringId: 'limiter', config: cfg.rings, base: limiterRedisCfg, profile: 'hot', clientName: 'rule-engine-actions', registry: metrics.registry, log })
+  ? openRing({ ringId: 'limiter', config: cfg.rings, base: limiterRedisCfg, profile: 'hot', clientName: 'rule-engine-actions', registry: metrics.registry, log, directory: ringDirectory })
   : null;
 const limiterRedis = cfg.actionRateLimit && !limiterRing ? createRedis(limiterRedisCfg, { profile: 'hot', name: 'rule-engine-actions' }) : null;
 limiterRedis?.on('error', () => undefined);
@@ -73,6 +78,7 @@ const engine = new RuleEngine(cfg, {
   redis,
   actions: { outbox: { topic: cfg.actionsTopic, encode: (a) => actionSerde.encode(a) }, allow: (t) => (actionLimiter ? actionLimiter.allow(t) : Promise.resolve(true)) },
   log,
+  onRingChanged: () => void limiterRing?.poll(true),
 });
 let stopping = false;
 const lock = new LeaderLock(cfg.databaseUrlSession, cfg.lockName, (why) => {
@@ -164,6 +170,7 @@ async function shutdown(signal: string) {
   if (limiterRedis) await closeRedis(limiterRedis).catch(() => undefined);
   limiterRing?.stop();
   await limiterRing?.ring.close();
+  await ringDirectory?.o.pool.end().catch(() => undefined);
   await pool.end().catch(() => undefined);
   process.exit(0);
 }

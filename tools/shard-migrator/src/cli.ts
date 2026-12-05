@@ -1,7 +1,11 @@
-// shard-migrator (Stage 6). Step 5a: the `ring` commands, changing the Redis ring memberships in the rings file
-// (.run/redis-rings.json; step 5b moves them to pg-directory). Every change writes epoch + 1 atomically; every
-// service polls the file (RING_POLL_MS) and applies it (packages/redis-ring). Runbook: docs/runbooks/redis-add-node.md.
+// shard-migrator (Stage 6): the operator CLI of the data layer's placement.
 //
+// Step 5b: the shard directory (pg-directory) is the source of the ring memberships and the shard registry.
+//   node src/cli.ts directory seed [--env dev|test]        register the compose shards (s1..s3 active, s4 spare) and
+//                                                         the seed rings (infra/compose/redis/rings.json) if missing
+//   node src/cli.ts shards show [--env dev|test]          registry, map epoch, tenants per shard
+//
+// Step 5a, now on the directory (RING_SOURCE=directory, default; --source file = the rings file of step 5a):
 //   node src/cli.ts ring show [--ring limiter]                         memberships, epochs, keys per node
 //   node src/cli.ts ring add --ring limiter --node redis-rl-4 [--weight 1]
 //   node src/cli.ts ring drain --ring limiter --node redis-rl-1 [--move] [--remove] [--settle-ms N] [--deadline-ms N]
@@ -9,17 +13,23 @@
 //   node src/cli.ts ring remove --ring limiter --node redis-rl-1 [--force]   refuses a node that still holds keys
 //   node src/cli.ts ring activate --ring limiter --node redis-rl-1      undo a drain
 //   node src/cli.ts ring reweight --ring limiter --node redis-rl-2 --weight 2
-//   node src/cli.ts ring reset                                          back to the seed (infra/compose/redis/rings.json)
+//   node src/cli.ts ring reset                                          back to the seed nodes (epoch + 1)
 //
-// Options: --file (default REDIS_RINGS_FILE or .run/redis-rings.json); REDIS_RING_DB / REDIS_RING_ADDRESSES as the
-// services read them. Rollback of any change: apply the inverse change (add <-> remove, drain <-> activate); the
-// epoch only goes up.
+// Directory changes run in one directory transaction with the map epoch bump, an audit row (operator: --operator or
+// $USER) and config.changed kind=ring | shard_map in the directory outbox: services apply them at once (the event)
+// or within RING_POLL_MS / SHARD_MAP_POLL_MS (the poll). Directory: DIRECTORY_URL (DIRECTORY_URL_TEST with --env test)
+// or PgBouncer localhost:6432/directory[_test] with POSTGRES_USER / POSTGRES_PASSWORD (infra/compose/.env).
+// Rollback of any ring change: the inverse change (add <-> remove, drain <-> activate); the epoch only goes up.
 import { MembershipError, VersionedRing, membershipWarnings, nextMembership } from '@eventpulse/hashring';
-import type { MembershipChange } from '@eventpulse/hashring';
+import type { Membership, MembershipChange } from '@eventpulse/hashring';
+import { ConfigChangedSerde, TOPIC_CONFIG_CHANGED } from '@eventpulse/outbox';
 import { closeRedis, createRedis, redisConfigFromEnv } from '@eventpulse/redis';
 import type { Redis } from '@eventpulse/redis';
 import { DEFAULT_RINGS_FILE, SEED_RINGS_FILE, drainNode, ensureRingsFile, nodeConfigResolver, readRingsFile, ringsConfigFromEnv, writeRingsFile } from '@eventpulse/redis-ring';
 import type { RingsFile } from '@eventpulse/redis-ring';
+import { RegistryClient } from '@eventpulse/schema';
+import { defaultShards, openDirectory } from '@eventpulse/shard-router';
+import type { DirectoryStore } from '@eventpulse/shard-router';
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
@@ -32,14 +42,72 @@ function need(name: string): string {
   return v;
 }
 
-const env = ringsConfigFromEnv(process.env);
-const file = arg('file') ?? env.file;
+const ringsEnv = ringsConfigFromEnv(process.env);
+const menv = (arg('env') ?? 'dev') as 'dev' | 'test';
+if (menv !== 'dev' && menv !== 'test') throw new Error('--env dev | test');
+const source = (arg('source') ?? ringsEnv.source) as 'directory' | 'file';
+const file = arg('file') ?? ringsEnv.file;
+const operator = arg('operator') ?? process.env.USER ?? 'shard-migrator';
 const clients = new Map<string, Redis>();
+let directory: DirectoryStore | undefined;
+
+function directoryUrl(): string {
+  const explicit = menv === 'test' ? process.env.DIRECTORY_URL_TEST : process.env.DIRECTORY_URL;
+  if (explicit) return explicit;
+  const user = process.env.POSTGRES_USER;
+  const pass = process.env.POSTGRES_PASSWORD;
+  if (!user || !pass) throw new Error('DIRECTORY_URL, or POSTGRES_USER / POSTGRES_PASSWORD (infra/compose/.env), is needed for the directory');
+  return `postgres://${encodeURIComponent(user)}:${encodeURIComponent(pass)}@${process.env.PG_HOST ?? 'localhost'}:6432/${menv === 'test' ? 'directory_test' : 'directory'}`;
+}
+
+async function dir(): Promise<DirectoryStore> {
+  if (directory) return directory;
+  const serde = new ConfigChangedSerde(new RegistryClient({ url: process.env.SCHEMA_REGISTRY_URL ?? 'http://localhost:8081', timeoutMs: 3_000 }));
+  await serde.init(); // the writer schema id: a change cannot be announced without it
+  directory = openDirectory({ url: directoryUrl(), name: 'shard-migrator', max: 2, encode: (e) => serde.encode(e), topic: arg('topic') ?? TOPIC_CONFIG_CHANGED, queryTimeoutMs: 10_000 });
+  return directory;
+}
+
+// ------------------------------------------------------------------------------------------------- ring storage
+interface RingStore {
+  name: string;
+  read(): Promise<RingsFile>;
+  write(ringId: string, m: Membership, f: RingsFile): Promise<void>;
+}
+
+const fileStore: RingStore = {
+  name: `file ${file}`,
+  read: async () => {
+    if (file === DEFAULT_RINGS_FILE) ensureRingsFile(file);
+    return readRingsFile(file);
+  },
+  write: async (ringId, m, f) => writeRingsFile(file, { ...f, rings: { ...f.rings, [ringId]: m } }),
+};
+
+const directoryStore: RingStore = {
+  name: 'directory',
+  read: async () => {
+    const rows = await (await dir()).rings();
+    const f: RingsFile = { addresses: {}, rings: {} };
+    for (const r of rows) {
+      Object.assign(f.addresses, r.addresses);
+      f.rings[r.ringId] = r.membership as unknown as Membership;
+    }
+    return f;
+  },
+  write: async (ringId, m, f) => {
+    const addresses = Object.fromEntries(m.nodes.map((n) => [n.id, f.addresses[n.id]]).filter(([, a]) => a));
+    const r = await (await dir()).setRing(ringId, m as never, addresses, operator);
+    console.log(`  directory map epoch ${r.epoch}; config.changed kind=ring published by the directory relay`);
+  },
+};
+
+const store = source === 'file' ? fileStore : directoryStore;
 
 function clientOf(f: RingsFile, node: string): Redis {
   let c = clients.get(node);
   if (!c) {
-    const cfg = nodeConfigResolver({ ...redisConfigFromEnv({}), commandTimeoutMs: 5_000 }, env, () => f.addresses)(node);
+    const cfg = nodeConfigResolver({ ...redisConfigFromEnv({}), commandTimeoutMs: 5_000 }, ringsEnv, () => f.addresses)(node);
     c = createRedis(cfg, { profile: 'background', name: `shard-migrator-${node}` });
     c.on('error', () => undefined);
     clients.set(node, c);
@@ -55,19 +123,24 @@ async function keysOn(f: RingsFile, node: string): Promise<number | string> {
   }
 }
 
-function change(f: RingsFile, ring: string, c: MembershipChange): RingsFile {
+async function change(f: RingsFile, ring: string, c: MembershipChange): Promise<RingsFile> {
   const m = f.rings[ring];
-  if (!m) throw new Error(`no ring "${ring}" (${Object.keys(f.rings).join(', ')})`);
-  if (c.op === 'add' && !f.addresses[c.id]) throw new Error(`${c.id} has no address in ${file}`);
+  if (!m) throw new Error(`no ring "${ring}" in ${store.name} (${Object.keys(f.rings).join(', ')})`);
+  if (c.op === 'add' && !f.addresses[c.id]) {
+    // a node new to this ring: its address from the seed file
+    const seed = readRingsFile(SEED_RINGS_FILE);
+    if (!seed.addresses[c.id]) throw new Error(`${c.id} has no address (seed ${SEED_RINGS_FILE})`);
+    f = { ...f, addresses: { ...f.addresses, [c.id]: seed.addresses[c.id] } };
+  }
   const next = nextMembership(m, c);
   for (const w of membershipWarnings(next)) console.warn(`warning: ${w}`);
-  const out = { ...f, rings: { ...f.rings, [ring]: next } };
-  writeRingsFile(file, out);
-  console.log(`ring ${ring}: epoch ${m.epoch} -> ${next.epoch} (${c.op} ${c.id}); services apply it within RING_POLL_MS (${env.pollMs} ms)`);
-  return out;
+  await store.write(ring, next, f);
+  console.log(`ring ${ring}: epoch ${m.epoch} -> ${next.epoch} (${c.op} ${c.id}) in ${store.name}; services apply it at once (event) or within RING_POLL_MS (${ringsEnv.pollMs} ms)`);
+  return { ...f, rings: { ...f.rings, [ring]: next } };
 }
 
 async function show(f: RingsFile, only?: string) {
+  console.log(`source: ${store.name}`);
   for (const [name, m] of Object.entries(f.rings)) {
     if (only && name !== only) continue;
     const r = new VersionedRing(m);
@@ -84,11 +157,10 @@ async function move(f: RingsFile, ring: string, node: string): Promise<number> {
   const n = m?.nodes.find((x) => x.id === node);
   if (!n) throw new Error(`${node} is not on ring ${ring}`);
   if (n.state !== 'draining') throw new Error(`${node} is ${n.state}: drain it first`);
-  const r = new VersionedRing(m);
   const p = await drainNode({
     node,
     source: clientOf(f, node),
-    ring: r,
+    ring: new VersionedRing(m),
     clientOf: (t) => clientOf(f, t),
     deadlineMs: Number(arg('deadline-ms') ?? 600_000),
     onProgress: (x) => console.log(`  pass ${x.pass}: moved ${x.moved}, already there ${x.present}, errors ${x.errors}, remaining ${x.remaining} keys  ${JSON.stringify(x.byTarget)}`),
@@ -97,56 +169,100 @@ async function move(f: RingsFile, ring: string, node: string): Promise<number> {
   return p.remaining;
 }
 
-async function main() {
-  const [group, cmd] = process.argv.slice(2);
-  if (group !== 'ring') throw new Error('usage: shard-migrator ring <show|add|remove|drain|move|activate|reweight|reset> [options]');
-  if (file === DEFAULT_RINGS_FILE) ensureRingsFile(file);
+async function ringCommand(cmd: string | undefined) {
   if (cmd === 'reset') {
-    // the seed's nodes with epoch above the live one, so running services apply it like any change
+    // the seed's nodes with an epoch above the live one, so running services apply it like any change
     const seed = readRingsFile(SEED_RINGS_FILE);
-    const live = readRingsFile(file);
-    for (const [name, m] of Object.entries(seed.rings)) m.epoch = Math.max(m.epoch, (live.rings[name]?.epoch ?? 0) + 1);
-    writeRingsFile(file, seed);
-    console.log(`${file} reset to the seed nodes (${Object.entries(seed.rings).map(([n, m]) => `${n} epoch ${m.epoch}`).join(', ')})`);
+    const live = await store.read().catch(() => ({ addresses: {}, rings: {} }) as RingsFile);
+    for (const [name, m] of Object.entries(seed.rings)) {
+      m.epoch = Math.max(m.epoch, (live.rings[name]?.epoch ?? 0) + 1);
+      await store.write(name, m, seed);
+    }
+    console.log(`rings reset to the seed nodes in ${store.name} (${Object.entries(seed.rings).map(([n, m]) => `${n} epoch ${m.epoch}`).join(', ')})`);
     return;
   }
-  let f = readRingsFile(file);
+  let f = await store.read();
   if (cmd === 'show' || cmd === undefined) return show(f, arg('ring'));
   const ring = need('ring');
   const node = need('node');
   switch (cmd) {
     case 'add':
-      change(f, ring, { op: 'add', id: node, weight: Number(arg('weight') ?? 1) });
+      await change(f, ring, { op: 'add', id: node, weight: Number(arg('weight') ?? 1) });
       break;
     case 'activate':
-      change(f, ring, { op: 'activate', id: node });
+      await change(f, ring, { op: 'activate', id: node });
       break;
     case 'reweight':
-      change(f, ring, { op: 'reweight', id: node, weight: Number(need('weight')) });
+      await change(f, ring, { op: 'reweight', id: node, weight: Number(need('weight')) });
       break;
     case 'remove': {
       const k = await keysOn(f, node);
       if (typeof k === 'number' && k > 0 && !flag('force')) throw new Error(`${node} still holds ${k} keys: drain it (ring drain --move) or pass --force (they are lost: full buckets / cold cache)`);
-      change(f, ring, { op: 'remove', id: node });
+      await change(f, ring, { op: 'remove', id: node });
       break;
     }
     case 'move':
       await move(f, ring, node);
       break;
     case 'drain': {
-      f = change(f, ring, { op: 'drain', id: node });
+      f = await change(f, ring, { op: 'drain', id: node });
       if (!flag('move')) break;
       // the mover must not run before every process routes writes away from the node
-      const settle = Number(arg('settle-ms') ?? 2 * env.pollMs + 1_000);
+      const settle = Number(arg('settle-ms') ?? 2 * ringsEnv.pollMs + 1_000);
       console.log(`waiting ${settle} ms for every service to apply the drain ...`);
       await new Promise((r) => setTimeout(r, settle));
       const left = await move(f, ring, node);
-      if (flag('remove') && left === 0) change(readRingsFile(file), ring, { op: 'remove', id: node });
+      if (flag('remove') && left === 0) await change(await store.read(), ring, { op: 'remove', id: node });
       break;
     }
     default:
       throw new Error(`unknown command ring ${cmd}`);
   }
+}
+
+// ------------------------------------------------------------------------------------------ directory / shards
+async function directorySeed() {
+  const d = await dir();
+  const have = new Set((await d.shards()).map((s) => s.shardId));
+  for (const s of defaultShards(menv)) {
+    if (have.has(s.shardId)) {
+      console.log(`shard ${s.shardId}: registered`);
+      continue;
+    }
+    const r = await d.registerShard(s, operator);
+    console.log(`shard ${s.shardId}: registered as ${s.state} (map epoch ${r.epoch})`);
+  }
+  const rings = new Set((await d.rings()).map((r) => r.ringId));
+  const seed = readRingsFile(SEED_RINGS_FILE);
+  for (const [name, m] of Object.entries(seed.rings)) {
+    if (rings.has(name)) {
+      console.log(`ring ${name}: present`);
+      continue;
+    }
+    const addresses = Object.fromEntries(m.nodes.map((n) => [n.id, seed.addresses[n.id]]));
+    // the spare nodes' addresses too, so `ring add` finds them in the directory
+    for (const [id, a] of Object.entries(seed.addresses)) if (id.startsWith(name === 'limiter' ? 'redis-rl-' : 'redis-cache-')) addresses[id] = a;
+    const r = await d.setRing(name, m as never, addresses, operator);
+    console.log(`ring ${name}: epoch ${m.epoch} stored (map epoch ${r.epoch})`);
+  }
+}
+
+async function shardsShow() {
+  const d = await dir();
+  const [epoch, counts, shards] = await Promise.all([d.epoch(), d.counts(), d.shards()]);
+  console.log(`directory (${menv}) map epoch ${epoch}`);
+  for (const s of shards) {
+    const c = counts[s.shardId] ?? { active: 0, migrating: 0, overrides: 0 };
+    console.log(`  ${s.shardId.padEnd(4)} ${s.state.padEnd(9)} weight ${s.weight}  tenants ${c.active} (+${c.migrating} migrating, ${c.overrides} pinned)  ${s.dsnTxn}${s.dsnReplica ? `  replica ${s.dsnReplica}` : ''}`);
+  }
+}
+
+async function main() {
+  const [group, cmd] = process.argv.slice(2);
+  if (group === 'ring') return ringCommand(cmd);
+  if (group === 'directory' && cmd === 'seed') return directorySeed();
+  if (group === 'shards' && (cmd === 'show' || cmd === undefined)) return shardsShow();
+  throw new Error('usage: shard-migrator ring <show|add|remove|drain|move|activate|reweight|reset> | directory seed | shards show  [--env dev|test] [--source directory|file]');
 }
 
 main()
@@ -156,4 +272,5 @@ main()
   })
   .finally(async () => {
     await Promise.all([...clients.values()].map((c) => closeRedis(c)));
+    await directory?.o.pool.end().catch(() => undefined);
   });

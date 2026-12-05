@@ -65,3 +65,30 @@ export function pgUrlsFromEnv(env: NodeJS.ProcessEnv = process.env, prefix = 'DA
     viaPgBouncer: isPgBouncerUrl(url, bouncerPort),
   };
 }
+
+/**
+ * Stage 6 (step 5b): the shard directory. DIRECTORY_URL wins; otherwise derived from DATABASE_URL when that points at
+ * PgBouncer: same host, port and credentials, database "directory" ("directory_test" when the database name contains
+ * "test", so a test environment never reaches the dev directory). undefined for a direct URL without DIRECTORY_URL.
+ */
+export function directoryUrlFromEnv(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (env.DIRECTORY_URL) return env.DIRECTORY_URL;
+  const url = env.DATABASE_URL;
+  if (!url) return undefined;
+  const bouncerPort = env.PGBOUNCER_PORT ? Number(env.PGBOUNCER_PORT) : DEFAULT_PGBOUNCER_PORT;
+  if (!isPgBouncerUrl(url, bouncerPort)) return undefined;
+  const u = new URL(url);
+  u.pathname = /test/i.test(databaseOf(url)) ? '/directory_test' : '/directory';
+  return u.toString();
+}
+
+/** dsn with the user and password of `from` (directory DSNs carry none: credentials stay in each service's env). */
+export function withCredentials(dsn: string, from: string | undefined): string {
+  const u = new URL(dsn);
+  if (from && !u.username) {
+    const f = new URL(from);
+    u.username = f.username;
+    u.password = f.password;
+  }
+  return u.toString();
+}

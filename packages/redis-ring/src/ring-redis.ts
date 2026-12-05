@@ -145,8 +145,8 @@ export class RingRedis implements RedisRouter {
    * Connect m's new nodes first (up to timeoutMs), then swap: traffic never reaches a node whose client is still
    * connecting (the hot profile would fail those requests). The follower applies memberships this way.
    */
-  async applyMembershipWhenReady(m: Membership, timeoutMs = 2_000): Promise<ApplyResult> {
-    if (m.epoch > this.cur.epoch && this.o.eager !== false) {
+  async applyMembershipWhenReady(m: Membership, timeoutMs = 2_000, opts: { adopt?: boolean } = {}): Promise<ApplyResult> {
+    if ((m.epoch > this.cur.epoch || (opts.adopt && m.epoch !== this.cur.epoch)) && this.o.eager !== false) {
       this.build(m); // validate before connecting anything
       const deadline = Date.now() + timeoutMs;
       for (const n of m.nodes) {
@@ -154,14 +154,18 @@ export class RingRedis implements RedisRouter {
         while (c.status !== 'ready' && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
       }
     }
-    return this.applyMembership(m);
+    return this.applyMembership(m, opts);
   }
 
   /** Swap to m if it is newer. Throws (nothing changes) when m is invalid or names a node without an address. */
-  applyMembership(m: Membership): ApplyResult {
+  applyMembership(m: Membership, opts: { adopt?: boolean } = {}): ApplyResult {
     const count = (r: string) => this.o.metrics?.membershipChanges.labels(this.name, r).inc();
-    if (m.epoch < this.cur.epoch) return (count('stale'), 'stale');
-    if (m.epoch === this.cur.epoch) {
+    // adopt: the first membership from the authoritative source (the directory) replaces the bootstrap one from the
+    // file whatever their epochs (a dev rings file may have run ahead of the directory's sequence)
+    if (opts.adopt && m.epoch !== this.cur.epoch) {
+      /* fall through to the swap */
+    } else if (m.epoch < this.cur.epoch) return (count('stale'), 'stale');
+    else if (m.epoch === this.cur.epoch) {
       const same = new VersionedRing(m).fingerprint === this.cur.fingerprint;
       count(same ? 'same' : 'conflict');
       if (!same) this.o.log?.(`[ring ${this.name}] epoch ${m.epoch} offered with another fingerprint: ignored (a membership changed without an epoch bump)`);

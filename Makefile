@@ -243,7 +243,7 @@ migrate-new: ## New migration file: make migrate-new NAME=add_something
 # --- Stage 6 data layer (docs/plans/stage-6-server-build-plan.md) ---
 # Three migration sets: core (db/migrations, the targets above), shards (db/shard-migrations, EVERY tenant shard:
 # s1 = core :5434, s2..s4 :5442-5444) and directory (db/directory-migrations, pg-directory :5437).
-.PHONY: migrate-all migrate-all-test migrate-shards migrate-shards-test migrate-directory migrate-directory-test migrate-status psql-core psql-directory psql-shard redis-ring-cli ring ring-show ring-reset redis-ring-int shard-parity-test sharding-int pgbouncer-admin pgbouncer-pools prom-rules-check prom-rules-test partition-maint-test-int partition-maint-run pg-failover-status pg-failover-promote pg-failover-rebuild pg-failover-drill
+.PHONY: migrate-all migrate-all-test migrate-shards migrate-shards-test migrate-directory migrate-directory-test migrate-status psql-core psql-directory psql-shard redis-ring-cli ring ring-show ring-reset redis-ring-int directory-seed directory-seed-test shards-show shard-parity-test sharding-int pgbouncer-admin pgbouncer-pools prom-rules-check prom-rules-test partition-maint-test-int partition-maint-run pg-failover-status pg-failover-promote pg-failover-rebuild pg-failover-drill
 migrate-all: migrate migrate-shards migrate-directory ## Every dev database: core, then every shard, then the directory
 migrate-all-test: migrate-test migrate-shards-test migrate-directory-test ## Every TEST database (eventpulse_test, directory_test)
 migrate-shards: ## db/shard-migrations on every dev shard (s1 = core records the baseline without running it)
@@ -267,24 +267,29 @@ psql-shard: ## psql on a shard: make psql-shard N=2 [DB=eventpulse_test] (N=1 is
 redis-ring-cli: ## redis-cli on a ring node: make redis-ring-cli NODE=rl-2 PORT=6402 (rl-1..4 :6401-4, cache-1..3 :6411-3) [ARGS="info keyspace"]
 	@test -n "$(NODE)" -a -n "$(PORT)" || { echo "usage: make redis-ring-cli NODE=rl-2 PORT=6402"; exit 2; }
 	docker exec -it ep-redis-$(NODE) redis-cli -p $(PORT) $(ARGS)
-ring-show: ## S6-F5: Redis ring memberships (limiter, cache), epochs, share of the ring and keys per node (.run/redis-rings.json)
-	pnpm --filter @eventpulse/redis-ring build >/dev/null
-	node tools/shard-migrator/src/cli.ts ring show
+SHARD_MIGRATOR := pnpm --filter @eventpulse/shard-migrator -s build:deps >/dev/null && node --env-file-if-exists=infra/compose/.env tools/shard-migrator/src/cli.ts
+ring-show: ## S6-F5: Redis ring memberships (limiter, cache) from the directory, epochs, share of the ring and keys per node [ARGS="--source file"]
+	$(SHARD_MIGRATOR) ring show $(ARGS)
 ring: ## S6-F5: change a ring, e.g. make ring ARGS="add --ring limiter --node redis-rl-4" | "drain --ring limiter --node redis-rl-1 --move --remove" (docs/runbooks/redis-add-node.md)
 	@test -n "$(ARGS)" || { echo 'usage: make ring ARGS="add|remove|drain|move|activate|reweight --ring limiter --node redis-rl-4 ..."'; exit 2; }
-	pnpm --filter @eventpulse/redis-ring build >/dev/null
-	node tools/shard-migrator/src/cli.ts ring $(ARGS)
+	$(SHARD_MIGRATOR) ring $(ARGS)
 ring-reset: ## S6-F5: rings back to the seed nodes (infra/compose/redis/rings.json) with a newer epoch; running services follow
-	pnpm --filter @eventpulse/redis-ring build >/dev/null
-	node tools/shard-migrator/src/cli.ts ring reset
+	$(SHARD_MIGRATOR) ring reset
+directory-seed: migrate-directory ## S6-F5 (5b): register the compose shards (s1..s3 active, s4 spare) and the seed Redis rings in pg-directory (idempotent; make up does it)
+	$(SHARD_MIGRATOR) directory seed
+directory-seed-test: migrate-directory-test ## The same in directory_test (the sharding suites need it)
+	$(SHARD_MIGRATOR) directory seed --env test
+shards-show: ## S6-F5 (5b): the shard registry, map epoch and tenants per shard [ARGS="--env test"]
+	$(SHARD_MIGRATOR) shards show $(ARGS)
 redis-ring-int: toxiproxy ## S6-F5 Redis ring integration tests only (real ring nodes, database 15, Toxiproxy node cut)
 	pnpm --filter @eventpulse/redis-ring --filter @eventpulse/cache --filter @eventpulse/ratelimit build >/dev/null
 	pnpm --filter @eventpulse/sharding-tests test:int test/redis-ring.int-spec.ts
 shard-parity-test: ## Every shard's tenant schema identical (test databases; make migrate-shards-test first)
 	pnpm --filter @eventpulse/sharding-tests test:int test/schema-parity.int-spec.ts
-sharding-int: toxiproxy migrate-test migrate-shards-test ## Stage 6 integration suites (tests/sharding): shard schema parity, PgBouncer (S6-F3), replica + read routing (S6-F2), partitions (S6-F1), Redis rings (S6-F5); writes the sharding-int report
+sharding-int: toxiproxy migrate-test migrate-shards-test directory-seed-test ## Stage 6 integration suites (tests/sharding): shard schema parity, PgBouncer (S6-F3), replica + read routing (S6-F2), partitions (S6-F1), Redis rings + shard directory (S6-F5); writes the sharding-int report
 	@mkdir -p $(REPORT_TMP)
-	pnpm --filter @eventpulse/pg --filter @eventpulse/redis-ring --filter @eventpulse/cache --filter @eventpulse/ratelimit build >/dev/null
+	pnpm --filter @eventpulse/pg --filter @eventpulse/redis-ring --filter @eventpulse/cache --filter @eventpulse/ratelimit --filter @eventpulse/shard-router --filter @eventpulse/config-invalidator build >/dev/null
+	pnpm --filter @eventpulse/admin-api --filter @eventpulse/outbox-relay build >/dev/null
 	pnpm --filter @eventpulse/sharding-tests test:int $(call json_report,sharding-int); $(call stamp,sharding-int)
 pgbouncer-admin: ## PgBouncer admin console (:6432/pgbouncer): make pgbouncer-admin [ARGS="SHOW POOLS"] (SHOW CLIENTS|SERVERS|STATS|CONFIG, RELOAD, PAUSE db)
 	docker exec -it ep-pgbouncer sh -c 'PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1 -p 6432 -U "$$POSTGRES_USER" pgbouncer $(if $(ARGS),-c "$(ARGS)")'

@@ -5,16 +5,21 @@
   "description": "Stage 6 (S6-F5): operator CLI for the data layer's placement. Step 5a: `ring` (Redis ring memberships: show, add, remove, drain + move, activate, reweight, reset). Later steps add the shard directory and tenant moves.",
   "license": "UNLICENSED",
   "type": "module",
-  "bin": { "shard-migrator": "src/cli.ts" },
+  "bin": {
+    "shard-migrator": "src/cli.ts"
+  },
   "scripts": {
-    "cli": "node src/cli.ts",
-    "build:deps": "pnpm --filter @eventpulse/redis-ring build",
+    "cli": "node --env-file-if-exists=../../infra/compose/.env src/cli.ts",
+    "build:deps": "pnpm --filter @eventpulse/redis-ring --filter @eventpulse/shard-router --filter @eventpulse/schema build",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
     "@eventpulse/hashring": "workspace:*",
+    "@eventpulse/outbox": "workspace:*",
     "@eventpulse/redis": "workspace:*",
     "@eventpulse/redis-ring": "workspace:*",
+    "@eventpulse/schema": "workspace:*",
+    "@eventpulse/shard-router": "workspace:*",
     "ioredis": "^6.1.0"
   },
   "devDependencies": {

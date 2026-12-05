@@ -6,7 +6,11 @@ const base = { DATABASE_URL: 'postgres://u@h:6432/eventpulse' };
 describe('partition-maint config', () => {
   it('defaults: core (core + shard roles), the five tables, every 10 min, lock_timeout 2 s', () => {
     const c = loadConfig(base);
-    expect(c.databases).toEqual([{ id: 'core', url: base.DATABASE_URL, roles: ['core', 'shard'] }]);
+    // S6-F5: a PgBouncer DATABASE_URL also gives the directory (its outbox), derived; "off" removes it
+    expect(c.databases[0]).toEqual({ id: 'core', url: base.DATABASE_URL, roles: ['core', 'shard'] });
+    expect(c.databases.slice(1).map((d) => ({ id: d.id, roles: d.roles }))).toEqual(/:6432\//.test(base.DATABASE_URL) ? [{ id: 'directory', roles: ['directory'] }] : []);
+    expect(loadConfig({ ...base, PARTITION_MAINT_DIRECTORY_URL: 'off' }).databases).toHaveLength(1);
+    expect(loadConfig({ ...base, PARTITION_MAINT_DIRECTORY_URL: 'postgres://h:6432/directory' }).databases[1]).toEqual({ id: 'directory', url: 'postgres://h:6432/directory', roles: ['directory'] });
     expect(c.specs.map((s) => s.table)).toEqual(['outbox', 'alert_transitions', 'action_log', 'webhook_security_audit', 'dlq_meta']);
     expect(c).toMatchObject({ port: 8110, intervalMs: 600_000, lockTimeoutMs: 2_000, fixedNow: null, heartbeatIntervalMs: 1_000 });
   });

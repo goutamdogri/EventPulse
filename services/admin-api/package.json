@@ -6,7 +6,7 @@
   "license": "UNLICENSED",
   "type": "module",
   "scripts": {
-    "build": "pnpm --filter @eventpulse/pg --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/outbox --filter @eventpulse/rules --filter @eventpulse/tenant-config --filter @eventpulse/webhook-signing --filter @eventpulse/ssrf-guard --filter @eventpulse/redis --filter @eventpulse/ratelimit build && nest build",
+    "build": "pnpm --filter @eventpulse/pg --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/outbox --filter @eventpulse/rules --filter @eventpulse/tenant-config --filter @eventpulse/webhook-signing --filter @eventpulse/ssrf-guard --filter @eventpulse/redis --filter @eventpulse/ratelimit --filter @eventpulse/hashring --filter @eventpulse/shard-router build && nest build",
     "start": "nest start",
     "start:prod": "node --env-file=.env dist/main.js",
     "seed": "node --env-file-if-exists=.env dist/seed.js",
@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@eventpulse/fault-injector": "workspace:*",
+    "@eventpulse/hashring": "workspace:*",
     "@eventpulse/kafka-config": "workspace:*",
     "@eventpulse/outbox": "workspace:*",
     "@eventpulse/pg": "workspace:*",
@@ -25,6 +26,7 @@
     "@eventpulse/retry": "workspace:*",
     "@eventpulse/rules": "workspace:*",
     "@eventpulse/schema": "workspace:*",
+    "@eventpulse/shard-router": "workspace:*",
     "@eventpulse/ssrf-guard": "workspace:*",
     "@eventpulse/tenant-config": "workspace:*",
     "@eventpulse/webhook-signing": "workspace:*",

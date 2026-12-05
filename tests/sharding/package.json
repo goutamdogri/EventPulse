@@ -12,13 +12,17 @@
   },
   "dependencies": {
     "@eventpulse/cache": "workspace:*",
+    "@eventpulse/config-invalidator": "workspace:*",
     "@eventpulse/hashring": "workspace:*",
+    "@eventpulse/kafka-config": "workspace:*",
     "@eventpulse/outbox": "workspace:*",
     "@eventpulse/pg": "workspace:*",
     "@eventpulse/pg-migrate": "workspace:*",
     "@eventpulse/ratelimit": "workspace:*",
     "@eventpulse/redis": "workspace:*",
     "@eventpulse/redis-ring": "workspace:*",
+    "@eventpulse/schema": "workspace:*",
+    "@eventpulse/shard-router": "workspace:*",
     "@eventpulse/sink-common": "workspace:*",
     "pg": "^8.23.1"
   },
