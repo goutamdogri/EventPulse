@@ -321,6 +321,18 @@ pg-failover-rebuild: ## Rejoin the fenced old primary as a standby of the new on
 pg-failover-drill: ## Scripted drill: promote, writes through PgBouncer, old primary refuses to start, rewind, failback, rewind
 	scripts/pg-failover.sh drill
 
+# --- Stage 7 infrastructure and operations (docs/plans/stage-7-server-build-plan.md, deploy/, docs/design/deployment.md) ---
+# Tool pins: mise.toml (checksums in mise.lock). The mise shims go first on PATH so every target uses the pinned
+# versions even in a shell without `mise activate`. The rest of the Stage 7 targets are added by their steps.
+export PATH := $(or $(MISE_DATA_DIR),$(HOME)/.local/share/mise)/shims:$(PATH)
+.PHONY: tools-check tools-install mem-sample
+tools-check: ## S7 step 0: every mise.toml pin installed, plus docker, buildx, the promtool image (Helm plugins reported)
+	scripts/tools-check.sh
+tools-install: ## S7 step 0: mise (if missing), `mise install --locked`, buildx plugin [PLUGINS=1: helm-diff, helm-unittest]
+	PLUGINS=$(PLUGINS) scripts/install-tools.sh
+mem-sample: ## S7 step 0: peak memory of compose containers and make-up services, sampled during DURATION s (default 72); run it next to a load
+	scripts/mem-sample.sh $(or $(DURATION),72) $(or $(INTERVAL),4)
+
 # --- Schemas (S3-F7: schemas/, tools/schema-check, Schema Registry on :8081) ---
 .PHONY: schemas schema-check schema-check-against schema-fixtures
 schemas: ## Register every schema version in order (idempotent deploy step; services never register at runtime)

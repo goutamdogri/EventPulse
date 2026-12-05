@@ -33,3 +33,8 @@ design docs around it, is in [docs/README.md](../README.md).
 | [0025](0025-tenant-migration-and-fencing.md) | Tenant moves by change capture in the source (trigger + changelog queue), SQL checksum verification, a short write freeze at cutover, storage-level fences (EP001 moved / EP002 frozen) that make stale routers fail loudly and correct themselves; safety period before the old copy is deleted |
 | [0026](0026-kafka-hot-partition-mitigation.md) | Hot tenants salted at the producer (`tenant:bucket`, murmur3(event_id) mod K) from a directory hot list (auto + manual); windows merged from per-partition partials; the processor stamps its published watermark so no partial arrives after its window closes |
 | [0027](0027-what-we-did-not-shard-and-why.md) | What Stage 6 did not shard (ClickHouse, Kafka beyond partitions, processor state, the directory) and when each sharded mechanism would be worth it in production |
+
+Reserved for Stage 7 (Infrastructure and Operations, [plan](../plans/stage-7-server-build-plan.md)); each is written in
+the step that owns it: 0028 stateful systems on Kubernetes (3a), 0029 CPU requests and limits policy (3b), 0030 probe
+policy (3b), 0031 Envoy over NGINX (5), 0032 partition-parallel rule engine (6c), 0033 cloud and cluster choice (8a),
+0034 autoscaling signals (6b, if `docs/design/autoscaling.md` does not cover it).

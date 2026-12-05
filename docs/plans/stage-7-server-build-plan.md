@@ -135,14 +135,15 @@ Notes:
 | --- | --- | --- |
 | Docker + buildx | images | existing |
 | k3d | local cluster | latest stable, k3s image with Kubernetes >= 1.30 (needed for `preStop.sleep`) |
-| kubectl, helm (v3), helmfile, helm-diff, helm-unittest plugin | deploy | pinned |
+| kubectl, helm (v4; charts apiVersion v2), helmfile, helm-diff, helm-unittest plugin | deploy | pinned |
 | kubeconform (+ CRD schemas for Strimzi, KEDA, Prometheus Operator) | manifest schema validation | pinned |
 | chart-testing (`ct`) | chart lint in CI | pinned |
 | terraform (>= 1.10, for S3 native locking and `terraform test` mocks), tflint, trivy (image + config scan), syft (SBOM) | IaC, scanning | pinned |
 | promtool (inside the Prometheus image, already used) | rule checks | existing |
 | k6 | load | existing |
 
-`make tools-check` prints every tool, its version, and fails on a missing or too-old one.
+`make tools-check` prints every tool, its version, and fails on a missing or too-old one. `make tools-install` installs
+mise if needed, then every pin (`mise install --locked`).
 
 ### 0.2 RAM budget for local k3d (`docs/design/deployment.md`, first table)
 
@@ -173,9 +174,52 @@ If the measured total does not fit, the first fallback is `ep-data` `external: t
 - [ ] RAM budget measured and written; local topology decided.
 - [ ] Ports confirmed free; directories exist; Makefile section in place.
 
-### 0.5 Implementation notes
+### 0.5 Implementation notes (where the build differs from the plan above)
 
-*(fill in while building)*
+- **Pins live in `mise.toml` (the repo already had it for node and pnpm), checksums in `mise.lock`.** Every tool
+  mise can manage is pinned there, including the ones the laptop already had (kubectl 1.37.2, helm 4.3.1, k6 2.4.0,
+  jq 1.8.1) so a fresh clone or CI gets the same versions. chart-testing has no registry short name:
+  `"aqua:helm/chart-testing"`. `mise.lock` (from `mise lock --platform linux-x64`) holds the URL and SHA-256 of every
+  download; `mise install --locked` refuses anything not in it. Bump: edit the pin, `mise lock`, `mise install`.
+  - mise 2026.11.14 itself is installed into `~/.local/bin` by `scripts/install-tools.sh` (`make tools-install`),
+    checked against the release's `SHASUMS256.txt`. The script then runs `mise trust` + `mise install --locked`,
+    copies ct's default config into `~/.ct`, installs the buildx plugin and, with `PLUGINS=1`, the Helm plugins.
+  - `scripts/tools-check.sh` (`make tools-check`): every pin installed (`mise ls --current --missing`), plus what
+    mise does not manage: docker >= 27, buildx >= 0.20, the promtool image; Helm plugins are reported.
+  - The Makefile puts the mise shims first on `PATH` (`export PATH := …/mise/shims:$(PATH)`), so every target uses the
+    pins without `mise activate`; interactive shells need `eval "$(mise activate bash)"` in `~/.bashrc`.
+  - CI still uses `setup-node` + `.nvmrc` (same Node 24.21.0); step 7a moves it to `jdx/mise-action`.
+- **Helm 4, not Helm 3.** The laptop has Helm 4.3.1. Charts stay `apiVersion: v2`, which Helm 3.15+ also reads.
+  Helm 4 verifies plugin signatures, so `helm-diff` / `helm-unittest` install with `--verify=false` (step 3b).
+  Check helmfile's Helm 4 support in 3a before relying on `helmfile diff`.
+- **trivy pinned at 0.76.2.** Releases older than 0.69.2 are gone from GitHub (removed after the March 2026 incident);
+  0.77.0 is 4 days old, so the pin is the newest release older than two weeks.
+- **buildx is missing** (Ubuntu's `docker.io` 29.1 package ships without it). `make tools-install` puts the pinned
+  plugin in `~/.docker/cli-plugins`, no sudo. Step 1a needs it (BuildKit cache mounts).
+- **promtool stays in the Prometheus image** (as Stage 6 used it); `tools-check` checks the image is present.
+- **RAM budget: requests, not "≤ 10 GB of limits".** Measured (run `01dbe0c4`): compose containers 3.9 GB, Node
+  services 1.8 GB at ~100 accepted events/s (the per-tenant limiter 429'd 80% of the offered 500/s, so this is a
+  floor). The machine has 15.1 GB, ~7.5 GB of it used outside EventPulse, so ~10 GB is available. The local k3d
+  topology comes to ~8.8 GB of working set and 8.7 GB of requests (limits 15.7 GB, overcommitted). It fits only if
+  compose and k3d never run together; `k8s-up` and `up` will refuse each other (3b). k3d nodes report the whole
+  machine as allocatable, so the namespace `ResourceQuota`s are the real guard. Details and the cut order:
+  [docs/design/deployment.md](../design/deployment.md).
+- **`ep-data` `external: true` is not a RAM fallback.** On one machine the external system still runs (in compose).
+  It stays as a feature for a second machine or a VM; the RAM fallbacks are values switches (Kafka heap, logs and
+  tracing backends off, ingest ×1).
+- **Ports:** compose already uses :3000 (Grafana) and :9090 (Prometheus), so the k3d cluster maps Grafana to
+  :13000, Prometheus to :19090, Alertmanager to :19093, and its API to a fixed :6550. Everything else in the plan's
+  port list was free.
+- **Makefile:** step 0 adds `tools-check`, `tools-install` and `mem-sample` (`scripts/mem-sample.sh`, reused in 3a and
+  6 to re-measure). `images`, `k8s-up`, `k8s-down` and `k8s-status` arrive with the steps that build them (1a, 3b)
+  rather than as targets that fail.
+- **Directories:** `deploy/README.md` maps every subdirectory to its step; the empty subdirectories themselves are
+  created by their steps (git does not keep empty directories).
+- ADR numbers 0028-0034 reserved in `docs/adr/README.md`.
+- **Installed 2026-12-06** with mise: all 17 pins (`make tools-check` passes, a second `make tools-install` skips
+  everything). A first pass on 2026-12-05 used a hand-written installer with pins in `deploy/tools.env`; it was
+  replaced by mise.toml (the standard route) and its binaries removed from `~/.local/bin`. The scripts are
+  shellcheck-clean.
 
 ---
 
