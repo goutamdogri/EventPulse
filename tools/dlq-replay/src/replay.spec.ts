@@ -134,3 +134,16 @@ describe('runReplay', () => {
     expect(f.sleeps).toEqual([100, 100]);
   });
 });
+
+// S6-F7 (step 7a): a salted record (key tenant:bucket, ep-salt / ep-bucket headers) is replayed with its key and salt
+// headers unchanged: it lands on the partition of the original, and consumers read the tenant from the envelope.
+describe('replay of a salted record', () => {
+  it('keeps the salted key and the salt headers', async () => {
+    const salted: DlqRecord = { key: Buffer.from('acme:5'), value: Buffer.from('ok1'), headers: { received_at: Buffer.from('2026-11-28T10:00:00Z'), 'ep-salt': Buffer.from('8'), 'ep-bucket': Buffer.from('5'), 'dlq.error_class': Buffer.from('PERMANENT_DB') } };
+    const f = fakes([row(1)], { '0:1': salted });
+    await runReplay(f.deps, {}, opts({ execute: true }));
+    expect(f.produced).toHaveLength(1);
+    expect(f.produced[0].m.key.toString()).toBe('acme:5');
+    expect(f.produced[0].m.headers).toMatchObject({ 'ep-salt': Buffer.from('8'), 'ep-bucket': Buffer.from('5') });
+  });
+});

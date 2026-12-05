@@ -14,11 +14,9 @@ ADMIN_URL="${ADMIN_URL:-http://localhost:${PORT:-8020}}"
 
 tenants=(iso_flood)
 for i in $(seq 0 $((N - 1))); do tenants+=("iso_normal_$i"); done
-values=""
-for t in "${tenants[@]}"; do values+="('$t','$t'),"; done
-docker exec ep-postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -qc "INSERT INTO tenants (tenant_id, name) VALUES ${values%,} ON CONFLICT DO NOTHING"
-
 admin() { curl -fsS -X "$1" "$ADMIN_URL$2" -H "Authorization: Bearer $ADMIN_API_KEY" -H 'content-type: application/json' ${3:+-d "$3"}; }
+# S6-F5 (step 5c): created through the admin API: placed by the ring (directory), its row on that shard (idempotent)
+for t in "${tenants[@]}"; do admin POST /v1/admin/tenants "{\"tenant_id\":\"$t\"}" >/dev/null; done
 limits() { printf '{"rate_per_s":%s,"burst":%s,"max_payload_bytes":4096,"max_inflight":64,"action_rate_per_min":60,"action_concurrency":4,"max_rules":100}' "$1" "$2"; }
 key() { admin POST "/v1/admin/tenants/$1/api-keys" '{"label":"isolation"}' | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).api_key))'; }
 

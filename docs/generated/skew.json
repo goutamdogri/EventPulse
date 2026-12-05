@@ -1,0 +1,63 @@
+{
+  "caveat": "Single machine: every Kafka broker, Postgres and Redis instance runs on one host (PRD section 2). Numbers show behaviour, not production capacity.",
+  "generated_at": "2026-12-05T16:42:34.581Z",
+  "window": "20s",
+  "note": "Rule expressions from infra/compose/prometheus/rules/stage-6.yml, recording rules inlined, ranges shortened to the window; an alert \"fires\" when its expression returns the series (its `for` is not waited out).",
+  "kafka_unsalted": {
+    "events": 27950,
+    "bytes_per_s_by_partition": {
+      "0": 5101,
+      "1": 45834,
+      "2": 25522,
+      "3": 225551,
+      "4": 15278,
+      "5": 5096,
+      "6": 40774,
+      "7": 40852
+    },
+    "bytes_skew": 4.466,
+    "messages_skew_broker_offsets": null,
+    "alert_partition": "3"
+  },
+  "kafka_salted_k32": {
+    "events": 27068,
+    "bytes_per_s_by_partition": {
+      "0": 37536,
+      "1": 62282,
+      "2": 37139,
+      "3": 39077,
+      "4": 24449,
+      "5": 26622,
+      "6": 52188,
+      "7": 73390
+    },
+    "bytes_skew": 1.665,
+    "partitions_used": 8
+  },
+  "shards_before_move": {
+    "routings": 34844,
+    "routings_per_s_by_shard": {
+      "s1": 239.6,
+      "s2": 798.5,
+      "s3": 239.5
+    },
+    "load_skew": 1.875,
+    "tenants_skew": 1.188,
+    "shard_load_skew_high": [
+      "s2"
+    ],
+    "shard_key_balanced_load_imbalanced": [
+      "s2"
+    ]
+  },
+  "shards_after_move": {
+    "routings": 34994,
+    "routings_per_s_by_shard": {
+      "s1": 561.5,
+      "s2": 481.3,
+      "s3": 240.6
+    },
+    "load_skew": 1.313,
+    "shard_load_skew_high": []
+  }
+}

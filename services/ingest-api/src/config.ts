@@ -1,4 +1,6 @@
 import { Global, Module } from '@nestjs/common';
+import { directoryUrlFromEnv, readRoutingFromEnv } from '@eventpulse/pg';
+import type { ReadRoutingConfig } from '@eventpulse/pg';
 import {
   KEY_MODES,
   TOPIC_EVENTS_RAW,
@@ -13,6 +15,8 @@ import type { FaultConfig } from '@eventpulse/fault-injector';
 import { IDEMPOTENCY_POLICIES } from '@eventpulse/idempotency';
 import type { IdempotencyPolicy } from '@eventpulse/idempotency';
 import { redisConfigFromEnv } from '@eventpulse/redis';
+import { ringsConfigFromEnv } from '@eventpulse/redis-ring';
+import type { RingsEnvConfig } from '@eventpulse/redis-ring';
 import type { RedisConfig } from '@eventpulse/redis';
 import { cacheConfigFromEnv } from '@eventpulse/cache';
 import type { CacheEnvConfig } from '@eventpulse/cache';
@@ -128,7 +132,7 @@ export interface AppConfig {
   port: number;
   apiKeys: Map<string, string>; // key -> tenant (static, AUTH_SOURCE=env or the fallback)
   /** S4-F8 (packages/tenant-auth): env = API_KEYS only (default); postgres = api_keys (DATABASE_URL), API_KEYS as fallback. */
-  auth: { source: AuthSource; databaseUrl?: string; cacheTtlMs: number };
+  auth: { source: AuthSource; databaseUrl?: string; cacheTtlMs: number; /** S6-F2: cache origin reads on the replica when fresh */ readRouting: ReadRoutingConfig };
   /**
    * S5-F5 (packages/cache, packages/config-invalidator): tenant config (cfg:{tenant}) and API keys (key:{sha256})
    * through L1 + redis-cache, invalidated by config.changed. Needs DATABASE_URL; without it only API_KEYS work.
@@ -176,6 +180,20 @@ export interface AppConfig {
   /** events.raw unless overridden (KAFKA_TOPIC); e2e tests write to a throw-away topic, never to events.raw. */
   topic: string;
   idempotency: IdempotencyConfig;
+  /**
+   * S6-F5 (step 5a): limiter buckets on the "limiter" ring (redis-rl-*), the cache L2 on the "cache" ring
+   * (redis-cache-*); REDIS_RINGS=off = the Stage 5 single nodes. Idempotency keys and usage counters stay on ep-main.
+   */
+  rings: RingsEnvConfig;
+  /** S6-F5 (step 5c): SHARDING (default true): tenant config and API keys read on the tenant's shard (directory). */
+  sharding: boolean;
+  /**
+   * S6-F7 (step 7a): hot-tenant salting. SALTING (default true): a tenant in the directory's hot list is keyed
+   * tenant:bucket on events.raw (KAFKA_KEY_MODE=tenant only). HOT_LIST_POLL_MS (default 5000): the lost-event safety
+   * net (config.changed kind=hot_list refreshes at once when the invalidation consumer runs). DIRECTORY_URL (or derived
+   * from DATABASE_URL): where the list is; none known = no salting.
+   */
+  salting: { enabled: boolean; pollMs: number; directoryUrl?: string };
   schema: SchemaConfig;
   /** Debug-only crash points api:* (packages/fault-injector), need DEBUG_FAULTS=true. */
   faults: FaultConfig;
@@ -250,7 +268,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   return {
     port: envInt(env, 'PORT', 8000, 0),
     apiKeys,
-    auth: { source: authSource, databaseUrl: env.DATABASE_URL || undefined, cacheTtlMs: envInt(env, 'AUTH_CACHE_TTL_MS', 30_000, 0) },
+    auth: { source: authSource, databaseUrl: env.DATABASE_URL || undefined, cacheTtlMs: envInt(env, 'AUTH_CACHE_TTL_MS', 30_000, 0), readRouting: readRoutingFromEnv(env) },
     cache: {
       shared: cacheConfigFromEnv(env),
       cfg: tenantConfigCacheConfigFromEnv(env),
@@ -261,6 +279,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     bodyLimit: env.BODY_LIMIT || '64kb',
     bodyLimitBytes: parseBytes(env.BODY_LIMIT || '64kb'),
     rateLimit: rateLimitConfig(env),
+    rings: ringsConfigFromEnv(env),
+    sharding: envBool(env, 'SHARDING', true),
+    salting: { enabled: envBool(env, 'SALTING', true), pollMs: envInt(env, 'HOT_LIST_POLL_MS', 5_000, 0), directoryUrl: directoryUrlFromEnv(env as NodeJS.ProcessEnv) },
     isolation: { maxInflight: envInt(env, 'INGEST_MAX_INFLIGHT', 4_096, 0), tenantBulkhead: envBool(env, 'TENANT_BULKHEAD', true) },
     logEnabled: env.LOG_ENABLED === 'true',
     retryAfterS: envInt(env, 'RETRY_AFTER_S', 1, 0),

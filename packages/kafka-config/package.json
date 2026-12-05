@@ -14,10 +14,11 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "pnpm --filter @eventpulse/hashring build && tsc -p tsconfig.json",
     "test": "vitest run"
   },
   "dependencies": {
+    "@eventpulse/hashring": "workspace:*",
     "@confluentinc/kafka-javascript": "1.11.0"
   },
   "devDependencies": {

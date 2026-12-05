@@ -10,6 +10,10 @@
 //                              (fraction = 1 / LIMITER_EXPECTED_NODES); its state is dropped when Redis answers again
 //
 // A bad spec or cost (LimitSpecError) is a caller bug: it is rethrown, never a fallback, and never opens the breaker.
+//
+// Stage 6 (step 5a): with the limiter on a Redis ring, `partitionOf(key)` names the ring node of a key and every node
+// gets its own breaker: a dead node sends only ITS tenants to the failure policy, the others keep their exact limits.
+// The local fallback's buckets are dropped once no partition is degraded any more.
 import { CircuitBreaker } from '@eventpulse/retry';
 import type { BreakerState } from '@eventpulse/retry';
 import { LimitSpecError } from './params.js';
@@ -54,7 +58,11 @@ export interface ResilientOptions extends ResilientConfig {
   clock?: Clock;
   /** Tenants kept by the local fallback (bounded memory). */
   localMaxKeys?: number;
+  /** Stage 6: the ring node of a key (RingRedis.nodeFor): one breaker per node. Absent: one breaker. */
+  partitionOf?: (key: string) => string;
 }
+
+const WORST: BreakerState[] = ['closed', 'half-open', 'open'];
 
 const BREAKER_GAUGE: Record<BreakerState, number> = { closed: 0, 'half-open': 1, open: 2 };
 
@@ -73,23 +81,55 @@ export function localSpec(spec: LimitSpec, fraction: number): LimitSpec {
 }
 
 export class ResilientLimiter implements RateLimiter {
+  /** The breaker of the whole limiter, or (partitioned) of the first partition: use breakerState() for the worst. */
   readonly breaker: CircuitBreaker;
+  private readonly breakers = new Map<string, CircuitBreaker>();
   private local: MemoryLimiter | null = null;
   private readonly clock: Clock;
-  /** True from the first fallback until Redis answers again. */
-  private degraded = false;
+  /** Partitions that fell back since Redis last answered there. */
+  private readonly degradedParts = new Set<string>();
 
   constructor(
     readonly inner: RateLimiter,
     readonly o: ResilientOptions,
   ) {
     this.clock = o.clock ?? { now: () => Date.now() };
-    const gauge = o.metrics?.breakerState.labels(o.name);
-    gauge?.set(0);
-    this.breaker = new CircuitBreaker(o.breakerFailures, o.breakerProbeMs, () => this.clock.now(), {
-      errorRate: o.breakerErrorRate > 0 ? { threshold: o.breakerErrorRate, windowMs: o.breakerWindowMs, minCalls: o.breakerMinCalls } : undefined,
-      onStateChange: (s) => gauge?.set(BREAKER_GAUGE[s]),
-    });
+    o.metrics?.breakerState.labels(o.name).set(0);
+    this.breaker = this.breakerOf('*');
+  }
+
+  private breakerOf(part: string): CircuitBreaker {
+    let b = this.breakers.get(part);
+    if (!b) {
+      const o = this.o;
+      b = new CircuitBreaker(o.breakerFailures, o.breakerProbeMs, () => this.clock.now(), {
+        errorRate: o.breakerErrorRate > 0 ? { threshold: o.breakerErrorRate, windowMs: o.breakerWindowMs, minCalls: o.breakerMinCalls } : undefined,
+        onStateChange: () => o.metrics?.breakerState.labels(o.name).set(BREAKER_GAUGE[this.breakerState()]),
+      });
+      this.breakers.set(part, b);
+    }
+    return b;
+  }
+
+  /** The worst breaker state over every partition (the gauge and /readyz). */
+  breakerState(): BreakerState {
+    let w = 0;
+    for (const b of this.breakers.values()) w = Math.max(w, WORST.indexOf(b.state()));
+    return WORST[w];
+  }
+
+  /** Per partition (ring node): breaker states, for /debug. */
+  breakerStates(): Record<string, BreakerState> {
+    return Object.fromEntries([...this.breakers].map(([p, b]) => [p, b.state()]));
+  }
+
+  private partOf(key: string): string {
+    if (!this.o.partitionOf) return '*';
+    try {
+      return this.o.partitionOf(key);
+    } catch {
+      return '*'; // an empty ring: inner.consume fails the same way, counted on the shared breaker
+    }
   }
 
   get algorithm(): LimiterKind {
@@ -102,34 +142,35 @@ export class ResilientLimiter implements RateLimiter {
 
   /** Redis is being used (breaker closed, no fallback since the last success). */
   get healthy(): boolean {
-    return !this.degraded && this.breaker.state() === 'closed';
+    return this.degradedParts.size === 0 && this.breakerState() === 'closed';
   }
 
   async consume(key: string, spec: LimitSpec, cost = 1): Promise<Decision> {
-    if (!this.breaker.tryAcquire()) return this.fallback(key, spec, cost, 'breaker_open');
+    const part = this.partOf(key);
+    const breaker = this.breakerOf(part);
+    if (!breaker.tryAcquire()) return this.fallback(part, key, spec, cost, 'breaker_open');
     const t0 = performance.now();
     let d: Decision;
     try {
       d = await this.inner.consume(key, spec, cost);
     } catch (e) {
       if (e instanceof LimitSpecError) {
-        this.breaker.onSuccess(); // Redis was not at fault; release a probe slot if this was one
+        breaker.onSuccess(); // Redis was not at fault; release a probe slot if this was one
         throw e;
       }
-      this.breaker.onFailure();
-      return this.fallback(key, spec, cost, fallbackReason(e));
+      breaker.onFailure();
+      return this.fallback(part, key, spec, cost, fallbackReason(e));
     }
     this.o.metrics?.redisRtt.labels(this.o.name).observe((performance.now() - t0) / 1000);
-    this.breaker.onSuccess();
-    if (this.degraded) {
-      this.degraded = false;
-      this.local = null; // Redis is the truth again; the local counts were only a stand-in
+    breaker.onSuccess();
+    if (this.degradedParts.delete(part) && this.degradedParts.size === 0) {
+      this.local = null; // Redis is the truth again everywhere; the local counts were only a stand-in
     }
     return d;
   }
 
-  private fallback(key: string, spec: LimitSpec, cost: number, reason: FallbackReason): Decision {
-    this.degraded = true;
+  private fallback(part: string, key: string, spec: LimitSpec, cost: number, reason: FallbackReason): Decision {
+    this.degradedParts.add(part);
     this.o.metrics?.fallbacks.labels(this.o.policy, reason).inc();
     switch (this.o.policy) {
       case 'open':

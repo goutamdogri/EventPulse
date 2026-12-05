@@ -1,0 +1,75 @@
+{
+  "measured_at": "2026-12-05T16:40:33.607Z",
+  "caveat": "one machine (all shards, PgBouncer, the migrator and the writers on one host); relative, not capacity",
+  "full_move": {
+    "rows": 3011,
+    "total_ms": 4295,
+    "freeze_ms": 124.443115234375,
+    "verify_ms": 215,
+    "writers": [
+      {
+        "inserts": 518,
+        "by_shard": {
+          "s2": 355,
+          "s3": 163
+        },
+        "p99_ms": 13.1,
+        "max_ms": 171
+      },
+      {
+        "inserts": 520,
+        "by_shard": {
+          "s2": 359,
+          "s3": 161
+        },
+        "p99_ms": 13.8,
+        "max_ms": 171
+      },
+      {
+        "inserts": 521,
+        "by_shard": {
+          "s2": 360,
+          "s3": 161
+        },
+        "p99_ms": 16.4,
+        "max_ms": 169
+      }
+    ]
+  },
+  "stale_router": {
+    "writes": 303,
+    "after_cutover_on_target": 163,
+    "on_source_after_fence": 0
+  },
+  "fencing_off": {
+    "stale_writes": 167,
+    "misrouted_to_old_shard": 134,
+    "note": "the cleanup would delete them: lost"
+  },
+  "crash_points": {
+    "migrator:mid-verify": {
+      "writer_failed": 0,
+      "writer_inserts": 839,
+      "freeze_ms": 107.634033203125,
+      "back_to_dual_write": 0
+    },
+    "migrator:after-freeze-before-drain": {
+      "writer_failed": 0,
+      "writer_inserts": 372,
+      "freeze_ms": 50.822021484375,
+      "back_to_dual_write": 1
+    },
+    "migrator:after-directory-flip-before-moved-fence": {
+      "writer_failed": 0,
+      "writer_inserts": 717,
+      "freeze_ms": 64.2939453125,
+      "back_to_dual_write": 0
+    },
+    "migrator:mid-cleanup": {
+      "writer_failed": 0,
+      "writer_inserts": 771,
+      "freeze_ms": 76.123046875,
+      "back_to_dual_write": 0
+    }
+  }
+}

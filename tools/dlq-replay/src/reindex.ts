@@ -25,6 +25,8 @@ export interface MetaRow {
   attempts: number;
   firstFailedAt: string;
   lastFailedAt: string;
+  /** S6-F1: dlq_meta.source_ts (partition key): dlq.original_timestamp, else firstFailedAt, the same rule as the sink. */
+  sourceTs: string;
 }
 
 const isTime = (s: string | undefined): s is string => !!s && !Number.isNaN(Date.parse(s));
@@ -44,6 +46,8 @@ export function metaFromRecord(r: ScannedRecord, parsed: { tenantId: string; eve
   const lastFailedAt = isTime(failedAt) ? failedAt : r.timestamp ? new Date(r.timestamp).toISOString() : now.toISOString();
   const first = h(DLQ_HEADERS.firstFailedAt);
   const attempts = Number(h(DLQ_HEADERS.attempts));
+  const firstFailedAt = isTime(first) ? first : lastFailedAt;
+  const originalTs = h(DLQ_HEADERS.originalTimestamp);
   return {
     sourceTopic: topic,
     sourcePartition: partition,
@@ -58,7 +62,8 @@ export function metaFromRecord(r: ScannedRecord, parsed: { tenantId: string; eve
     errorCode: h(DLQ_HEADERS.errorCode) ?? null,
     errorMessage: h(DLQ_HEADERS.errorMessage) ?? null,
     attempts: Number.isInteger(attempts) && attempts >= 0 ? attempts : 0,
-    firstFailedAt: isTime(first) ? first : lastFailedAt,
+    firstFailedAt,
     lastFailedAt,
+    sourceTs: originalTs && /^\d{1,15}$/.test(originalTs) ? new Date(Number(originalTs)).toISOString() : firstFailedAt,
   };
 }

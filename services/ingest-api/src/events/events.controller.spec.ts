@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { HEADER_REQUEST_ID } from '@eventpulse/kafka-config';
+import { HEADER_REQUEST_ID, HEADER_SALT, saltBucket } from '@eventpulse/kafka-config';
 import { FaultInjector, loadFaultConfig } from '@eventpulse/fault-injector';
 import { Idempotency, IdempotencyUnavailableError, InvalidIdempotencyKeyError, MemoryStore } from '@eventpulse/idempotency';
 import type { IdempotencyOptions, IdempotencyStore } from '@eventpulse/idempotency';
@@ -22,7 +22,7 @@ const dto = {
 
 const tick = () => new Promise((r) => setImmediate(r));
 
-function setup(o: { store?: IdempotencyStore; idem?: Partial<IdempotencyOptions>; faults?: string; autoAck?: boolean; kill?: () => void; serialization?: 'json' | 'avro'; avroReady?: boolean } = {}) {
+function setup(o: { store?: IdempotencyStore; idem?: Partial<IdempotencyOptions>; faults?: string; autoAck?: boolean; kill?: () => void; serialization?: 'json' | 'avro'; avroReady?: boolean; hot?: Record<string, number> } = {}) {
   let release!: () => void;
   let fail!: (e: unknown) => void;
   const enqueue = vi.fn(() =>
@@ -40,7 +40,8 @@ function setup(o: { store?: IdempotencyStore; idem?: Partial<IdempotencyOptions>
   const cfg = loadConfig({ API_KEYS: 'k:t', SERIALIZATION: o.serialization ?? 'json' });
   const schema = new SchemaService(cfg, new Registry());
   if (o.avroReady) schema.serde!.useWriterId(24);
-  const svc = new EventsService({ enqueue } as any, cfg, idem, faults, schema);
+  const salting = o.hot ? ({ bucketsFor: (t: string) => o.hot![t] ?? 0 } as any) : undefined;
+  const svc = new EventsService({ enqueue } as any, cfg, idem, faults, schema, undefined, undefined, salting);
   const ctrl = new EventsController(svc);
   const headers: Record<string, string> = {};
   const res = { setHeader: (k: string, v: string) => void (headers[k] = v) } as any;
@@ -75,6 +76,18 @@ describe('EventsController + EventsService (Stage 2 behavior)', () => {
     expect(JSON.parse(arg.message.value.toString()).tenant_id).toBe('tenant_a');
     expect(arg.message.headers[HEADER_REQUEST_ID]).toBe('req-123');
     expect(arg.sizeBytes).toBeGreaterThan(arg.message.value.length);
+  });
+
+  it('S6-F7: a hot tenant is keyed tenant:bucket with the salt headers; others keep the plain key', async () => {
+    const s = setup({ autoAck: true, hot: { hot_t: 8 } });
+    await s.ctrl.ingest(dto as any, 'hot_t', 'r1');
+    await s.ctrl.ingest({ ...dto, event_id: '7f1c2b1e-8a43-4c0e-9d2f-0a1b2c3d4e5f' } as any, 'tenant_a', 'r2');
+    const [hot, plain] = s.enqueue.mock.calls.map((c: any) => c[0].message);
+    expect(hot.key).toBe(`hot_t:${saltBucket(dto.event_id, 8)}`);
+    expect(hot.headers[HEADER_SALT]).toBe('8');
+    expect(JSON.parse(hot.value.toString()).tenant_id).toBe('hot_t');
+    expect(plain.key).toBe('tenant_a');
+    expect(plain.headers[HEADER_SALT]).toBeUndefined();
   });
 
   it('replaces an unsafe x-request-id with a generated one', async () => {

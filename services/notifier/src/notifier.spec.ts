@@ -35,8 +35,8 @@ class MemStore {
     this.promoted.push(id);
     return true;
   }
-  async isDelivered(k: string) {
-    return this.log.get(k)?.status === 'delivered';
+  async isDelivered(a: Pick<ActionRecord, 'idempotency_key'>) {
+    return this.log.get(a.idempotency_key)?.status === 'delivered';
   }
   async beginAttempt(a: ActionRecord) {
     const r = this.log.get(a.idempotency_key);
@@ -65,6 +65,10 @@ class MemStore {
   }
   async loadEndpoint(id: string) {
     return this.endpoints.get(id) ?? null;
+  }
+  hints: [string, string][] = [];
+  hint(endpointId: string, tenantId: string) {
+    this.hints.push([endpointId, tenantId]); // S6-F5: the endpoint's shard is its tenant's
   }
   async disableEndpoint(id: string) {
     const e = this.endpoints.get(id);

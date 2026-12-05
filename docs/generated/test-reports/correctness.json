@@ -1,11 +1,11 @@
 {
   "suite": "correctness",
-  "generatedAt": "2026-12-04T10:04:17.548Z",
-  "commit": "80a85134",
+  "generatedAt": "2026-12-05T16:23:16.943Z",
+  "commit": "dfc8a362",
   "dirty": true,
-  "sourceHash": "6069522a11b071c7c294008d78854e2b41715968950f815ff91bdc0bb552545b",
+  "sourceHash": "20ce72b7f24ed59877db6f895112fa768304c38abd1b8982f95632ea2f4ce2fd",
   "success": true,
-  "numTotalTests": 93,
+  "numTotalTests": 107,
   "tests": [
     {
       "file": "tests/correctness/test/cache-invalidation.e2e-spec.ts",
@@ -149,6 +149,11 @@
     },
     {
       "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] rule-engine:between-shard-commits",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
       "title": "crash matrix [G2.crash-matrix] rule-engine:after-tx-before-offset",
       "status": "passed"
     },
@@ -165,6 +170,51 @@
     {
       "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
       "title": "crash matrix [G2.crash-matrix] notifier:after-mark-before-commit",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] partition-maint:after-detach-before-drop",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] migrator:after-capture-before-state",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] migrator:mid-copy-batch",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] migrator:mid-catchup",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] migrator:mid-verify",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] migrator:after-freeze-before-drain",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] migrator:after-directory-flip-before-moved-fence",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] migrator:mid-cleanup",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/crash-matrix.e2e-spec.ts",
+      "title": "crash matrix [G2.crash-matrix] partition-maint:mid-default-split",
       "status": "passed"
     },
     {
@@ -380,6 +430,26 @@
     {
       "file": "tests/correctness/test/rate-limit.e2e-spec.ts",
       "title": "per-tenant token bucket at ingest (S5-F1) S5-F3: 429 with every header; waiting Retry-After then retrying succeeds; usage endpoint counts the day",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/read-routing.e2e-spec.ts",
+      "title": "read routing under replica lag (S6-F2) [S6-F2.ryw] admin: create-then-get reads the primary; ?consistency=eventual may read the (stale) replica",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/read-routing.e2e-spec.ts",
+      "title": "read routing under replica lag (S6-F2) [S6-F2.lag] above REPLICA_MAX_LAG_MS (3 s) tolerant reads go to the primary",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/read-routing.e2e-spec.ts",
+      "title": "read routing under replica lag (S6-F2) [S6-F2.min-version] an invalidation for N while the replica has N-1: the cache loads N from the primary, never serves N-1 after it",
+      "status": "passed"
+    },
+    {
+      "file": "tests/correctness/test/read-routing.e2e-spec.ts",
+      "title": "read routing under replica lag (S6-F2) [S6-F2.new-key] a key created while the replica is behind authenticates at once (not found on the replica -> primary)",
       "status": "passed"
     },
     {

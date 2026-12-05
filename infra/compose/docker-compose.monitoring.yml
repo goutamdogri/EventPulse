@@ -21,6 +21,7 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - ./prometheus-config.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/rules:/etc/prometheus/rules:ro   # Stage 6: rule_files (a directory mount: edits are seen on reload)
       - prom-data:/prometheus
     command:
       - --config.file=/etc/prometheus/prometheus.yml
@@ -90,10 +91,56 @@ services:
     cpuset: *monitoring-cpus
     environment:
       DATA_SOURCE_NAME: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
+      PG_EXPORTER_EXTEND_QUERY_PATH: /etc/ep-postgres/exporter-queries.yaml   # Stage 6 (S6-F2): replication lag
+    volumes:
+      - ./postgres/exporter-queries.yaml:/etc/ep-postgres/exporter-queries.yaml:ro
     ports:
       - "9187:9187"       # for a manual check: curl localhost:9187/metrics
     depends_on:
       postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Stage 6 (step 0): the SAME exporter image in multi-target mode (/probe?target=...&auth_module=ep) for the Stage 6
+  # Postgres instances (pg-directory, pg-shard-2..4): one container, instance label = the database. Prometheus job
+  # postgres-stage6. The exporter's config file needs the credentials, so it is written at start from the env (the
+  # image is busybox-based) instead of being committed.
+  postgres-exporter-stage6:
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.20.1
+    container_name: ep-postgres-exporter-stage6
+    cpuset: *monitoring-cpus
+    environment:
+      PGX_USER: ${POSTGRES_USER}
+      PGX_PASS: ${POSTGRES_PASSWORD}
+      PG_EXPORTER_EXTEND_QUERY_PATH: /etc/ep-postgres/exporter-queries.yaml   # Stage 6 (S6-F2): replication lag
+    volumes:
+      - ./postgres/exporter-queries.yaml:/etc/ep-postgres/exporter-queries.yaml:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        printf 'auth_modules:\n  ep:\n    type: userpass\n    userpass:\n      username: "%s"\n      password: "%s"\n    options:\n      sslmode: disable\n' "$$PGX_USER" "$$PGX_PASS" > /tmp/postgres_exporter.yml
+        exec /bin/postgres_exporter --config.file=/tmp/postgres_exporter.yml
+    ports:
+      - "9188:9187"       # curl 'localhost:9188/probe?target=pg-shard-2:5432/eventpulse&auth_module=ep'
+    depends_on:
+      pg-directory:
+        condition: service_healthy
+      pg-shard-2:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Stage 6 (step 1, S6-F3): PgBouncer pools and stats (SHOW POOLS / STATS / DATABASES) for Prometheus:
+  # pgbouncer_pools_client_waiting_connections, pgbouncer_pools_server_active_connections, pgbouncer_stats_* ...
+  pgbouncer-exporter:
+    image: prometheuscommunity/pgbouncer-exporter:v0.12.1
+    container_name: ep-pgbouncer-exporter
+    cpuset: *monitoring-cpus
+    command:
+      - --pgBouncer.connectionString=postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@pgbouncer:6432/pgbouncer?sslmode=disable
+    ports:
+      - "9127:9127"       # curl localhost:9127/metrics
+    depends_on:
+      pgbouncer:
         condition: service_healthy
     restart: unless-stopped
 

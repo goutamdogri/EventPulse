@@ -1,0 +1,570 @@
+{
+  "uid": "ep-stage6-pgbouncer",
+  "title": "EventPulse Stage 6 - PgBouncer (S6-F3)",
+  "description": "Transaction pooling in front of every Postgres: client vs server connections, waiting clients, throughput per PgBouncer database, and each service's node-postgres pool. docs/postgres-notes.md, ADR 0021. S1 / S2.",
+  "tags": [
+    "eventpulse",
+    "stage-6"
+  ],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "templating": {
+    "list": []
+  },
+  "annotations": {
+    "list": []
+  },
+  "editable": true,
+  "panels": [
+    {
+      "type": "row",
+      "title": "Clients vs server connections",
+      "id": 1,
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Clients active / waiting per database",
+      "description": "cl_waiting > 0 = clients queued for a server connection (pool_size reached). They fail after query_wait_timeout (10 s).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 2,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (database) (pgbouncer_pools_client_active_connections{job=\"pgbouncer\"})",
+          "legendFormat": "active {{database}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "sum by (database) (pgbouncer_pools_client_waiting_connections{job=\"pgbouncer\"})",
+          "legendFormat": "waiting {{database}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Server connections active / idle per database",
+      "description": "What Postgres actually sees: bounded by pool_size (+ reserve_pool_size).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 3,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (database) (pgbouncer_pools_server_active_connections{job=\"pgbouncer\"})",
+          "legendFormat": "active {{database}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "sum by (database) (pgbouncer_pools_server_idle_connections{job=\"pgbouncer\"} + pgbouncer_pools_server_used_connections{job=\"pgbouncer\"})",
+          "legendFormat": "idle {{database}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Longest client wait (s)",
+      "description": "SHOW POOLS maxwait: how long the oldest waiting client has waited.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 4,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "max by (database) (pgbouncer_pools_client_maxwait_seconds{job=\"pgbouncer\"})",
+          "legendFormat": "{{database}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Client connections vs server connections (all databases)",
+      "description": "The multiplexing ratio: many clients, few servers.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 5,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum(pgbouncer_used_clients{job=\"pgbouncer\"})",
+          "legendFormat": "clients"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "sum(pgbouncer_used_servers{job=\"pgbouncer\"})",
+          "legendFormat": "servers"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Throughput and time",
+      "id": 6,
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 17
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Transactions and queries per database (/s)",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 7,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 18
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (database) (rate(pgbouncer_stats_totals_sql_transactions_pooled_total{job=\"pgbouncer\"}[1m]))",
+          "legendFormat": "tx {{database}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "sum by (database) (rate(pgbouncer_stats_totals_queries_pooled_total{job=\"pgbouncer\"}[1m]))",
+          "legendFormat": "queries {{database}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Average client wait per transaction (ms)",
+      "description": "Time clients spent waiting for a server connection, per pooled transaction.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 8,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 18
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "1000 * sum by (database) (rate(pgbouncer_stats_totals_client_wait_seconds_total{job=\"pgbouncer\"}[1m])) / clamp_min(sum by (database) (rate(pgbouncer_stats_totals_sql_transactions_pooled_total{job=\"pgbouncer\"}[1m])), 1e-9)",
+          "legendFormat": "{{database}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Average transaction time on the server (ms)",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 9,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 26
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "1000 * sum by (database) (rate(pgbouncer_stats_totals_server_in_transaction_seconds_total{job=\"pgbouncer\"}[1m])) / clamp_min(sum by (database) (rate(pgbouncer_stats_totals_sql_transactions_pooled_total{job=\"pgbouncer\"}[1m])), 1e-9)",
+          "legendFormat": "{{database}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Server parses vs client parses (/s)",
+      "description": "Protocol-level prepared statements (max_prepared_statements): server parses > client parses = statements re-prepared on new server connections.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 10,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 26
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum(rate(pgbouncer_stats_totals_client_parses_total{job=\"pgbouncer\"}[1m]))",
+          "legendFormat": "client"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "sum(rate(pgbouncer_stats_totals_server_parses_total{job=\"pgbouncer\"}[1m]))",
+          "legendFormat": "server"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Service pools (packages/pg) and Postgres",
+      "id": 11,
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 34
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "node-postgres pool clients by state",
+      "description": "ep_pg_pool_clients: waiting > 0 = the service's own pool (max) is the bottleneck, before PgBouncer.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 12,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 35
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (job, pool, state) (ep_pg_pool_clients)",
+          "legendFormat": "{{pool}} {{state}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Postgres backends by state (core)",
+      "description": "pg_stat_activity through postgres-exporter: stays near the PgBouncer pool sizes however many service processes run.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 13,
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 35
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (state) (pg_stat_activity_count{job=\"postgres\", datname=~\"eventpulse.*\"})",
+          "legendFormat": "{{state}}"
+        }
+      ]
+    }
+  ]
+}

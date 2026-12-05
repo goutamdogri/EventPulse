@@ -14,6 +14,18 @@ describe('aggregate message', () => {
   });
 });
 
+describe('the stamped watermark (S6-F7, step 7b)', () => {
+  const r = {
+    id: 'acme|click|1m|1764288000000|3', tenantId: 'acme', type: 'click', window: '1m', windowStart: 1764288000000, windowEnd: 1764288060000, srcPartition: 3,
+    cnt: 2, valueCnt: 0, sum: 0, min: null, max: null, maxReceivedAt: 1764288001000, contributions: 2, version: 5, isFinal: true, kind: 'final' as const, watermarkMs: 1764288060000, dirtySince: 9,
+  };
+  it('the published watermark replaces the build-time one; null is kept; undefined keeps the record\'s own', () => {
+    expect(toMessage(r, 'p', 1, 1764287000000).watermark_ms).toBe(1764287000000);
+    expect(toMessage(r, 'p', 1, null).watermark_ms).toBeNull();
+    expect(toMessage(r, 'p', 1).watermark_ms).toBe(1764288060000);
+  });
+});
+
 describe('aggregates.out-value Avro contract', () => {
   const serde = aggregateSerde(undefined, SUBJECT_AGGREGATES_OUT);
   serde.useWriterId(1);

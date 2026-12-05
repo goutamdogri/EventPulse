@@ -24,11 +24,12 @@ import type { CrashResult } from './report.js';
 import { postEvent, spawnApi, waitApiReady } from '../api-process.js';
 import type { ApiProcess } from '../api-process.js';
 import { dlqLane, runReplayCli } from '../dlq-replay.js';
-import { OutboxLane, metricValue, waitHttpReady } from '../outbox.js';
+import { OutboxLane, metricValue, spawnService, waitHttpReady } from '../outbox.js';
 import { AggProbe, ChProbe, aggRecord, fixedEvents as chFixedEvents, produceAggregates, produceFixed as chProduceFixed, spawnChSink } from '../../../../services/sink-clickhouse/test/helpers.js';
 import type { ChSinkProcess } from '../../../../services/sink-clickhouse/test/helpers.js';
 import { pipeline as streamPipeline, streamEvents } from '../../../stream/src/pipeline.js';
-import { ABSENCE_RULE, RulesLane, THRESHOLD_RULE, golden, produce as produceRuleStream, script as ruleScript } from '../../../rules/src/harness.js';
+import { MigrationLab } from '../../../migration/src/harness.js';
+import { ABSENCE_RULE, RulesLane, THRESHOLD_RULE, golden, produce as produceRuleStream, script as ruleScript, twoShardCrashRun } from '../../../rules/src/harness.js';
 import { NotifierLane } from '../../../rules/src/notifier-harness.js';
 import { metricValue as promValue, produceGolden, readTopic as readStreamTopic, groupOffsets as streamGroupOffsets } from '../../../stream/src/processes.js';
 
@@ -599,6 +600,7 @@ async function readCheckpoint(processorId: string): Promise<{ checkpointId: numb
 // transitions written when it died, "committed" = offsets saved; "processed again" = windows the restarted engine
 // re-read and skipped as already evaluated (ep_rule_suppressed_total{reason=duplicate}).
 async function ruleEngineScenario(point: CrashPointInfo): Promise<CrashResult> {
+  if (point.name === 'rule-engine:between-shard-commits') return ruleEngineTwoShardScenario(point);
   const l = await RulesLane.create();
   try {
     await l.addRule(THRESHOLD_RULE(l.endpointId));
@@ -687,6 +689,166 @@ async function notifierScenario(point: CrashPointInfo): Promise<CrashResult> {
   }
 }
 
+/**
+ * Stage 6 (S6-F1, step 3b) partition-maint, on a throw-away partitioned table of the test database (PARTITION_MAINT_SPECS
+ * points the service at it; the real tables are never touched). The table has 3 expired monthly partitions (Jan-Mar,
+ * 10 rows each), 4 kept ones (Sep-Dec, 10 rows each) and 20 rows in DEFAULT for a month without a partition (Nov
+ * missing on purpose). Decision time fixed at 2026-12-15 (PARTITION_MAINT_NOW), retention 90 days.
+ *
+ *   after-detach-before-drop   the first expired partition is detached (committed), not dropped: after the restart no
+ *                              expired partition is left, attached or detached
+ *   mid-default-split          inside the DEFAULT repair transaction: everything rolls back (rows still in DEFAULT,
+ *                              no November partition); after the restart they are in their own partition
+ *
+ * "sent" = rows that must survive (kept partitions + DEFAULT rows); "lost" = those missing after recovery.
+ */
+async function partitionMaintScenario(point: CrashPointInfo): Promise<CrashResult> {
+  const { Pool } = await import('pg');
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 2 });
+  const table = `pmc_${randomUUID().slice(0, 8)}`;
+  const q = async (sql: string, params: unknown[] = []) => (await pool.query(sql, params)).rows;
+  const env = (faults: boolean) => ({
+    DATABASE_URL: process.env.DATABASE_URL!,
+    PARTITION_MAINT_SPECS: JSON.stringify([{ table, key: 'at', granularity: 'month', premake: 1, retentionDays: 90, safety: 'none', roles: ['shard'] }]),
+    PARTITION_MAINT_NOW: '2026-12-15T00:00:00Z',
+    PARTITION_MAINT_INTERVAL_MS: '600000',
+    HEARTBEAT_INTERVAL_MS: '0',
+    DEBUG_FAULTS: 'true',
+    ...(faults ? { FAULTS: point.name } : {}),
+  });
+  const state = async () => {
+    const parts = (await q(`SELECT c.relname AS n FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent = $1::regclass`, [table])).map((r) => r.n as string);
+    const detached = (await q(`SELECT relname AS n FROM pg_class WHERE relkind = 'r' AND NOT relispartition AND relname LIKE $1`, [`${table}\\_p%`])).map((r) => r.n as string);
+    const rows = Number((await q(`SELECT count(*) AS n FROM ${table}`))[0].n);
+    const defaultRows = Number((await q(`SELECT count(*) AS n FROM ${table}_default`))[0].n);
+    return { parts, detached, rows, defaultRows };
+  };
+  try {
+    await q(`CREATE TABLE ${table} (id bigserial, at timestamptz NOT NULL, PRIMARY KEY (id, at)) PARTITION BY RANGE (at)`);
+    await q(`CREATE TABLE ${table}_default PARTITION OF ${table} DEFAULT`);
+    for (const m of ['2026-01', '2026-02', '2026-03', '2026-09', '2026-10', '2026-12', '2027-01']) {
+      await q(`SELECT ep_ensure_partition_for($1, 'month', $2::timestamptz)`, [table, `${m}-10T00:00:00Z`]);
+      if (m < '2027') await q(`INSERT INTO ${table} (at) SELECT $1::timestamptz + g * interval '1 hour' FROM generate_series(1, 10) g`, [`${m}-10T00:00:00Z`]);
+    }
+    await q(`INSERT INTO ${table} (at) SELECT '2026-11-05T00:00:00Z'::timestamptz + g * interval '1 hour' FROM generate_series(1, 20) g`); // DEFAULT
+    const expected = 3 * 10 + 20; // kept partitions Sep, Oct, Dec (Jan 2027 empty) + the 20 DEFAULT rows (November)
+
+    const crashing = spawnService('partition-maint', 'partition-maint', env(true));
+    const exit = await Promise.race([crashing.exited, sleep(30_000).then(() => null)]);
+    const crashed = exit?.signal === 'SIGKILL' && crashing.log.join('').includes(`CRASH_AT=${point.name}`);
+    if (!crashed) throw new Error(`${point.name}: partition-maint did not crash there (exit ${JSON.stringify(exit)})\n${crashing.log.join('').slice(-3000)}`);
+    const atCrash = await state();
+    if (point.name === 'partition-maint:mid-default-split') {
+      if (atCrash.defaultRows !== 20 || atCrash.parts.includes(`${table}_p202611`)) throw new Error(`${point.name}: the split did not roll back: ${JSON.stringify(atCrash)}`);
+    } else if (atCrash.detached.length !== 1) throw new Error(`${point.name}: expected one detached partition at the crash: ${JSON.stringify(atCrash)}`);
+
+    const t0 = Date.now();
+    const again = spawnService('partition-maint', 'partition-maint', env(false));
+    await waitHttpReady(again);
+    await waitFor(async () => {
+      const s = await state();
+      return s.defaultRows === 0 && s.detached.length === 0 && !s.parts.some((p) => /_p20260[123]$/.test(p));
+    }, 30_000, `${point.name}: recovered`);
+    const recoveryMs = Date.now() - t0;
+    const end = await state();
+    await again.stop();
+    return {
+      point: point.name,
+      component: point.component,
+      description: point.description,
+      sent: expected, // rows that must survive: kept partitions (30) + DEFAULT (20)
+      duplicatesProduced: 0,
+      storedAtCrash: atCrash.parts.length, // partition-maint: attached partitions (DEFAULT included) at the crash
+      committedAtCrash: atCrash.detached.length, // partition-maint: detached leftovers at the crash
+      duplicatesProcessed: 0,
+      duplicatesStored: Math.max(0, end.rows - expected),
+      lost: Math.max(0, expected - end.rows),
+      recoveryMs,
+      crashed,
+      notes: `at crash: ${atCrash.parts.length} attached, detached ${JSON.stringify(atCrash.detached)}, DEFAULT rows ${atCrash.defaultRows}; after: ${end.rows} rows, DEFAULT ${end.defaultRows}, partitions ${end.parts.filter((p) => !p.endsWith('_default')).sort().join(',')}`,
+    };
+  } finally {
+    await q(`DROP TABLE IF EXISTS ${table} CASCADE`).catch(() => undefined);
+    for (const r of await q(`SELECT relname AS n FROM pg_class WHERE relkind = 'r' AND relname LIKE $1`, [`${table}%`]).catch(() => [])) await q(`DROP TABLE IF EXISTS ${r.n}`).catch(() => undefined);
+    await pool.end();
+  }
+}
+
+// rule-engine (S6-F5 step 5c): the crash between two shards' commits. Two tenants of one lane on two shards, the same
+// rules and script each (interleaved); killed after the first shard of a tick committed, restarted. Each shard must end
+// with exactly its tenant's golden transitions: the restarted engine resumes at the minimum offset over the shards and
+// the shard that had committed skips what it already applied (per-shard offsets, db/shard-migrations 0004).
+async function ruleEngineTwoShardScenario(point: CrashPointInfo): Promise<CrashResult> {
+  const r = await twoShardCrashRun(point.name);
+  if (!r.crashed) throw new Error(`${point.name}: rule-engine did not crash there\n${r.log.slice(-3000)}`);
+  const key = (x: { rule_id: string; alert_id: string; seq: number; transition: string }) => `${x.rule_id}|${x.alert_id}|${x.seq}|${x.transition}`;
+  const wantKeys = new Set(r.wants.flat().map(key));
+  const gotKeys = r.got.flat().map(key);
+  return {
+    point: point.name,
+    component: point.component,
+    description: point.description,
+    sent: r.want,
+    duplicatesProduced: 0,
+    storedAtCrash: r.atCrash,
+    committedAtCrash: r.atCrash,
+    duplicatesProcessed: r.duplicatesProcessed,
+    duplicatesStored: gotKeys.length - new Set(gotKeys).size + gotKeys.filter((k) => !wantKeys.has(k)).length,
+    lost: [...wantKeys].filter((k) => !gotKeys.includes(k)).length,
+    recoveryMs: r.recoveryMs,
+    crashed: r.crashed,
+    notes: `tenants on ${r.shards.join(' and ')}; transitions at crash ${r.atCrash} of ${r.want} (the first shard committed, the second not)`,
+  };
+}
+
+/**
+ * tenant-migrator (steps 6a-6b): a tenant moving s2 -> s3 under a writer; the migrator is killed at the crash point, a
+ * new one finishes the migration to DONE (or a safe ABORTED). lost = the writer's committed rows missing on the
+ * tenant's final shard (plus seed rows missing), duplicates = rows there no committed write explains.
+ */
+async function tenantMigratorScenario(point: CrashPointInfo): Promise<CrashResult> {
+  const lab = await MigrationLab.create();
+  try {
+    const t = await lab.seedTenant('s2', 1_500, 'cm');
+    const seed = await lab.snapshot('s2', t);
+    const w = lab.writer(t, { pauseMs: 3 });
+    const m = await lab.plan(t, 's3');
+    const nth = ({ 'migrator:mid-copy-batch': 3, 'migrator:mid-catchup': 2, 'migrator:mid-cleanup': 2 } as Record<string, number>)[point.name] ?? 1;
+    const crashing = lab.migrator([m.migrationId], { DEBUG_FAULTS: 'true', FAULTS: `${point.name}@${nth}`, MIGRATION_BATCH: '100', MIGRATION_ROWS_PER_S: '3000' });
+    const exit = await Promise.race([crashing.exited, sleep(90_000).then(() => null)]);
+    const crashed = exit?.signal === 'SIGKILL' && crashing.log.join('').includes(`CRASH_AT=${point.name}`);
+    if (!crashed) throw new Error(`${point.name}: tenant-migrator did not crash there (exit ${JSON.stringify(exit)})\n${crashing.log.join('').slice(-3000)}`);
+    const atCrash = await lab.counts('s3', t);
+    const t0 = Date.now();
+    await sleep(3_200); // the dead migrator's lease expires
+    await lab.ready(lab.migrator([m.migrationId]));
+    const end = await lab.waitDone(m.migrationId, 120_000);
+    const recoveryMs = Date.now() - t0;
+    await sleep(500);
+    await w.stop();
+    const final = end.state === 'DONE' ? 's3' : 's2';
+    const c = await lab.checkMoved(t, seed, final, [w.stats]);
+    const leftOnSource = end.state === 'DONE' ? await lab.counts('s2', t) : 0;
+    return {
+      point: point.name,
+      component: point.component,
+      description: point.description,
+      sent: w.stats.inserts,
+      duplicatesProduced: 0,
+      storedAtCrash: atCrash,
+      committedAtCrash: atCrash,
+      duplicatesProcessed: 0,
+      duplicatesStored: c.extra + c.duplicated,
+      lost: c.lost + c.seedMissing + leftOnSource,
+      recoveryMs,
+      crashed,
+      notes: `${end.state} on ${final}; writer: ${w.stats.inserts} inserts, ${w.stats.updates} updates, ${w.stats.deletes} deletes, ${w.stats.errors} failed (rolled back) during the migration; freeze ${end.progress.freeze_ms ?? '-'} ms; target rows at crash ${atCrash}`,
+    };
+  } finally {
+    await lab.cleanup();
+  }
+}
+
 export const SCENARIOS: Readonly<Record<string, Scenario>> = {
   api: apiScenario,
   dlq: dlqScenario,
@@ -698,4 +860,6 @@ export const SCENARIOS: Readonly<Record<string, Scenario>> = {
   processor: processorScenario,
   'rule-engine': ruleEngineScenario,
   notifier: notifierScenario,
+  'partition-maint': partitionMaintScenario,
+  migrator: tenantMigratorScenario,
 };

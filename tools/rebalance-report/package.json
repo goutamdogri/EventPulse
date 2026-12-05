@@ -1,0 +1,24 @@
+{
+  "name": "@eventpulse/rebalance-report",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 6 (S6-F9): the measured rebalance: add a shard and drain it again under load on the dev stack (with a migrator kill midway) -> docs/generated/rebalance.json + docs/reports/stage-6-rebalance.md.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "build:deps": "pnpm --filter @eventpulse/shard-router --filter @eventpulse/outbox --filter @eventpulse/schema build",
+    "measure": "node --env-file-if-exists=../../infra/compose/.env src/cli.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@eventpulse/outbox": "workspace:*",
+    "@eventpulse/schema": "workspace:*",
+    "@eventpulse/shard-router": "workspace:*",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "@types/pg": "^8.23.1",
+    "typescript": "^6.0.3"
+  }
+}

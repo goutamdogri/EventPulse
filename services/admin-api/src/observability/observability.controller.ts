@@ -7,6 +7,7 @@ import { PG_POOL } from '../db.module.js';
 import { ConfigSerdeService } from '../tenant-config/config-serde.service.js';
 import { FAULT_INJECTOR } from '../common/tenant-write.service.js';
 import { AdminMetrics } from './metrics.js';
+import { ReplicationService } from '../replication.service.js';
 
 @Controller()
 export class ObservabilityController {
@@ -16,6 +17,7 @@ export class ObservabilityController {
     @Inject(PG_POOL) private readonly pool: Pool,
     @Inject(CONFIG) private readonly cfg: AppConfig,
     @Inject(FAULT_INJECTOR) private readonly faults: FaultInjector,
+    private readonly replication: ReplicationService,
   ) {}
 
   @Get('metrics')
@@ -50,6 +52,7 @@ export class ObservabilityController {
       schema_id: this.serde.serde.serde.writerId ?? null,
       pg_pool: { max: this.cfg.pgPoolMax, total: this.pool.totalCount, idle: this.pool.idleCount, waiting: this.pool.waitingCount },
       faults: this.faults.describe(),
+      replication: this.replication.stats(), // S6-F2
     };
   }
 }

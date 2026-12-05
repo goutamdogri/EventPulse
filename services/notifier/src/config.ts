@@ -30,7 +30,9 @@
 //       packages/ssrf-guard, checked at connect time and on every redirect hop
 //   SCHEMA_REGISTRY_URL, KAFKA_*, LOG_ENABLED, DEBUG_FAULTS / FAULTS (notifier:* crash points)
 import { hostname } from 'node:os';
-import { envInt, loadKafkaClientConfig } from '@eventpulse/kafka-config';
+import { readRoutingFromEnv } from '@eventpulse/pg';
+import type { ReadRoutingConfig } from '@eventpulse/pg';
+import { envBool, envInt, loadKafkaClientConfig } from '@eventpulse/kafka-config';
 import type { KafkaClientConfig } from '@eventpulse/kafka-config';
 import { GROUP_NOTIFIER, GROUP_NOTIFIER_RETRY_PREFIX, TOPICS_ACTIONS_RETRY, TOPIC_ACTIONS_DLQ, TOPIC_ACTIONS_PENDING, envList } from '@eventpulse/kafka-config';
 import { validateTierPolicy } from '@eventpulse/retry';
@@ -45,6 +47,11 @@ import type { MasterKey } from '@eventpulse/webhook-signing';
 
 export interface NotifierConfig {
   databaseUrl: string;
+  /** S6-F2: tolerant reads (endpoint lookups, gauges) on the replica when fresh (packages/pg readRoutingFromEnv). */
+  readRouting: ReadRoutingConfig;
+  /** S6-F5 (step 5c): SHARDING (default true): tenant tables on their shards via the directory. */
+  sharding: boolean;
+  shardMapPollMs: number;
   port: number;
   topic: string;
   groupId: string;
@@ -84,6 +91,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   if (!databaseUrl) throw new Error('DATABASE_URL is required');
   return {
     databaseUrl,
+    readRouting: readRoutingFromEnv(env),
+    sharding: envBool(env, 'SHARDING', true),
+    shardMapPollMs: envInt(env, 'SHARD_MAP_POLL_MS', 5_000, 100),
     port: envInt(env, 'PORT', 8070, 0),
     topic: env.ACTIONS_TOPIC || TOPIC_ACTIONS_PENDING,
     groupId: env.NOTIFIER_GROUP_ID || GROUP_NOTIFIER,

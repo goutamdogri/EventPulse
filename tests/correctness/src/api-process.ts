@@ -20,13 +20,14 @@ export interface ApiProcess {
 /** Test Redis database only: never the dev database 0 of a running API. */
 export const TEST_REDIS_URL = process.env.TEST_REDIS_URL ?? 'redis://localhost:6379/15';
 
-export function spawnApi(env: Record<string, string>): ApiProcess {
-  const port = nextPort++;
+/** opts.port: a fixed port (a Prometheus scrape target, tests/skew); default the next free test port. */
+export function spawnApi(env: Record<string, string>, opts: { port?: number } = {}): ApiProcess {
+  const port = opts.port ?? nextPort++;
   const log: string[] = [];
   const proc = spawn(process.execPath, ['dist/main.js'], {
     cwd: resolve(import.meta.dirname, '../../../services/ingest-api'),
     // RATE_LIMIT_ENABLED=false: the correctness suites flood one tenant on purpose (S5-F1 has its own e2e).
-    env: { ...process.env, LOG_ENABLED: 'true', KAFKA_LOG_LEVEL: 'error', REDIS_URL: TEST_REDIS_URL, RATE_LIMIT_ENABLED: 'false', PORT: String(port), ...env },
+    env: { ...process.env, LOG_ENABLED: 'true', KAFKA_LOG_LEVEL: 'error', REDIS_URL: TEST_REDIS_URL, REDIS_RING_DB: process.env.REDIS_RING_DB ?? '15', RATE_LIMIT_ENABLED: 'false', PORT: String(port), ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   proc.stdout!.on('data', (d) => log.push(String(d)));

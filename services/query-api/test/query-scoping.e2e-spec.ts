@@ -3,6 +3,7 @@
 // tenant_id parameter is ignored. And the row policy: the query_api user without the tenant setting sees nothing.
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
+import { directoryUrlFromEnv } from '@eventpulse/pg';
 import { hashKey } from '@eventpulse/tenant-auth';
 import { insertRaw, reader, spawnQueryApi, waitReady, writePathB, writer } from './helpers.js';
 import type { Ev, QueryApiProcess } from './helpers.js';
@@ -89,6 +90,7 @@ describe('tenant scoping', () => {
     const key = `kp_${randomUUID()}`;
     await db.query('INSERT INTO tenants (tenant_id, name) VALUES ($1, $1) ON CONFLICT DO NOTHING', [tenant]);
     await db.query('INSERT INTO api_keys (key_hash, tenant_id, label) VALUES ($1, $2, $3)', [hashKey(key), tenant, 'e2e']);
+    await placeOnCore(tenant, hashKey(key)); // S6-F5: placed on s1 (where db writes) and the key indexed in the directory
     const p = spawnQueryApi({ AUTH_SOURCE: 'postgres', AUTH_CACHE_TTL_MS: '0', API_KEYS: '' });
     procs.push(p);
     await waitReady(p);
@@ -98,6 +100,19 @@ describe('tenant scoping', () => {
     expect((await p.get(`/v1/aggregates${q({ window: '1m' })}`, key)).status).toBe(401);
   });
 });
+
+/** S6-F5 (step 5c): the tenant's placement (s1, the core database `db` writes) and the key's index row. */
+async function placeOnCore(tenant: string, keyHash: string) {
+  const url = directoryUrlFromEnv(process.env);
+  if (!url) return; // no directory: the single-database setup reads the core database anyway
+  const d = new pg.Pool({ connectionString: url, max: 1 });
+  try {
+    await d.query("INSERT INTO tenant_placement (tenant_id, shard_id, epoch, status) VALUES ($1, 's1', (SELECT epoch FROM shard_map_epoch), 'active') ON CONFLICT DO NOTHING", [tenant]);
+    await d.query('INSERT INTO api_key_index (key_hash, tenant_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [keyHash, tenant]);
+  } finally {
+    await d.end();
+  }
+}
 
 describe('row policy (defense in depth)', () => {
   const r = reader();

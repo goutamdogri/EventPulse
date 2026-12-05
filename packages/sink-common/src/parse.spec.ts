@@ -134,3 +134,15 @@ describe('S3-F7 Avro values', () => {
     expect(parseMessage(goodMessage(), { serde }).ok).toBe(true); // default: accepted
   });
 });
+
+// S6-F7 (step 7a) key audit: a salted record parses with the tenant from the envelope (the key is never read).
+describe('parseMessage with a salted key', () => {
+  it('tenant_id from the envelope, whatever the key says', () => {
+    const e = encodeEvent({ tenantId: 'tenant_a', event, receivedAt: new Date('2026-11-22T05:00:00.123Z'), requestId: 'r1', keyMode: 'tenant', saltBuckets: 16 });
+    expect(e.key).toMatch(/^tenant_a:\d+$/);
+    for (const key of [e.key, Buffer.from(e.key), 'someone_else:2', null]) {
+      const r = parseMessage({ partition: 7, offset: '1', key, value: e.value, headers: e.headers });
+      expect(r.ok && r.row.tenant_id).toBe('tenant_a');
+    }
+  });
+});

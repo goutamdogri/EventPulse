@@ -196,7 +196,7 @@ export class RawSink {
             offset: m.offset,
             bytes: m.value?.length ?? 0,
             at: now,
-            item: { partition: batch.partition, offset: m.offset, key: m.key ?? null, value: m.value ?? null, headers: m.headers as Record<string, unknown> | undefined },
+            item: { partition: batch.partition, offset: m.offset, timestamp: m.timestamp, key: m.key ?? null, value: m.value ?? null, headers: m.headers as Record<string, unknown> | undefined },
           });
           payload.resolveOffset(m.offset);
           appended++;

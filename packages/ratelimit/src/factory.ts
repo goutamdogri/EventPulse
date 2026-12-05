@@ -1,12 +1,13 @@
 // createLimiter(kind, deps): LIMITER_ALGORITHM picks the algorithm; every one is a drop-in RateLimiter.
 import type { Redis } from 'ioredis';
+import type { RedisRouter } from '@eventpulse/redis';
 import { MemoryLimiter, RedisLimiter } from './limiters.js';
 import type { LimiterMetrics } from './metrics.js';
 import { ALGORITHMS } from './types.js';
 import type { Algorithm, Clock, RateLimiter } from './types.js';
 
 export type LimiterDeps =
-  | { backend: 'redis'; redis: Redis; metrics?: LimiterMetrics; testClock?: Clock }
+  | { backend: 'redis'; redis: Redis | RedisRouter; metrics?: LimiterMetrics; testClock?: Clock }
   | { backend: 'memory'; clock?: Clock; maxKeys?: number; metrics?: LimiterMetrics };
 
 export function createLimiter(kind: Algorithm, deps: LimiterDeps): RateLimiter {

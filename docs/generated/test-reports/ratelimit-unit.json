@@ -1,11 +1,11 @@
 {
   "suite": "ratelimit-unit",
-  "generatedAt": "2026-12-04T09:12:16.921Z",
-  "commit": "80a85134",
+  "generatedAt": "2026-12-05T15:20:21.593Z",
+  "commit": "dfc8a362",
   "dirty": true,
-  "sourceHash": "6069522a11b071c7c294008d78854e2b41715968950f815ff91bdc0bb552545b",
+  "sourceHash": "20ce72b7f24ed59877db6f895112fa768304c38abd1b8982f95632ea2f4ce2fd",
   "success": true,
-  "numTotalTests": 49,
+  "numTotalTests": 50,
   "tests": [
     {
       "file": "packages/ratelimit/src/lease.spec.ts",
@@ -230,6 +230,11 @@
     {
       "file": "packages/ratelimit/src/resilient.spec.ts",
       "title": "ResilientLimiter (S5-F4) config from env: defaults, fraction from expected nodes, validation",
+      "status": "passed"
+    },
+    {
+      "file": "packages/ratelimit/src/resilient.spec.ts",
+      "title": "ResilientLimiter (S5-F4) [S6-F5] partitioned by ring node: a dead node sends only its tenants to the policy, the others stay exact",
       "status": "passed"
     },
     {

@@ -8,7 +8,7 @@
   "scripts": {
     "pretest": "pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build",
     "test": "vitest run",
-    "pretest:e2e": "pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build && pnpm --filter @eventpulse/sink-clickhouse --filter @eventpulse/processor --filter @eventpulse/ingest-api --filter @eventpulse/query-api build",
+    "pretest:e2e": "pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries --filter @eventpulse/rules --filter @eventpulse/kafka-config build && pnpm --filter @eventpulse/sink-clickhouse --filter @eventpulse/processor --filter @eventpulse/ingest-api --filter @eventpulse/query-api build",
     "test:e2e": "vitest run --config ./vitest.config.e2e.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "gen-fixture": "node src/gen-fixture.ts"

@@ -7,7 +7,7 @@
 //   GET|POST|DELETE /debug/faults   fault injector (only with DEBUG_FAULTS=true)
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import pg from 'pg';
+import { createPool, createReplicaReads } from '@eventpulse/pg';
 import { CacheAside } from '@eventpulse/cache';
 import { FaultConfigError, FaultInjector, describeCrash } from '@eventpulse/fault-injector';
 import { createKafka } from '@eventpulse/kafka-config';
@@ -20,6 +20,8 @@ import { Deliverer } from './deliver.js';
 import { NotifierMetrics } from './metrics.js';
 import { Notifier } from './notifier.js';
 import { NotifierStore } from './store.js';
+import { ShardRouter, ShardedTenantDb, openDirectory } from '@eventpulse/shard-router';
+import { directoryUrlFromEnv } from '@eventpulse/pg';
 import type { EndpointRow } from './store.js';
 
 const cfg = loadConfig();
@@ -28,12 +30,21 @@ const log = (s: string) => {
 };
 const faults = new FaultInjector(cfg.faults);
 const metrics = new NotifierMetrics(cfg.endpointLabelMax);
-const pool = new pg.Pool({ connectionString: cfg.databaseUrl, max: 16, connectionTimeoutMillis: 3_000, idleTimeoutMillis: 30_000, application_name: 'notifier' });
+const pool = createPool({ url: cfg.databaseUrl, name: 'notifier', max: 16 }); // S6-F3: PgBouncer, transaction pool
 pool.on('error', (e) => console.error('[pg idle client error]', e.message));
 const registry = new RegistryClient({ url: cfg.registryUrl, timeoutMs: 3_000 });
 const serde = new RecordSerde<ActionRecord>(registry, { subject: SUBJECT_ACTIONS_PENDING, schema: latestSchema(SUBJECT_ACTIONS_PENDING).parsed });
 const configSerde = new ConfigChangedSerde(registry);
-const store = new NotifierStore(pool, cfg.configTopic, configSerde, cfg.webhookSecretKey);
+// S6-F2: tolerant reads (endpoint lookups, gauges) on the replica when fresh; every write on the primary pool
+const replicaReads = createReplicaReads({ service: 'notifier', primary: pool, config: cfg.readRouting, registry: metrics.registry });
+// S6-F5 (step 5c): tenant tables on the tenants' shards (directory placement); dlq_meta stays on the core database
+const shardDirectoryUrl = cfg.sharding ? directoryUrlFromEnv(process.env) : undefined;
+const shardDirectory = shardDirectoryUrl ? openDirectory({ url: shardDirectoryUrl, name: 'notifier', max: 2 }) : undefined;
+const shardRouter = shardDirectory
+  ? new ShardRouter({ directory: shardDirectory, service: 'notifier', credentialsFrom: cfg.databaseUrl, pollMs: cfg.shardMapPollMs, registry: metrics.registry, poolMax: 8, readRouting: { maxLagMs: cfg.readRouting.maxLagMs, probeMs: cfg.readRouting.probeMs }, log })
+  : undefined;
+const tenantDb = shardRouter ? new ShardedTenantDb(shardRouter) : undefined;
+const store = new NotifierStore(pool, cfg.configTopic, configSerde, cfg.webhookSecretKey, replicaReads.router, tenantDb);
 // The endpoint cache: in process (L1 only), ep:{endpoint_id}, versioned by webhook_endpoints.version.
 const endpoints = new CacheAside<EndpointRow>({
   name: 'ep',
@@ -49,8 +60,8 @@ const endpoints = new CacheAside<EndpointRow>({
   originQueueTimeoutMs: 2_000,
   originTimeoutMs: 2_000,
   staleRetryMs: 1_000,
-  load: async (id) => {
-    const r = await store.loadEndpoint(id);
+  load: async (id, ctx) => {
+    const r = await store.loadEndpoint(id, ctx.minVersion);
     return r ? { value: r, version: r.version } : null;
   },
 });
@@ -69,6 +80,7 @@ const notifier = new Notifier(cfg, {
   tiers: { send: async (topic, m) => void (await tierProducer.send({ topic, messages: [m] as any })) },
   dlq: { sink: dlqSink, recorder: new DlqMetaStore(pool) },
   log,
+  onShardMapChanged: (epoch) => void shardRouter?.onEvent(epoch).catch(() => undefined),
 });
 
 function json(res: ServerResponse, status: number, body: unknown) {
@@ -133,6 +145,9 @@ async function shutdown(signal: string) {
   server.close();
   await notifier.stop();
   await Promise.all([tierProducer.disconnect().catch(() => undefined), dlqSink.disconnect().catch(() => undefined)]);
+  await replicaReads.stop();
+  await shardRouter?.stop();
+  await shardDirectory?.o.pool.end().catch(() => undefined);
   await pool.end().catch(() => undefined);
   process.exit(0);
 }
@@ -146,6 +161,8 @@ server.listen(cfg.port, '0.0.0.0', () => {
 void (async () => {
   await configSerde.init().catch(() => undefined); // only needed to emit (auto-disable); decode works without it
   await Promise.all([tierProducer.connect(), dlqSink.connect()]);
+  replicaReads.start();
+  await shardRouter?.start(); // S6-F5: the shard map (retried by its poll while the directory is down)
   await notifier.start();
   log('[notifier] consuming');
 })().catch((e) => {

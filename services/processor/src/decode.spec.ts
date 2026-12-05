@@ -31,3 +31,23 @@ describe('decodeRecord', () => {
     expect(!r.ok && [r.letter.errorClass, r.letter.errorCode, r.letter.raw.offset]).toEqual(['PERMANENT_PARSE', 'invalid_json', '1']);
   });
 });
+
+// S6-F7 (step 7a) key audit: a salted record (key tenant:bucket) is decoded with the tenant from the envelope.
+describe('decodeRecord with a salted key', () => {
+  it('the tenant comes from the envelope, never from the key', () => {
+    const e = encodeEvent({
+      tenantId: 'acme',
+      event: { event_id: 'A1B2C3D4-0000-4000-8000-000000000001', type: 'click', occurred_at: '2026-11-28T04:37:30.250Z', schema_version: 1, payload: { value: 1 } },
+      receivedAt: new Date('2026-11-28T04:37:31.000Z'),
+      requestId: 'r',
+      keyMode: 'tenant',
+      saltBuckets: 8,
+    });
+    expect(e.key).toMatch(/^acme:[0-7]$/);
+    const r = decodeRecord({ partition: 5, offset: '1', key: e.key, value: e.value, headers: e.headers }, { acceptJson: true }, ['value']);
+    expect(r.ok && r.event.tenantId).toBe('acme');
+    // a key that disagrees with the envelope changes nothing
+    const lying = decodeRecord({ partition: 5, offset: '2', key: Buffer.from('other:3'), value: e.value, headers: e.headers }, { acceptJson: true }, ['value']);
+    expect(lying.ok && lying.event.tenantId).toBe('acme');
+  });
+});

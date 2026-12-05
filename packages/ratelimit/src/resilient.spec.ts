@@ -138,4 +138,37 @@ describe('ResilientLimiter (S5-F4)', () => {
     expect(() => resilientConfigFromEnv({ LIMITER_FAILURE_POLICY: 'maybe' })).toThrow();
     expect(() => resilientConfigFromEnv({ LIMITER_TIMEOUT_MS: '0' })).toThrow();
   });
+
+  it('[S6-F5] partitioned by ring node: a dead node sends only its tenants to the policy, the others stay exact', async () => {
+    const clock = { t: 1_000_000, now() { return this.t; } };
+    const twin = new MemoryLimiter('token', { clock });
+    const dead = new Set<string>();
+    const nodeOf = (k: string) => (k.startsWith('x') ? 'node-x' : 'node-y');
+    const inner: RateLimiter = {
+      algorithm: 'token',
+      async consume(key, spec, cost = 1) {
+        if (dead.has(nodeOf(key))) throw new Error('connect ECONNREFUSED');
+        return { ...twin.consumeSync(key, spec, cost), source: 'redis' };
+      },
+      async close() {},
+    };
+    const registry = new Registry();
+    const metrics = new LimiterMetrics(registry);
+    const lim = new ResilientLimiter(inner, { ...resilientConfigFromEnv({}, 'open'), name: 'ingest', metrics, clock, partitionOf: nodeOf });
+    dead.add('node-x');
+    for (let i = 0; i < 10; i++) await lim.consume('x1', SPEC);
+    expect(lim.breakerStates()).toMatchObject({ 'node-x': 'open' });
+    expect(lim.breakerState()).toBe('open');
+    expect(await registry.metrics()).toMatch(/ep_ratelimit_breaker_state\{limiter="ingest"\} 2/);
+    // tenants on node-y: exact decisions from "Redis", their breaker closed
+    expect(await allowedOf(lim, 50, 'y1')).toBe(30);
+    expect((await lim.consume('y1', SPEC)).source).toBe('redis');
+    expect(lim.breakerStates()['node-y']).toBe('closed');
+    // node-x back: after the probe interval its breaker closes again
+    dead.clear();
+    clock.t += 2_000;
+    expect((await lim.consume('x1', SPEC)).source).toBe('redis');
+    expect(lim.breakerState()).toBe('closed');
+    expect(lim.healthy).toBe(true);
+  });
 });

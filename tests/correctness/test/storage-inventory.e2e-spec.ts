@@ -27,6 +27,12 @@ const ALLOWED: Record<string, string> = {
   action_log: 'S5-F8 delivery dedup and state per idempotency key (notifier)',
   endpoint_breaker_state: 'S5-F8 per-instance endpoint breaker mirror (notifier, admin health)',
   webhook_security_audit: 'S5-F9 blocked webhook destinations (admin-api, notifier)',
+  // Stage 6: the core database is also tenant shard s1, so it carries the shard migration set's history too.
+  shard_pgmigrations: 'S6 step 0: node-pg-migrate history of db/shard-migrations (tools/pg-migrate, every shard)',
+  replication_heartbeat: 'S6-F2: one row rewritten every second on the primary; replica staleness = now() - ts (packages/pg)',
+  migration_capture: 'S6-F6: tenants whose changes are being captured during a migration (shard migrations, every shard)',
+  migration_changelog: 'S6-F6: keys changed during a migration, replayed by the catch-up then deleted (every shard)',
+  tenant_fence: 'S6-F6: freezing / moved fences of migrated tenants (EP001 / EP002 triggers, every shard)',
 };
 
 describe('S4-F9 storage inventory (Postgres)', () => {
@@ -34,7 +40,10 @@ describe('S4-F9 storage inventory (Postgres)', () => {
   afterAll(() => pool.end());
 
   it('Postgres holds only the allow-listed tables: metadata, outbox, checkpoints (and the archive)', async () => {
-    const tables = (await pool.query("select tablename from pg_tables where schemaname = 'public' order by 1")).rows.map((r) => r.tablename as string);
+    // S6-F1: a partition (outbox_p20261204, dlq_meta_default, ...) is part of its parent, which is what is allow-listed
+    const tables = (await pool.query(
+      "select t.tablename from pg_tables t join pg_class c on c.oid = to_regclass('public.' || quote_ident(t.tablename)) where t.schemaname = 'public' and not c.relispartition order by 1",
+    )).rows.map((r) => r.tablename as string);
     const unexpected = tables.filter((t) => !(t in ALLOWED));
     expect(unexpected, 'a table outside the allow-list: add it with its reason, or keep it out of Postgres').toEqual([]);
     for (const t of ['tenants', 'tenant_config', 'outbox', 'dlq_meta', 'processor_checkpoint', 'processor_state', 'pgmigrations']) expect(tables).toContain(t);

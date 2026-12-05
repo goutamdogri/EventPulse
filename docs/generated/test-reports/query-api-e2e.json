@@ -1,9 +1,9 @@
 {
   "suite": "query-api-e2e",
-  "generatedAt": "2026-12-04T09:27:10.178Z",
-  "commit": "80a85134",
+  "generatedAt": "2026-12-05T15:42:01.009Z",
+  "commit": "dfc8a362",
   "dirty": true,
-  "sourceHash": "6069522a11b071c7c294008d78854e2b41715968950f815ff91bdc0bb552545b",
+  "sourceHash": "20ce72b7f24ed59877db6f895112fa768304c38abd1b8982f95632ea2f4ce2fd",
   "success": true,
   "numTotalTests": 31,
   "tests": [

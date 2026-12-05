@@ -64,7 +64,9 @@ export const DEFAULT_RELAY_OPTIONS: RelayOptions = {
   backoffInitialMs: 200,
   backoffMaxMs: 10_000,
   listen: true,
-  retentionMs: 7 * 24 * 3600 * 1000,
+  // S6-F1 (step 3b): 0 = off. Outbox retention is partition-maint's: it drops whole daily partitions (no row-level
+  // DELETE, no vacuum work). RELAY_RETENTION_MS > 0 turns the old DELETE back on (a database without partitioning).
+  retentionMs: 0,
   retentionIntervalMs: 60_000,
   retentionBatch: 1000,
 };
@@ -107,6 +109,8 @@ export interface OutboxRow {
   payload: Buffer;
   headers: Record<string, string>;
   created_at: Date;
+  /** created_at as exact text (S6-F1: the partition key, matched by MARK_SQL). */
+  created_key: string;
   attempts: number;
 }
 
@@ -116,10 +120,16 @@ export const CLAIM_SQL = `
   UPDATE outbox SET attempts = attempts + 1
   WHERE id IN (SELECT id FROM outbox WHERE published_at IS NULL AND ${TOPIC_FILTER} ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED)
   RETURNING id`;
+// created_key: created_at as exact text (microseconds). A JS Date keeps only milliseconds, and MARK_SQL matches the
+// partition key by equality: a Date would match nothing (found in the step 3a e2e run: nothing was ever marked).
 export const LOCK_SQL = `
-  SELECT id, topic, msg_key, payload, headers, created_at, attempts FROM outbox
+  SELECT id, topic, msg_key, payload, headers, created_at, created_at::text AS created_key, attempts FROM outbox
   WHERE id = ANY($1::bigint[]) AND published_at IS NULL ORDER BY id FOR UPDATE SKIP LOCKED`;
-export const MARK_SQL = `UPDATE outbox SET published_at = now() WHERE id = ANY($1::bigint[]) RETURNING published_at`;
+// S6-F1: outbox is partitioned by created_at. created_at = ANY lets the planner prune to the batch's days (a row-pair
+// IN (SELECT unnest ...) form cannot be pruned, measured in tests/sharding partitioning.int-spec.ts); id alone is
+// unique across partitions (one sequence), so the superset of pairs still matches exactly the batch's rows.
+export const MARK_SQL = `UPDATE outbox SET published_at = now()
+  WHERE id = ANY($1::bigint[]) AND created_at = ANY($2::timestamptz[]) RETURNING published_at`;
 export const BACKLOG_SQL = `
   SELECT count(*)::int AS n, extract(epoch FROM now() - min(created_at))::float8 AS age
   FROM outbox WHERE published_at IS NULL AND ($1::text[] = '{}' OR topic = ANY($1::text[]))`;
@@ -151,11 +161,15 @@ export interface RelayStats {
   retentionDeleted: number;
 }
 
+/** How often the relay retries LISTEN after losing its session (S6-F2). */
+export const RELISTEN_INTERVAL_MS = 5_000;
+
 export class PollingRelay {
   private stopping = false;
   private leader = false;
   private lockClient?: PoolClient;
   private listenClient?: PoolClient;
+  private lastListenAttempt = 0;
   private wake?: () => void;
   /** A NOTIFY arrived while a cycle was running: the next sleep returns at once instead of losing it. */
   private notified = false;
@@ -170,6 +184,14 @@ export class PollingRelay {
     private readonly faults: RelayFaults,
     private readonly observer: RelayObserver = {},
     private readonly log: (line: string) => void = () => undefined,
+    /**
+     * S6-F3: the pool the leader lock and LISTEN come from. Both need a SESSION: under PgBouncer transaction pooling
+     * a session advisory lock taken on `pool` lands on a server connection other clients then share (the lock leaks
+     * and the "SELECT 1" liveness check proves nothing), and LISTEN stops receiving once the server connection goes
+     * back to the pool. Pass a pool built from the session URL (PgBouncer <db>_session); defaults to `pool` for a
+     * direct Postgres URL.
+     */
+    private readonly sessionPool: Pool = pool,
   ) {
     this.stats = { mode: opts.mode, leader: false, cycles: 0, published: 0, republished: 0, failedCycles: 0, consecutiveFailures: 0, lastError: null, retentionDeleted: 0 };
   }
@@ -203,6 +225,7 @@ export class PollingRelay {
   private async run(): Promise<void> {
     if (this.opts.listen) await this.startListening();
     while (!this.stopping) {
+      await this.maybeRelisten();
       if (this.opts.mode === 'single' && !(await this.ensureLeader())) {
         await this.sleep(this.opts.standbyPollMs);
         continue;
@@ -244,7 +267,7 @@ export class PollingRelay {
       this.faults.maybeFail('relay:before-publish');
       for (const [topic, messages] of toMessages(rows)) await this.producer.send(topic, messages);
       this.faults.hit('relay:after-publish-before-mark', { rows: rows.length });
-      const mark = await c.query(MARK_SQL, [rows.map((r) => r.id)]);
+      const mark = await c.query(MARK_SQL, [rows.map((r) => r.id), rows.map((r) => r.created_key)]);
       this.faults.hit('relay:after-mark-before-commit', { rows: rows.length });
       await c.query('COMMIT');
       const publishedAt: Date = mark.rows[0]?.published_at ?? new Date();
@@ -274,19 +297,28 @@ export class PollingRelay {
         return false;
       }
     }
+    let c: PoolClient | undefined;
     try {
-      const c = await this.pool.connect();
+      c = await this.sessionPool.connect();
+      // S6-F2: a checked-out client has no error listener of the pool's; one that errors while we wait on it (the
+      // server going away in a failover) must not take the process down with an unhandled 'error' event.
+      const onEarlyError = () => undefined;
+      c.on('error', onEarlyError);
       const got = (await c.query('SELECT pg_try_advisory_lock($1) AS ok', [this.opts.lockKey])).rows[0].ok === true;
       if (!got) {
+        c.off('error', onEarlyError);
         c.release();
         return false;
       }
-      c.on('error', () => void this.lostLeadership('lock session error'));
-      this.lockClient = c;
+      c.off('error', onEarlyError);
+      const lock = c;
+      lock.on('error', () => void this.lostLeadership('lock session error'));
+      this.lockClient = lock;
       this.setLeader(true);
       this.log(`[relay] leader (advisory lock ${this.opts.lockKey})`);
       return true;
     } catch (e) {
+      c?.release(true); // destroy: its session state (a half-taken lock?) is unknown
       this.log(`[relay] cannot try the leader lock: ${(e as Error).message}`);
       return false;
     }
@@ -322,20 +354,36 @@ export class PollingRelay {
   }
 
   private async startListening() {
+    this.lastListenAttempt = Date.now();
+    let c: PoolClient | undefined;
     try {
-      const c = await this.pool.connect();
-      c.on('notification', () => {
+      c = await this.sessionPool.connect();
+      const client = c;
+      client.on('notification', () => {
         this.notified = true;
         this.wake?.();
       });
-      c.on('error', () => {
-        if (this.listenClient === c) this.listenClient = undefined; // polling still works; no LISTEN until restart
+      client.on('error', () => {
+        // polling still works; the run loop LISTENs again (S6-F2: after a failover the session is gone)
+        if (this.listenClient === client) {
+          this.listenClient = undefined;
+          client.release(true);
+        }
       });
-      await c.query(`LISTEN ${OUTBOX_CHANNEL}`);
-      this.listenClient = c;
+      await client.query(`LISTEN ${OUTBOX_CHANNEL}`);
+      this.listenClient = client;
     } catch (e) {
-      this.log(`[relay] LISTEN ${OUTBOX_CHANNEL} failed, polling only: ${(e as Error).message}`);
+      if (c && this.listenClient !== c) c.release(true);
+      this.log(`[relay] LISTEN ${OUTBOX_CHANNEL} failed, polling only for now: ${(e as Error).message}`);
     }
+  }
+
+  /** S6-F2: LISTEN again after the session was lost (failover), at most every RELISTEN_INTERVAL_MS. */
+  private async maybeRelisten() {
+    if (!this.opts.listen || this.listenClient || this.stopping) return;
+    if (Date.now() - this.lastListenAttempt < RELISTEN_INTERVAL_MS) return;
+    await this.startListening();
+    if (this.listenClient) this.log(`[relay] LISTEN ${OUTBOX_CHANNEL} again`);
   }
 
   private async maybeRetention() {

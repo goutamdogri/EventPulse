@@ -246,12 +246,21 @@ importers:
       '@eventpulse/outbox':
         specifier: workspace:*
         version: link:../outbox
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../pg
       '@eventpulse/redis':
         specifier: workspace:*
         version: link:../redis
+      '@eventpulse/redis-ring':
+        specifier: workspace:*
+        version: link:../redis-ring
       '@eventpulse/schema':
         specifier: workspace:*
         version: link:../schema
+      '@eventpulse/shard-router':
+        specifier: workspace:*
+        version: link:../shard-router
       '@eventpulse/tenant-auth':
         specifier: workspace:*
         version: link:../tenant-auth
@@ -290,6 +299,21 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
 
+  packages/hashring:
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      fast-check:
+        specifier: ^4.11.0
+        version: 4.11.0
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
   packages/idempotency:
     dependencies:
       ioredis:
@@ -314,6 +338,9 @@ importers:
       '@confluentinc/kafka-javascript':
         specifier: 1.11.0
         version: 1.11.0(supports-color@7.2.0)
+      '@eventpulse/hashring':
+        specifier: workspace:*
+        version: link:../hashring
     devDependencies:
       '@types/node':
         specifier: ^24.19.2
@@ -336,6 +363,28 @@ importers:
       '@eventpulse/schema':
         specifier: workspace:*
         version: link:../schema
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  packages/pg:
+    dependencies:
+      '@prometheus-io/client':
+        specifier: ^0.16.1
+        version: 0.16.1
       pg:
         specifier: ^8.23.1
         version: 8.23.1
@@ -383,6 +432,31 @@ importers:
 
   packages/redis:
     dependencies:
+      '@prometheus-io/client':
+        specifier: ^0.16.1
+        version: 0.16.1
+      ioredis:
+        specifier: ^6.1.0
+        version: 6.1.0(supports-color@7.2.0)
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  packages/redis-ring:
+    dependencies:
+      '@eventpulse/hashring':
+        specifier: workspace:*
+        version: link:../hashring
+      '@eventpulse/redis':
+        specifier: workspace:*
+        version: link:../redis
       '@prometheus-io/client':
         specifier: ^0.16.1
         version: 0.16.1
@@ -453,6 +527,37 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
 
+  packages/shard-router:
+    dependencies:
+      '@eventpulse/hashring':
+        specifier: workspace:*
+        version: link:../hashring
+      '@eventpulse/outbox':
+        specifier: workspace:*
+        version: link:../outbox
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../pg
+      '@prometheus-io/client':
+        specifier: ^0.16.1
+        version: 0.16.1
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
   packages/sink-common:
     dependencies:
       '@eventpulse/idempotency':
@@ -511,6 +616,9 @@ importers:
       '@eventpulse/cache':
         specifier: workspace:*
         version: link:../cache
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../pg
       pg:
         specifier: ^8.23.1
         version: 8.23.1
@@ -533,6 +641,9 @@ importers:
       '@eventpulse/cache':
         specifier: workspace:*
         version: link:../cache
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../pg
     devDependencies:
       '@types/node':
         specifier: ^24.19.2
@@ -576,12 +687,18 @@ importers:
       '@eventpulse/fault-injector':
         specifier: workspace:*
         version: link:../../packages/fault-injector
+      '@eventpulse/hashring':
+        specifier: workspace:*
+        version: link:../../packages/hashring
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
       '@eventpulse/outbox':
         specifier: workspace:*
         version: link:../../packages/outbox
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
       '@eventpulse/ratelimit':
         specifier: workspace:*
         version: link:../../packages/ratelimit
@@ -597,6 +714,9 @@ importers:
       '@eventpulse/schema':
         specifier: workspace:*
         version: link:../../packages/schema
+      '@eventpulse/shard-router':
+        specifier: workspace:*
+        version: link:../../packages/shard-router
       '@eventpulse/ssrf-guard':
         specifier: workspace:*
         version: link:../../packages/ssrf-guard
@@ -691,18 +811,27 @@ importers:
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
       '@eventpulse/ratelimit':
         specifier: workspace:*
         version: link:../../packages/ratelimit
       '@eventpulse/redis':
         specifier: workspace:*
         version: link:../../packages/redis
+      '@eventpulse/redis-ring':
+        specifier: workspace:*
+        version: link:../../packages/redis-ring
       '@eventpulse/retry':
         specifier: workspace:*
         version: link:../../packages/retry
       '@eventpulse/schema':
         specifier: workspace:*
         version: link:../../packages/schema
+      '@eventpulse/shard-router':
+        specifier: workspace:*
+        version: link:../../packages/shard-router
       '@eventpulse/tenant-auth':
         specifier: workspace:*
         version: link:../../packages/tenant-auth
@@ -812,12 +941,18 @@ importers:
       '@eventpulse/outbox':
         specifier: workspace:*
         version: link:../../packages/outbox
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
       '@eventpulse/retry':
         specifier: workspace:*
         version: link:../../packages/retry
       '@eventpulse/schema':
         specifier: workspace:*
         version: link:../../packages/schema
+      '@eventpulse/shard-router':
+        specifier: workspace:*
+        version: link:../../packages/shard-router
       '@eventpulse/sink-common':
         specifier: workspace:*
         version: link:../../packages/sink-common
@@ -867,9 +1002,46 @@ importers:
       '@eventpulse/outbox':
         specifier: workspace:*
         version: link:../../packages/outbox
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
       '@eventpulse/retry':
         specifier: workspace:*
         version: link:../../packages/retry
+      '@eventpulse/shard-router':
+        specifier: workspace:*
+        version: link:../../packages/shard-router
+      '@prometheus-io/client':
+        specifier: ^0.16.1
+        version: 0.16.1
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  services/partition-maint:
+    dependencies:
+      '@eventpulse/fault-injector':
+        specifier: workspace:*
+        version: link:../../packages/fault-injector
+      '@eventpulse/kafka-config':
+        specifier: workspace:*
+        version: link:../../packages/kafka-config
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
       '@prometheus-io/client':
         specifier: ^0.16.1
         version: 0.16.1
@@ -901,6 +1073,9 @@ importers:
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
       '@eventpulse/retry':
         specifier: workspace:*
         version: link:../../packages/retry
@@ -953,6 +1128,15 @@ importers:
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
+      '@eventpulse/redis-ring':
+        specifier: workspace:*
+        version: link:../../packages/redis-ring
+      '@eventpulse/shard-router':
+        specifier: workspace:*
+        version: link:../../packages/shard-router
       '@eventpulse/tenant-auth':
         specifier: workspace:*
         version: link:../../packages/tenant-auth
@@ -1020,12 +1204,18 @@ importers:
       '@eventpulse/outbox':
         specifier: workspace:*
         version: link:../../packages/outbox
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
       '@eventpulse/ratelimit':
         specifier: workspace:*
         version: link:../../packages/ratelimit
       '@eventpulse/redis':
         specifier: workspace:*
         version: link:../../packages/redis
+      '@eventpulse/redis-ring':
+        specifier: workspace:*
+        version: link:../../packages/redis-ring
       '@eventpulse/retry':
         specifier: workspace:*
         version: link:../../packages/retry
@@ -1035,6 +1225,9 @@ importers:
       '@eventpulse/schema':
         specifier: workspace:*
         version: link:../../packages/schema
+      '@eventpulse/shard-router':
+        specifier: workspace:*
+        version: link:../../packages/shard-router
       '@eventpulse/tenant-config':
         specifier: workspace:*
         version: link:../../packages/tenant-config
@@ -1081,6 +1274,9 @@ importers:
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
       '@eventpulse/retry':
         specifier: workspace:*
         version: link:../../packages/retry
@@ -1122,6 +1318,49 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
 
+  services/tenant-migrator:
+    dependencies:
+      '@eventpulse/fault-injector':
+        specifier: workspace:*
+        version: link:../../packages/fault-injector
+      '@eventpulse/kafka-config':
+        specifier: workspace:*
+        version: link:../../packages/kafka-config
+      '@eventpulse/outbox':
+        specifier: workspace:*
+        version: link:../../packages/outbox
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
+      '@eventpulse/redis':
+        specifier: workspace:*
+        version: link:../../packages/redis
+      '@eventpulse/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
+      '@eventpulse/shard-router':
+        specifier: workspace:*
+        version: link:../../packages/shard-router
+      '@prometheus-io/client':
+        specifier: ^0.16.1
+        version: 0.16.1
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
   tests/correctness:
     dependencies:
       '@eventpulse/clickhouse':
@@ -1139,9 +1378,15 @@ importers:
       '@eventpulse/outbox':
         specifier: workspace:*
         version: link:../../packages/outbox
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
       '@eventpulse/schema':
         specifier: workspace:*
         version: link:../../packages/schema
+      '@eventpulse/shard-router':
+        specifier: workspace:*
+        version: link:../../packages/shard-router
       '@eventpulse/sink-common':
         specifier: workspace:*
         version: link:../../packages/sink-common
@@ -1169,6 +1414,13 @@ importers:
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
 
   tests/isolation:
+    dependencies:
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
+      '@eventpulse/shard-router':
+        specifier: workspace:*
+        version: link:../../packages/shard-router
     devDependencies:
       '@types/node':
         specifier: ^24.19.2
@@ -1183,7 +1435,70 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
 
+  tests/migration:
+    dependencies:
+      '@eventpulse/outbox':
+        specifier: workspace:*
+        version: link:../../packages/outbox
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
+      '@eventpulse/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
+      '@eventpulse/shard-router':
+        specifier: workspace:*
+        version: link:../../packages/shard-router
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@prometheus-io/client':
+        specifier: ^0.16.1
+        version: 0.16.1
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  tests/ring:
+    dependencies:
+      '@eventpulse/hashring':
+        specifier: workspace:*
+        version: link:../../packages/hashring
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      fast-check:
+        specifier: ^4.11.0
+        version: 4.11.0
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
   tests/rules:
+    dependencies:
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
+      '@eventpulse/shard-router':
+        specifier: workspace:*
+        version: link:../../packages/shard-router
+      '@eventpulse/tenant-auth':
+        specifier: workspace:*
+        version: link:../../packages/tenant-auth
     devDependencies:
       '@eventpulse/fault-injector':
         specifier: workspace:*
@@ -1210,6 +1525,101 @@ importers:
         specifier: ^6.1.0
         version: 6.1.0(supports-color@7.2.0)
       pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  tests/sharding:
+    dependencies:
+      '@eventpulse/cache':
+        specifier: workspace:*
+        version: link:../../packages/cache
+      '@eventpulse/config-invalidator':
+        specifier: workspace:*
+        version: link:../../packages/config-invalidator
+      '@eventpulse/hashring':
+        specifier: workspace:*
+        version: link:../../packages/hashring
+      '@eventpulse/kafka-config':
+        specifier: workspace:*
+        version: link:../../packages/kafka-config
+      '@eventpulse/outbox':
+        specifier: workspace:*
+        version: link:../../packages/outbox
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
+      '@eventpulse/pg-migrate':
+        specifier: workspace:*
+        version: link:../../tools/pg-migrate
+      '@eventpulse/ratelimit':
+        specifier: workspace:*
+        version: link:../../packages/ratelimit
+      '@eventpulse/redis':
+        specifier: workspace:*
+        version: link:../../packages/redis
+      '@eventpulse/redis-ring':
+        specifier: workspace:*
+        version: link:../../packages/redis-ring
+      '@eventpulse/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
+      '@eventpulse/shard-router':
+        specifier: workspace:*
+        version: link:../../packages/shard-router
+      '@eventpulse/sink-common':
+        specifier: workspace:*
+        version: link:../../packages/sink-common
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@prometheus-io/client':
+        specifier: ^0.16.1
+        version: 0.16.1
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  tests/skew:
+    dependencies:
+      '@eventpulse/kafka-config':
+        specifier: workspace:*
+        version: link:../../packages/kafka-config
+      '@eventpulse/outbox':
+        specifier: workspace:*
+        version: link:../../packages/outbox
+      '@eventpulse/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
+      '@eventpulse/shard-router':
+        specifier: workspace:*
+        version: link:../../packages/shard-router
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@prometheus-io/client':
+        specifier: ^0.16.1
+        version: 0.16.1
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      '@types/pg':
         specifier: ^8.23.1
         version: 8.23.1
       typescript:
@@ -1361,6 +1771,9 @@ importers:
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
       '@eventpulse/retry':
         specifier: workspace:*
         version: link:../../packages/retry
@@ -1424,6 +1837,12 @@ importers:
 
   tools/pg-migrate:
     devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
       dotenv:
         specifier: ^18.0.10
         version: 18.0.10
@@ -1433,12 +1852,21 @@ importers:
       pg:
         specifier: ^8.23.1
         version: 8.23.1
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
 
   tools/processor-reset:
     dependencies:
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
       pg:
         specifier: ^8.23.1
         version: 8.23.1
@@ -1456,6 +1884,44 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
 
+  tools/rebalance-report:
+    dependencies:
+      '@eventpulse/outbox':
+        specifier: workspace:*
+        version: link:../../packages/outbox
+      '@eventpulse/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
+      '@eventpulse/shard-router':
+        specifier: workspace:*
+        version: link:../../packages/shard-router
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+
+  tools/ring-bench:
+    dependencies:
+      '@eventpulse/hashring':
+        specifier: workspace:*
+        version: link:../../packages/hashring
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+
   tools/schema-check:
     dependencies:
       '@eventpulse/schema':
@@ -1471,6 +1937,40 @@ importers:
       vitest:
         specifier: ^4.1.12
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  tools/shard-migrator:
+    dependencies:
+      '@eventpulse/hashring':
+        specifier: workspace:*
+        version: link:../../packages/hashring
+      '@eventpulse/outbox':
+        specifier: workspace:*
+        version: link:../../packages/outbox
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
+      '@eventpulse/redis':
+        specifier: workspace:*
+        version: link:../../packages/redis
+      '@eventpulse/redis-ring':
+        specifier: workspace:*
+        version: link:../../packages/redis-ring
+      '@eventpulse/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
+      '@eventpulse/shard-router':
+        specifier: workspace:*
+        version: link:../../packages/shard-router
+      ioredis:
+        specifier: ^6.1.0
+        version: 6.1.0(supports-color@7.2.0)
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
 
   tools/w1-bench:
     dependencies:

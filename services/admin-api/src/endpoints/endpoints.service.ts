@@ -14,8 +14,10 @@
 //
 // The secret is never in a response after the create (or a rotate), never in a log and never in config.changed: the notifier
 // reads secret_enc from Postgres and decrypts it itself.
+import { TENANT_DB, adminRead } from '../common/reads.js';
+import type { TenantDb } from '@eventpulse/shard-router';
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, PreconditionFailedException, ServiceUnavailableException } from '@nestjs/common';
-import type { Pool, PoolClient } from 'pg';
+import type { PoolClient } from 'pg';
 import { ENDPOINT_ID_RE, newEndpointId } from '@eventpulse/rules';
 import { decryptSecret, encryptSecret, generateSecret } from '@eventpulse/webhook-signing';
 import { logBlock, resolveAndValidate, validateUrl, writeAudit } from '@eventpulse/ssrf-guard';
@@ -23,7 +25,6 @@ import type { AuditEntry } from '@eventpulse/ssrf-guard';
 import { AdminMetrics } from '../observability/metrics.js';
 import { CONFIG } from '../config.js';
 import type { AppConfig } from '../config.js';
-import { PG_POOL } from '../db.module.js';
 import { invalid, isPlainObject } from '../common/http.js';
 import type { FieldError } from '../common/http.js';
 import { TenantWriteService } from '../common/tenant-write.service.js';
@@ -120,7 +121,7 @@ export interface WriteMeta {
 @Injectable()
 export class EndpointsService {
   constructor(
-    @Inject(PG_POOL) private readonly pool: Pool,
+    @Inject(TENANT_DB) private readonly db: TenantDb,
     @Inject(CONFIG) private readonly cfg: AppConfig,
     private readonly writer: TenantWriteService,
     private readonly metrics: AdminMetrics,
@@ -135,7 +136,7 @@ export class EndpointsService {
       const e: AuditEntry = { tenantId, endpointId, stage: 'register', url, resolvedIps: ips, reason, message };
       this.metrics.ssrfBlocked.labels('register', reason).inc();
       logBlock('admin-api', e);
-      await writeAudit(this.pool, e).catch((err) => console.error('[webhook_security_audit]', (err as Error).message));
+      await this.db.retryFenced(tenantId, (pool) => writeAudit(pool, e)).catch((err) => console.error('[webhook_security_audit]', (err as Error).message));
       throw new BadRequestException({ error: 'blocked_destination', reason, message: `url: ${message}` });
     };
     const u = validateUrl(url, this.cfg.ssrf);
@@ -148,14 +149,15 @@ export class EndpointsService {
     if (!r.ok) return block(r.reason, r.message, r.addresses.map((a) => a.address));
   }
 
-  private async tenantExists(q: Pool | PoolClient, tenantId: string) {
-    const t = await q.query('SELECT 1 FROM tenants WHERE tenant_id = $1', [tenantId]);
+  private async tenantExists(tenantId: string) {
+    // S6-F5: on the tenant's shard; a tenant without placement is unknown (NotPlacedError -> 404)
+    const t = await this.db.read(tenantId, 'SELECT 1 FROM tenants WHERE tenant_id = $1', [tenantId], { route: 'endpoints.tenant_exists', class: 'primary' });
     if (t.rowCount === 0) throw new NotFoundException(`unknown tenant ${tenantId}`);
   }
 
   async list(tenantId: string): Promise<{ tenant_id: string; endpoints: EndpointView[] }> {
-    await this.tenantExists(this.pool, tenantId);
-    const r = await this.pool.query(`SELECT ${COLS} FROM webhook_endpoints WHERE tenant_id = $1 AND deleted_at IS NULL ORDER BY endpoint_id`, [tenantId]);
+    await this.tenantExists(tenantId);
+    const r = await this.db.read(tenantId, `SELECT ${COLS} FROM webhook_endpoints WHERE tenant_id = $1 AND deleted_at IS NULL ORDER BY endpoint_id`, [tenantId], { route: 'endpoints.list', class: adminRead() });
     return { tenant_id: tenantId, endpoints: r.rows.map(endpointView) };
   }
 
@@ -165,18 +167,18 @@ export class EndpointsService {
    */
   async health(tenantId: string, id: string) {
     const ep = await this.get(tenantId, id); // 404 for an unknown / deleted endpoint
-    const b = await this.pool.query(
+    const b = await this.db.read(
+      tenantId,
       `SELECT instance, state, consecutive_failures, cooldown_ms, half_open_at, changed_at FROM endpoint_breaker_state WHERE endpoint_id = $1 ORDER BY instance`,
-      [id],
-    );
-    const d = await this.pool.query(
+      [id], { route: 'endpoints.health_breakers', class: 'tolerant' });
+    const d = await this.db.read(
+      tenantId,
       `SELECT status, count(*)::int AS n, max(updated_at) AS last FROM action_log WHERE endpoint_id = $1 AND updated_at > now() - interval '1 hour' GROUP BY status`,
-      [id],
-    );
-    const last = await this.pool.query(
+      [id], { route: 'endpoints.health_deliveries', class: 'tolerant' });
+    const last = await this.db.read(
+      tenantId,
       `SELECT last_status_code, last_error, updated_at FROM action_log WHERE endpoint_id = $1 AND last_error IS NOT NULL ORDER BY updated_at DESC LIMIT 1`,
-      [id],
-    );
+      [id], { route: 'endpoints.health_last_error', class: 'tolerant' });
     const rank = { closed: 0, 'half-open': 1, open: 2 } as Record<string, number>;
     const worst = b.rows.reduce((w: string, r: any) => (rank[r.state] > rank[w] ? r.state : w), 'closed');
     return {
@@ -189,8 +191,8 @@ export class EndpointsService {
   }
 
   async get(tenantId: string, id: string): Promise<EndpointView> {
-    await this.tenantExists(this.pool, tenantId);
-    const r = ENDPOINT_ID_RE.test(id) ? await this.pool.query(ONE_SQL, [tenantId, id]) : { rows: [] };
+    await this.tenantExists(tenantId);
+    const r = ENDPOINT_ID_RE.test(id) ? await this.db.read(tenantId, ONE_SQL, [tenantId, id], { route: 'endpoints.get', class: adminRead() }) : { rows: [] };
     if (!r.rows[0]) throw new NotFoundException(`unknown endpoint ${id}`);
     return endpointView(r.rows[0]);
   }
@@ -201,7 +203,7 @@ export class EndpointsService {
     const p = parseEndpoint(body, this.cfg.webhookAllowHttp);
     if (!p.ok) throw invalid(p.errors);
     const e = p.endpoint;
-    await this.tenantExists(this.pool, tenantId); // 404 before any DNS work or audit row
+    await this.tenantExists(tenantId); // 404 before any DNS work or audit row
     await this.checkDestination(tenantId, null, e.url);
     const secret = generateSecret();
     const { result, events } = await this.writer.run(tenantId, async ({ tx, emit }) => {

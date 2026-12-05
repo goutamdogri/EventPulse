@@ -15,7 +15,7 @@
 // NOTIFIER_WORKERS pool, which the consumer DOES wait for), an action over a cap is deferred, and offsets are
 // committed only up to the first action not finished yet (CommitTracker). At-least-once delivery, one effective
 // delivery per Idempotency-Key.
-import { CircuitBreaker } from '@eventpulse/retry';
+import { CircuitBreaker, validTimestamp } from '@eventpulse/retry';
 import type { BreakerState, ErrorClass, Origin } from '@eventpulse/retry';
 import type { CacheAside } from '@eventpulse/cache';
 import type { FaultInjector } from '@eventpulse/fault-injector';
@@ -45,6 +45,8 @@ export interface Raw {
   topic: string;
   partition: number;
   offset: string;
+  /** Kafka record timestamp (epoch ms string). S6-F1: carried as the origin's, dlq_meta's partition key. */
+  timestamp?: string;
   key: Buffer | null;
   value: Buffer | null;
   headers: Record<string, unknown>;
@@ -67,6 +69,8 @@ export interface NotifierDeps {
   log: (s: string) => void;
   now?: () => number;
   random?: () => number;
+  /** S6-F5 (step 5c): config.changed kind=shard_map: the shard router refreshes. */
+  onShardMapChanged?: (epoch: number | null) => void;
 }
 
 class SeekBack extends Error {
@@ -135,8 +139,9 @@ export class Notifier {
     // A deferral (breaker, caps) must cost no database work: a stuck tenant's backlog wakes up again and again, and
     // its queries would compete with every other tenant's deliveries (seen in the bulkhead test). So the delivered
     // check runs only where it decides something (before a dead letter); beginAttempt() dedups the rest.
-    const dead = async (code: string, message: string) => ((await this.d.store.isDelivered(a.idempotency_key)) ? this.finish('duplicate') : this.deadLetter(a, raw, st, 'PERMANENT_DELIVERY', code, message, null));
+    const dead = async (code: string, message: string) => ((await this.d.store.isDelivered(a)) ? this.finish('duplicate') : this.deadLetter(a, raw, st, 'PERMANENT_DELIVERY', code, message, null));
     if (expired(a.created_at, this.cfg.maxAgeMs, now)) return dead('expired', `older than ACTION_MAX_AGE_MS=${this.cfg.maxAgeMs}`);
+    this.d.store.hint(a.endpoint_id, a.tenant_id); // S6-F5: the endpoint's shard is its tenant's
     const ep = await this.d.endpoints.get(a.endpoint_id);
     if (!ep || !ep.enabled || ep.deleted) return dead(ep ? 'endpoint_disabled' : 'endpoint_unknown', '');
     if (ep.secret === null) return dead('secret_unreadable', 'the endpoint secret does not decrypt with WEBHOOK_SECRET_KEY');
@@ -247,7 +252,7 @@ export class Notifier {
 
   private async deadLetter(a: ActionRecord | null, raw: Raw, st: TierState, cls: ErrorClass, code: string, message: string, status: number | null): Promise<Result> {
     const published = await this.d.dlq.sink.publish([
-      { raw: { partition: raw.partition, offset: raw.offset, key: raw.key, value: raw.value, headers: raw.headers } as any, errorClass: cls, errorCode: code, errorMessage: message, attempts: st.tierAttempts, origin: originOf(raw, st, this.now()), failedTopic: raw.topic, tenantId: a?.tenant_id },
+      { raw: { partition: raw.partition, offset: raw.offset, timestamp: raw.timestamp, key: raw.key, value: raw.value, headers: raw.headers } as any, errorClass: cls, errorCode: code, errorMessage: message, attempts: st.tierAttempts, origin: originOf(raw, st, this.now()), failedTopic: raw.topic, tenantId: a?.tenant_id },
     ]);
     await this.d.dlq.recorder.record(published);
     if (a) await this.d.store.markDlq(a, `${cls}:${code}`, status);
@@ -364,7 +369,7 @@ export class Notifier {
             continue;
           }
           payload.resolveOffset(msg.offset);
-          const raw: Raw = { topic, partition: batch.partition, offset: msg.offset, key: msg.key ?? null, value: msg.value ?? null, headers: msg.headers ?? {} };
+          const raw: Raw = { topic, partition: batch.partition, offset: msg.offset, timestamp: msg.timestamp, key: msg.key ?? null, value: msg.value ?? null, headers: msg.headers ?? {} };
           if (due > 0) {
             const t = setTimeout(() => {
               this.delayed.delete(t);
@@ -455,6 +460,11 @@ export class Notifier {
     await this.configConsumer.run({
       eachMessage: async ({ message }: any) => {
         const kind = message.headers?.[HEADER_KIND]?.toString();
+        if (kind === 'shard_map') {
+          // S6-F5 (step 5c): the shard map moved (header version = its epoch)
+          const v = Number(message.headers?.version?.toString());
+          return void this.d.onShardMapChanged?.(Number.isFinite(v) ? v : null);
+        }
         if (kind !== 'endpoint' || !message.value || !this.d.configSerde) return;
         try {
           const e = await this.d.configSerde.decode(message.value);
@@ -494,7 +504,8 @@ const readState = (raw: Raw, tier: number): TierState => (tier > 0 ? readTierSta
 
 /** Where the record was FIRST consumed (kept across tiers), else here and now. */
 function originOf(raw: Raw, st: TierState, now: number): Origin {
-  return st.origin ?? { topic: raw.topic, partition: raw.partition, offset: raw.offset, firstFailedAt: new Date(now).toISOString() };
+  const timestamp = validTimestamp(raw.timestamp);
+  return st.origin ?? { topic: raw.topic, partition: raw.partition, offset: raw.offset, firstFailedAt: new Date(now).toISOString(), ...(timestamp ? { timestamp } : {}) };
 }
 
 function normalize(a: ActionRecord): ActionRecord {

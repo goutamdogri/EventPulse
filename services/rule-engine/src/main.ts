@@ -12,11 +12,15 @@
 // exits the process (a supervisor restarts it as a standby; the new leader re-reads from the saved offsets).
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import pg from 'pg';
+import { createPool } from '@eventpulse/pg';
 import { FaultConfigError, FaultInjector, describeCrash } from '@eventpulse/fault-injector';
 import { ConfigChangedSerde } from '@eventpulse/outbox';
 import { closeRedis, createRedis } from '@eventpulse/redis';
 import { LimiterMetrics, ResilientLimiter, createLimiter } from '@eventpulse/ratelimit';
+import { openRing } from '@eventpulse/redis-ring';
+import { ShardRouter, ShardedTenantDb, SingleTenantDb, openDirectory } from '@eventpulse/shard-router';
+import type { TenantDb } from '@eventpulse/shard-router';
+import { directoryUrlFromEnv } from '@eventpulse/pg';
 import { RecordSerde, RegistryClient, SUBJECT_ACTIONS_PENDING, SUBJECT_AGGREGATES_OUT, latestSchema } from '@eventpulse/schema';
 import { ActionLimiter } from './action-limiter.js';
 import type { ActionRecord } from './actions.js';
@@ -25,6 +29,8 @@ import { loadConfig } from './config.js';
 import { RuleEngine } from './engine.js';
 import { EngineMetrics } from './metrics.js';
 import { LeaderLock, RuleStore } from './store.js';
+import type { EngineStore } from './store.js';
+import { ShardedRuleStore } from './sharded-store.js';
 
 const cfg = loadConfig();
 const log = (s: string) => {
@@ -32,9 +38,15 @@ const log = (s: string) => {
 };
 const faults = new FaultInjector(cfg.faults);
 const metrics = new EngineMetrics();
-const pool = new pg.Pool({ connectionString: cfg.databaseUrl, max: 4, connectionTimeoutMillis: 3_000, idleTimeoutMillis: 30_000, application_name: 'rule-engine' });
-pool.on('error', (e) => console.error('[pg idle client error]', e.message));
-const store = new RuleStore(pool, cfg.topic, (id, why) => console.error(`[rule-engine] rule ${id} does not parse (${why}): not evaluated`));
+const pool = createPool({ url: cfg.databaseUrl, name: 'rule-engine', max: 4 }); // S6-F3: PgBouncer, transaction pool
+const onBadRule = (id: string, why: string) => console.error(`[rule-engine] rule ${id} does not parse (${why}): not evaluated`);
+// S6-F5 (step 5c): rules, alerts, transitions, actions and offsets on the tenants' shards (directory placement);
+// SHARDING=off or no directory = the core database (Stage 5). The leader lock stays on the core database.
+const shardDirectoryUrl = cfg.sharding ? directoryUrlFromEnv(process.env) : undefined;
+const shardDirectory = shardDirectoryUrl ? openDirectory({ url: shardDirectoryUrl, name: 'rule-engine-shards', max: 2 }) : undefined;
+const shardRouter = shardDirectory ? new ShardRouter({ directory: shardDirectory, service: 'rule-engine', credentialsFrom: cfg.databaseUrl, pollMs: cfg.shardMapPollMs, registry: metrics.registry, log }) : undefined;
+const tenantDb: TenantDb = shardRouter ? new ShardedTenantDb(shardRouter) : new SingleTenantDb(pool);
+const store: EngineStore = shardRouter ? new ShardedRuleStore(tenantDb, cfg.topic, onBadRule, () => faults.hit('rule-engine:between-shard-commits')) : new RuleStore(pool, cfg.topic, onBadRule);
 const registry = new RegistryClient({ url: cfg.registryUrl, timeoutMs: 3_000 });
 const serde = new RecordSerde<AggregateRecord>(registry, { subject: SUBJECT_AGGREGATES_OUT, schema: latestSchema(SUBJECT_AGGREGATES_OUT).parsed });
 const configSerde = new ConfigChangedSerde(registry);
@@ -44,11 +56,29 @@ redis?.on('error', () => undefined);
 // S5-F8: actions.pending-value (the writer id is looked up at start; `make schemas` registers it) and the per-tenant
 // action rate limiter: its own hot Redis client with the limiter's timeout budget, policy OPEN (ADR 0016).
 const actionSerde = new RecordSerde<ActionRecord>(registry, { subject: SUBJECT_ACTIONS_PENDING, schema: latestSchema(SUBJECT_ACTIONS_PENDING).parsed });
-const limiterRedis = cfg.actionRateLimit ? createRedis({ ...cfg.redis, commandTimeoutMs: cfg.actionLimiter.timeoutMs }, { profile: 'hot', name: 'rule-engine-actions' }) : null;
+// S6-F5 (step 5a): with REDIS_RINGS=on the buckets (rl:tb:{act:<tenant>}) live on the limiter ring, one breaker per node.
+const limiterRedisCfg = { ...cfg.redis, commandTimeoutMs: cfg.actionLimiter.timeoutMs };
+// S6-F5 (step 5b): memberships from pg-directory (RING_SOURCE=directory, DIRECTORY_URL or derived from DATABASE_URL)
+const ringDirectoryUrl = cfg.rings.source === 'directory' ? directoryUrlFromEnv(process.env) : undefined;
+const ringDirectory = cfg.actionRateLimit && cfg.rings.enabled && ringDirectoryUrl ? openDirectory({ url: ringDirectoryUrl, name: 'rule-engine', max: 1 }) : undefined;
+const limiterRing = cfg.actionRateLimit && cfg.rings.enabled
+  ? openRing({ ringId: 'limiter', config: cfg.rings, base: limiterRedisCfg, profile: 'hot', clientName: 'rule-engine-actions', registry: metrics.registry, log, directory: ringDirectory })
+  : null;
+const limiterRedis = cfg.actionRateLimit && !limiterRing ? createRedis(limiterRedisCfg, { profile: 'hot', name: 'rule-engine-actions' }) : null;
 limiterRedis?.on('error', () => undefined);
 const limiterMetrics = new LimiterMetrics(metrics.registry);
-const actionLimiter = limiterRedis
-  ? new ActionLimiter(new ResilientLimiter(createLimiter('token', { backend: 'redis', redis: limiterRedis, metrics: limiterMetrics }), { ...cfg.actionLimiter, name: 'actions', metrics: limiterMetrics }), pool)
+const limiterBackend = limiterRing?.ring ?? limiterRedis;
+const actionLimiter = limiterBackend
+  ? new ActionLimiter(
+      new ResilientLimiter(createLimiter('token', { backend: 'redis', redis: limiterBackend, metrics: limiterMetrics }), {
+        ...cfg.actionLimiter,
+        name: 'actions',
+        metrics: limiterMetrics,
+        partitionOf: limiterRing ? (k) => limiterRing.ring.nodeFor(k) : undefined,
+      }),
+      // S6-F5: tenant_limits on the tenant's shard (an unplaced tenant reads as none: the default rate)
+      { query: async (sql: string, params?: unknown[]) => tenantDb.read(String(params?.[0]), sql, params ?? [], { route: 'actions.rate', class: 'tolerant' }).catch((e: unknown) => ((e as Error).name === 'NotPlacedError' ? { rows: [], rowCount: 0 } : Promise.reject(e))) } as never,
+    )
   : null;
 const engine = new RuleEngine(cfg, {
   store,
@@ -59,9 +89,11 @@ const engine = new RuleEngine(cfg, {
   redis,
   actions: { outbox: { topic: cfg.actionsTopic, encode: (a) => actionSerde.encode(a) }, allow: (t) => (actionLimiter ? actionLimiter.allow(t) : Promise.resolve(true)) },
   log,
+  onRingChanged: () => void limiterRing?.poll(true),
+  onShardMapChanged: (epoch) => void shardRouter?.onEvent(epoch).catch(() => undefined),
 });
 let stopping = false;
-const lock = new LeaderLock(cfg.databaseUrl, cfg.lockName, (why) => {
+const lock = new LeaderLock(cfg.databaseUrlSession, cfg.lockName, (why) => {
   console.error(`[rule-engine] lost leadership (${why}): exiting`);
   process.exit(1);
 });
@@ -129,6 +161,7 @@ async function becomeLeader() {
         metrics.isLeader.set(1);
         log(`[rule-engine] acquired the lock "${cfg.lockName}"`);
         await actionSerde.init(); // the writer schema id of actions.pending-value (throws if not registered)
+        await shardRouter?.start(); // S6-F5: the shard map before the first rule load (retried by its poll)
         await engine.start();
         return;
       }
@@ -148,6 +181,11 @@ async function shutdown(signal: string) {
   await lock.release();
   if (redis) await closeRedis(redis).catch(() => undefined);
   if (limiterRedis) await closeRedis(limiterRedis).catch(() => undefined);
+  limiterRing?.stop();
+  await limiterRing?.ring.close();
+  await ringDirectory?.o.pool.end().catch(() => undefined);
+  await shardRouter?.stop();
+  await shardDirectory?.o.pool.end().catch(() => undefined);
   await pool.end().catch(() => undefined);
   process.exit(0);
 }

@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@eventpulse/kafka-config": "workspace:*",
+    "@eventpulse/pg": "workspace:*",
     "pg": "^8.23.1"
   }
 }

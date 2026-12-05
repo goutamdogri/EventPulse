@@ -39,11 +39,19 @@ for i in $(seq 1 120); do curl -sf localhost:8081/subjects >/dev/null && break; 
 pnpm --filter @eventpulse/schema build >/dev/null
 node tools/schema-check/src/cli.ts register >/dev/null   # idempotent: the API only looks its schema id up
 scripts/seed-tenants.sh >/dev/null                         # S3-F4: tenants from ingest-api's API_KEYS
+# S6-F5 (step 5b/5c): the shard directory: its migrations, the compose shards, the seed Redis rings, every existing
+# tenant placed on s1 and every API key indexed (idempotent)
+pnpm --filter @eventpulse/pg-migrate -s migrate:shards >/dev/null
+pnpm --filter @eventpulse/pg-migrate -s migrate:directory >/dev/null
+pnpm --filter @eventpulse/shard-migrator -s build:deps >/dev/null
+node --env-file-if-exists=infra/compose/.env tools/shard-migrator/src/cli.ts bootstrap >/dev/null   # S6-F5 5c: + existing tenants on s1, keys indexed
 echo "[4/6] build"
 pnpm --filter @eventpulse/ingest-api build >/dev/null
 pnpm --filter @eventpulse/admin-api --filter @eventpulse/outbox-relay build >/dev/null
 pnpm --filter @eventpulse/sink-clickhouse --filter @eventpulse/processor --filter @eventpulse/query-api build >/dev/null
 pnpm --filter @eventpulse/rule-engine --filter @eventpulse/notifier --filter @eventpulse/webhook-signing build >/dev/null
+pnpm --filter @eventpulse/partition-maint build >/dev/null   # S6-F1
+pnpm --filter @eventpulse/tenant-migrator build >/dev/null   # S6-F6
 
 start() { # name dir port
   (cd "services/$2" && exec node --env-file=.env dist/main.js) >"$RUN/$1.log" 2>&1 &
@@ -57,11 +65,13 @@ start sink-clickhouse sink-clickhouse 8030
 echo "[6/6] ingest-api (:8000)"
 start ingest-api ingest-api 8000
 # S3-F4: tenant config admin API and the outbox relay; S4-F2: the processor; S4-F8: the query API; S5: the rule
-# engine and the notifier (each skipped without its .env).
-for svc in "admin-api 8020" "outbox-relay 8021" "processor 8040" "query-api 8050" "rule-engine 8060" "notifier 8070"; do
+# engine and the notifier; S6-F1: partition-maint; S6-F6: tenant-migrator (each skipped without its .env).
+for svc in "admin-api 8020" "outbox-relay 8021" "processor 8040" "query-api 8050" "rule-engine 8060" "notifier 8070" "partition-maint 8110" "tenant-migrator 8100"; do
   set -- $svc
   if [ -f "services/$1/.env" ]; then echo "[+] $1 (:$2)"; start "$1" "$1" "$2"; else echo "[skip] $1: no services/$1/.env (copy .env.example)"; fi
 done
+# S6-F5 (step 5c): outbox-relay relays the directory and every shard itself (RELAY_SOURCES=directory, one leader per
+# database); the separate directory-relay of step 5b is gone.
 # S5-F8: the webhook simulator for local endpoints (dev only; the notifier needs the dev SSRF settings to reach it)
 if [ "${WEBHOOK_SIM:-1}" != 0 ] && [ "${NODE_ENV:-}" != production ]; then
   echo "[+] webhook-sim (:8090, dev)"

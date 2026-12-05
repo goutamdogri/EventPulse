@@ -1,4 +1,4 @@
-# EventPulse: one entry point for the current pipeline (Stage 4: Stream Processing and Analytics, in progress).
+# EventPulse: one entry point for the current pipeline (Stage 6: Scaling the Data Layer, complete; Stage 4-5 targets kept).
 # `make` or `make help` lists every target.
 
 SHELL := /bin/bash
@@ -81,7 +81,7 @@ define toxi_proxy
 	         -d '{"name":"$(1)","listen":"0.0.0.0:$(2)","upstream":"$(3)","enabled":true}' >/dev/null \
 	       && echo 'toxiproxy: proxy "$(1)" created'; }
 endef
-toxiproxy: ## Create the Toxiproxy proxies if missing: "pg" (:15434), "redis" (:16379), "redis-replica" (:16380), "redis-cache" (:16390), "registry" (:18081), "ch" (:18123), "webhook" (:18090)
+toxiproxy: ## Create the Toxiproxy proxies if missing: "pg" (:15434), "redis" (:16379), "redis-replica" (:16380), "redis-cache" (:16390), "registry" (:18081), "ch" (:18123), "webhook" (:18090); Stage 6: "pg-directory" (:15437), "pgbouncer" (:16432), "pg-replica" (:15436), "pg-shard-2..4" (:15442-4), "redis-rl-1..4" (:16401-4), "redis-cache-1..3" (:16411-3)
 	$(call toxi_proxy,pg,15434,postgres:5432)
 	$(call toxi_proxy,redis,16379,redis:6379)
 	$(call toxi_proxy,redis-replica,16380,redis-replica:6379)
@@ -89,6 +89,19 @@ toxiproxy: ## Create the Toxiproxy proxies if missing: "pg" (:15434), "redis" (:
 	$(call toxi_proxy,registry,18081,host.docker.internal:8081)
 	$(call toxi_proxy,ch,18123,clickhouse:8123)
 	$(call toxi_proxy,webhook,18090,host.docker.internal:8090)
+	$(call toxi_proxy,pg-directory,15437,pg-directory:5432)
+	$(call toxi_proxy,pgbouncer,16432,pgbouncer:6432)
+	$(call toxi_proxy,pg-replica,15436,postgres-replica:5432)
+	$(call toxi_proxy,pg-shard-2,15442,pg-shard-2:5432)
+	$(call toxi_proxy,pg-shard-3,15443,pg-shard-3:5432)
+	$(call toxi_proxy,pg-shard-4,15444,pg-shard-4:5432)
+	$(call toxi_proxy,redis-rl-1,16401,redis-rl-1:6401)
+	$(call toxi_proxy,redis-rl-2,16402,redis-rl-2:6402)
+	$(call toxi_proxy,redis-rl-3,16403,redis-rl-3:6403)
+	$(call toxi_proxy,redis-rl-4,16404,redis-rl-4:6404)
+	$(call toxi_proxy,redis-cache-1,16411,redis-cache-1:6411)
+	$(call toxi_proxy,redis-cache-2,16412,redis-cache-2:6412)
+	$(call toxi_proxy,redis-cache-3,16413,redis-cache-3:6413)
 
 # --- Redis (Stage 5 step 0: "ep-main" = primary + replica + 3 Sentinels; redis-cache = config cache L2) ---
 .PHONY: webhook-security-e2e redis-cli redis-sentinel-info redis-failover redis-failback redis-cache-cli redis-bench redis-test-int cache-test-int cache-e2e ratelimit-e2e limiter-failure-e2e isolation-test seed-isolation-tenants rule-engine-start rules-e2e webhook-sim notifier-start notifier-e2e ratelimit-test-int limiter-bench limiter-bench-smoke
@@ -192,30 +205,12 @@ ch-bench: ## Dashboard query benchmark (the query API's SQL as query_api): p50/p
 	$(CH_ENV) tools/ch-bench/src/cli.ts run --iterations $(or $(ITER),50)
 ch-bench-drop: ## Drop eventpulse_bench (frees the disk of ch-generate)
 	$(CH_ENV) tools/ch-bench/src/cli.ts drop
-# --- Experiment W1: Postgres vs ClickHouse at scale (loadtests/k6/stage-4/W1/README.md) ---
-.PHONY: w1-up w1-run w1-dry w1-chart w1-drop
-w1-up: ## W1: start pg-bench (Postgres with ClickHouse's CPU / memory limits, compose profile w1)
-	COMPOSE_IGNORE_ORPHANS=true $(COMPOSE_RUNTIME) --profile w1 up -d --force-recreate --wait pg-bench
-w1-dry: ## W1: print the plan, disk and time estimate (changes nothing)
-	DRY_RUN=1 loadtests/k6/stage-4/W1/run.sh
-w1-run: ## W1: load + measure every size (asks for sudo once for cold runs; stop the pipeline first). Env: see run.sh
-	@pnpm --filter @eventpulse/clickhouse build >/dev/null
-	loadtests/k6/stage-4/W1/run.sh
-w1-chart: ## W1: charts of a result: make w1-chart NAME=w1-20261202-1300 -> results/NAME/charts/
-	@test -n "$(NAME)" || { echo 'usage: make w1-chart NAME=<results name>'; exit 64; }
-	@S=loadtests/k6/stage-4/W1/results/$(NAME)/summary.tsv; \
-	for m in warm cold; do python3 loadtests/k6/analyze.py chart $$S --where mode=$$m --log --y p50_ms --y p95_ms --y read_rows --y read_bytes --y os_read_bytes --y memory_bytes; done
-w1-drop: ## W1: DESTRUCTIVE: drop eventpulse_w1 (ClickHouse) and pg-bench with its volume (asks first; results stay)
-	@read -r -p "Delete the W1 data (ClickHouse eventpulse_w1 + the pg-bench container and volume)? Type yes: " a && [ "$$a" = yes ] || { echo aborted; exit 1; }
-	@$(CH_EXEC) 'clickhouse-client --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" -q "DROP DATABASE IF EXISTS eventpulse_w1"'
-	$(COMPOSE_RUNTIME) --profile w1 rm -sf pg-bench
-	-docker volume rm eventpulse-w1-pg-data
 
 path-a-backfill: ## One-off: copy events_raw rows older than the Path A views into their targets (refuses a 2nd run)
 	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null
 	$(CH_ENV) tools/agg-compare/src/cli.ts backfill-path-a
 
-# --- Database (db/migrations, through tools/pg-migrate; DATABASE_URL of services/sink-clickhouse/.env[.test]) ---
+# --- Database (db/migrations, through tools/pg-migrate; DATABASE_URL_DIRECT of services/sink-clickhouse/.env[.test]: Postgres itself, never PgBouncer) ---
 .PHONY: migrate migrate-down migrate-test migrate-new
 migrate: ## Apply pending migrations to the dev database (services/sink-clickhouse/.env)
 	$(PGMIGRATE) migrate:up
@@ -226,6 +221,105 @@ migrate-test: ## Apply pending migrations to the test database (services/sink-cl
 migrate-new: ## New migration file: make migrate-new NAME=add_something
 	@test -n "$(NAME)" || { echo "usage: make migrate-new NAME=add_something"; exit 2; }
 	$(PGMIGRATE) migrate:new $(NAME)
+
+# --- Stage 6 data layer (docs/plans/stage-6-server-build-plan.md) ---
+# Three migration sets: core (db/migrations, the targets above), shards (db/shard-migrations, EVERY tenant shard:
+# s1 = core :5434, s2..s4 :5442-5444) and directory (db/directory-migrations, pg-directory :5437).
+.PHONY: migrate-all migrate-all-test migrate-shards migrate-shards-test migrate-directory migrate-directory-test migrate-status psql-core psql-directory psql-shard redis-ring-cli ring ring-show ring-reset redis-ring-int directory-seed directory-seed-test shards-show shard-bootstrap shard-bootstrap-test keys-reconcile migration-int migrate-tenant shard-parity-test sharding-int pgbouncer-admin pgbouncer-pools prom-rules-check prom-rules-test skew-int rebalance-measure rebalance partition-maint-test-int partition-maint-run pg-failover-status pg-failover-promote pg-failover-rebuild pg-failover-drill
+migrate-all: migrate migrate-shards migrate-directory ## Every dev database: core, then every shard, then the directory
+migrate-all-test: migrate-test migrate-shards-test migrate-directory-test ## Every TEST database (eventpulse_test, directory_test)
+migrate-shards: ## db/shard-migrations on every dev shard (s1 = core records the baseline without running it)
+	$(PGMIGRATE) -s migrate:shards
+migrate-shards-test: ## db/shard-migrations on every shard's test database
+	$(PGMIGRATE) -s migrate:shards:test
+migrate-directory: ## db/directory-migrations on pg-directory (directory)
+	$(PGMIGRATE) -s migrate:directory
+migrate-directory-test: ## db/directory-migrations on pg-directory (directory_test)
+	$(PGMIGRATE) -s migrate:directory:test
+migrate-status: ## Applied / pending shard and directory migrations per database (dev)
+	@$(PGMIGRATE) -s migrate:shards:status
+	@$(PGMIGRATE) -s migrate:directory:status
+psql-core: ## psql on the core database (shard s1): make psql-core [DB=eventpulse_test]
+	docker exec -it ep-postgres sh -c 'psql -U "$$POSTGRES_USER" -d $(or $(DB),eventpulse)'
+psql-directory: ## psql on pg-directory: make psql-directory [DB=directory_test]
+	docker exec -it ep-pg-directory sh -c 'psql -U "$$POSTGRES_USER" -d $(or $(DB),directory)'
+psql-shard: ## psql on a shard: make psql-shard N=2 [DB=eventpulse_test] (N=1 is the core database)
+	@test -n "$(N)" || { echo "usage: make psql-shard N=2"; exit 2; }
+	docker exec -it $(if $(filter 1,$(N)),ep-postgres,ep-pg-shard-$(N)) sh -c 'psql -U "$$POSTGRES_USER" -d $(or $(DB),eventpulse)'
+redis-ring-cli: ## redis-cli on a ring node: make redis-ring-cli NODE=rl-2 PORT=6402 (rl-1..4 :6401-4, cache-1..3 :6411-3) [ARGS="info keyspace"]
+	@test -n "$(NODE)" -a -n "$(PORT)" || { echo "usage: make redis-ring-cli NODE=rl-2 PORT=6402"; exit 2; }
+	docker exec -it ep-redis-$(NODE) redis-cli -p $(PORT) $(ARGS)
+SHARD_MIGRATOR := pnpm --filter @eventpulse/shard-migrator -s build:deps >/dev/null && node --env-file-if-exists=infra/compose/.env tools/shard-migrator/src/cli.ts
+ring-show: ## S6-F5: Redis ring memberships (limiter, cache) from the directory, epochs, share of the ring and keys per node [ARGS="--source file"]
+	$(SHARD_MIGRATOR) ring show $(ARGS)
+ring: ## S6-F5: change a ring, e.g. make ring ARGS="add --ring limiter --node redis-rl-4" | "drain --ring limiter --node redis-rl-1 --move --remove" (docs/runbooks/redis-add-node.md)
+	@test -n "$(ARGS)" || { echo 'usage: make ring ARGS="add|remove|drain|move|activate|reweight --ring limiter --node redis-rl-4 ..."'; exit 2; }
+	$(SHARD_MIGRATOR) ring $(ARGS)
+ring-reset: ## S6-F5: rings back to the seed nodes (infra/compose/redis/rings.json) with a newer epoch; running services follow
+	$(SHARD_MIGRATOR) ring reset
+directory-seed: migrate-directory ## S6-F5 (5b): register the compose shards (s1..s3 active, s4 spare) and the seed Redis rings in pg-directory (idempotent; make up does it)
+	$(SHARD_MIGRATOR) directory seed
+directory-seed-test: migrate-directory-test ## The same in directory_test (the sharding suites need it)
+	$(SHARD_MIGRATOR) directory seed --env test
+shards-show: ## S6-F5 (5b): the shard registry, map epoch and tenants per shard [ARGS="--env test"]
+	$(SHARD_MIGRATOR) shards show $(ARGS)
+shard-bootstrap: migrate-directory migrate-shards ## S6-F5 (5c): directory seed + every existing tenant placed on s1 + every API key indexed (idempotent; make up does it)
+	$(SHARD_MIGRATOR) bootstrap
+shard-bootstrap-test: migrate-directory-test migrate-shards-test ## The same for the test databases
+	$(SHARD_MIGRATOR) bootstrap --env test
+migration-int: toxiproxy shard-bootstrap-test ## S6-F6 tenant migration suites (tests/migration): copy, writes during the move, capture-off proof, crash points, lease takeover, abort; writes the migration-int report
+	@mkdir -p $(REPORT_TMP)
+	pnpm --filter @eventpulse/migration-tests test:int $(call json_report,migration-int); $(call stamp,migration-int)
+migrate-tenant: ## S6-F6: plan a tenant migration: make migrate-tenant TENANT=t1 TO=s3 (a running tenant-migrator, :8100, moves it; status: make migrate-tenant-status)
+	@test -n "$(TENANT)" -a -n "$(TO)" || { echo "usage: make migrate-tenant TENANT=t1 TO=s3"; exit 2; }
+	pnpm --filter @eventpulse/tenant-migrator build >/dev/null
+	cd services/tenant-migrator && node --env-file-if-exists=.env dist/cli.js migrate --tenant $(TENANT) --to $(TO)
+migrate-tenant-status: ## S6-F6: active migrations, or one: make migrate-tenant-status [ID=m_...]
+	pnpm --filter @eventpulse/tenant-migrator build >/dev/null
+	cd services/tenant-migrator && node --env-file-if-exists=.env dist/cli.js status $(ID)
+keys-reconcile: ## S6-F5 (5c): api_key_index vs the shards' api_keys, drift repaired (exit 2 when drift was found) [ARGS="--dry-run" / "--env test"]
+	$(SHARD_MIGRATOR) keys reconcile $(ARGS)
+redis-ring-int: toxiproxy ## S6-F5 Redis ring integration tests only (real ring nodes, database 15, Toxiproxy node cut)
+	pnpm --filter @eventpulse/redis-ring --filter @eventpulse/cache --filter @eventpulse/ratelimit build >/dev/null
+	pnpm --filter @eventpulse/sharding-tests test:int test/redis-ring.int-spec.ts
+shard-parity-test: ## Every shard's tenant schema identical (test databases; make migrate-shards-test first)
+	pnpm --filter @eventpulse/sharding-tests test:int test/schema-parity.int-spec.ts
+sharding-int: toxiproxy migrate-test migrate-shards-test shard-bootstrap-test ## Stage 6 integration suites (tests/sharding): shard schema parity, PgBouncer (S6-F3), replica + read routing (S6-F2), partitions (S6-F1), Redis rings + shard directory (S6-F5), hot-tenant salting (S6-F7); writes the sharding-int report
+	@mkdir -p $(REPORT_TMP)
+	pnpm --filter @eventpulse/pg --filter @eventpulse/redis-ring --filter @eventpulse/cache --filter @eventpulse/ratelimit --filter @eventpulse/shard-router --filter @eventpulse/config-invalidator build >/dev/null
+	pnpm --filter @eventpulse/admin-api --filter @eventpulse/outbox-relay --filter @eventpulse/ingest-api build >/dev/null
+	pnpm --filter @eventpulse/sharding-tests test:int $(call json_report,sharding-int); $(call stamp,sharding-int)
+skew-int: shard-bootstrap-test ## S6-F8 skew rules on real traffic (tests/skew): flood tenant over Kafka partitions unsalted / salted, heavy tenant over shards before / after its move; Prometheus evaluates the rules' expressions (scrape job eventpulse-test); writes docs/generated/skew.json
+	@mkdir -p $(REPORT_TMP)
+	pnpm --filter @eventpulse/pg --filter @eventpulse/shard-router --filter @eventpulse/outbox --filter @eventpulse/schema --filter @eventpulse/kafka-config build >/dev/null
+	pnpm --filter @eventpulse/ingest-api build >/dev/null
+	pnpm --filter @eventpulse/skew-tests test:int $(call json_report,skew-int); $(call stamp,skew-int)
+rebalance-measure: ## S6-F9 measured rebalance on the DEV stack: add shard s4 then drain it under load (migrator killed midway) -> docs/generated/rebalance.json + docs/reports/stage-6-rebalance.md [SHORT=1] (ports 8000/8020/8100 must be free)
+	pnpm --filter @eventpulse/rebalance-report -s build:deps >/dev/null
+	$(if $(SHORT),SHORT=1) node --env-file-if-exists=infra/compose/.env tools/rebalance-report/src/cli.ts $(ARGS)
+rebalance: ## S6-F9 rebalance plans: make rebalance ARGS="add-shard --shard s4 [--batch 5 --parallel 2 --prefix x]" | ARGS="show" | ARGS="pause|resume|abort|wait --plan rb_..." (a running tenant-migrator executes them)
+	$(SHARD_MIGRATOR) rebalance $(ARGS)
+pgbouncer-admin: ## PgBouncer admin console (:6432/pgbouncer): make pgbouncer-admin [ARGS="SHOW POOLS"] (SHOW CLIENTS|SERVERS|STATS|CONFIG, RELOAD, PAUSE db)
+	docker exec -it ep-pgbouncer sh -c 'PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1 -p 6432 -U "$$POSTGRES_USER" pgbouncer $(if $(ARGS),-c "$(ARGS)")'
+pgbouncer-pools: ## PgBouncer pools at a glance: clients active/waiting, server connections per database
+	@docker exec ep-pgbouncer sh -c 'PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1 -p 6432 -U "$$POSTGRES_USER" pgbouncer -c "SHOW POOLS"'
+prom-rules-check: ## promtool check rules on infra/compose/prometheus/rules (inside the Prometheus container)
+	docker exec ep-prometheus sh -c 'promtool check rules /etc/prometheus/rules/*.yml'
+prom-rules-test: ## promtool unit tests of the alert and recording rules (infra/compose/prometheus/tests/*.test.yml)
+	docker run --rm -v "$(CURDIR)/infra/compose/prometheus:/w:ro" --entrypoint promtool prom/prometheus:v3.15.0 test rules $$(cd infra/compose/prometheus && ls tests/*.test.yml | sed 's|^|/w/|')
+partition-maint-test-int: ## partition-maint integration tests (S6-F1): create ahead, retention, safety, DEFAULT repair, lock_timeout, on throw-away tables of the test database
+	pnpm --filter @eventpulse/partition-maint build >/dev/null
+	pnpm --filter @eventpulse/partition-maint test:integration
+partition-maint-run: ## One partition-maint pass now (the running service, :8110) and its report
+	@curl -sf -X POST localhost:8110/debug/run | python3 -m json.tool
+pg-failover-status: ## Core pair: which node the directory marks primary, each node's role, streaming state and lag, PgBouncer's core hosts
+	scripts/pg-failover.sh status
+pg-failover-promote: ## FENCE the core primary (stop it) and promote the standby; repoint PgBouncer (S6-F2, docs/runbooks/failover.md)
+	scripts/pg-failover.sh promote
+pg-failover-rebuild: ## Rejoin the fenced old primary as a standby of the new one (pg_rewind)
+	scripts/pg-failover.sh rebuild-replica
+pg-failover-drill: ## Scripted drill: promote, writes through PgBouncer, old primary refuses to start, rewind, failback, rewind
+	scripts/pg-failover.sh drill
 
 # --- Schemas (S3-F7: schemas/, tools/schema-check, Schema Registry on :8081) ---
 .PHONY: schemas schema-check schema-check-against schema-fixtures
@@ -316,7 +410,7 @@ test-e2e-ch: toxiproxy migrate-test ch-migrate-test ## Only the sink-clickhouse 
 stream-test: ## Stream unit + property tests (tests/stream: golden through the engine, bounded-disorder property; G11, G13); writes the stream-unit report
 	@mkdir -p $(REPORT_TMP)
 	$(STREAM) test $(call json_report,stream-unit); $(call stamp,stream-unit)
-stream-e2e: migrate-test ch-migrate-test ## Stream e2e (golden, late, emission, duplicates, replay, recovery, atomicity, freshness; G11-G18) + the processor's checkpoint integration tests; writes stream-e2e, processor-int, then embeds the freshness numbers
+stream-e2e: migrate-test ch-migrate-test ## Stream e2e (golden, late, emission, duplicates, replay, recovery, atomicity, freshness; G11-G18; S6-F7 golden with salting K=1..16, ordering) + the processor's checkpoint integration tests; writes stream-e2e, processor-int, then embeds the freshness numbers
 	@mkdir -p $(REPORT_TMP)
 	$(PROC) test:integration $(call json_report,processor-int); $(call stamp,processor-int)
 	$(STREAM) test:e2e $(call json_report,stream-e2e); $(call stamp,stream-e2e)
@@ -332,9 +426,13 @@ stage5-unit: ## Stage 5 unit tables that prove guarantees (G19 limiter propertie
 	pnpm --filter @eventpulse/ratelimit --filter @eventpulse/ssrf-guard build >/dev/null
 	pnpm --filter @eventpulse/ratelimit test $(call json_report,ratelimit-unit); $(call stamp,ratelimit-unit)
 	pnpm --filter @eventpulse/ssrf-guard test $(call json_report,ssrf-guard-unit); $(call stamp,ssrf-guard-unit)
-test-all: test stream-test stage5-unit test-e2e stream-e2e correctness ## Everything above, in order (Stage 5: + rules-e2e, isolation-e2e SHORT=1), then guarantees
+test-all: test stream-test stage5-unit test-e2e stream-e2e correctness ## Everything above, in order (Stage 5: + rules-e2e, isolation-e2e SHORT=1; Stage 6: + sharding-int, migration-int, skew-int, prom-rules-test), then guarantees
 	$(MAKE) rules-e2e
 	$(MAKE) isolation-e2e SHORT=1
+	$(MAKE) sharding-int
+	$(MAKE) migration-int
+	$(MAKE) skew-int
+	$(MAKE) prom-rules-test
 	$(MAKE) guarantees
 guarantees: ## Every claim of docs/delivery-guarantees.md proved by a passing, current test; crash matrix complete; no Postgres events outside the archive (what CI runs)
 	pnpm --filter @eventpulse/fault-injector build >/dev/null

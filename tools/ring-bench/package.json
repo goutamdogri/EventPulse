@@ -1,0 +1,21 @@
+{
+  "name": "@eventpulse/ring-bench",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 6 (S6-F4, step 4b): hash ring benchmark: key movement (ring vs modulo vs rendezvous), vnode sweep, weights, hash quality -> docs/generated/ring-bench.json.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "bench": "node src/cli.ts",
+    "pretest": "pnpm --filter @eventpulse/hashring build",
+    "test": "node src/cli.ts all --smoke",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@eventpulse/hashring": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3"
+  }
+}

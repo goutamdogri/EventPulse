@@ -1,0 +1,36 @@
+{
+  "name": "@eventpulse/sharding-tests",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 6 data-layer suites: shard schema parity (step 0), PgBouncer compatibility and lint (step 1); replica, read routing, partitioning, Redis rings (step 5a); shard routing comes with its step.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "test:int": "node --env-file-if-exists=../../infra/compose/.env node_modules/vitest/vitest.mjs run --config ./vitest.config.int.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@eventpulse/cache": "workspace:*",
+    "@eventpulse/config-invalidator": "workspace:*",
+    "@eventpulse/hashring": "workspace:*",
+    "@eventpulse/kafka-config": "workspace:*",
+    "@eventpulse/outbox": "workspace:*",
+    "@eventpulse/pg": "workspace:*",
+    "@eventpulse/pg-migrate": "workspace:*",
+    "@eventpulse/ratelimit": "workspace:*",
+    "@eventpulse/redis": "workspace:*",
+    "@eventpulse/redis-ring": "workspace:*",
+    "@eventpulse/schema": "workspace:*",
+    "@eventpulse/shard-router": "workspace:*",
+    "@eventpulse/sink-common": "workspace:*",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@prometheus-io/client": "^0.16.1",
+    "@types/node": "^24.19.2",
+    "@types/pg": "^8.23.1",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

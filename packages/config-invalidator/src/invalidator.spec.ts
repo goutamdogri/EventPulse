@@ -30,7 +30,7 @@ const ev = (o: Partial<DecodedConfigChanged>): DecodedConfigChanged => ({
   ...o,
 });
 
-function make(decode: (b: Buffer) => Promise<DecodedConfigChanged>) {
+function make(decode: (b: Buffer) => Promise<DecodedConfigChanged>, onDirectory?: (kind: string, epoch: number | null, ringId: string | null) => void) {
   const cfg = new Spy();
   const key = new Spy();
   const endpoint = new Spy();
@@ -44,12 +44,30 @@ function make(decode: (b: Buffer) => Promise<DecodedConfigChanged>) {
     maxGapMs: 30_000,
     probeIntervalMs: 1_000,
     metrics: new InvalidationMetrics(reg),
+    onDirectory,
   });
   return { inv, cfg, key, endpoint, reg };
 }
 const msg = (headers: Record<string, string> = {}) => ({ key: Buffer.from('acme'), value: Buffer.from('x'), headers: Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, Buffer.from(v)])) });
 
 describe('ConfigInvalidator.handle', () => {
+  it('S6-F5: directory kinds go to onDirectory (epoch, ring id), never invalidate a tenant, decoded or not', async () => {
+    const seen: unknown[] = [];
+    const t = make(async () => ev({ kind: 'ring', tenantId: '__directory__', version: 41, entityId: 'limiter', entityVersion: 5 }), (...a) => void seen.push(a));
+    expect(await t.inv.handle(msg())).toBe('applied');
+    const u = make(async () => {
+      throw new Error('registry unavailable');
+    }, (...a) => void seen.push(a));
+    expect(await u.inv.handle({ ...msg({ kind: 'shard_map', version: '42' }), key: Buffer.from('__directory__') })).toBe('fallback');
+    expect(seen).toEqual([['ring', 41, 'limiter'], ['shard_map', 42, null]]);
+    expect([t.cfg.calls, t.key.calls, u.cfg.calls, u.key.calls].every((c) => c.length === 0)).toBe(true);
+    // a failing hook is logged, never thrown (the poll catches up)
+    const w = make(async () => ev({ kind: 'shard_map', tenantId: '__directory__' }), () => {
+      throw new Error('boom');
+    });
+    expect(await w.inv.handle(msg())).toBe('applied');
+  });
+
   it.each([
     ['tenant_config', { cfg: [['acme', 7]], key: [], endpoint: [] }],
     ['limits', { cfg: [['acme', 7]], key: [], endpoint: [] }],

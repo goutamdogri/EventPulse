@@ -1,0 +1,26 @@
+{
+  "name": "@eventpulse/skew-tests",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 6 step 8 (S6-F8): skew rules and alerts evaluated by the real Prometheus on real traffic (a flood tenant over Kafka partitions, salted and not; uneven load over Postgres shards, before and after moving the heavy tenant).",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "test:int": "node --env-file-if-exists=../../infra/compose/.env node_modules/vitest/vitest.mjs run --config ./vitest.config.int.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@eventpulse/kafka-config": "workspace:*",
+    "@eventpulse/outbox": "workspace:*",
+    "@eventpulse/schema": "workspace:*",
+    "@eventpulse/shard-router": "workspace:*",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@prometheus-io/client": "^0.16.1",
+    "@types/node": "^24.19.2",
+    "@types/pg": "^8.23.1",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

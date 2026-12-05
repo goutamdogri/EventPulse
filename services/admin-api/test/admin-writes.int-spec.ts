@@ -1,6 +1,7 @@
 // S5-F6 against the Postgres test database: every admin write is ONE transaction with exactly one outbox row per
 // announced change, the event's version is tenants.config_version, If-Match / limits / references are enforced,
 // a failure before COMMIT leaves nothing behind, and secrets are returned once.
+import { DirectoryService } from '../src/directory/directory.service.js';
 import { randomUUID } from 'node:crypto';
 import { Test } from '@nestjs/testing';
 import type { NestExpressApplication } from '@nestjs/platform-express';
@@ -35,6 +36,8 @@ describe('admin writes: transaction + outbox (S5-F6)', () => {
 
   async function newTenant(): Promise<string> {
     const t = `int_${randomUUID().slice(0, 8)}`;
+    // S6-F5: placed on s1 (the core database this suite reads directly); every shard is covered by tests/sharding routing
+    await app.get(DirectoryService).store?.placeTenant(t, 's1', 'int-test');
     await pool.query('INSERT INTO tenants (tenant_id, name) VALUES ($1, $1)', [t]);
     tenants.push(t);
     return t;

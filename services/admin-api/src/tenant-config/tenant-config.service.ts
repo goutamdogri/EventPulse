@@ -13,9 +13,9 @@
 //
 // No-op PUT (same config as stored): still a new version and a new event. Simpler than comparing documents, and
 // harmless: consumers apply the same snapshot again. The version then counts accepted PUTs, not distinct configs.
+import { TENANT_DB, adminRead } from '../common/reads.js';
+import type { TenantDb } from '@eventpulse/shard-router';
 import { Inject, Injectable, NotFoundException, PreconditionFailedException } from '@nestjs/common';
-import type { Pool } from 'pg';
-import { PG_POOL } from '../db.module.js';
 import { TenantWriteService } from '../common/tenant-write.service.js';
 import { ifMatchOk } from './if-match.js';
 import type { IfMatch } from './if-match.js';
@@ -43,15 +43,15 @@ export const UPSERT_SQL = `
 @Injectable()
 export class TenantConfigService {
   constructor(
-    @Inject(PG_POOL) private readonly pool: Pool,
+    @Inject(TENANT_DB) private readonly db: TenantDb,
     private readonly writer: TenantWriteService,
   ) {}
 
   async get(tenantId: string): Promise<TenantConfigView> {
-    const r = await this.pool.query(
+    const r = await this.db.read(
+      tenantId,
       'SELECT t.tenant_id, c.config, c.version, c.updated_at FROM tenants t LEFT JOIN tenant_config c USING (tenant_id) WHERE t.tenant_id = $1',
-      [tenantId],
-    );
+      [tenantId], { route: 'tenant_config.get', class: adminRead() });
     if (r.rowCount === 0) throw new NotFoundException(`unknown tenant ${tenantId}`);
     const row = r.rows[0];
     return { tenant_id: tenantId, config: row.config ?? {}, version: Number(row.version ?? 0), updated_at: row.updated_at?.toISOString() ?? null };

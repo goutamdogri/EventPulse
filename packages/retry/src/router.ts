@@ -25,6 +25,8 @@ export const RETRY_HEADERS = {
   originalPartition: 'retry.original_partition',
   originalOffset: 'retry.original_offset',
   firstFailedAt: 'retry.first_failed_at',
+  /** S6-F1: Kafka timestamp (ms) of the SOURCE record: dlq_meta's partition key, deterministic. */
+  originalTimestamp: 'retry.original_timestamp',
   lastErrorClass: 'retry.last_error_class',
   lastErrorCode: 'retry.last_error_code',
   lastErrorMessage: 'retry.last_error_message',
@@ -44,6 +46,12 @@ export interface Origin {
   offset: string;
   /** ISO time of the first failure. */
   firstFailedAt: string;
+  /**
+   * S6-F1: Kafka timestamp (epoch ms, as Kafka gives it) of the SOURCE record. dlq_meta is partitioned by it: the same
+   * source record always has the same timestamp, so its dead letters always hit the same unique row. Absent for
+   * records routed before Stage 6 (dlq_meta then falls back to firstFailedAt).
+   */
+  timestamp?: string;
 }
 
 export interface Failure {
@@ -96,6 +104,7 @@ export function retryHeaders(original: Record<string, unknown> | undefined, r: E
     [RETRY_HEADERS.originalPartition]: String(origin.partition),
     [RETRY_HEADERS.originalOffset]: origin.offset,
     [RETRY_HEADERS.firstFailedAt]: origin.firstFailedAt,
+    ...(origin.timestamp ? { [RETRY_HEADERS.originalTimestamp]: origin.timestamp } : {}),
     [RETRY_HEADERS.lastErrorClass]: f.errorClass,
     [RETRY_HEADERS.lastErrorCode]: f.errorCode,
     [RETRY_HEADERS.lastErrorMessage]: truncate(f.errorMessage, 1024),
@@ -123,9 +132,15 @@ export function parseRetryHeaders(h: Record<string, unknown> | undefined): Retry
   const partition = Number(header(h, RETRY_HEADERS.originalPartition));
   const offset = header(h, RETRY_HEADERS.originalOffset);
   const firstFailedAt = header(h, RETRY_HEADERS.firstFailedAt);
+  const timestamp = validTimestamp(header(h, RETRY_HEADERS.originalTimestamp));
   return {
     attempt: Number.isInteger(attempt) && attempt >= 1 ? attempt : 1,
     notBefore: Number.isFinite(notBefore) ? notBefore : 0,
-    origin: topic && Number.isInteger(partition) && offset && firstFailedAt ? { topic, partition, offset, firstFailedAt } : null,
+    origin: topic && Number.isInteger(partition) && offset && firstFailedAt ? { topic, partition, offset, firstFailedAt, ...(timestamp ? { timestamp } : {}) } : null,
   };
+}
+
+/** A Kafka timestamp header (epoch ms, digits only), else undefined. */
+export function validTimestamp(v: string | undefined | null): string | undefined {
+  return v && /^\d{1,15}$/.test(v) ? v : undefined;
 }

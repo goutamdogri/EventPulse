@@ -4,7 +4,9 @@
 //     -> Assembler (tenant windows, latest version per src_partition) + EvalWatermark
 //     -> tick: Evaluator walks every rule over its closed windows (packages/rules state machine)
 //     -> one Postgres transaction: alert_transitions (new ones) + alerts rows        [crash: after-eval-before-tx]
-//     -> retire the closed windows; save offsets up to the low water                 [crash: after-tx-before-offset]
+//        S6-F5 (step 5c): one transaction PER SHARD (the tenant's placement), each with that shard's offsets
+//        (the low water once the closed windows are retired)                         [crash: between-shard-commits]
+//     -> retire the closed windows                                                   [crash: after-tx-before-offset]
 //     -> Redis mirror (best effort)                                                  [crash: after-offset]
 //   config.changed (kind=rule) -> reload that rule; a full reload every RULE_FULL_RELOAD_MS
 //
@@ -26,13 +28,14 @@ import type { StateWrite, TenantTransition } from './evaluator.js';
 import type { EngineConfig } from './config.js';
 import type { EngineMetrics } from './metrics.js';
 import { StateConflictError } from './store.js';
-import type { ActionOutbox, PersistResult, RuleStore } from './store.js';
+import type { ActionOutbox, EngineStore, PersistResult } from './store.js';
 import { planActions } from './actions.js';
 
 type TopicPartition = { topic: string; partition: number; offset?: number };
 
 export interface EngineDeps {
-  store: RuleStore;
+  /** RuleStore (one database) or ShardedRuleStore (S6-F5: the shards). */
+  store: EngineStore;
   metrics: EngineMetrics;
   faults: FaultInjector;
   serde: RecordSerde<AggregateRecord>;
@@ -42,6 +45,10 @@ export interface EngineDeps {
   actions: { outbox: ActionOutbox; allow(tenant: string): Promise<boolean> } | null;
   log: (s: string) => void;
   now?: () => number;
+  /** S6-F5: config.changed kind=ring (its Kafka header): the action limiter's ring follower re-reads the directory now. */
+  onRingChanged?: () => void;
+  /** S6-F5 (step 5c): config.changed kind=shard_map (header version = the map epoch): the shard router refreshes. */
+  onShardMapChanged?: (epoch: number | null) => void;
 }
 
 export class RuleEngine {
@@ -189,6 +196,11 @@ export class RuleEngine {
     await this.configConsumer.run({
       eachMessage: async ({ message }: any) => {
         const kind = message.headers?.[HEADER_KIND]?.toString();
+        if (kind === 'ring') return this.d.onRingChanged?.(); // S6-F5: the directory's ring change, no decoding needed
+        if (kind === 'shard_map') {
+          const v = Number(message.headers?.version?.toString());
+          return this.d.onShardMapChanged?.(Number.isFinite(v) ? v : null);
+        }
         if (kind !== undefined && kind !== 'rule') return; // skip without decoding
         if (!message.value) return;
         let e;
@@ -248,8 +260,10 @@ export class RuleEngine {
     const res = this.evaluator.tick(this.asm, evalWm);
     if (res.transitions.length > 0 || res.writes.length > 0) this.d.faults.hit('rule-engine:after-eval-before-tx', { rows: res.transitions.length });
     let inserted: TenantTransition[];
+    const closed = this.evaluator.closedForRetire(evalWm);
+    const offsets = this.offsetsToSave(closed);
     try {
-      inserted = (await this.write(res.transitions, res.writes)).transitions;
+      inserted = (await this.write(res.transitions, res.writes, offsets)).transitions;
     } catch (e) {
       if (e instanceof StateConflictError) {
         this.counts.conflicts++;
@@ -273,10 +287,14 @@ export class RuleEngine {
       const closedAt = this.wmHistory.find((h) => h.wm >= end + this.cfg.graceMs)?.at ?? now;
       this.d.metrics.evaluationLag.labels('watermark').observe(Math.max(0, now - closedAt) / 1000);
     }
-    this.asm.retire(this.evaluator.closedForRetire(evalWm));
+    this.asm.retire(closed, (w) => {
+      const cls = w.partials > 1 ? 'hot' : 'normal';
+      this.d.metrics.partialsPerWindow.labels(cls).observe(w.partials);
+      if (w.mergeLagMs !== null) this.d.metrics.mergeLag.labels(cls).observe(w.mergeLagMs / 1000);
+    });
     this.d.metrics.openWindows.set(this.asm.openWindows);
     if (res.transitions.length > 0 || res.writes.length > 0) this.d.faults.hit('rule-engine:after-tx-before-offset', { rows: inserted.length });
-    if (await this.saveOffsets()) this.d.faults.hit('rule-engine:after-offset');
+    if (this.offsetsSaved(offsets)) this.d.faults.hit('rule-engine:after-offset');
     await this.mirror(res.writes);
   }
 
@@ -284,10 +302,10 @@ export class RuleEngine {
    * One transaction for transitions, states and (S5-F8) the actions of the FIRING / RESOLVED ones with their outbox
    * rows. The action rate is decided before (Redis); only NEW transitions get an action row (store.persist).
    */
-  private async write(transitions: TenantTransition[], writes: StateWrite[]): Promise<PersistResult> {
+  private async write(transitions: TenantTransition[], writes: StateWrite[], offsets: Map<number, bigint>): Promise<PersistResult> {
     const a = this.d.actions;
     const planned = a ? await planActions(transitions, (t) => a.allow(t), this.now()) : [];
-    const r = await this.d.store.persist(transitions, writes, planned, a?.outbox, () => this.d.faults.hit('rule-engine:after-tx-before-commit', { rows: transitions.length }));
+    const r = await this.d.store.persist(transitions, writes, planned, a?.outbox, () => this.d.faults.hit('rule-engine:after-tx-before-commit', { rows: transitions.length }), offsets);
     const m = this.d.metrics;
     if (r.actions.pending.length > 0) m.actions.labels('pending').inc(r.actions.pending.length);
     if (r.actions.storm.length > 0) m.actions.labels('storm').inc(r.actions.storm.length);
@@ -304,21 +322,26 @@ export class RuleEngine {
     for (const t of inserted) this.d.metrics.transitions.labels(t.transition).inc();
   }
 
-  /** Offsets up to the low water of each assigned partition; true when something was saved. */
-  private async saveOffsets(): Promise<boolean> {
+  /**
+   * The offsets this tick saves: per assigned partition, the low water once the closed windows are retired (or the
+   * position when nothing is open), when it moved. Written INSIDE the tick's transaction(s) (S6-F5 step 5c).
+   */
+  private offsetsToSave(closed: (series: string, start: number, end: number) => boolean): Map<number, bigint> {
     const out = new Map<number, bigint>();
     for (const p of this.assigned) {
-      const lw = this.asm.lowWater(p);
-      const pos = this.positions.get(p);
-      const next = lw ?? pos;
+      const lw = this.asm.lowWaterAfter(p, closed);
+      const next = lw ?? this.positions.get(p);
       if (next === undefined) continue;
       if (this.savedOffsets.get(p) === next) continue;
       out.set(p, next);
     }
+    return out;
+  }
+
+  /** After the tick committed: remember the offsets; Kafka's group offsets for lag monitoring only. */
+  private offsetsSaved(out: Map<number, bigint>): boolean {
     if (out.size === 0) return false;
-    await this.d.store.saveOffsets(out);
     for (const [p, o] of out) this.savedOffsets.set(p, o);
-    // Kafka's own group offsets: lag monitoring only (Postgres is what a restart uses).
     if (this.consumer) {
       void Promise.resolve(this.consumer.commitOffsets([...out].map(([partition, offset]) => ({ topic: this.cfg.topic, partition, offset: String(offset) })))).catch(() => undefined);
     }
@@ -341,7 +364,7 @@ export class RuleEngine {
   private async applyChange(transitions: TenantTransition[], writes: StateWrite[]): Promise<void> {
     if (transitions.length === 0 && writes.length === 0) return;
     try {
-      const r = await this.write(transitions, writes);
+      const r = await this.write(transitions, writes, new Map()); // a rule change: no offsets move
       this.evaluator.markPersisted(writes);
       this.countTransitions(r.transitions);
       await this.mirror(writes);

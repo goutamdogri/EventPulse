@@ -22,5 +22,10 @@
     "pg": "^8.23.1",
     "typescript": "^6.0.3",
     "vitest": "^4.1.12"
+  },
+  "dependencies": {
+    "@eventpulse/pg": "workspace:*",
+    "@eventpulse/shard-router": "workspace:*",
+    "@eventpulse/tenant-auth": "workspace:*"
   }
 }

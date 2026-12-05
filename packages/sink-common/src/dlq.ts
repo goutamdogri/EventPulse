@@ -12,7 +12,7 @@
 import type { Pool } from 'pg';
 import { createKafka } from '@eventpulse/kafka-config';
 import type { KafkaClientConfig, Producer } from '@eventpulse/kafka-config';
-import { DLQ_HEADERS, originalHeaders, truncate } from '@eventpulse/retry';
+import { DLQ_HEADERS, originalHeaders, truncate, validTimestamp } from '@eventpulse/retry';
 import type { ErrorClass, Headers, Origin } from '@eventpulse/retry';
 import type { RawMessage } from './parse.js';
 
@@ -40,7 +40,17 @@ export interface DlqContext {
 export { DLQ_HEADERS };
 
 export function originOf(d: DeadLetter, ctx: DlqContext, now: Date): Origin {
-  return d.origin ?? { topic: ctx.sourceTopic, partition: d.raw.partition, offset: d.raw.offset, firstFailedAt: now.toISOString() };
+  const timestamp = validTimestamp(d.raw.timestamp);
+  return d.origin ?? { topic: ctx.sourceTopic, partition: d.raw.partition, offset: d.raw.offset, firstFailedAt: now.toISOString(), ...(timestamp ? { timestamp } : {}) };
+}
+
+/**
+ * S6-F1: dlq_meta.source_ts, the partition key: the source record's Kafka timestamp (the same on every dead letter of
+ * that record, so the unique row is always hit), else (a record routed before Stage 6) the first failure time.
+ */
+export function sourceTs(origin: Origin): string {
+  const t = validTimestamp(origin.timestamp);
+  return t ? new Date(Number(t)).toISOString() : origin.firstFailedAt;
 }
 
 /** One DLQ record. headers: the original ones (any name, replay.* included) + the dlq.* set. */
@@ -68,6 +78,7 @@ export function toDlqMessage(d: DeadLetter, ctx: DlqContext, now = new Date()): 
       [DLQ_HEADERS.errorMessage]: truncate(d.errorMessage, 1024),
       [DLQ_HEADERS.attempts]: String(d.attempts),
       [DLQ_HEADERS.firstFailedAt]: origin.firstFailedAt,
+      ...(origin.timestamp ? { [DLQ_HEADERS.originalTimestamp]: origin.timestamp } : {}),
       [DLQ_HEADERS.failedAt]: now.toISOString(),
     },
   };
@@ -140,10 +151,11 @@ export class DlqPublisher implements DlqSink {
 
 export const DLQ_META_INSERT = `
   INSERT INTO dlq_meta (source_topic, source_partition, source_offset, failed_topic, dlq_topic, dlq_partition, dlq_offset,
-                        tenant_id, event_id, error_class, error_code, error_message, attempts, first_failed_at, last_failed_at)
+                        tenant_id, event_id, error_class, error_code, error_message, attempts, first_failed_at, last_failed_at, source_ts)
   SELECT * FROM unnest($1::text[], $2::int[], $3::bigint[], $4::text[], $5::text[], $6::int[], $7::bigint[],
-                       $8::text[], $9::uuid[], $10::text[], $11::text[], $12::text[], $13::int[], $14::timestamptz[], $15::timestamptz[])
-  ON CONFLICT (source_topic, source_partition, source_offset) DO NOTHING
+                       $8::text[], $9::uuid[], $10::text[], $11::text[], $12::text[], $13::int[], $14::timestamptz[], $15::timestamptz[],
+                       $16::timestamptz[])
+  ON CONFLICT (source_topic, source_partition, source_offset, source_ts) DO NOTHING
   RETURNING id`;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -165,6 +177,7 @@ export function dlqMetaColumns(ps: PublishedLetter[]): unknown[][] {
     ps.map((p) => p.letter.attempts),
     ps.map((p) => p.origin.firstFailedAt),
     ps.map((p) => p.failedAt.toISOString()),
+    ps.map((p) => sourceTs(p.origin)),
   ];
 }
 

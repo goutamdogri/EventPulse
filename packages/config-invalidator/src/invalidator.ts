@@ -21,7 +21,8 @@
 import { hostname } from 'node:os';
 import { RdKafkaErrors, configInvalidationGroup, createKafka } from '@eventpulse/kafka-config';
 import type { Consumer, KafkaClientConfig } from '@eventpulse/kafka-config';
-import { HEADER_KIND, HEADER_VERSION } from '@eventpulse/outbox';
+import { HEADER_KIND, HEADER_VERSION, isDirectoryKind } from '@eventpulse/outbox';
+import type { DirectoryKind } from '@eventpulse/outbox';
 import type { DecodedConfigChanged } from '@eventpulse/outbox';
 import { GapTracker } from './gap.js';
 import type { InvalidationMetrics } from './metrics.js';
@@ -53,6 +54,11 @@ export interface ConfigInvalidatorOptions {
   metrics?: InvalidationMetrics;
   log?: (line: string) => void;
   now?: () => number;
+  /**
+   * S6-F5 (step 5b): a directory event (kind shard_map | ring, epoch = the shard map epoch; for ring also the ring id).
+   * The shard router and the Redis ring followers refresh on it; nothing is invalidated.
+   */
+  onDirectory?: (kind: DirectoryKind, epoch: number | null, ringId: string | null) => void | Promise<void>;
   /**
    * stop() waits at most this long for the consumer to leave its group (default 250 ms). The group commits nothing
    * and is never reused, so abandoning it is harmless (the broker drops the member after its session timeout); an
@@ -105,6 +111,10 @@ export class ConfigInvalidator {
     } catch (err) {
       const kind = header(m.headers, HEADER_KIND) ?? 'tenant_config';
       const version = Number(header(m.headers, HEADER_VERSION));
+      if (isDirectoryKind(kind)) {
+        await this.directory(kind, Number.isFinite(version) ? version : null, null);
+        return this.outcome(kind, 'fallback');
+      }
       const tenant = m.key === null ? null : Buffer.isBuffer(m.key) ? m.key.toString('utf8') : m.key;
       if (tenant && kind !== 'rule' && kind !== 'api_key') await t.cfg?.invalidate(tenant, Number.isFinite(version) ? version : null);
       if (kind === 'endpoint') t.endpoint?.clearL1();
@@ -113,6 +123,10 @@ export class ConfigInvalidator {
       return this.outcome(kind, 'fallback');
     }
     this.o.metrics?.lag.labels(e.kind).observe(Math.max(0, this.now() - e.changedAt.getTime()) / 1000);
+    if (isDirectoryKind(e.kind)) {
+      await this.directory(e.kind, e.version, e.kind === 'ring' ? e.entityId : null);
+      return this.outcome(e.kind, 'applied');
+    }
     switch (e.kind) {
       case 'tenant_config':
       case 'limits':
@@ -128,6 +142,14 @@ export class ConfigInvalidator {
         return this.outcome(e.kind, 'applied');
       default:
         return this.outcome(e.kind, 'ignored');
+    }
+  }
+
+  private async directory(kind: DirectoryKind, epoch: number | null, ringId: string | null): Promise<void> {
+    try {
+      await this.o.onDirectory?.(kind, epoch, ringId);
+    } catch (e) {
+      this.o.log?.(`[config-invalidator] directory event ${kind} epoch ${epoch} not applied: ${(e as Error).message} (the poll catches up)`);
     }
   }
 

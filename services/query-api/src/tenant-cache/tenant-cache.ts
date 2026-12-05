@@ -18,6 +18,7 @@ export function createTenantCaches(cfg: AppConfig, m: QueryMetrics): TenantCache
   return new TenantCaches({
     service: 'query-api',
     databaseUrl: cfg.auth.databaseUrl,
+    readRouting: cfg.auth.readRouting, // S6-F2
     pgPoolMax: cfg.cache.pgPoolMax,
     authSource: cfg.auth.source,
     apiKeys: cfg.auth.apiKeys,
@@ -28,6 +29,8 @@ export function createTenantCaches(cfg: AppConfig, m: QueryMetrics): TenantCache
     kafka: cfg.cache.kafka,
     schemaRegistry: cfg.cache.schemaRegistry,
     registry: m.registry,
+    rings: cfg.rings,
+    sharding: cfg.sharding, // S6-F5 (step 5c): tenant reads on the shards
     log: (l) => log.log(l),
   });
 }
@@ -35,8 +38,8 @@ export function createTenantCaches(cfg: AppConfig, m: QueryMetrics): TenantCache
 @Injectable()
 export class TenantCacheLifecycle implements OnModuleInit, OnApplicationShutdown {
   constructor(@Inject(TENANT_CACHES) private readonly caches: TenantCaches) {}
-  onModuleInit() {
-    this.caches.start();
+  async onModuleInit() {
+    await this.caches.startAndRoute(); // S6-F5: the first shard map before traffic (bounded wait)
   }
   async onApplicationShutdown() {
     await this.caches.stop();

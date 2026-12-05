@@ -6,10 +6,12 @@
 //
 // Invalidation (config.changed, any kind but rule / api_key) is the primary path; the TTL is the safety net. A lost
 // invalidation is therefore bounded by CFG_TTL_MS x (1 + jitter) = 6 min with the defaults.
+// S6-F2: with a ReadRouter, a miss reads the replica (tolerant) but never accepts a version older than the last
+// invalidation announced (LoadContext.minVersion): a lagging replica cannot hand back the replaced config.
 import { CacheAside, envNumber, sharedCacheOptions } from '@eventpulse/cache';
 import type { CacheDeps, CacheEnvConfig } from '@eventpulse/cache';
-import { loadTenantSnapshot } from './snapshot.js';
-import type { Queryable, TenantSnapshot } from './snapshot.js';
+import { loadTenantSnapshot, loadTenantSnapshotRouted } from './snapshot.js';
+import type { Queryable, SnapshotReads, TenantSnapshot } from './snapshot.js';
 
 export const TENANT_CONFIG_CACHE = 'cfg';
 export type TenantConfig = TenantSnapshot;
@@ -35,7 +37,10 @@ export function tenantConfigCacheConfigFromEnv(env: Env = process.env): TenantCo
 /** Worst-case staleness when an invalidation is lost: the longest TTL a jittered entry can get. */
 export const lostInvalidationBoundMs = (c: TenantConfigCacheConfig) => Math.ceil(c.ttlMs * (1 + c.jitter));
 
-export function createTenantConfigCache(q: Queryable, shared: CacheEnvConfig, c: TenantConfigCacheConfig, deps: CacheDeps = {}): CacheAside<TenantConfig> {
+const isReads = (q: Queryable | SnapshotReads): q is SnapshotReads => typeof (q as SnapshotReads).read === 'function';
+
+/** q: a pool (every load on it) or a packages/pg ReadRouter (S6-F2: tolerant, min-version aware loads). */
+export function createTenantConfigCache(q: Queryable | SnapshotReads, shared: CacheEnvConfig, c: TenantConfigCacheConfig, deps: CacheDeps = {}): CacheAside<TenantConfig> {
   return new CacheAside<TenantConfig>(
     {
       ...sharedCacheOptions(shared, c.jitter),
@@ -44,8 +49,8 @@ export function createTenantConfigCache(q: Queryable, shared: CacheEnvConfig, c:
       ttlMs: c.ttlMs,
       negativeTtlMs: c.negativeTtlMs,
       staleMaxAgeMs: c.staleMaxAgeMs,
-      load: async (tenantId) => {
-        const s = await loadTenantSnapshot(q, tenantId);
+      load: async (tenantId, ctx) => {
+        const s = isReads(q) ? await loadTenantSnapshotRouted(q, tenantId, ctx.minVersion) : await loadTenantSnapshot(q, tenantId);
         return s && { value: s, version: s.version };
       },
     },

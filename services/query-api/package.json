@@ -17,8 +17,13 @@
   },
   "dependencies": {
     "@eventpulse/agg-queries": "workspace:*",
+    "@eventpulse/cache": "workspace:*",
     "@eventpulse/clickhouse": "workspace:*",
+    "@eventpulse/config-invalidator": "workspace:*",
     "@eventpulse/kafka-config": "workspace:*",
+    "@eventpulse/pg": "workspace:*",
+    "@eventpulse/redis-ring": "workspace:*",
+    "@eventpulse/shard-router": "workspace:*",
     "@eventpulse/tenant-auth": "workspace:*",
     "@eventpulse/windowing": "workspace:*",
     "@nestjs/common": "^12.0.1",
@@ -27,9 +32,7 @@
     "@prometheus-io/client": "^0.16.1",
     "pg": "^8.23.1",
     "reflect-metadata": "^0.2.2",
-    "rxjs": "^7.8.1",
-    "@eventpulse/cache": "workspace:*",
-    "@eventpulse/config-invalidator": "workspace:*"
+    "rxjs": "^7.8.1"
   },
   "devDependencies": {
     "@nestjs/cli": "^12.0.0",

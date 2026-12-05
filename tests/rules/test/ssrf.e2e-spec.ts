@@ -44,7 +44,7 @@ describe('webhook security (S5-F9)', () => {
     await l?.cleanup();
   });
 
-  const audits = async () => (await l.rules.lane.pool.query('SELECT stage, url, resolved_ips, reason, endpoint_id FROM webhook_security_audit WHERE tenant_id = $1 ORDER BY id', [l.tenant])).rows;
+  const audits = async () => (await l.rules.lane.tenantPool.query('SELECT stage, url, resolved_ips, reason, endpoint_id FROM webhook_security_audit WHERE tenant_id = $1 ORDER BY id', [l.tenant])).rows;
 
   it('[G24.register] registration: loopback, private, metadata, IPv6 loopback and a name resolving to a private address are refused, audited and counted', async () => {
     const cases: [string, string, string[]][] = [
@@ -63,7 +63,7 @@ describe('webhook security (S5-F9)', () => {
     const rows = (await audits()).slice(before);
     expect(rows.map((r) => [r.stage, r.url, r.reason, r.resolved_ips])).toEqual(cases.map(([url, reason, ips]) => ['register', new URL(url).href, reason, ips]));
     for (const reason of ['loopback', 'private', 'metadata']) expect(await metricSeries(l.rules.admin, 'ep_webhook_ssrf_blocked_total', `stage="register",reason="${reason}"`)).toBeGreaterThan(0);
-    const n = await l.rules.lane.pool.query("SELECT count(*)::int AS n FROM webhook_endpoints WHERE tenant_id = $1 AND url NOT LIKE 'http://127.0.0.2:%'", [l.tenant]);
+    const n = await l.rules.lane.tenantPool.query("SELECT count(*)::int AS n FROM webhook_endpoints WHERE tenant_id = $1 AND url NOT LIKE 'http://127.0.0.2:%'", [l.tenant]);
     expect(n.rows[0].n).toBe(0);
   });
 
@@ -131,7 +131,7 @@ describe('webhook security (S5-F9)', () => {
     expect(String(d.headers['x-eventpulse-signature']).split('v1=')).toHaveLength(2);
     l.sim.setSecrets([newSecret], '/signed');
     expect(await deliver()).toMatchObject({ signature: 'valid' });
-    const row = (await l.rules.lane.pool.query('SELECT secret_next_enc, secret_overlap_until FROM webhook_endpoints WHERE endpoint_id = $1', [ep])).rows[0];
+    const row = (await l.rules.lane.tenantPool.query('SELECT secret_next_enc, secret_overlap_until FROM webhook_endpoints WHERE endpoint_id = $1', [ep])).rows[0];
     expect(row).toEqual({ secret_next_enc: null, secret_overlap_until: null });
     expect(l.sim.stats('/signed').signatureInvalid).toBe(1); // the one delivery checked with the dropped secret only
   });

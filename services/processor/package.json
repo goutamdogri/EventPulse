@@ -18,6 +18,7 @@
     "@confluentinc/kafka-javascript": "1.11.0",
     "@eventpulse/fault-injector": "workspace:*",
     "@eventpulse/kafka-config": "workspace:*",
+    "@eventpulse/pg": "workspace:*",
     "@eventpulse/retry": "workspace:*",
     "@eventpulse/schema": "workspace:*",
     "@eventpulse/sink-common": "workspace:*",

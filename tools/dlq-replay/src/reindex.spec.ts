@@ -35,7 +35,15 @@ describe('reindex: dlq_meta row from a DLQ record', () => {
       attempts: 3,
       firstFailedAt: '2026-11-28T10:00:00.000Z',
       lastFailedAt: '2026-11-28T10:11:00.000Z',
+      sourceTs: '2026-11-28T10:00:00.000Z', // no dlq.original_timestamp (written before Stage 6): first_failed_at
     });
+  });
+
+  it('S6-F1: source_ts from dlq.original_timestamp (the source record\'s Kafka timestamp), the same rule as the sink', () => {
+    const m = metaFromRecord({ topic: 'events.dlq', partition: 1, offset: '77', key: null, value: null, headers: h({ ...headers, 'dlq.original_timestamp': '1796000000123' }) }, null);
+    expect(m?.sourceTs).toBe(new Date(1796000000123).toISOString());
+    const bad = metaFromRecord({ topic: 'events.dlq', partition: 1, offset: '77', key: null, value: null, headers: h({ ...headers, 'dlq.original_timestamp': 'soon' }) }, null);
+    expect(bad?.sourceTs).toBe('2026-11-28T10:00:00.000Z');
   });
 
   it('Stage 2 dead letters (no first_failed_at / failed_topic): sensible fallbacks; unparsed value: null tenant', () => {

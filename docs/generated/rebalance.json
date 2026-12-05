@@ -1,0 +1,348 @@
+{
+  "caveat": "Single machine: every Postgres (core + 3 shards + spare + directory), PgBouncer, Kafka and Redis instance and the load generator run on one host (PRD section 2). Numbers show behaviour and relative costs, not production capacity.",
+  "generated_at": "2026-12-05T14:12:19.878Z",
+  "commit": "dfc8a362+dirty",
+  "short": true,
+  "setup": {
+    "tenants": 30,
+    "tenant_prefix": "rbm_22b8b9_",
+    "metadata": "Zipf s=1.1: 3000 .. 71 alert transitions per tenant",
+    "phase_s": 20,
+    "ingest_rps": 100,
+    "admin_rps": 20,
+    "load": "Zipf s=1 over the tenants; ingest POST /v1/events (AUTH_SOURCE=postgres), admin PUT /v1/admin/tenants/:id/config",
+    "batch_size": 5,
+    "max_parallel": 2,
+    "migrator": {
+      "MIGRATOR_CONCURRENCY": "4",
+      "MIGRATION_SAFETY_PERIOD_MS": "5000",
+      "REBALANCE_TICK_MS": "500",
+      "HOT_DETECT": "off",
+      "MIGRATION_RETRY_MS": "1000",
+      "DATABASE_URL": "postgres://eventpulse:eventpulse@localhost:6432/eventpulse",
+      "LOG_ENABLED": "true"
+    }
+  },
+  "phases": [
+    {
+      "phase": "baseline",
+      "seconds": 20,
+      "ingest": {
+        "requests": 1980,
+        "p50_ms": 11.7,
+        "p99_ms": 80.6,
+        "max_ms": 181.8,
+        "error_rate": 0,
+        "by_status": {
+          "202": 1980
+        }
+      },
+      "admin": {
+        "requests": 396,
+        "p50_ms": 6.5,
+        "p99_ms": 11.7,
+        "max_ms": 13.1,
+        "error_rate": 0,
+        "by_status": {
+          "200": 396
+        }
+      },
+      "fenced_writes": {},
+      "admin_routings_per_s_by_shard": {
+        "s1": 5.1,
+        "s2": 5.5,
+        "s3": 9.2
+      }
+    },
+    {
+      "phase": "add_shard",
+      "seconds": 14,
+      "ingest": {
+        "requests": 1340,
+        "p50_ms": 11,
+        "p99_ms": 48,
+        "max_ms": 72.5,
+        "error_rate": 0,
+        "by_status": {
+          "202": 1340
+        }
+      },
+      "admin": {
+        "requests": 268,
+        "p50_ms": 6.4,
+        "p99_ms": 16.2,
+        "max_ms": 20.1,
+        "error_rate": 0,
+        "by_status": {
+          "200": 268
+        }
+      },
+      "fenced_writes": {
+        "moved": 0
+      },
+      "admin_routings_per_s_by_shard": {
+        "s1": 5.8,
+        "s2": 3.9,
+        "s3": 8.4,
+        "s4": 1.6
+      }
+    },
+    {
+      "phase": "steady",
+      "seconds": 20,
+      "ingest": {
+        "requests": 1970,
+        "p50_ms": 10.7,
+        "p99_ms": 95.2,
+        "max_ms": 135.8,
+        "error_rate": 0,
+        "by_status": {
+          "202": 1970
+        }
+      },
+      "admin": {
+        "requests": 396,
+        "p50_ms": 6,
+        "p99_ms": 13,
+        "max_ms": 17.6,
+        "error_rate": 0,
+        "by_status": {
+          "200": 396
+        }
+      },
+      "fenced_writes": {
+        "moved": 0
+      },
+      "admin_routings_per_s_by_shard": {
+        "s1": 6.2,
+        "s2": 3.2,
+        "s3": 7.8,
+        "s4": 2.6
+      }
+    },
+    {
+      "phase": "drain_shard",
+      "seconds": 27,
+      "ingest": {
+        "requests": 2695,
+        "p50_ms": 10.9,
+        "p99_ms": 152.3,
+        "max_ms": 175.5,
+        "error_rate": 0,
+        "by_status": {
+          "202": 2695
+        }
+      },
+      "admin": {
+        "requests": 537,
+        "p50_ms": 6.1,
+        "p99_ms": 13.6,
+        "max_ms": 59.9,
+        "error_rate": 0,
+        "by_status": {
+          "200": 537
+        }
+      },
+      "fenced_writes": {
+        "moved": 2,
+        "frozen": 0
+      },
+      "admin_routings_per_s_by_shard": {
+        "s1": 5,
+        "s2": 5.1,
+        "s3": 8.8,
+        "s4": 1
+      }
+    },
+    {
+      "phase": "after",
+      "seconds": 20,
+      "ingest": {
+        "requests": 1980,
+        "p50_ms": 10.4,
+        "p99_ms": 113,
+        "max_ms": 171.7,
+        "error_rate": 0,
+        "by_status": {
+          "202": 1980
+        }
+      },
+      "admin": {
+        "requests": 396,
+        "p50_ms": 5.9,
+        "p99_ms": 11.5,
+        "max_ms": 17.2,
+        "error_rate": 0,
+        "by_status": {
+          "200": 396
+        }
+      },
+      "fenced_writes": {
+        "moved": 0,
+        "frozen": 0
+      },
+      "admin_routings_per_s_by_shard": {
+        "s1": 5.4,
+        "s2": 4.9,
+        "s3": 9.4,
+        "s4": 0
+      }
+    }
+  ],
+  "plans": [
+    {
+      "plan_id": "rb_01M938PCCMM4TF8DYWGB4TPBXJ",
+      "kind": "add_shard",
+      "shard": "s4",
+      "state": "DONE",
+      "batch_size": 5,
+      "max_parallel": 2,
+      "tenants_considered": 30,
+      "tenants_planned": 7,
+      "tenants_moved": 7,
+      "tenants_aborted": 0,
+      "fraction_moved": 0.233,
+      "ring_expected_fraction": 0.25,
+      "rows_moved": 1386,
+      "rows_copied": 1366,
+      "changelog_applied": 20,
+      "bytes_moved_logical": 208372,
+      "duration_s": 13.4,
+      "per_tenant_ms": {
+        "p50": 2713,
+        "p99": 4199,
+        "max": 4199
+      },
+      "freeze_ms": {
+        "p50": 20.4,
+        "p99": 38.4,
+        "max": 38.4
+      },
+      "verify_retries": 0,
+      "cutover_backoffs": 0,
+      "errors": [],
+      "totals": {
+        "ring": [
+          {
+            "weight": 1,
+            "shardId": "s1"
+          },
+          {
+            "weight": 1,
+            "shardId": "s2"
+          },
+          {
+            "weight": 1,
+            "shardId": "s3"
+          },
+          {
+            "weight": 1,
+            "shardId": "s4"
+          }
+        ],
+        "batch": 2,
+        "moved": 7,
+        "aborted": 0,
+        "batches": 2,
+        "planned": 7,
+        "considered": 30,
+        "rows_moved": 1386,
+        "shard_state": "active",
+        "skipped_pinned": 0,
+        "expected_fraction": 0.25,
+        "skipped_migrating": 0
+      }
+    },
+    {
+      "plan_id": "rb_01M938QD4NT2T49AAC05V4HQVM",
+      "kind": "drain_shard",
+      "shard": "s4",
+      "state": "DONE",
+      "batch_size": 5,
+      "max_parallel": 2,
+      "tenants_considered": 30,
+      "tenants_planned": 7,
+      "tenants_moved": 7,
+      "tenants_aborted": 0,
+      "fraction_moved": 0.233,
+      "ring_expected_fraction": null,
+      "rows_moved": 1382,
+      "rows_copied": 1366,
+      "changelog_applied": 16,
+      "bytes_moved_logical": 208372,
+      "duration_s": 26.7,
+      "per_tenant_ms": {
+        "p50": 2837,
+        "p99": 3050,
+        "max": 3050
+      },
+      "freeze_ms": {
+        "p50": 26.2,
+        "p99": 31.9,
+        "max": 31.9
+      },
+      "verify_retries": 0,
+      "cutover_backoffs": 0,
+      "errors": [],
+      "totals": {
+        "ring": [
+          {
+            "weight": 1,
+            "shardId": "s1"
+          },
+          {
+            "weight": 1,
+            "shardId": "s2"
+          },
+          {
+            "weight": 1,
+            "shardId": "s3"
+          }
+        ],
+        "batch": 2,
+        "moved": 7,
+        "aborted": 0,
+        "batches": 2,
+        "planned": 7,
+        "retired": true,
+        "considered": 30,
+        "rows_moved": 1382,
+        "prepared_at": "2026-12-05T14:11:30.954Z",
+        "shard_state": "retired",
+        "skipped_pinned": 0,
+        "expected_fraction": null,
+        "skipped_migrating": 0
+      },
+      "interruption": {
+        "killed_at": "2026-12-05T14:11:36.618Z",
+        "at_kill": {
+          "moved": 4,
+          "moving": [],
+          "queued": 3
+        },
+        "restarted_at": "2026-12-05T14:11:39.935Z",
+        "next_move_after_restart_ms": 14264,
+        "down_ms": 3316,
+        "plan_done_after_restart_ms": 17372
+      }
+    }
+  ],
+  "tenants_by_shard": {
+    "before": {
+      "s1": 9,
+      "s2": 14,
+      "s3": 7
+    },
+    "after_add": {
+      "s1": 8,
+      "s2": 11,
+      "s3": 4,
+      "s4": 7
+    },
+    "after": {
+      "s1": 9,
+      "s2": 14,
+      "s3": 7
+    }
+  }
+}

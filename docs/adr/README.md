@@ -1,7 +1,7 @@
 # Architecture decision records
 
 One file per decision: context, options, decision, consequences. Stage 5 (rate limits, config cache, rule engine,
-notifier, webhook security) added 0014 to 0020. The same index, with the
+notifier, webhook security) added 0014 to 0020; Stage 6 (the data layer) 0021 to 0027. The same index, with the
 design docs around it, is in [docs/README.md](../README.md).
 
 | ADR | Decision |
@@ -26,3 +26,10 @@ design docs around it, is in [docs/README.md](../README.md).
 | [0018](0018-rule-evaluation-and-idempotency.md) | Rules evaluate closed windows in event time with a pure per-rule state machine; actions keyed by (rule_id, alert_id, transition) |
 | [0019](0019-notifier-retries-breakers-bulkheads.md) | Notifier failures through retry topics and a DLQ; per-endpoint breakers (deferral without attempts); caps that defer, never block |
 | [0020](0020-webhook-security.md) | Webhook SSRF checks at registration, connect (pinned lookup) and every redirect; HMAC-signed payloads, rotating secrets |
+| [0021](0021-pgbouncer-transaction-mode.md) | PgBouncer in transaction mode for all request traffic; a `<db>_session` pool only for leader locks and LISTEN; no startup parameters, `SET LOCAL` only |
+| [0022](0022-partitioning-keys-and-dedup.md) | Time partitioning of the growing tables; where a unique key dedups, the partition key is a deterministic time from the record (window_start, the source record timestamp), never now() |
+| [0023](0023-redis-client-side-sharding.md) | Limiter buckets and cache L2 on two client-side hash rings (no Redis Cluster); reshard strategies immediate / dual-read (default) / drain; invalidation on every owner of the window; breaker per node |
+| [0024](0024-shard-directory-and-placement.md) | Shard directory of explicit placements; the ring places only new tenants; overrides are desired placements that never redirect traffic; epoch + audit + outbox per change; directory down = control plane down only |
+| [0025](0025-tenant-migration-and-fencing.md) | Tenant moves by change capture in the source (trigger + changelog queue), SQL checksum verification, a short write freeze at cutover, storage-level fences (EP001 moved / EP002 frozen) that make stale routers fail loudly and correct themselves; safety period before the old copy is deleted |
+| [0026](0026-kafka-hot-partition-mitigation.md) | Hot tenants salted at the producer (`tenant:bucket`, murmur3(event_id) mod K) from a directory hot list (auto + manual); windows merged from per-partition partials; the processor stamps its published watermark so no partial arrives after its window closes |
+| [0027](0027-what-we-did-not-shard-and-why.md) | What Stage 6 did not shard (ClickHouse, Kafka beyond partitions, processor state, the directory) and when each sharded mechanism would be worth it in production |

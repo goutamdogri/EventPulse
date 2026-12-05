@@ -42,3 +42,10 @@ export const CONFIG_INVALIDATION_GROUP_PREFIX = 'cfg-inval-';
 /** Per-node invalidation group name (one place for the format). */
 export const configInvalidationGroup = (service: string, host: string, pid: number) =>
   `${CONFIG_INVALIDATION_GROUP_PREFIX}${service}-${host}-${pid}`.replace(/[^A-Za-z0-9._-]/g, '_');
+
+// Stage 6 (step 7a, S6-F7): hot-tenant salting on events.raw. A salted record's key is `${tenant}:${bucket}`; these
+// headers say so. Consumers never read the tenant from the key (always the envelope's tenant_id).
+/** Number of buckets K the tenant was salted with when the record was produced. */
+export const HEADER_SALT = 'ep-salt';
+/** The record's bucket: murmur3(event_id) mod K. */
+export const HEADER_BUCKET = 'ep-bucket';

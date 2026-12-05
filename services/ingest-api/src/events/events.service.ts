@@ -13,6 +13,7 @@ import { SchemaService } from '../schema/schema.service.js';
 import { EventTimeMetrics } from './event-time-metrics.js';
 import { QUEUE_SHARE } from '../limits/limits.module.js';
 import type { TenantQueueShare } from '../limits/queue-share.js';
+import { SaltingService } from '../salting/salting.module.js';
 import { OccurredAtOutOfRangeError, checkSkew, normalizeOccurredAt } from './event-time.js';
 
 const REQUEST_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -33,6 +34,7 @@ export class EventsService {
     private readonly schema: SchemaService,
     @Optional() private readonly time?: EventTimeMetrics,
     @Optional() @Inject(QUEUE_SHARE) private readonly queueShare?: TenantQueueShare,
+    @Optional() private readonly salting?: SaltingService,
   ) {}
 
   /**
@@ -106,6 +108,8 @@ export class EventsService {
       // Use the caller's id for tracing only if it is safe to put in a header; otherwise make one.
       requestId: requestId && REQUEST_ID_RE.test(requestId) ? requestId : randomUUID(),
       keyMode: this.cfg.keyMode,
+      // S6-F7 (step 7a): a hot tenant is keyed tenant:bucket (bucket = murmur3(event_id) mod K)
+      saltBuckets: this.salting?.bucketsFor(tenantId) ?? 0,
       // S3-F7: Avro (wire format, registered schema id) unless SERIALIZATION=json. Throws SchemaUnavailableError
       // (503) before the writer id is known, AvroEncodeError (400) for a value that does not fit the schema.
       ...(this.schema.avro ? { serialize: (env, at) => this.schema.serialize(env, at) } : {}),

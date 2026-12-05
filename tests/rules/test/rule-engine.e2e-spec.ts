@@ -18,7 +18,7 @@ import { Redis } from 'ioredis';
 import { CRASH_POINTS } from '@eventpulse/fault-injector';
 import { metricValue } from '../../correctness/src/outbox.js';
 import { sleep, withAdmin } from '../../../services/sink-clickhouse/test/process-helpers.js';
-import { ABSENCE_RULE, LAST_END, RulesLane, THRESHOLD_RULE, golden, lateTail, metricSeries, produce, script, stats } from '../src/harness.js';
+import { ABSENCE_RULE, LAST_END, RulesLane, THRESHOLD_RULE, golden, lateTail, metricSeries, produce, script, stats, twoShardCrashRun } from '../src/harness.js';
 import type { Row } from '../src/harness.js';
 
 const strip = (rs: Row[]) => rs.map(({ reason: _r, ...x }) => x);
@@ -147,7 +147,8 @@ describe('rule engine (S5-F7)', () => {
     await l.stopEngines();
   }, 120_000);
 
-  for (const point of CRASH_POINTS.filter((p) => p.component === 'rule-engine')) {
+  // rule-engine:between-shard-commits needs a tick that writes to two shards: its own test below
+  for (const point of CRASH_POINTS.filter((p) => p.component === 'rule-engine' && p.name !== 'rule-engine:between-shard-commits')) {
     it(`[G22.restart] restart after a crash at ${point.name}: the transitions equal the uninterrupted run`, async () => {
       await l.resetEngineState();
       const lock = `crash-${randomUUID().slice(0, 6)}`;
@@ -219,4 +220,13 @@ describe('rule engine (S5-F7)', () => {
     expect(await metricSeries(engine, 'ep_rule_actions_suppressed_total', `tenant="${l.tenant}",reason="rate"`)).toBe(3);
     await l.stopEngines();
   }, 120_000);
+
+  it('[G22.shards] S6-F5: crash between two shards\' commits (two tenants on two shards): each shard ends with exactly its golden transitions', async () => {
+    const r = await twoShardCrashRun('rule-engine:between-shard-commits');
+    expect(r.crashed, r.log.slice(-2000)).toBe(true);
+    expect(r.shards[0]).not.toBe(r.shards[1]);
+    expect(r.atCrash).toBeLessThan(r.want); // it really died between the shards
+    expect(strip(r.got[0])).toEqual(strip(r.wants[0]));
+    expect(strip(r.got[1])).toEqual(strip(r.wants[1]));
+  }, 240_000);
 });

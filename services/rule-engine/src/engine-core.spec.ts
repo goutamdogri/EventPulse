@@ -42,6 +42,26 @@ describe('Assembler (8b.3)', () => {
   });
 });
 
+describe('Assembler with a salted tenant (S6-F7, step 7b)', () => {
+  it('K partials of one window merge to the sum; min / max over partials; retire reports partials and merge lag', () => {
+    const a = new Assembler();
+    const parts = [
+      { src_partition: 0, cnt: 4, min_value: 2, max_value: 9, emitted_at: 1_000 },
+      { src_partition: 3, cnt: 1, min_value: 1, max_value: 1, emitted_at: 1_250 },
+      { src_partition: 5, cnt: 7, min_value: 3, max_value: 12, emitted_at: 1_100 },
+    ];
+    parts.forEach((p, i) => a.add(rec({ start: T0, ...p, value_cnt: p.cnt, sum_value: p.cnt * 2 }), i, BigInt(i)));
+    // an early version of a partial does not count for the merge lag; its final does
+    a.add(rec({ start: T0, cnt: 2, src_partition: 6, version: 3, is_final: false, kind: 'early', emitted_at: 500 }), 0, 9n);
+    a.add(rec({ start: T0, cnt: 2, src_partition: 6, version: 5, is_final: true, emitted_at: 1_400 }), 0, 10n);
+    const t = a.totals(seriesKey('t1', 'order.failed', '1m'), T0)!;
+    expect(t).toMatchObject({ cnt: 14, value_cnt: 14, sum_value: 26, min_value: 1, max_value: 12 });
+    const retired: unknown[] = [];
+    a.retire(() => true, (w) => retired.push(w));
+    expect(retired).toEqual([{ series: seriesKey('t1', 'order.failed', '1m'), start: T0, partials: 4, mergeLagMs: 400 }]);
+  });
+});
+
 describe('EvalWatermark (8b.3)', () => {
   it('min over partitions; a partition that has not delivered holds it; empty and idle partitions are ignored; monotonic', () => {
     const w = new EvalWatermark(1_000);

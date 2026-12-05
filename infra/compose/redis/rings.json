@@ -1,0 +1,54 @@
+{
+  "addresses": {
+    "redis-rl-1": "redis://localhost:6401",
+    "redis-rl-2": "redis://localhost:6402",
+    "redis-rl-3": "redis://localhost:6403",
+    "redis-rl-4": "redis://localhost:6404",
+    "redis-cache-1": "redis://localhost:6411",
+    "redis-cache-2": "redis://localhost:6412",
+    "redis-cache-3": "redis://localhost:6413"
+  },
+  "rings": {
+    "limiter": {
+      "ringId": "limiter",
+      "epoch": 1,
+      "vnodesPerWeight": 256,
+      "hash": "murmur3",
+      "nodes": [
+        {
+          "id": "redis-rl-1",
+          "weight": 1,
+          "state": "active"
+        },
+        {
+          "id": "redis-rl-2",
+          "weight": 1,
+          "state": "active"
+        },
+        {
+          "id": "redis-rl-3",
+          "weight": 1,
+          "state": "active"
+        }
+      ]
+    },
+    "cache": {
+      "ringId": "cache",
+      "epoch": 1,
+      "vnodesPerWeight": 256,
+      "hash": "murmur3",
+      "nodes": [
+        {
+          "id": "redis-cache-1",
+          "weight": 1,
+          "state": "active"
+        },
+        {
+          "id": "redis-cache-2",
+          "weight": 1,
+          "state": "active"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "name": "@eventpulse/pg",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Postgres pool factory for every service (Stage 6, S6-F3): PgBouncer-safe connection options (no startup parameters), transaction vs session pools, withTx with SET LOCAL timeouts, session URL derivation, pool metrics.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@prometheus-io/client": "^0.16.1",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "@types/pg": "^8.23.1",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

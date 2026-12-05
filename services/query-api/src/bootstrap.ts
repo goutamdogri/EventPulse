@@ -1,4 +1,5 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import { readContextMiddleware } from '@eventpulse/pg';
 import type { NextFunction, Request, Response } from 'express';
 import { CONFIG } from './config.js';
 import type { AppConfig } from './config.js';
@@ -18,6 +19,8 @@ export function configureApp(app: NestExpressApplication): AppConfig {
   const cfg = app.get<AppConfig>(CONFIG);
   const m = app.get(QueryMetrics);
   app.disable('x-powered-by');
+  // S6-F2: X-EP-Read-Source on responses whose API key lookup read Postgres (primary | replica)
+  app.use(readContextMiddleware({ consistency: false }));
   app.use((req: Request, res: Response, next: NextFunction) => {
     const route = routeOf(req.path);
     if (route === 'other') return next();

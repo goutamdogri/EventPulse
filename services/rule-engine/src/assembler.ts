@@ -5,6 +5,13 @@
 // piece comes in several versions (early, final, late_update); the highest version wins (the Avro doc: consumers
 // REPLACE by (key, version), never add). Pure: no I/O.
 //
+// S6-F7 (step 7b): with a salted (hot) tenant one window has up to K live partials (one per bucket partition); the
+// merge is the same sum over src_partition. Completeness needs nothing extra: the evaluation watermark is the minimum
+// over EVERY aggregates.out partition, and the processor stamps the GLOBAL watermark (minimum over every events.raw
+// partition), so a window closes only after every partition a tenant's buckets map to has passed it. retire() reports,
+// per retired window, how many partials it had and how far apart their first finals were (ep_agg_partials_per_window,
+// ep_agg_merge_lag_seconds).
+//
 // Low water: for every aggregates.out partition, the smallest offset any OPEN window still needs. Offsets are saved
 // only up to there, so after a crash the engine re-reads exactly what it has not evaluated yet.
 import type { WindowTotals } from '@eventpulse/rules';
@@ -43,6 +50,18 @@ interface OpenWindow {
   subs: Map<number, AggregateRecord>;
   /** aggregates.out partition -> the smallest offset that contributed to this window */
   minOffset: Map<number, bigint>;
+  /** src_partition -> emitted_at of its first is_final version (step 7b: merge lag) */
+  finalAt: Map<number, number>;
+}
+
+/** One retired window, for the partial / merge metrics (step 7b). */
+export interface RetiredWindow {
+  series: string;
+  start: number;
+  /** src_partitions that delivered a partial */
+  partials: number;
+  /** last first-final minus first first-final (ms); null when fewer than one partial went final */
+  mergeLagMs: number | null;
 }
 
 export type AddOutcome = 'added' | 'replaced' | 'stale' | 'late' | 'full';
@@ -68,7 +87,7 @@ export class Assembler {
     let w = byStart?.get(r.window_start);
     if (!w) {
       if (this.open >= this.maxOpenWindows) return 'full';
-      w = { start: r.window_start, end: r.window_end, subs: new Map(), minOffset: new Map() };
+      w = { start: r.window_start, end: r.window_end, subs: new Map(), minOffset: new Map(), finalAt: new Map() };
       if (!byStart) {
         byStart = new Map();
         this.series.set(sk, byStart);
@@ -78,6 +97,7 @@ export class Assembler {
     }
     const m = w.minOffset.get(kafkaPartition);
     if (m === undefined || offset < m) w.minOffset.set(kafkaPartition, offset);
+    if (r.is_final && !w.finalAt.has(r.src_partition)) w.finalAt.set(r.src_partition, r.emitted_at);
     const cur = w.subs.get(r.src_partition);
     if (cur && cur.version >= r.version) return 'stale';
     w.subs.set(r.src_partition, r);
@@ -108,11 +128,15 @@ export class Assembler {
    * Drop every window of every series the caller says is closed, and remember them as evaluated (a later version of
    * one is a late update). Returns how many were dropped.
    */
-  retire(isClosed: (series: string, start: number, end: number) => boolean): number {
+  retire(isClosed: (series: string, start: number, end: number) => boolean, onRetired?: (w: RetiredWindow) => void): number {
     let n = 0;
     for (const [sk, byStart] of this.series) {
       for (const [start, w] of byStart) {
         if (!isClosed(sk, start, w.end)) continue;
+        if (onRetired) {
+          const at = [...w.finalAt.values()];
+          onRetired({ series: sk, start, partials: w.subs.size, mergeLagMs: at.length ? Math.max(...at) - Math.min(...at) : null });
+        }
         byStart.delete(start);
         this.open--;
         n++;
@@ -121,6 +145,22 @@ export class Assembler {
       if (byStart.size === 0) this.series.delete(sk);
     }
     return n;
+  }
+
+  /**
+   * lowWater as it will be once the windows matching isClosed are retired (S6-F5 step 5c: the offsets are written in
+   * the same transaction as the tick's effects, i.e. before the in-memory retire).
+   */
+  lowWaterAfter(kafkaPartition: number, isClosed: (series: string, start: number, end: number) => boolean): bigint | null {
+    let min: bigint | null = null;
+    for (const [sk, byStart] of this.series) {
+      for (const [start, w] of byStart) {
+        if (isClosed(sk, start, w.end)) continue;
+        const o = w.minOffset.get(kafkaPartition);
+        if (o !== undefined && (min === null || o < min)) min = o;
+      }
+    }
+    return min;
   }
 
   /** The smallest offset an open window still needs on this partition; null = none (everything read is done). */

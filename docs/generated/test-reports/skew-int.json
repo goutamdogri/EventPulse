@@ -1,0 +1,31 @@
+{
+  "suite": "skew-int",
+  "generatedAt": "2026-12-05T16:44:29.441Z",
+  "commit": "dfc8a362",
+  "dirty": true,
+  "sourceHash": "20ce72b7f24ed59877db6f895112fa768304c38abd1b8982f95632ea2f4ce2fd",
+  "success": true,
+  "numTotalTests": 4,
+  "tests": [
+    {
+      "file": "tests/skew/test/skew.int-spec.ts",
+      "title": "Kafka partition skew: a flood tenant, unsalted then salted unsalted: the flood partition is over 2x the average; KafkaPartitionSkewHigh names it",
+      "status": "passed"
+    },
+    {
+      "file": "tests/skew/test/skew.int-spec.ts",
+      "title": "Kafka partition skew: a flood tenant, unsalted then salted salted (K = 32): skew under 2, no KafkaPartitionSkewHigh; HotTenantDetected names the tenant",
+      "status": "passed"
+    },
+    {
+      "file": "tests/skew/test/skew.int-spec.ts",
+      "title": "shard load skew: a heavy tenant, then moved s2 hot: ShardLoadSkewHigh names it; ShardKeyBalancedLoadImbalanced follows the tenant-count skew",
+      "status": "passed"
+    },
+    {
+      "file": "tests/skew/test/skew.int-spec.ts",
+      "title": "shard load skew: a heavy tenant, then moved the heavy tenant moved to s1: skew ~1.31, no ShardLoadSkewHigh",
+      "status": "passed"
+    }
+  ]
+}

@@ -18,8 +18,8 @@
 //   under-admission tokens held by a node that dies, or that expire unused, are lost until the bucket refills
 //   Redis calls     ~ requests / LEASE_SIZE while tokens are available; denials are mostly local
 import type { Redis } from 'ioredis';
-import { defineScripts } from '@eventpulse/redis';
-import type { ScriptFn } from '@eventpulse/redis';
+import { asRouter, routingKeyOf, scriptOn } from '@eventpulse/redis';
+import type { RedisRouter, ScriptDef } from '@eventpulse/redis';
 import { scriptDef } from './lua.js';
 import { MemoryTokenBucket } from './memory/algorithms.js';
 import type { LimiterMetrics } from './metrics.js';
@@ -45,16 +45,25 @@ export interface LeaseSource {
 }
 
 export class RedisLeaseSource implements LeaseSource {
-  private readonly script: ScriptFn;
-  /** test = the test variant (the `now` argument is honoured); production uses Redis TIME and ignores it. */
-  constructor(redis: Redis, private readonly o: { test?: boolean } = {}) {
-    const name = o.test ? 'rl_lease_test' : 'rl_lease';
-    this.script = defineScripts(redis, { [name]: scriptDef('lease', o.test ? 'test' : 'prod') })[name];
+  private readonly router: RedisRouter;
+  private readonly name: string;
+  private readonly def: ScriptDef;
+  /**
+   * test = the test variant (the `now` argument is honoured); production uses Redis TIME and ignores it.
+   * Stage 6: a RingRedis routes the bucket by its {tenant} tag (the same node as the direct token bucket).
+   */
+  constructor(redis: Redis | RedisRouter, private readonly o: { test?: boolean } = {}) {
+    this.name = o.test ? 'rl_lease_test' : 'rl_lease';
+    this.def = scriptDef('lease', o.test ? 'test' : 'prod');
+    this.router = asRouter(redis);
   }
   async take(bucketKey: string, p: TokenParams, want: number, need: number, now: number): Promise<LeaseGrant> {
     const args: number[] = [p.rateMilli, p.burst, want, need];
     if (this.o.test) args.push(now);
-    const r = (await this.script([bucketKey], args)) as number[];
+    const rk = routingKeyOf(bucketKey);
+    const moving = this.router.prepareWrite(rk, () => [bucketKey]);
+    if (moving) await moving;
+    const r = (await scriptOn(this.router.clientFor(rk), this.name, this.def)([bucketKey], args)) as number[];
     return { granted: Number(r[0]), remaining: Number(r[1]), retryMs: Number(r[2]), resetMs: Number(r[3]), refillMs: Number(r[4]) };
   }
 }

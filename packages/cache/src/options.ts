@@ -15,6 +15,15 @@ export interface Loaded<T> {
   version: number;
 }
 
+/**
+ * What the cache knows when it calls load() (Stage 6, S6-F2). minVersion: the highest version announced for this key
+ * by an invalidation on this node (0 = none). A loader reading a replica asks for at least this version (packages/pg
+ * ReadRouter minVersion), so a lagging replica cannot hand back the very version the invalidation replaced.
+ */
+export interface LoadContext {
+  minVersion: number;
+}
+
 export interface CacheAsideOptions<T> {
   /** Metric label and Redis key prefix: L2 keys are `<name>:<key>`, `ver:<name>:<key>`, `lock:<name>:<key>`. */
   name: string;
@@ -42,7 +51,7 @@ export interface CacheAsideOptions<T> {
   originTimeoutMs: number;
   /** After serving stale, retry the origin in the background after this delay. */
   staleRetryMs: number;
-  load(key: string): Promise<Loaded<T> | null>;
+  load(key: string, ctx: LoadContext): Promise<Loaded<T> | null>;
   /** Value <-> JSON-safe form stored in the envelope. Default: the value as is (JSON). */
   codec?: { encode(v: T): unknown; decode(x: unknown): T };
   /** Identifies this node's cross-node leases. */

@@ -2,7 +2,11 @@
 #   Postgres (metadata, outbox, dlq_meta, processor checkpoints; the Stage 1-3 events table, archived by S4-F9),
 #   Redis "ep-main" (redis primary + redis-replica + 3 sentinels: idempotency keys, limiter buckets, rule state),
 #   redis-cache (Stage 5 config cache L2, allkeys-lru),
-#   ClickHouse (Stage 4 analytics store).
+#   ClickHouse (Stage 4 analytics store),
+#   Stage 6 (step 0): pg-directory (control plane), pg-shard-2..4 (tenant shards; s1 is "postgres"; s4 is a spare),
+#   redis-rl-1..4 (limiter ring, noeviction; rl-4 spare), redis-cache-1..3 (cache ring, allkeys-lru; cache-3 spare),
+#   Stage 6 (step 1): pgbouncer (:6432) in front of every Postgres; (step 2a) postgres-replica (:5436), hot standby
+#   of the core database, fenced failover through scripts/pg-failover.sh.
 # Kafka, its topics and the Schema Registry are in docker-compose.kafka.yml (a separate project).
 # Observability is in docker-compose.monitoring.yml, test tooling (Toxiproxy) in docker-compose.test.yml.
 #
@@ -18,20 +22,85 @@ name: eventpulse
 
 x-postgres-cpus: &postgres-cpus "1,7,2,8"
 
+# Stage 6 (step 0): the small Postgres instances (directory, shards 2-4). Same major version and the same
+# pg_stat_statements preload as "postgres" so the exporters and the schema-parity test see the same thing. Small on
+# purpose: several Postgres on one machine share its CPU, memory and disk, so Stage 6 numbers show mechanisms and
+# relative behavior, not capacity (PRD realism note). The init script creates the test database next to the dev one.
+x-pg-small: &pg-small
+  image: postgres:15
+  cpuset: *postgres-cpus
+  environment: &pg-small-env
+    POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in infra/compose/.env}
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in infra/compose/.env}
+    POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in infra/compose/.env}
+  command: >
+    postgres
+    -c shared_preload_libraries=pg_stat_statements
+    -c max_connections=60
+    -c shared_buffers=64MB
+    -c log_min_duration_statement=200
+  cpus: 1
+  mem_limit: 384m
+  shm_size: 128m
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+    interval: 2s
+    timeout: 2s
+    retries: 30
+  restart: unless-stopped
+
+# Stage 6 (step 0): one node of a client-side Redis ring (packages/redis-ring, step 5a). Independent instances, no
+# Redis Cluster, no replication: the ring IS the routing. Port N inside and outside (like redis-cache), so the same
+# address works from the host and from the network. Tests use database 15.
+# cpus 1 (was 0.25 in step 0): a tenant's limiter keys all live on ONE node (hash tag), so a flooding tenant puts its
+# whole decision rate on it. At 0.25 the CFS quota throttled that node for most of every 100 ms period: limiter calls
+# missed their 5 ms budget and fell back to the local policy, admitting ~70 requests over the bound per flood (found
+# by the Stage 6 close-out's isolation run, G19 / G25). The same quota as ep-main, which held the limiter in Stage 5.
+x-redis-ring-node: &redis-ring-node
+  image: redis:7.4.2-alpine
+  cpuset: *postgres-cpus
+  cpus: 1
+  mem_limit: 192m
+  restart: unless-stopped
+
 services:
+  # Stage 6 (step 2a, S6-F2): node 1 of the core pair (initial PRIMARY). Both nodes start through
+  # postgres/node-entrypoint.sh, which reads the primary marker in pg-directory (core_primary) and starts this node as
+  # primary, as a standby, or not at all (FENCED: a returning old primary). The replication settings are the same on
+  # both nodes, so either can be the primary (scripts/pg-failover.sh promote | rebuild-replica).
+  #   wal_log_hints=on       pg_rewind can rejoin an old primary without a fresh base backup
+  #   wal_keep_size, max_slot_wal_keep_size   a slot keeps WAL for a stopped standby, at most 4 GB (then the slot is
+  #                          invalidated and the standby needs a rebuild: better than a full disk)
+  #   hot_standby_feedback   off (default): a long replica query can be cancelled by replay instead of bloating the
+  #                          primary (S3 knob: PG_HOT_STANDBY_FEEDBACK=on)
+  #   max_standby_streaming_delay   how long replay waits for a conflicting replica query before cancelling it
   postgres:
     image: postgres:15
     container_name: ep-postgres
     cpuset: *postgres-cpus
-    environment:
+    environment: &core-node-env
       POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in infra/compose/.env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in infra/compose/.env}
       POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in infra/compose/.env}
-    command: >
+      EP_NODE: postgres
+      EP_DEFAULT_PRIMARY: postgres
+    entrypoint: ["/etc/ep-postgres/node-entrypoint.sh"]
+    command: &core-node-command >
       postgres
       -c shared_preload_libraries=pg_stat_statements
       -c max_connections=100
       -c log_min_duration_statement=200
+      -c hba_file=/etc/ep-postgres/pg_hba.conf
+      -c wal_level=replica
+      -c max_wal_senders=10
+      -c max_replication_slots=10
+      -c wal_keep_size=512MB
+      -c max_slot_wal_keep_size=4GB
+      -c wal_log_hints=on
+      -c hot_standby=on
+      -c hot_standby_feedback=${PG_HOT_STANDBY_FEEDBACK:-off}
+      -c max_standby_streaming_delay=${PG_MAX_STANDBY_STREAMING_DELAY:-30s}
+      -c track_commit_timestamp=on
     cpus: 2
     mem_limit: 2g
     shm_size: 512m
@@ -39,6 +108,10 @@ services:
       - "5434:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./postgres:/etc/ep-postgres:ro
+    depends_on:
+      pg-directory:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 2s
@@ -195,6 +268,226 @@ services:
       retries: 30
     restart: unless-stopped
 
+  # Stage 6 (step 2a, S6-F2): node 2 of the core pair, initially a hot standby of "postgres" (streaming replication
+  # through slot ep_postgres_replica, created by node-entrypoint.sh; first start = pg_basebackup). Serves the
+  # tolerant reads (PgBouncer eventpulse_ro / eventpulse_test_ro, step 2b). Same settings as the primary, since
+  # scripts/pg-failover.sh promote can make it the primary. Host port 5436.
+  postgres-replica:
+    image: postgres:15
+    container_name: ep-postgres-replica
+    cpuset: *postgres-cpus
+    environment:
+      <<: *core-node-env
+      EP_NODE: postgres-replica
+    entrypoint: ["/etc/ep-postgres/node-entrypoint.sh"]
+    command: *core-node-command
+    cpus: 1
+    mem_limit: 1g
+    shm_size: 256m
+    ports:
+      - "5436:5432"
+    volumes:
+      - pgreplica:/var/lib/postgresql/data
+      - ./postgres:/etc/ep-postgres:ro
+    depends_on:
+      pg-directory:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 2s
+      timeout: 2s
+      retries: 300
+    restart: unless-stopped
+
+  # Stage 6 (step 0): the control plane (shard registry, tenant placements, pinned overrides, map epoch, ring
+  # memberships, migrations: db/directory-migrations, step 5b on). Small and SEPARATE from the shards so it can be
+  # stopped on its own (S12: routers keep serving from their cached map). Databases: directory, directory_test.
+  pg-directory:
+    <<: *pg-small
+    container_name: ep-pg-directory
+    environment:
+      <<: *pg-small-env
+      POSTGRES_DB: directory
+      EP_TEST_DB: directory_test
+    cpus: 0.5
+    mem_limit: 256m
+    ports:
+      - "5437:5432"
+    volumes:
+      - pgdirectory:/var/lib/postgresql/data
+      - ./postgres/init-test-db.sh:/docker-entrypoint-initdb.d/10-test-db.sh:ro
+
+  # Stage 6 (step 0): tenant shards. "postgres" is shard s1 (it keeps the global tables too); these hold tenant data
+  # only (db/shard-migrations, applied to every shard, s1 included). pg-shard-4 is the SPARE the rebalance adds and
+  # drains (step 9): migrated, but in no ring until then. Databases: eventpulse, eventpulse_test.
+  pg-shard-2:
+    <<: *pg-small
+    container_name: ep-pg-shard-2
+    environment:
+      <<: *pg-small-env
+      EP_TEST_DB: eventpulse_test
+    ports:
+      - "5442:5432"
+    volumes:
+      - pgshard2:/var/lib/postgresql/data
+      - ./postgres/init-test-db.sh:/docker-entrypoint-initdb.d/10-test-db.sh:ro
+
+  pg-shard-3:
+    <<: *pg-small
+    container_name: ep-pg-shard-3
+    environment:
+      <<: *pg-small-env
+      EP_TEST_DB: eventpulse_test
+    ports:
+      - "5443:5432"
+    volumes:
+      - pgshard3:/var/lib/postgresql/data
+      - ./postgres/init-test-db.sh:/docker-entrypoint-initdb.d/10-test-db.sh:ro
+
+  pg-shard-4:
+    <<: *pg-small
+    container_name: ep-pg-shard-4
+    environment:
+      <<: *pg-small-env
+      EP_TEST_DB: eventpulse_test
+    ports:
+      - "5444:5432"
+    volumes:
+      - pgshard4:/var/lib/postgresql/data
+      - ./postgres/init-test-db.sh:/docker-entrypoint-initdb.d/10-test-db.sh:ro
+
+  # Stage 6 (step 0): the LIMITER ring (rate limit buckets + leases, routed by the {tenant} hash tag). noeviction,
+  # same reason as ep-main: a bucket must never be evicted silently. redis-rl-4 is the spare (S7: add / drain a node).
+  # Idempotency keys and rule-engine state stay on ep-main (Sentinel): they need failover more than spread.
+  redis-rl-1:
+    <<: *redis-ring-node
+    container_name: ep-redis-rl-1
+    command: redis-server --port 6401 --appendonly no --save "" --maxmemory 128mb --maxmemory-policy noeviction
+    ports:
+      - "6401:6401"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-p", "6401", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  redis-rl-2:
+    <<: *redis-ring-node
+    container_name: ep-redis-rl-2
+    command: redis-server --port 6402 --appendonly no --save "" --maxmemory 128mb --maxmemory-policy noeviction
+    ports:
+      - "6402:6402"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-p", "6402", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  redis-rl-3:
+    <<: *redis-ring-node
+    container_name: ep-redis-rl-3
+    command: redis-server --port 6403 --appendonly no --save "" --maxmemory 128mb --maxmemory-policy noeviction
+    ports:
+      - "6403:6403"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-p", "6403", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  redis-rl-4:
+    <<: *redis-ring-node
+    container_name: ep-redis-rl-4
+    command: redis-server --port 6404 --appendonly no --save "" --maxmemory 128mb --maxmemory-policy noeviction
+    ports:
+      - "6404:6404"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-p", "6404", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  # Stage 6 (step 0): the CACHE ring (config cache L2: cfg:{tenant}, key:{hash}). allkeys-lru, same reason as
+  # redis-cache: losing a cache key costs only hit ratio. redis-cache-3 is the spare. The single-node redis-cache
+  # (Stage 5) stays until step 5a moves the cache onto this ring.
+  redis-cache-1:
+    <<: *redis-ring-node
+    container_name: ep-redis-cache-1
+    command: redis-server --port 6411 --appendonly no --save "" --maxmemory 128mb --maxmemory-policy allkeys-lru --maxmemory-samples 10
+    ports:
+      - "6411:6411"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-p", "6411", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  redis-cache-2:
+    <<: *redis-ring-node
+    container_name: ep-redis-cache-2
+    command: redis-server --port 6412 --appendonly no --save "" --maxmemory 128mb --maxmemory-policy allkeys-lru --maxmemory-samples 10
+    ports:
+      - "6412:6412"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-p", "6412", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  redis-cache-3:
+    <<: *redis-ring-node
+    container_name: ep-redis-cache-3
+    command: redis-server --port 6413 --appendonly no --save "" --maxmemory 128mb --maxmemory-policy allkeys-lru --maxmemory-samples 10
+    ports:
+      - "6413:6413"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-p", "6413", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  # Stage 6 (step 1, S6-F3): PgBouncer in front of EVERY Postgres (core/s1, directory, shards 2-4), dev and test
+  # databases. Transaction pooling for all request traffic; a <db>_session entry per database for the two things
+  # that need a session (advisory-lock leadership, LISTEN). Config: infra/compose/pgbouncer/pgbouncer.ini, rendered
+  # with the credentials by entrypoint.sh at start. Single-threaded by design: one core is its ceiling (S1 measures).
+  # Admin console: psql -h localhost -p 6432 -U $POSTGRES_USER pgbouncer   (make pgbouncer-admin ARGS="SHOW POOLS")
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.26.1-p0
+    container_name: ep-pgbouncer
+    cpuset: *postgres-cpus
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in infra/compose/.env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in infra/compose/.env}
+    entrypoint: ["/bin/sh", "/etc/pgbouncer-template/entrypoint.sh"]
+    cpus: 1
+    mem_limit: 128m
+    ulimits:
+      nofile:
+        soft: 8192
+        hard: 8192
+    ports:
+      - "6432:6432"
+    volumes:
+      - ./pgbouncer:/etc/pgbouncer-template:ro
+      - pgbouncer-state:/state     # S6-F2: core-hosts (current core primary / replica), written by scripts/pg-failover.sh
+    depends_on:
+      postgres:
+        condition: service_healthy
+      pg-directory:
+        condition: service_healthy
+      pg-shard-2:
+        condition: service_healthy
+      pg-shard-3:
+        condition: service_healthy
+      pg-shard-4:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=\"$$POSTGRES_PASSWORD\" psql -h 127.0.0.1 -p 6432 -U \"$$POSTGRES_USER\" -d pgbouncer -Atc 'SHOW VERSION' >/dev/null"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    restart: unless-stopped
+
   # Stage 4 (S4-F1): analytics store. Single node (replication and sharding come later), explicit CPU and memory
   # limits so query and insert numbers are reproducible (CH_CPUS / CH_MEM in .env). The image creates the
   # writer user (CLICKHOUSE_USER, with SQL access management) and the database; users.d adds the read-only user.
@@ -297,6 +590,10 @@ volumes:
     name: eventpulse-w1-pg-data
   pgdata:
     name: eventpulse-postgres-data
+  pgreplica:
+    name: eventpulse-postgres-replica-data
+  pgbouncer-state:
+    name: eventpulse-pgbouncer-state
   chdata:
     name: eventpulse-chdata
   sentinel1:
@@ -305,3 +602,11 @@ volumes:
     name: eventpulse-redis-sentinel-2
   sentinel3:
     name: eventpulse-redis-sentinel-3
+  pgdirectory:
+    name: eventpulse-pg-directory-data
+  pgshard2:
+    name: eventpulse-pg-shard-2-data
+  pgshard3:
+    name: eventpulse-pg-shard-3-data
+  pgshard4:
+    name: eventpulse-pg-shard-4-data

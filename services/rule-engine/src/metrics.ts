@@ -1,4 +1,4 @@
-// ep_rule_* (S5-F7, step 8b).
+// ep_rule_* (S5-F7, step 8b); ep_agg_* (S6-F7, step 7b): the partial / merge view of the assembled windows.
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from '@prometheus-io/client';
 
 export class EngineMetrics {
@@ -20,6 +20,8 @@ export class EngineMetrics {
   readonly mirrorRefreshes: Counter<string>;
   readonly actions: Counter<string>;
   readonly actionsSuppressed: Counter<string>;
+  readonly partialsPerWindow: Histogram<string>;
+  readonly mergeLag: Histogram<string>;
   private readonly tenantLabels = new Set<string>();
 
   /** The first 500 tenants keep their label; the rest are __other__. */
@@ -49,6 +51,9 @@ export class EngineMetrics {
     this.ticks = new Counter({ name: 'ep_rule_ticks_total', help: 'Evaluation ticks, by trigger: batch | timer | reload.', labelNames: ['trigger'], registers });
     this.gapSkipped = new Counter({ name: 'ep_rule_gap_skipped_windows_total', help: 'Windows not evaluated because a rule was more than RULE_MAX_GAP_WINDOWS behind.', registers });
     this.actions = new Counter({ name: 'ep_rule_actions_total', help: 'Action rows written with their transition (S5-F8), by status: pending (enqueued to actions.pending) | suppressed (over the tenant action rate) | storm (summary).', labelNames: ['status'], registers });
+    // tenant_class: hot = the window had more than one partial (a salted tenant, or KAFKA_KEY_MODE=event); normal = one
+    this.partialsPerWindow = new Histogram({ name: 'ep_agg_partials_per_window', help: 'Partials (one per events.raw source partition) merged into each retired tenant window, by tenant_class (hot: more than one).', labelNames: ['tenant_class'], buckets: [1, 2, 4, 8, 16, 32, 64], registers });
+    this.mergeLag = new Histogram({ name: 'ep_agg_merge_lag_seconds', help: 'Retired tenant windows: time between the first and the last of their partials becoming final (emitted_at of each partial\'s first is_final version), by tenant_class.', labelNames: ['tenant_class'], buckets: [0, 0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60], registers });
     this.actionsSuppressed = new Counter({ name: 'ep_rule_actions_suppressed_total', help: 'Actions suppressed by the per-tenant action rate (alert storm), by tenant (folded past 500) and reason.', labelNames: ['tenant', 'reason'], registers });
     this.mirrorRefreshes = new Counter({ name: 'ep_rule_redis_mirror_refreshes_total', help: 'Full copies of the alert states from Postgres to the Redis mirror (start + every RULE_MIRROR_REFRESH_MS).', registers });
     this.mirrorErrors = new Counter({ name: 'ep_rule_redis_mirror_errors_total', help: 'Failed writes of the Redis mirror (ephemeral; Postgres is authoritative).', registers });

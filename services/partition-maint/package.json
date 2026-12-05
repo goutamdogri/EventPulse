@@ -1,0 +1,28 @@
+{
+  "name": "@eventpulse/partition-maint",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 6 (S6-F1, step 3b): keeps the time partitions of the growing tables ahead of time, drops expired ones, repairs the DEFAULT partition; writes the replication heartbeat.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "build": "pnpm --filter @eventpulse/pg --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector build && tsc -p tsconfig.json",
+    "start:prod": "node --env-file=.env dist/main.js",
+    "test": "vitest run",
+    "test:integration": "node --env-file-if-exists=../../infra/compose/.env node_modules/vitest/vitest.mjs run --config ./vitest.config.integration.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@eventpulse/fault-injector": "workspace:*",
+    "@eventpulse/kafka-config": "workspace:*",
+    "@eventpulse/pg": "workspace:*",
+    "@prometheus-io/client": "^0.16.1",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "@types/pg": "^8.23.1",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

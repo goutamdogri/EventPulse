@@ -1,0 +1,45 @@
+{
+  "caveat": "Single machine: every Kafka broker, Postgres and Redis instance runs on one host (PRD section 2). Numbers show behaviour, not production capacity.",
+  "generated_at": "2026-12-05T16:38:25.184Z",
+  "salted": {
+    "k": 8,
+    "partitions": 8,
+    "events": 800,
+    "converge_ms_two_nodes_poll_200ms": 29,
+    "per_bucket": {
+      "hot-46dc2900:0": 90,
+      "hot-46dc2900:1": 111,
+      "hot-46dc2900:2": 98,
+      "hot-46dc2900:3": 87,
+      "hot-46dc2900:4": 109,
+      "hot-46dc2900:5": 88,
+      "hot-46dc2900:6": 113,
+      "hot-46dc2900:7": 104
+    },
+    "per_partition": {
+      "0": 201,
+      "3": 196,
+      "4": 104,
+      "5": 186,
+      "7": 113
+    },
+    "distinct_partitions": 5,
+    "expected_distinct_partitions": 5.25,
+    "max_partition_share": 0.251
+  },
+  "unsalted": {
+    "converge_ms_two_nodes_poll_200ms": 55,
+    "events": 100,
+    "partitions_used": 1
+  },
+  "detection": {
+    "interval_ms": 300,
+    "threshold_eps": 100,
+    "detect_for": 3,
+    "unsalt_for": 5,
+    "flood_eps": 1000,
+    "flood_to_salted_ms": 972,
+    "hysteresis_band_eps": 70,
+    "stop_to_unsalted_ms": 1473
+  }
+}
