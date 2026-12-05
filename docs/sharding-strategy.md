@@ -78,6 +78,35 @@ golden transitions.
 | relay of one shard stuck | that shard's events wait; the others flow (`ep_outbox_oldest_unpublished_age_seconds{db}`) |
 | directory event lost | the poll converges within `SHARD_MAP_POLL_MS` |
 
+## Moving a tenant (step 6a; 6b adds verification, cutover and cleanup)
+
+`services/tenant-migrator` (:8100) runs migrations recorded in the directory (`tenant_migrations`, every state change
+with timestamp, operator and lease token in `migration_transitions`):
+
+```bash
+make migrate-tenant TENANT=t1 TO=s3       # PLANNED (or PUT /v1/admin/tenants/t1/override: pins + plans)
+make migrate-tenant-status [ID=m_...]
+cd services/tenant-migrator && node dist/cli.js abort <id> --reason "..."
+```
+
+| State | What happens | Source / target |
+| --- | --- | --- |
+| PLANNED | target checked empty; capture ON (`migration_capture`, trigger `ep_capture_change` on every tenant table logs each change's key in the writing transaction); wait for write transactions already running | source authoritative |
+| COPYING | one `REPEATABLE READ` snapshot; tables in FK order, keyset batches upserted on the target; cursor saved per batch; `MIGRATION_ROWS_PER_S` protects neighbours | source authoritative |
+| DUAL_WRITE | the changelog is replayed: per key the CURRENT source row is re-read and upserted (or deleted) on the target, then the changelog rows are deleted; `in_sync_at` while caught up | source authoritative, target in sync |
+| ABORTING -> ABORTED | capture off, changelog cleared, the tenant's target rows deleted | source untouched |
+
+- **Leases with fencing tokens:** a worker claims a migration (`lease_token + 1`); every directory write it makes is
+  guarded by its token, so a worker that was paused past its lease cannot advance anything after another took over.
+  An operator abort is a takeover too.
+- **Crash points** `migrator:after-capture-before-state`, `migrator:mid-copy-batch`, `migrator:mid-catchup`: every step
+  is idempotent (capture upsert, upserted batches, re-read rows), so a restart finishes with the same result (crash
+  matrix and `tests/migration`).
+- **Why capture is needed:** with `MIGRATION_CAPTURE=off` (experiment knob) the writes made during the copy are lost on
+  the target (measured: 405 rows of 534 in `docs/generated/migration.json`).
+- Capture cost: ~8 us/row for every tenant that is not being moved (the trigger's fast path), ~47 us/row for the one
+  that is (`docs/generated/migration-capture.json`).
+
 ## Not yet (later steps)
 
 Moving a tenant (step 6: fencing with SQLSTATE `EP001`, which `withTenantTx` already retries once), hot-tenant

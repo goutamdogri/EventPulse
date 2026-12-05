@@ -51,6 +51,7 @@ pnpm --filter @eventpulse/admin-api --filter @eventpulse/outbox-relay build >/de
 pnpm --filter @eventpulse/sink-clickhouse --filter @eventpulse/processor --filter @eventpulse/query-api build >/dev/null
 pnpm --filter @eventpulse/rule-engine --filter @eventpulse/notifier --filter @eventpulse/webhook-signing build >/dev/null
 pnpm --filter @eventpulse/partition-maint build >/dev/null   # S6-F1
+pnpm --filter @eventpulse/tenant-migrator build >/dev/null   # S6-F6
 
 start() { # name dir port
   (cd "services/$2" && exec node --env-file=.env dist/main.js) >"$RUN/$1.log" 2>&1 &
@@ -64,8 +65,8 @@ start sink-clickhouse sink-clickhouse 8030
 echo "[6/6] ingest-api (:8000)"
 start ingest-api ingest-api 8000
 # S3-F4: tenant config admin API and the outbox relay; S4-F2: the processor; S4-F8: the query API; S5: the rule
-# engine and the notifier; S6-F1: partition-maint (each skipped without its .env).
-for svc in "admin-api 8020" "outbox-relay 8021" "processor 8040" "query-api 8050" "rule-engine 8060" "notifier 8070" "partition-maint 8110"; do
+# engine and the notifier; S6-F1: partition-maint; S6-F6: tenant-migrator (each skipped without its .env).
+for svc in "admin-api 8020" "outbox-relay 8021" "processor 8040" "query-api 8050" "rule-engine 8060" "notifier 8070" "partition-maint 8110" "tenant-migrator 8100"; do
   set -- $svc
   if [ -f "services/$1/.env" ]; then echo "[+] $1 (:$2)"; start "$1" "$1" "$2"; else echo "[skip] $1: no services/$1/.env (copy .env.example)"; fi
 done

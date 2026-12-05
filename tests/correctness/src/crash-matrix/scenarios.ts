@@ -28,6 +28,7 @@ import { OutboxLane, metricValue, spawnService, waitHttpReady } from '../outbox.
 import { AggProbe, ChProbe, aggRecord, fixedEvents as chFixedEvents, produceAggregates, produceFixed as chProduceFixed, spawnChSink } from '../../../../services/sink-clickhouse/test/helpers.js';
 import type { ChSinkProcess } from '../../../../services/sink-clickhouse/test/helpers.js';
 import { pipeline as streamPipeline, streamEvents } from '../../../stream/src/pipeline.js';
+import { MigrationLab } from '../../../migration/src/harness.js';
 import { ABSENCE_RULE, RulesLane, THRESHOLD_RULE, golden, produce as produceRuleStream, script as ruleScript, twoShardCrashRun } from '../../../rules/src/harness.js';
 import { NotifierLane } from '../../../rules/src/notifier-harness.js';
 import { metricValue as promValue, produceGolden, readTopic as readStreamTopic, groupOffsets as streamGroupOffsets } from '../../../stream/src/processes.js';
@@ -800,6 +801,52 @@ async function ruleEngineTwoShardScenario(point: CrashPointInfo): Promise<CrashR
   };
 }
 
+// tenant-migrator (S6-F6 step 6a): a tenant with rows in every tenant table on s2 and a writer through the router,
+// migrated to s3; the migrator is killed at the point and restarted. After the catch-up the target must equal the
+// source row by row: "lost" = rows of the source missing on the target, "stored twice" = rows only on the target.
+async function tenantMigratorScenario(point: CrashPointInfo): Promise<CrashResult> {
+  const lab = await MigrationLab.create();
+  try {
+    const t = await lab.seedTenant('s2', 1_500, 'cm');
+    const w = lab.writer(t, { pauseMs: 3 });
+    const m = await lab.plan(t, 's3');
+    const nth = point.name === 'migrator:mid-copy-batch' ? 3 : point.name === 'migrator:mid-catchup' ? 2 : 1;
+    const crashing = lab.migrator([m.migrationId], { DEBUG_FAULTS: 'true', FAULTS: `${point.name}@${nth}`, MIGRATION_BATCH: '100', MIGRATION_ROWS_PER_S: '3000' });
+    const exit = await Promise.race([crashing.exited, sleep(60_000).then(() => null)]);
+    const crashed = exit?.signal === 'SIGKILL' && crashing.log.join('').includes(`CRASH_AT=${point.name}`);
+    if (!crashed) throw new Error(`${point.name}: tenant-migrator did not crash there (exit ${JSON.stringify(exit)})\n${crashing.log.join('').slice(-3000)}`);
+    const atCrash = await lab.counts('s3', t);
+    const t0 = Date.now();
+    await sleep(3_200); // the dead migrator's lease expires
+    await lab.ready(lab.migrator([m.migrationId]));
+    await lab.waitState(m.migrationId, 'DUAL_WRITE', 60_000);
+    await sleep(1_000);
+    await w.stop();
+    await lab.waitCaughtUp(m.migrationId, 60_000, new Date().toISOString());
+    const recoveryMs = Date.now() - t0;
+    const src = await lab.snapshot('s2', t);
+    const diff = MigrationLab.diff(src, await lab.snapshot('s3', t));
+    const sent = Object.values(src).reduce((n, rows) => n + rows.length, 0);
+    return {
+      point: point.name,
+      component: point.component,
+      description: point.description,
+      sent,
+      duplicatesProduced: 0,
+      storedAtCrash: atCrash,
+      committedAtCrash: atCrash,
+      duplicatesProcessed: 0,
+      duplicatesStored: diff.extra,
+      lost: diff.missing,
+      recoveryMs,
+      crashed,
+      notes: `writer: ${w.stats.inserts} inserts, ${w.stats.updates} updates, ${w.stats.deletes} deletes during the migration; target rows at crash ${atCrash}`,
+    };
+  } finally {
+    await lab.cleanup();
+  }
+}
+
 export const SCENARIOS: Readonly<Record<string, Scenario>> = {
   api: apiScenario,
   dlq: dlqScenario,
@@ -812,4 +859,5 @@ export const SCENARIOS: Readonly<Record<string, Scenario>> = {
   'rule-engine': ruleEngineScenario,
   notifier: notifierScenario,
   'partition-maint': partitionMaintScenario,
+  migrator: tenantMigratorScenario,
 };

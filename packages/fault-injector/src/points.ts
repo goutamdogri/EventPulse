@@ -50,6 +50,10 @@ export const CRASH_POINTS = [
   { name: 'notifier:after-mark-before-commit', component: 'notifier', description: 'notifier: action_log marked (delivered / failed / dlq), offset not committed (the message comes again and is skipped as a duplicate)' },
   // Stage 6 (S6-F1, step 3b): partition-maint.
   { name: 'partition-maint:after-detach-before-drop', component: 'partition-maint', description: 'partition-maint: an expired partition detached (committed), not dropped yet: a detached table named like a partition is left; the next pass drops it' },
+  // Stage 6 (S6-F6, step 6a): services/tenant-migrator.
+  { name: 'migrator:after-capture-before-state', component: 'migrator', description: 'tenant-migrator: the tenant is in migration_capture on the source (changes are being logged), the migration is still PLANNED: re-entering PLANNED is idempotent' },
+  { name: 'migrator:mid-copy-batch', component: 'migrator', description: 'tenant-migrator (COPYING): a batch of rows upserted on the target, its cursor not saved: the batch is copied again (upserts make it harmless)' },
+  { name: 'migrator:mid-catchup', component: 'migrator', description: 'tenant-migrator (DUAL_WRITE): changelog entries applied to the target (current source rows re-read), not deleted from the changelog: applied again on restart (idempotent)' },
   { name: 'partition-maint:mid-default-split', component: 'partition-maint', description: 'partition-maint: inside the transaction that moves DEFAULT rows into a new partition (DEFAULT detached, partition created, rows moved), not committed: everything rolls back' },
 ] as const satisfies readonly CrashPointInfo[];
 

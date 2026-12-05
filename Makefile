@@ -243,7 +243,7 @@ migrate-new: ## New migration file: make migrate-new NAME=add_something
 # --- Stage 6 data layer (docs/plans/stage-6-server-build-plan.md) ---
 # Three migration sets: core (db/migrations, the targets above), shards (db/shard-migrations, EVERY tenant shard:
 # s1 = core :5434, s2..s4 :5442-5444) and directory (db/directory-migrations, pg-directory :5437).
-.PHONY: migrate-all migrate-all-test migrate-shards migrate-shards-test migrate-directory migrate-directory-test migrate-status psql-core psql-directory psql-shard redis-ring-cli ring ring-show ring-reset redis-ring-int directory-seed directory-seed-test shards-show shard-bootstrap shard-bootstrap-test keys-reconcile shard-parity-test sharding-int pgbouncer-admin pgbouncer-pools prom-rules-check prom-rules-test partition-maint-test-int partition-maint-run pg-failover-status pg-failover-promote pg-failover-rebuild pg-failover-drill
+.PHONY: migrate-all migrate-all-test migrate-shards migrate-shards-test migrate-directory migrate-directory-test migrate-status psql-core psql-directory psql-shard redis-ring-cli ring ring-show ring-reset redis-ring-int directory-seed directory-seed-test shards-show shard-bootstrap shard-bootstrap-test keys-reconcile migration-int migrate-tenant shard-parity-test sharding-int pgbouncer-admin pgbouncer-pools prom-rules-check prom-rules-test partition-maint-test-int partition-maint-run pg-failover-status pg-failover-promote pg-failover-rebuild pg-failover-drill
 migrate-all: migrate migrate-shards migrate-directory ## Every dev database: core, then every shard, then the directory
 migrate-all-test: migrate-test migrate-shards-test migrate-directory-test ## Every TEST database (eventpulse_test, directory_test)
 migrate-shards: ## db/shard-migrations on every dev shard (s1 = core records the baseline without running it)
@@ -285,6 +285,16 @@ shard-bootstrap: migrate-directory migrate-shards ## S6-F5 (5c): directory seed 
 	$(SHARD_MIGRATOR) bootstrap
 shard-bootstrap-test: migrate-directory-test migrate-shards-test ## The same for the test databases
 	$(SHARD_MIGRATOR) bootstrap --env test
+migration-int: toxiproxy shard-bootstrap-test ## S6-F6 tenant migration suites (tests/migration): copy, writes during the move, capture-off proof, crash points, lease takeover, abort; writes the migration-int report
+	@mkdir -p $(REPORT_TMP)
+	pnpm --filter @eventpulse/migration-tests test:int $(call json_report,migration-int); $(call stamp,migration-int)
+migrate-tenant: ## S6-F6: plan a tenant migration: make migrate-tenant TENANT=t1 TO=s3 (a running tenant-migrator, :8100, moves it; status: make migrate-tenant-status)
+	@test -n "$(TENANT)" -a -n "$(TO)" || { echo "usage: make migrate-tenant TENANT=t1 TO=s3"; exit 2; }
+	pnpm --filter @eventpulse/tenant-migrator build >/dev/null
+	cd services/tenant-migrator && node --env-file-if-exists=.env dist/cli.js migrate --tenant $(TENANT) --to $(TO)
+migrate-tenant-status: ## S6-F6: active migrations, or one: make migrate-tenant-status [ID=m_...]
+	pnpm --filter @eventpulse/tenant-migrator build >/dev/null
+	cd services/tenant-migrator && node --env-file-if-exists=.env dist/cli.js status $(ID)
 keys-reconcile: ## S6-F5 (5c): api_key_index vs the shards' api_keys, drift repaired (exit 2 when drift was found) [ARGS="--dry-run" / "--env test"]
 	$(SHARD_MIGRATOR) keys reconcile $(ARGS)
 redis-ring-int: toxiproxy ## S6-F5 Redis ring integration tests only (real ring nodes, database 15, Toxiproxy node cut)

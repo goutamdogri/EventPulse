@@ -3,7 +3,7 @@
 # Containers keep running (they are shared with other stages): make kafka-down stops the brokers.
 set -uo pipefail
 cd "$(dirname "$0")/.."
-for name in partition-maint directory-relay webhook-sim notifier rule-engine query-api outbox-relay admin-api ingest-api processor sink-clickhouse; do
+for name in tenant-migrator partition-maint directory-relay webhook-sim notifier rule-engine query-api outbox-relay admin-api ingest-api processor sink-clickhouse; do
   f=".run/$name.pid"
   [ -f "$f" ] || { echo "$name: not started by make up"; continue; }
   pid=$(cat "$f")

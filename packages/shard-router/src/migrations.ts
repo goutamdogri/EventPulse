@@ -247,6 +247,19 @@ export class MigrationStore {
     await this.dir.q('UPDATE tenant_migrations SET lease_owner = NULL, lease_until = NULL WHERE migration_id = $1 AND lease_token = $2', [id, token]);
   }
 
+  /**
+   * A handler failed (not a lease loss): keep the state, record the error, give the lease back with a delay so the
+   * next claim retries after `retryAfterMs`. Guarded by the token.
+   */
+  async fail(id: string, token: number, error: string, retryAfterMs: number): Promise<void> {
+    const r = await this.dir.q(
+      `UPDATE tenant_migrations SET error = $3, lease_owner = NULL, lease_until = now() + make_interval(secs => $4::float8 / 1000), updated_at = now()
+        WHERE migration_id = $1 AND lease_token = $2 RETURNING lease_token`,
+      [id, token, error.slice(0, 2000), retryAfterMs],
+    );
+    if (!r[0]) throw new LeaseLostError(id, token, (await this.get(id)).leaseToken);
+  }
+
   /** Persist progress (cursors, counts), guarded by the token. Shallow merge into progress. */
   async saveProgress(id: string, token: number, patch: Record<string, unknown>): Promise<Migration> {
     const r = await this.dir.q(

@@ -1039,11 +1039,36 @@ the Stage 6 close-out.
   `resume` clears error and lease.
 - The service will be `services/tenant-migrator` (`tools/shard-migrator` already exists as the operator CLI).
 
+6a-2:
+- `services/tenant-migrator` (:8100): HTTP (`/migrations`, abort, resume, `/metrics`, `/debug/stats`, `/debug/faults`)
+  and a CLI (`dist/cli.js migrate | status | list | abort | resume`); `make migrate-tenant`, started by `make up` when
+  its `.env` exists. Worker slots (`MIGRATOR_CONCURRENCY`) claim with a lease and heartbeat every third of it.
+- **PLANNED** also waits for the write transactions that were running when capture started (their xids from
+  `pg_snapshot_xip`, until `pg_xact_status` is no longer `in progress`): a statement that evaluated the trigger before
+  the capture row was visible would otherwise be missed by both the snapshot and the changelog. Read-only transactions
+  have no xid, so another migration's long copy snapshot does not block it. The target is checked empty first.
+- **The changelog is a queue, not a cursor:** applied rows are deleted. A transaction holding a lower `seq` can commit
+  after one with a higher `seq`; a cursor moved past the higher one would skip it forever. Re-reading the current row
+  keeps re-application idempotent and order-free; upserts in FK order, deletes in reverse.
+- Copy: rows travel as jsonb (`to_jsonb` -> `jsonb_populate_recordset`), so every column type round-trips (bytea,
+  timestamptz microseconds, jsonb, arrays) and the statement is generic over the registry.
+- DUAL_WRITE records `caught_up_at` (first time) and `in_sync_at` (each save while caught up); it keeps the target in
+  sync until step 6b's VERIFYING. States after DUAL_WRITE are given back with an error until 6b.
+- `MigrationStore.fail()` records a handler error and frees the lease after `MIGRATION_RETRY_MS` (state kept).
+- Crash points `migrator:*` (component `migrator`) with a crash-matrix scenario (`tenant-migrator`: writer through the
+  router, kill, restart, row-by-row diff); `tests/migration` (`make migration-int`): copy, writes during the move with
+  neighbours' p99 recorded, capture-off loss, the three crash points, lease takeover (SIGSTOP past the lease), abort
+  from COPYING and DUAL_WRITE.
+- Measured (`docs/generated/migration.json`): 1511 rows copied and caught up in ~1 s; writer p99 6.8 ms during the
+  move; neighbours' write p99 5 -> 6.7 ms; capture off: 405 of 534 writes missing on the target.
+- `ep_migration_capture_trigger_seconds` is not exported: a trigger cannot report to the process; its cost is
+  measured offline (`migration-capture.json`).
+
 ### Done when
 
-- [ ] PLANNED, COPYING, DUAL_WRITE and ABORT work and are recoverable at every crash point.
-- [ ] Every transition recorded with timestamp and operator; lease token guards transitions.
-- [ ] Tests above green, including the "capture off loses writes" proof.
+- [x] PLANNED, COPYING, DUAL_WRITE and ABORT work and are recoverable at every crash point.
+- [x] Every transition recorded with timestamp and operator; lease token guards transitions.
+- [x] Tests above green, including the "capture off loses writes" proof.
 
 ---
 

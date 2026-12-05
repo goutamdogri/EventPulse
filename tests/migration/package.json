@@ -1,0 +1,24 @@
+{
+  "name": "@eventpulse/migration-tests",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 6 (S6-F6): tenant migration suites: copy correctness, writes during copy and catch-up, capture-off proof, crash points, lease takeover, abort (services/tenant-migrator against the test shards and directory_test).",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "pretest:int": "pnpm --filter @eventpulse/tenant-migrator build",
+    "test:int": "node --env-file-if-exists=../../infra/compose/.env node_modules/vitest/vitest.mjs run --config ./vitest.config.int.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@eventpulse/pg": "workspace:*",
+    "@eventpulse/shard-router": "workspace:*",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "@types/pg": "^8.23.1",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}
