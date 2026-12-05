@@ -9,8 +9,8 @@
 // Every write: TenantWriteService (tenant lock, the row, a config.changed with kind rule and the rule as the API
 // returns it; a delete carries deleted=true and no entity). The tenant lock also makes the max_rules count exact:
 // two concurrent creates of one tenant cannot both see room for one more.
-import { READ_ROUTER, adminRead } from '../common/reads.js';
-import type { ReadRouter } from '@eventpulse/pg';
+import { TENANT_DB, adminRead } from '../common/reads.js';
+import type { TenantDb } from '@eventpulse/shard-router';
 import { ConflictException, Inject, Injectable, NotFoundException, PreconditionFailedException } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
 import { RULE_ID_RE, newRuleId, parseRule } from '@eventpulse/rules';
@@ -38,18 +38,19 @@ function parseBody(body: unknown): { def: RuleDefinition; enabled: boolean | und
 @Injectable()
 export class RulesService {
   constructor(
-    @Inject(READ_ROUTER) private readonly reads: ReadRouter,
+    @Inject(TENANT_DB) private readonly db: TenantDb,
     private readonly writer: TenantWriteService,
   ) {}
 
   private async tenantExists(tenantId: string) {
-    const t = await this.reads.read('SELECT 1 FROM tenants WHERE tenant_id = $1', [tenantId], { route: 'rules.tenant_exists', class: adminRead(), primaryOnEmpty: true });
+    const t = await this.db.read(tenantId, 'SELECT 1 FROM tenants WHERE tenant_id = $1', [tenantId], { route: 'rules.tenant_exists', class: adminRead(), primaryOnEmpty: true });
     if (t.rowCount === 0) throw new NotFoundException(`unknown tenant ${tenantId}`);
   }
 
   async list(tenantId: string, enabled: boolean | undefined): Promise<{ tenant_id: string; rules: RuleView[] }> {
     await this.tenantExists(tenantId);
-    const r = await this.reads.read(
+    const r = await this.db.read(
+      tenantId,
       `SELECT ${RULE_COLS} FROM rules WHERE tenant_id = $1 AND deleted_at IS NULL AND ($2::boolean IS NULL OR enabled = $2) ORDER BY rule_id`,
       [tenantId, enabled ?? null], { route: 'rules.list', class: adminRead() });
     return { tenant_id: tenantId, rules: r.rows.map(ruleView) };
@@ -57,7 +58,7 @@ export class RulesService {
 
   async get(tenantId: string, id: string): Promise<RuleView> {
     await this.tenantExists(tenantId);
-    const r = RULE_ID_RE.test(id) ? await this.reads.read(`SELECT ${RULE_COLS} FROM rules WHERE tenant_id = $1 AND rule_id = $2 AND deleted_at IS NULL`, [tenantId, id], { route: 'rules.get', class: adminRead() }) : { rows: [] };
+    const r = RULE_ID_RE.test(id) ? await this.db.read(tenantId, `SELECT ${RULE_COLS} FROM rules WHERE tenant_id = $1 AND rule_id = $2 AND deleted_at IS NULL`, [tenantId, id], { route: 'rules.get', class: adminRead() }) : { rows: [] };
     if (!r.rows[0]) throw new NotFoundException(`unknown rule ${id}`);
     return ruleView(r.rows[0]);
   }

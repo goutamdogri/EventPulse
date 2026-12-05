@@ -100,11 +100,12 @@ export class RuleStore {
    *   INSERT alert_transitions ... ON CONFLICT DO NOTHING        -> only a new transition makes an action
    *   INSERT actions ... ON CONFLICT (idempotency_key) DO NOTHING -> one logical action per transition
    *   if inserted and pending: enqueue(tx, actions.pending, key = endpoint_id)
+   *   offsets (S6-F5 step 5c): rule_engine_offsets of this database, IN this transaction
    *   beforeCommit()                                             -> crash point rule-engine:after-tx-before-commit
    */
-  async persist(transitions: TenantTransition[], writes: StateWrite[], actions: PlannedAction[] = [], out?: ActionOutbox, beforeCommit?: () => void): Promise<PersistResult> {
+  async persist(transitions: TenantTransition[], writes: StateWrite[], actions: PlannedAction[] = [], out?: ActionOutbox, beforeCommit?: () => void, offsets?: Map<number, bigint>): Promise<PersistResult> {
     const result: PersistResult = { transitions: [], actions: { pending: [], suppressed: [], storm: [] } };
-    if (transitions.length === 0 && writes.length === 0) return result;
+    if (transitions.length === 0 && writes.length === 0 && (!offsets || offsets.size === 0)) return result;
     const c = await this.pool.connect();
     try {
       await c.query('BEGIN');
@@ -168,7 +169,8 @@ export class RuleStore {
           if (await write(a)) result.actions.storm.push(a.record);
         }
       }
-      beforeCommit?.();
+      if (offsets && offsets.size > 0) await c.query(SAVE_OFFSETS_SQL, offsetParams(this.topic, offsets));
+      if (transitions.length > 0 || writes.length > 0) beforeCommit?.();
       await c.query('COMMIT');
       return result;
     } catch (e) {
@@ -186,14 +188,27 @@ export class RuleStore {
 
   async saveOffsets(offsets: Map<number, bigint>): Promise<void> {
     if (offsets.size === 0) return;
-    const parts = [...offsets.keys()];
-    await this.pool.query(
-      `INSERT INTO rule_engine_offsets (topic, partition, next_offset)
-       SELECT $1, p, o FROM unnest($2::int[], $3::bigint[]) AS t(p, o)
-       ON CONFLICT (topic, partition) DO UPDATE SET next_offset = EXCLUDED.next_offset, updated_at = now()`,
-      [this.topic, parts, parts.map((p) => String(offsets.get(p)))],
-    );
+    await this.pool.query(SAVE_OFFSETS_SQL, offsetParams(this.topic, offsets));
   }
+}
+
+const SAVE_OFFSETS_SQL = `INSERT INTO rule_engine_offsets (topic, partition, next_offset)
+       SELECT $1, p, o FROM unnest($2::int[], $3::bigint[]) AS t(p, o)
+       ON CONFLICT (topic, partition) DO UPDATE SET next_offset = EXCLUDED.next_offset, updated_at = now()`;
+const offsetParams = (topic: string, offsets: Map<number, bigint>) => {
+  const parts = [...offsets.keys()];
+  return [topic, parts, parts.map((p) => String(offsets.get(p)))];
+};
+
+/** What the engine needs from its store: one database (RuleStore) or the shards (ShardedRuleStore). */
+export interface EngineStore {
+  loadRules(tenants?: string[]): Promise<RuleRow[]>;
+  loadRule(ruleId: string): Promise<RuleRow | null>;
+  loadStates(ruleIds?: string[]): Promise<Map<string, AlertState>>;
+  persist(transitions: TenantTransition[], writes: StateWrite[], actions?: PlannedAction[], out?: ActionOutbox, beforeCommit?: () => void, offsets?: Map<number, bigint>): Promise<PersistResult>;
+  /** Where to resume each partition (sharded: the minimum over the shards). */
+  loadOffsets(): Promise<Map<number, string>>;
+  saveOffsets(offsets: Map<number, bigint>): Promise<void>;
 }
 
 /**

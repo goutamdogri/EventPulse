@@ -10,7 +10,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { OnApplicationShutdown, OnModuleInit } from '@nestjs/common';
 import type { Pool } from 'pg';
-import { HeartbeatWriter, LagMetrics, ReadRouterMetrics, createReplicaReads } from '@eventpulse/pg';
+import { HeartbeatWriter, createReplicaReads, lagMetricsFor, readRouterMetricsFor } from '@eventpulse/pg';
 import type { ReplicaReads } from '@eventpulse/pg';
 import { CONFIG } from './config.js';
 import type { AppConfig } from './config.js';
@@ -24,13 +24,13 @@ export class ReplicationService implements OnModuleInit, OnApplicationShutdown {
   readonly reads: ReplicaReads;
 
   constructor(@Inject(PG_POOL) primary: Pool, @Inject(CONFIG) private readonly cfg: AppConfig, metrics: AdminMetrics) {
-    const lag = new LagMetrics(metrics.registry);
+    const lag = lagMetricsFor(metrics.registry); // shared with the shard router's per-shard reads (S6-F5)
     this.heartbeat = new HeartbeatWriter(primary, 'admin-api', cfg.heartbeatIntervalMs, lag);
     this.reads = createReplicaReads({
       service: 'admin-api',
       primary,
       config: cfg.readRouting,
-      metrics: { lag, router: new ReadRouterMetrics(metrics.registry) },
+      metrics: { lag, router: readRouterMetricsFor(metrics.registry) },
       poolMax: cfg.pgPoolMax,
       queryTimeoutMs: cfg.pgStatementTimeoutMs,
     });

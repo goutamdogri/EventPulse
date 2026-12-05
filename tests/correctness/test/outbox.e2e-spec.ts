@@ -309,7 +309,7 @@ describe('S3-F4 publish latency (commit -> published), LISTEN vs polling only', 
         await sleep(20);
       }
       await waitFor(async () => (await lane.counts()).published === 100, 20_000, 'published');
-      const q = await lane.pool.query(
+      const q = await lane.tenantPool.query(
         `SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM published_at - created_at)) * 1000 AS p50,
                 percentile_cont(0.99) WITHIN GROUP (ORDER BY extract(epoch FROM published_at - created_at)) * 1000 AS p99,
                 max(extract(epoch FROM published_at - created_at)) * 1000 AS max

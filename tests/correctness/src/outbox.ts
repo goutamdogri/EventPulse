@@ -2,6 +2,9 @@
 // an isolated "lane" per test (its own tenant, throw-away config.changed topic, relay limited to that topic with its
 // own advisory lock key), and a consumer that reads the topic back and applies it with applyIfNewer.
 // Build both services first (pretest:e2e of this package builds them). Test database only (setup-env.ts guard).
+import { directoryUrlFromEnv, withCredentials } from '@eventpulse/pg';
+import { ShardRouter, openDirectory } from '@eventpulse/shard-router';
+import type { DirectoryStore } from '@eventpulse/shard-router';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import type { ChildProcess } from 'node:child_process';
@@ -125,6 +128,68 @@ export function orderViolations(changes: { eventId: string; version: number }[])
   return violations;
 }
 
+/**
+ * S6-F5 (step 5c): where a test tenant lives. TEST_TENANT_SHARD=s2 pins every test tenant to one shard; unset, the
+ * ring places it (the suites then run with tenants spread over s1..s3). Without a directory (a direct DATABASE_URL)
+ * every tenant stays on the core database.
+ */
+export class TestTenants {
+  readonly directory?: DirectoryStore;
+  readonly router?: ShardRouter;
+  /** The directory events of test placements go to a private topic that no relay publishes; end() removes them. */
+  private readonly eventTopic = `tests.directory.${randomUUID().slice(0, 8)}`;
+  constructor(readonly core: Pool, serde: ConfigChangedSerde) {
+    const url = directoryUrlFromEnv(process.env);
+    if (!url || process.env.SHARDING === 'false') return;
+    this.directory = openDirectory({ url, name: 'tests', max: 2, encode: (e) => serde.encode(e), topic: this.eventTopic });
+    this.router = new ShardRouter({ directory: this.directory, service: 'tests', credentialsFrom: process.env.DATABASE_URL, pollMs: 0 });
+  }
+  async start() {
+    await this.router?.start();
+  }
+  /** Place the tenant (on `shard`, else TEST_TENANT_SHARD, else the ring) and create its row there; returns the shard id. */
+  async create(tenantId: string, shard?: string): Promise<string> {
+    if (!this.router || !this.directory) {
+      await this.core.query('INSERT INTO tenants (tenant_id, name) VALUES ($1, $1)', [tenantId]);
+      return 's1';
+    }
+    const pin = shard ?? process.env.TEST_TENANT_SHARD;
+    const placed = pin ? (await this.directory.placeTenant(tenantId, pin, 'tests')).placement.shardId : (await this.router.placeNewTenant(tenantId, 'tests')).shard.shardId;
+    await this.router.refresh('manual').catch(() => undefined);
+    await this.poolOf(tenantId).query('INSERT INTO tenants (tenant_id, name) VALUES ($1, $1) ON CONFLICT DO NOTHING', [tenantId]);
+    return placed;
+  }
+  /** The tenant's shard pool (the core pool without a directory). */
+  poolOf(tenantId: string): Pool {
+    if (!this.router) return this.core;
+    return this.router.pool(this.router.shardFor(tenantId).shardId, 'txn');
+  }
+  /** Every shard's pool (rule_engine_offsets live on each). */
+  allPools(): Pool[] {
+    if (!this.router) return [this.core];
+    return this.router.shards().filter((s) => s.state !== 'retired').map((s) => this.router!.pool(s.shardId, 'txn'));
+  }
+  /** The tenant's shard as a database URL (credentials of DATABASE_URL): a single-source relay on it. */
+  urlOf(tenantId: string): string {
+    if (!this.router) return process.env.DATABASE_URL!;
+    return withCredentials(this.router.shardFor(tenantId).dsnTxn, process.env.DATABASE_URL);
+  }
+  async index(keyHash: string, tenantId: string) {
+    await this.directory?.keys.add(keyHash, tenantId);
+  }
+  /** The test tenants' directory rows (placements, key index): test data, removed without a map change. */
+  async forget(tenantIds: string[]) {
+    await this.directory?.q('DELETE FROM api_key_index WHERE tenant_id = ANY($1)', [tenantIds]).catch(() => undefined);
+    await this.directory?.q('DELETE FROM tenant_override WHERE tenant_id = ANY($1)', [tenantIds]).catch(() => undefined);
+    await this.directory?.q('DELETE FROM tenant_placement WHERE tenant_id = ANY($1)', [tenantIds]).catch(() => undefined);
+  }
+  async end() {
+    await this.directory?.q('DELETE FROM outbox WHERE topic = $1', [this.eventTopic]).catch(() => undefined);
+    await this.router?.stop();
+    await this.directory?.o.pool.end().catch(() => undefined);
+  }
+}
+
 export class OutboxLane {
   readonly pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 4 });
   readonly serde = new ConfigChangedSerde(new RegistryClient({ url: process.env.SCHEMA_REGISTRY_URL ?? 'http://localhost:8081', timeoutMs: 5000 }));
@@ -132,21 +197,37 @@ export class OutboxLane {
   private readonly procs: NodeProcess[] = [];
   private readonly extraTenants: string[] = [];
 
+  readonly tenants: TestTenants;
+  /** S6-F5: the shard of the lane's tenant. */
+  shard = 's1';
+
   private constructor(readonly topic: string, readonly tenant: string) {
     this.pool.on('error', () => undefined);
+    this.tenants = new TestTenants(this.pool, this.serde);
   }
 
-  static async create(partitions = 3): Promise<OutboxLane> {
+  /** `shard`: pin the lane's tenant (e.g. s1, the only shard with a replica); default TEST_TENANT_SHARD or the ring. */
+  static async create(partitions = 3, shard?: string): Promise<OutboxLane> {
     const topic = await createTopicNamed(`config-e2e-${randomUUID()}`, partitions);
     const lane = new OutboxLane(topic, `cfg_${randomUUID().slice(0, 8)}`);
-    await lane.pool.query('INSERT INTO tenants (tenant_id, name) VALUES ($1, $1)', [lane.tenant]);
     await lane.serde.init(); // config.changed-value is registered by `make schemas` (tools/schema-check register)
+    await lane.tenants.start();
+    lane.shard = await lane.tenants.create(lane.tenant, shard);
     return lane;
   }
 
+  get extraTenantIds(): readonly string[] {
+    return this.extraTenants;
+  }
+
+  /** S6-F5: the pool of the lane tenant's shard (its tenant tables and its outbox). */
+  get tenantPool(): Pool {
+    return this.tenants.poolOf(this.tenant);
+  }
+
   /** Another tenant of this lane (S5-F10 isolation tests), removed by cleanup() like the lane's own. */
-  async addTenant(tenantId: string): Promise<string> {
-    await this.pool.query('INSERT INTO tenants (tenant_id, name) VALUES ($1, $1)', [tenantId]);
+  async addTenant(tenantId: string, shard?: string): Promise<string> {
+    await this.tenants.create(tenantId, shard);
     this.extraTenants.push(tenantId);
     return tenantId;
   }
@@ -160,7 +241,11 @@ export class OutboxLane {
 
   relay(env: Record<string, string> = {}): NodeProcess {
     const p = spawnService('outbox-relay', 'outbox-relay', {
-      DATABASE_URL: process.env.DATABASE_URL!,
+      // S6-F5: the G7 suite is about ONE relay on ONE database: the lane tenant's shard, in single-source mode (the
+      // relay over every shard is tests/sharding/test/routing.int-spec.ts)
+      DATABASE_URL: this.tenants.urlOf(this.tenant),
+      DATABASE_URL_SESSION: '',
+      RELAY_SOURCES: 'single',
       RELAY_TOPICS: this.topic,
       RELAY_LOCK_KEY: String(this.lockKey),
       RELAY_POLL_MS: '50',
@@ -212,7 +297,7 @@ export class OutboxLane {
    */
   async writeChanges(n: number): Promise<number[]> {
     const versions: number[] = [];
-    const c = await this.pool.connect();
+    const c = await this.tenantPool.connect();
     try {
       for (let i = 0; i < n; i++) {
         await c.query('BEGIN');
@@ -242,16 +327,16 @@ export class OutboxLane {
   }
 
   async configRow(): Promise<{ version: number; config: any } | null> {
-    const r = await this.pool.query('SELECT version, config FROM tenant_config WHERE tenant_id = $1', [this.tenant]);
+    const r = await this.tenantPool.query('SELECT version, config FROM tenant_config WHERE tenant_id = $1', [this.tenant]);
     return r.rows[0] ? { version: Number(r.rows[0].version), config: r.rows[0].config } : null;
   }
 
   async outboxRows(): Promise<{ id: string; attempts: number; published_at: Date | null; headers: Record<string, string> }[]> {
-    return (await this.pool.query('SELECT id::text, attempts, published_at, headers FROM outbox WHERE topic = $1 ORDER BY id', [this.topic])).rows;
+    return (await this.tenantPool.query('SELECT id::text, attempts, published_at, headers FROM outbox WHERE topic = $1 ORDER BY id', [this.topic])).rows;
   }
 
   async counts(): Promise<{ rows: number; published: number; maxAttempts: number }> {
-    const r = await this.pool.query('SELECT count(*)::int AS rows, count(published_at)::int AS published, coalesce(max(attempts), 0)::int AS max FROM outbox WHERE topic = $1', [this.topic]);
+    const r = await this.tenantPool.query('SELECT count(*)::int AS rows, count(published_at)::int AS published, coalesce(max(attempts), 0)::int AS max FROM outbox WHERE topic = $1', [this.topic]);
     return { rows: r.rows[0].rows, published: r.rows[0].published, maxAttempts: r.rows[0].max };
   }
 
@@ -272,14 +357,22 @@ export class OutboxLane {
 
   async cleanup() {
     await Promise.all(this.procs.map((p) => p.kill()));
-    await this.pool.query('DELETE FROM outbox WHERE topic = $1', [this.topic]).catch(() => undefined);
+    // S6-F5: on every shard (the tenants' rows on theirs, the outbox rows of the lane's topic wherever they are)
+    for (const pool of this.tenants.allPools()) await pool.query('DELETE FROM outbox WHERE topic = $1', [this.topic]).catch(() => undefined);
     // Stage 5 (S5-F6): everything the admin API can write for the tenant, children first.
     const tenants = [this.tenant, ...this.extraTenants];
-    for (const t of ['rules', 'webhook_endpoints', 'api_keys', 'tenant_limits', 'tenant_config']) {
-      await this.pool.query(`DELETE FROM ${t} WHERE tenant_id = ANY($1)`, [tenants]).catch(() => undefined);
+    for (const tenant of tenants) {
+      let pool: Pool;
+      try {
+        pool = this.tenants.poolOf(tenant);
+      } catch {
+        continue;
+      }
+      for (const t of ['rules', 'webhook_endpoints', 'api_keys', 'tenant_limits', 'tenant_config', 'tenants']) await pool.query(`DELETE FROM ${t} WHERE tenant_id = $1`, [tenant]).catch(() => undefined);
     }
-    await this.pool.query('DELETE FROM tenants WHERE tenant_id = ANY($1)', [tenants]).catch(() => undefined);
+    await this.tenants.forget(tenants);
     await deleteTopic(this.topic);
+    await this.tenants.end();
     await this.pool.end();
   }
 }

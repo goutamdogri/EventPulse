@@ -48,6 +48,8 @@ export interface AppConfig {
   auth: { source: AuthSource; apiKeys: Map<string, string>; databaseUrl?: string; cacheTtlMs: number; /** S6-F2 */ readRouting: ReadRoutingConfig };
   /** S6-F5: the key cache's L2 on the cache ring (REDIS_RINGS, packages/redis-ring). */
   rings: RingsEnvConfig;
+  /** S6-F5 (step 5c): SHARDING (default true): tenant config and API keys read on the tenant's shard (directory). */
+  sharding: boolean;
   cache: { shared: CacheEnvConfig; keys: ApiKeyCacheConfig; invalidator: InvalidatorEnvConfig; pgPoolMax: number; kafka: KafkaClientConfig; schemaRegistry: { url: string; timeoutMs: number } };
   clickhouse: ChConfig;
   query: { maxExecutionS: number; maxResultRows: number };
@@ -73,6 +75,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     logEnabled: env.LOG_ENABLED === 'true',
     auth: { source, apiKeys, databaseUrl: env.DATABASE_URL || undefined, cacheTtlMs: envInt(env, 'AUTH_CACHE_TTL_MS', 30_000, 0), readRouting: readRoutingFromEnv(env) },
     rings: ringsConfigFromEnv(env),
+    sharding: envBool(env, 'SHARDING', true),
     cache: {
       shared: cacheConfigFromEnv(env),
       keys: apiKeyCacheConfigFromEnv(env),

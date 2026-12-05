@@ -68,6 +68,61 @@ export function lateTail(tenant: string): Placed[] {
   return out;
 }
 
+/**
+ * S6-F5: several tenants' scripts merged the way one processor would emit them: record by record, then STABLY by
+ * watermark, so on every partition no record carries a higher watermark than one still to come (a watermark promises
+ * that everything below it was emitted; a plain round robin broke that promise for the second tenant on: the engine
+ * closed its first window before that tenant's finals arrived).
+ */
+export function interleave(...scripts: Placed[][]): Placed[] {
+  const out: Placed[] = [];
+  for (let i = 0; i < Math.max(...scripts.map((x) => x.length)); i++) for (const s of scripts) if (s[i]) out.push(s[i]);
+  const wm = (p: Placed) => (p.record.watermark_ms === null || p.record.watermark_ms === undefined ? -Infinity : Number(p.record.watermark_ms));
+  return out.map((p, i) => ({ p, i })).sort((a, b) => wm(a.p) - wm(b.p) || a.i - b.i).map((x) => x.p);
+}
+
+/**
+ * S6-F5 (step 5c): the crash between two shards' commits. Two tenants of one lane on two shards, the same two rules
+ * each, their scripts interleaved on a fresh topic; the engine is killed at `point` on its 2nd hit and restarted.
+ * Every tenant must end with exactly its golden transitions (none missing, none twice) on its own shard.
+ */
+export async function twoShardCrashRun(point: string): Promise<{ crashed: boolean; log: string; atCrash: number; want: number; got: Row[][]; wants: Row[][]; recoveryMs: number; shards: string[]; duplicatesProcessed: number }> {
+  const l = await RulesLane.create();
+  try {
+    await l.addRule(THRESHOLD_RULE(l.endpointId));
+    await l.addRule(ABSENCE_RULE(l.endpointId));
+    const other = await l.otherShardTenant();
+    const tenants = [l.tenant, other.tenant];
+    const wants = [golden(l.rules), golden(other.rules)];
+    await produce(l.topic, interleave(script(l.tenant), script(other.tenant)));
+    const lock = `cm2-${randomUUID().slice(0, 8)}`;
+    const env = { RULE_TENANTS: tenants.join(',') };
+    const crashing = l.engine(lock, { ...env, DEBUG_FAULTS: 'true', FAULTS: `${point}@2` });
+    const exit = await Promise.race([crashing.exited, sleep(60_000).then(() => null)]);
+    const log = crashing.log.join('');
+    const crashed = exit?.signal === 'SIGKILL' && log.includes(`CRASH_AT=${point}`);
+    const atCrash = (await l.transitionsOf(tenants[0])).length + (await l.transitionsOf(tenants[1])).length;
+    const t0 = Date.now();
+    const engine = l.engine(lock, env);
+    const key = (rs: Row[]) => JSON.stringify(rs.map(({ reason: _r, ...x }) => x));
+    const until = Date.now() + 60_000;
+    let got: Row[][] = [[], []];
+    while (Date.now() < until) {
+      got = [await l.transitionsOf(tenants[0]), await l.transitionsOf(tenants[1])];
+      if (key(got[0]) === key(wants[0]) && key(got[1]) === key(wants[1])) break;
+      await sleep(300);
+    }
+    const recoveryMs = Date.now() - t0;
+    await sleep(1_500); // nothing more arrives
+    got = [await l.transitionsOf(tenants[0]), await l.transitionsOf(tenants[1])];
+    const duplicatesProcessed = await (await fetch(engine.url('/metrics'))).text().then((t) => t.split('\n').filter((x) => x.startsWith('ep_rule_suppressed_total')).reduce((n, x) => n + Number(x.split(' ').pop()), 0)).catch(() => 0);
+    await l.stopEngines();
+    return { crashed, log, atCrash, want: wants[0].length + wants[1].length, got, wants, recoveryMs, shards: [l.lane.shard, other.shard], duplicatesProcessed };
+  } finally {
+    await l.cleanup();
+  }
+}
+
 export async function produce(topic: string, records: Placed[]): Promise<void> {
   const serde = new RecordSerde<Agg>(new RegistryClient({ url: process.env.SCHEMA_REGISTRY_URL || 'http://localhost:8081', timeoutMs: 3_000 }), { subject: SUBJECT_AGGREGATES_OUT, schema: latestSchema(SUBJECT_AGGREGATES_OUT).parsed });
   await serde.init();
@@ -181,32 +236,63 @@ export class RulesLane {
   }
 
   async transitions(): Promise<Row[]> {
-    const r = await this.lane.pool.query('SELECT rule_id, alert_id, seq, transition, window_start, reason FROM alert_transitions WHERE tenant_id = $1', [this.tenant]);
+    const r = await this.lane.tenantPool.query('SELECT rule_id, alert_id, seq, transition, window_start, reason FROM alert_transitions WHERE tenant_id = $1', [this.tenant]);
     return sortRows(r.rows.map((x) => ({ rule_id: x.rule_id, alert_id: x.alert_id, seq: x.seq, transition: x.transition, window_start: new Date(x.window_start).getTime(), reason: x.reason })));
   }
 
+  /** S6-F5: the transitions of any tenant of the lane (read on its shard). */
+  async transitionsOf(tenant: string): Promise<Row[]> {
+    const r = await this.lane.tenants.poolOf(tenant).query('SELECT rule_id, alert_id, seq, transition, window_start, reason FROM alert_transitions WHERE tenant_id = $1', [tenant]);
+    return sortRows(r.rows.map((x) => ({ rule_id: x.rule_id, alert_id: x.alert_id, seq: x.seq, transition: x.transition, window_start: new Date(x.window_start).getTime(), reason: x.reason })));
+  }
+
+  /**
+   * S6-F5 (step 5c): a second tenant of this lane on ANOTHER shard than the lane's, with its own endpoint and the same
+   * two rules: an engine tick then writes to two shards (crash point rule-engine:between-shard-commits).
+   */
+  async otherShardTenant(): Promise<{ tenant: string; shard: string; rules: { id: string; def: RuleDefinition }[] }> {
+    const router = this.lane.tenants.router;
+    if (!router) throw new Error('two shards need the shard directory (DATABASE_URL through PgBouncer)');
+    const shard = router.shards().find((s) => s.state === 'active' && s.shardId !== this.lane.shard)?.shardId;
+    if (!shard) throw new Error(`no active shard other than ${this.lane.shard}`);
+    const tenant = `cfg_${randomUUID().slice(0, 8)}`;
+    await this.lane.addTenant(tenant, shard);
+    const e = await this.call('POST', '/endpoints', { url: 'http://127.0.0.1:9/hook' }, tenant);
+    if (e.status !== 201) throw new Error(`endpoint of ${tenant}: ${e.status} ${JSON.stringify(e.body)}`);
+    const rules: { id: string; def: RuleDefinition }[] = [];
+    for (const body of [THRESHOLD_RULE(e.body.endpoint_id), ABSENCE_RULE(e.body.endpoint_id)]) {
+      const r = await this.call('POST', '/rules', body, tenant);
+      if (r.status !== 201) throw new Error(`rule of ${tenant}: ${r.status} ${JSON.stringify(r.body)}`);
+      rules.push({ id: r.body.rule_id, def: r.body.definition ?? r.body });
+    }
+    return { tenant, shard, rules };
+  }
+
   async states(): Promise<Record<string, string>> {
-    const r = await this.lane.pool.query('SELECT rule_id, state FROM alerts WHERE tenant_id = $1', [this.tenant]);
+    const r = await this.lane.tenantPool.query('SELECT rule_id, state FROM alerts WHERE tenant_id = $1', [this.tenant]);
     return Object.fromEntries(r.rows.map((x) => [x.rule_id, x.state]));
   }
 
   /** Forget everything the engine wrote for this lane (a fresh run on the same stream). */
   async resetEngineState(): Promise<void> {
-    await this.lane.pool.query('DELETE FROM alert_transitions WHERE tenant_id = $1', [this.tenant]);
-    await this.lane.pool.query('DELETE FROM alerts WHERE tenant_id = $1', [this.tenant]);
-    await this.lane.pool.query('DELETE FROM actions WHERE tenant_id = $1', [this.tenant]);
-    await this.lane.pool.query('DELETE FROM outbox WHERE topic = $1', [this.actionsTopic]);
-    await this.lane.pool.query('DELETE FROM rule_engine_offsets WHERE topic = $1', [this.topic]);
+    for (const t of [this.tenant, ...this.lane.extraTenantIds]) {
+      const pool = this.lane.tenants.poolOf(t);
+      await pool.query('DELETE FROM alert_transitions WHERE tenant_id = $1', [t]);
+      await pool.query('DELETE FROM alerts WHERE tenant_id = $1', [t]);
+      await pool.query('DELETE FROM actions WHERE tenant_id = $1', [t]);
+    }
+    for (const pool of this.lane.tenants.allPools()) await pool.query('DELETE FROM outbox WHERE topic = $1', [this.actionsTopic]);
+    for (const pool of this.lane.tenants.allPools()) await pool.query('DELETE FROM rule_engine_offsets WHERE topic = $1', [this.topic]); // S6-F5: on every shard
   }
 
   /** S5-F8: the actions written for this lane's tenant, and the outbox rows of its actions topic. */
   async actions(): Promise<{ idempotency_key: string; kind: string; transition: string; status: string; rule_id: string; payload: any }[]> {
-    const r = await this.lane.pool.query('SELECT idempotency_key, kind, transition, status, rule_id, payload FROM actions WHERE tenant_id = $1 ORDER BY idempotency_key', [this.tenant]);
+    const r = await this.lane.tenantPool.query('SELECT idempotency_key, kind, transition, status, rule_id, payload FROM actions WHERE tenant_id = $1 ORDER BY idempotency_key', [this.tenant]);
     return r.rows;
   }
 
   async actionOutboxRows(): Promise<number> {
-    const r = await this.lane.pool.query('SELECT count(*)::int AS n FROM outbox WHERE topic = $1', [this.actionsTopic]);
+    const r = await this.lane.tenantPool.query('SELECT count(*)::int AS n FROM outbox WHERE topic = $1', [this.actionsTopic]);
     return r.rows[0].n;
   }
 
@@ -216,7 +302,7 @@ export class RulesLane {
   }
 
   async resetOffsets(): Promise<void> {
-    await this.lane.pool.query('DELETE FROM rule_engine_offsets WHERE topic = $1', [this.topic]);
+    for (const pool of this.lane.tenants.allPools()) await pool.query('DELETE FROM rule_engine_offsets WHERE topic = $1', [this.topic]); // S6-F5: on every shard
   }
 
   /** Wait until the transitions equal `want` (and stay so for settleMs). */

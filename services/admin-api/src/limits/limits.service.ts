@@ -5,8 +5,8 @@
 //
 // Both go through TenantWriteService: one transaction with the tenant lock, the row write, and a config.changed
 // (kind limits) carrying the EFFECTIVE limits, so a consumer never has to know the defaults.
-import { READ_ROUTER, adminRead } from '../common/reads.js';
-import type { ReadRouter } from '@eventpulse/pg';
+import { TENANT_DB, adminRead } from '../common/reads.js';
+import type { TenantDb } from '@eventpulse/shard-router';
 import { Inject, Injectable, NotFoundException, PreconditionFailedException } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
 import { effectiveLimits, validateLimits } from '@eventpulse/tenant-config';
@@ -51,15 +51,15 @@ function view(tenantId: string, row: Record<string, unknown> | undefined): Limit
 @Injectable()
 export class LimitsService {
   constructor(
-    @Inject(READ_ROUTER) private readonly reads: ReadRouter,
+    @Inject(TENANT_DB) private readonly db: TenantDb,
     @Inject(CONFIG) private readonly cfg: AppConfig,
     private readonly writer: TenantWriteService,
   ) {}
 
   async get(tenantId: string): Promise<LimitsView> {
-    const t = await this.reads.read('SELECT 1 FROM tenants WHERE tenant_id = $1', [tenantId], { route: 'limits.tenant_exists', class: adminRead(), primaryOnEmpty: true });
+    const t = await this.db.read(tenantId, 'SELECT 1 FROM tenants WHERE tenant_id = $1', [tenantId], { route: 'limits.tenant_exists', class: adminRead(), primaryOnEmpty: true });
     if (t.rowCount === 0) throw new NotFoundException(`unknown tenant ${tenantId}`);
-    const r = await this.reads.read(SELECT_SQL, [tenantId], { route: 'limits.get', class: adminRead() });
+    const r = await this.db.read(tenantId, SELECT_SQL, [tenantId], { route: 'limits.get', class: adminRead() });
     return view(tenantId, r.rows[0]);
   }
 

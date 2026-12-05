@@ -898,13 +898,51 @@ class ShardRouter {
 
 ### 5c.6 Implementation notes (where the build differs from the plan above)
 
-*(fill in while building)*
+- **`TenantDb`** (`packages/shard-router`): the one door to tenant rows (`withTx`, `read` with step 2b routing per shard,
+  `poolFor`, `scatter`), sharded through the router or `SingleTenantDb` (the core database) when no directory is
+  known or `SHARDING=false`. Adapters `tenantScopedReads` / `apiKeyReads` let the Stage 5 caches load through it
+  unchanged. Per-shard replica readers start when the map loads (a cold lag probe sent the first reads to the primary)
+  and share one metrics family per registry (`readRouterMetricsFor`, `lagMetricsFor`).
+- **Bootstrap** is `shard-migrator bootstrap` (directory seed + existing core tenants placed on s1 in one directory
+  change + every key indexed); `make up` runs it after the tenant seed. `keys reconcile` repairs index drift (a
+  revocation wins on both sides; orphans older than 10 min removed: directory migration 0003 adds
+  `api_key_index.created_at`) and exits 2 on drift.
+- **API keys:** create = index first, then the shard row (a failed shard write removes the index row); revoke = shard
+  row first (the lookup reads it, so the key stops at that commit), then the index. Lookups: index -> tenant -> the
+  key row on its shard (keeps the Stage 5 version guard).
+- **outbox-relay** relays the directory and every non-retired shard from the map (`RELAY_SOURCES=directory`, default);
+  the map is followed by its epoch poll, not by consuming `config.changed` (the relay is a producer; a new shard has no
+  rows before its tenants). `RELAY_SOURCES=single` = Stage 3-5. The separate step 5b `directory-relay` is gone.
+  Metrics carry `db`. The G7 suite runs one single-source relay on the lane tenant's shard (its crash points and
+  leader metrics are about one relay on one database); the multi-source relay has its own tests.
+- **Rule engine:** offsets written in every shard's transaction (computed before the write as the low water after the
+  retire: `Assembler.lowWaterAfter`), resume at the minimum. **No per-shard skip:** alert states are written only
+  when they change, so skipping a committed shard's older records made the evaluator see their windows as empty (a
+  false absence PENDING, found by the two-shard crash test); the persisted states and the transition primary key make
+  the replay a no-op instead. Rules / states are read from every shard and kept on their placement.
+- **notifier:** endpoint-keyed calls find the shard through the tenant the action names (`hint`), or ask every shard on
+  a cold miss (endpoint ids are global).
+- **admin-api:** `TENANT_DB` everywhere (lint-checked: no `PG_POOL` / `READ_ROUTER` in the tenant services),
+  `NotPlacedError` = 404; tenant creation writes the row on the placed shard; scatter endpoints keep a row only on its
+  tenant's placement shard (a migration's leftover copy is not shown twice).
+- **Startup:** ingest-api / query-api wait (bounded, 5 s) for the first shard map before taking traffic; ingest-api
+  also waits (2 s) for its limiter's Redis connection(s) (a request arriving while the hot client connects was decided
+  by the failure policy: a pre-existing race the limiter-failure suite hit).
+- **Tests:** test tenants get a placement (`TestTenants`: the ring, `TEST_TENANT_SHARD`, or a pinned shard) and their rows
+  on that shard; harness queries go through the tenant's shard pool. Multi-tenant rule streams are merged by watermark
+  and read in whole batches (`RULE_MAX_BATCH=500`): a tick between two tenants' finals of one window with grace 0 would
+  close it for the second tenant first (a property of the test stream, not of the sharding).
+- **Measured:** scatter over 4 shards with one +150 ms: that shard p50 151 ms, the others 1-2 ms
+  (`docs/generated/scatter-gather.json`); one slow shard + `timeout_ms=400` -> partial within the timeout.
+- Alert `ScatterGatherPartial`; dashboard `shards.json` (outbox per db, scatter); `docs/sharding-strategy.md`; ADR 0024.
+- Observed flakes, not caused here, seen once each and green on rerun: `[G19.burst]` (23 admitted vs 21 under load) and
+  the isolation suite's latency bounds when run inside a long batch (green alone).
 
 ### Done when
 
-- [ ] No tenant-scoped SQL bypasses the router (lint green); all Stage 5 suites pass with tenants on 3 shards.
-- [ ] Relay per database, rule-engine offsets per shard with the crash scenario passing.
-- [ ] Scatter-gather with defined partial-failure behavior and tests.
+- [x] No tenant-scoped SQL bypasses the router (lint green); all Stage 5 suites pass with tenants on 3 shards.
+- [x] Relay per database, rule-engine offsets per shard with the crash scenario passing.
+- [x] Scatter-gather with defined partial-failure behavior and tests.
 
 ---
 

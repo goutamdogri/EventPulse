@@ -20,6 +20,8 @@ import { Deliverer } from './deliver.js';
 import { NotifierMetrics } from './metrics.js';
 import { Notifier } from './notifier.js';
 import { NotifierStore } from './store.js';
+import { ShardRouter, ShardedTenantDb, openDirectory } from '@eventpulse/shard-router';
+import { directoryUrlFromEnv } from '@eventpulse/pg';
 import type { EndpointRow } from './store.js';
 
 const cfg = loadConfig();
@@ -35,7 +37,14 @@ const serde = new RecordSerde<ActionRecord>(registry, { subject: SUBJECT_ACTIONS
 const configSerde = new ConfigChangedSerde(registry);
 // S6-F2: tolerant reads (endpoint lookups, gauges) on the replica when fresh; every write on the primary pool
 const replicaReads = createReplicaReads({ service: 'notifier', primary: pool, config: cfg.readRouting, registry: metrics.registry });
-const store = new NotifierStore(pool, cfg.configTopic, configSerde, cfg.webhookSecretKey, replicaReads.router);
+// S6-F5 (step 5c): tenant tables on the tenants' shards (directory placement); dlq_meta stays on the core database
+const shardDirectoryUrl = cfg.sharding ? directoryUrlFromEnv(process.env) : undefined;
+const shardDirectory = shardDirectoryUrl ? openDirectory({ url: shardDirectoryUrl, name: 'notifier', max: 2 }) : undefined;
+const shardRouter = shardDirectory
+  ? new ShardRouter({ directory: shardDirectory, service: 'notifier', credentialsFrom: cfg.databaseUrl, pollMs: cfg.shardMapPollMs, registry: metrics.registry, poolMax: 8, readRouting: { maxLagMs: cfg.readRouting.maxLagMs, probeMs: cfg.readRouting.probeMs }, log })
+  : undefined;
+const tenantDb = shardRouter ? new ShardedTenantDb(shardRouter) : undefined;
+const store = new NotifierStore(pool, cfg.configTopic, configSerde, cfg.webhookSecretKey, replicaReads.router, tenantDb);
 // The endpoint cache: in process (L1 only), ep:{endpoint_id}, versioned by webhook_endpoints.version.
 const endpoints = new CacheAside<EndpointRow>({
   name: 'ep',
@@ -71,6 +80,7 @@ const notifier = new Notifier(cfg, {
   tiers: { send: async (topic, m) => void (await tierProducer.send({ topic, messages: [m] as any })) },
   dlq: { sink: dlqSink, recorder: new DlqMetaStore(pool) },
   log,
+  onShardMapChanged: (epoch) => void shardRouter?.onEvent(epoch).catch(() => undefined),
 });
 
 function json(res: ServerResponse, status: number, body: unknown) {
@@ -136,6 +146,8 @@ async function shutdown(signal: string) {
   await notifier.stop();
   await Promise.all([tierProducer.disconnect().catch(() => undefined), dlqSink.disconnect().catch(() => undefined)]);
   await replicaReads.stop();
+  await shardRouter?.stop();
+  await shardDirectory?.o.pool.end().catch(() => undefined);
   await pool.end().catch(() => undefined);
   process.exit(0);
 }
@@ -150,6 +162,7 @@ void (async () => {
   await configSerde.init().catch(() => undefined); // only needed to emit (auto-disable); decode works without it
   await Promise.all([tierProducer.connect(), dlqSink.connect()]);
   replicaReads.start();
+  await shardRouter?.start(); // S6-F5: the shard map (retried by its poll while the directory is down)
   await notifier.start();
   log('[notifier] consuming');
 })().catch((e) => {

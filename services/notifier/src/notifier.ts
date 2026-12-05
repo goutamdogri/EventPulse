@@ -69,6 +69,8 @@ export interface NotifierDeps {
   log: (s: string) => void;
   now?: () => number;
   random?: () => number;
+  /** S6-F5 (step 5c): config.changed kind=shard_map: the shard router refreshes. */
+  onShardMapChanged?: (epoch: number | null) => void;
 }
 
 class SeekBack extends Error {
@@ -139,6 +141,7 @@ export class Notifier {
     // check runs only where it decides something (before a dead letter); beginAttempt() dedups the rest.
     const dead = async (code: string, message: string) => ((await this.d.store.isDelivered(a)) ? this.finish('duplicate') : this.deadLetter(a, raw, st, 'PERMANENT_DELIVERY', code, message, null));
     if (expired(a.created_at, this.cfg.maxAgeMs, now)) return dead('expired', `older than ACTION_MAX_AGE_MS=${this.cfg.maxAgeMs}`);
+    this.d.store.hint(a.endpoint_id, a.tenant_id); // S6-F5: the endpoint's shard is its tenant's
     const ep = await this.d.endpoints.get(a.endpoint_id);
     if (!ep || !ep.enabled || ep.deleted) return dead(ep ? 'endpoint_disabled' : 'endpoint_unknown', '');
     if (ep.secret === null) return dead('secret_unreadable', 'the endpoint secret does not decrypt with WEBHOOK_SECRET_KEY');
@@ -457,6 +460,11 @@ export class Notifier {
     await this.configConsumer.run({
       eachMessage: async ({ message }: any) => {
         const kind = message.headers?.[HEADER_KIND]?.toString();
+        if (kind === 'shard_map') {
+          // S6-F5 (step 5c): the shard map moved (header version = its epoch)
+          const v = Number(message.headers?.version?.toString());
+          return void this.d.onShardMapChanged?.(Number.isFinite(v) ? v : null);
+        }
         if (kind !== 'endpoint' || !message.value || !this.d.configSerde) return;
         try {
           const e = await this.d.configSerde.decode(message.value);

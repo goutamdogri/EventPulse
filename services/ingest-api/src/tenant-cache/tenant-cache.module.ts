@@ -36,7 +36,8 @@ export function createTenantCaches(cfg: AppConfig, registry: Registry, redisMetr
     schemaRegistry: { url: cfg.schema.registryUrl, timeoutMs: cfg.schema.registryTimeoutMs },
     registry,
     redisMetrics,
-    rings: cfg.rings, // S6-F5: L2 on the cache ring
+    rings: cfg.rings,
+    sharding: cfg.sharding, // S6-F5 (step 5c): tenant reads on the shards
     log: (l) => log.log(l),
   });
 }
@@ -54,8 +55,8 @@ export class TenantConfigService {
 @Injectable()
 class TenantCacheLifecycle implements OnModuleInit, OnApplicationShutdown {
   constructor(@Inject(TENANT_CACHES) private readonly caches: TenantCaches) {}
-  onModuleInit() {
-    this.caches.start();
+  async onModuleInit() {
+    await this.caches.startAndRoute(); // S6-F5: the first shard map before traffic (bounded wait)
   }
   async onApplicationShutdown() {
     await this.caches.stop();

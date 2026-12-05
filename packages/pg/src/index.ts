@@ -9,5 +9,5 @@ export { ReadRouter, ReadRouterMetrics, primaryOnlyRouter } from './router.js';
 export type { LagSource, Queryable, ReadClass, ReadOpts, ReadReason, ReadRouterOptions, ReadTarget, RoutedResult } from './router.js';
 export { CONSISTENCIES, READ_SOURCE_HEADER, readContextMiddleware, readSourceSummary, recordReadSource, requestedConsistency, runWithReadContext } from './context.js';
 export type { Consistency } from './context.js';
-export { createReplicaReads, readRoutingFromEnv } from './replica-reads.js';
+export { createReplicaReads, lagMetricsFor, readRouterMetricsFor, readRoutingFromEnv } from './replica-reads.js';
 export type { ReadRoutingConfig, ReplicaReads } from './replica-reads.js';

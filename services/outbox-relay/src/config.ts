@@ -21,13 +21,17 @@
 //   OUTBOX_GAUGE_POLL_MS       how often ep_outbox_unpublished / oldest age are read (default 2000)
 //   KAFKA_*                    packages/kafka-config
 //   DEBUG_FAULTS, FAULTS, FAULT_ERRORS   crash points relay:* (tests)
+//   RELAY_SOURCES              directory (default when a directory URL is known): the directory and every shard of
+//                              the map, one leader per database | single: DATABASE_URL only (Stage 3-5; S6-F5 step 5c)
+//   DIRECTORY_URL              pg-directory (default: derived from DATABASE_URL through PgBouncer)
+//   SHARD_MAP_POLL_MS          how often the map is re-read for new / retired shards (default 5000)
 import { envBool, envEnum, envInt, envList, loadKafkaClientConfig } from '@eventpulse/kafka-config';
 import type { KafkaClientConfig } from '@eventpulse/kafka-config';
 import { loadFaultConfig } from '@eventpulse/fault-injector';
 import type { FaultConfig } from '@eventpulse/fault-injector';
 import { DEFAULT_RELAY_OPTIONS, RELAY_MODES } from '@eventpulse/outbox';
 import type { RelayOptions } from '@eventpulse/outbox';
-import { pgUrlsFromEnv } from '@eventpulse/pg';
+import { directoryUrlFromEnv, pgUrlsFromEnv } from '@eventpulse/pg';
 
 export interface RelayConfig {
   enabled: boolean;
@@ -41,6 +45,15 @@ export interface RelayConfig {
   gaugePollMs: number;
   logEnabled: boolean;
   faults: FaultConfig;
+  /** S6-F5: the directory (sources = directory + every shard) or null (single database). */
+  directoryUrl: string | null;
+  shardMapPollMs: number;
+}
+
+function sourcesMode(env: Record<string, string | undefined>): 'directory' | 'single' {
+  const v = env.RELAY_SOURCES || 'directory';
+  if (v !== 'directory' && v !== 'single') throw new Error(`RELAY_SOURCES must be directory or single, got "${v}"`);
+  return v;
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): RelayConfig {
@@ -73,5 +86,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     gaugePollMs: envInt(env, 'OUTBOX_GAUGE_POLL_MS', 2_000, 100),
     logEnabled: env.LOG_ENABLED === 'true',
     faults: loadFaultConfig(env),
+    directoryUrl: sourcesMode(env) === 'directory' ? (directoryUrlFromEnv(env as NodeJS.ProcessEnv) ?? null) : null,
+    shardMapPollMs: envInt(env, 'SHARD_MAP_POLL_MS', 5_000, 100),
   };
 }

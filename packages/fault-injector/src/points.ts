@@ -42,6 +42,7 @@ export const CRASH_POINTS = [
   // Stage 5 (S5-F7): the rule engine (aggregates.out -> alerts / alert_transitions, offsets in Postgres).
   { name: 'rule-engine:after-eval-before-tx', component: 'rule-engine', description: 'rule-engine: closed windows evaluated in memory (transitions computed), nothing written' },
   { name: 'rule-engine:after-tx-before-commit', component: 'rule-engine', description: 'rule-engine: transitions, alert states, actions and their outbox rows written inside the open transaction, not committed' },
+  { name: 'rule-engine:between-shard-commits', component: 'rule-engine', description: 'rule-engine (S6-F5): one shard\'s transaction of the tick committed (its transitions, states, actions and offsets), the next shard\'s not yet' },
   { name: 'rule-engine:after-tx-before-offset', component: 'rule-engine', description: 'rule-engine: alert states and transitions committed, consumer offsets not saved' },
   { name: 'rule-engine:after-offset', component: 'rule-engine', description: 'rule-engine: states, transitions and offsets committed' },
   // Stage 5 (S5-F8): the notifier (actions.pending -> webhook, action_log dedup, manual commits).

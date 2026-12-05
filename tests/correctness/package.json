@@ -19,7 +19,9 @@
     "@eventpulse/idempotency": "workspace:*",
     "@eventpulse/kafka-config": "workspace:*",
     "@eventpulse/outbox": "workspace:*",
+    "@eventpulse/pg": "workspace:*",
     "@eventpulse/schema": "workspace:*",
+    "@eventpulse/shard-router": "workspace:*",
     "@eventpulse/sink-common": "workspace:*",
     "dotenv": "^18.0.10",
     "pg": "^8.23.1"

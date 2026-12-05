@@ -167,3 +167,11 @@ groups:
           summary: "shard routers disagree on the map epoch for 5 minutes"
           description: "A router missed config.changed kind=shard_map AND its poll (SHARD_MAP_POLL_MS) is failing: it routes with an older map."
           runbook_url: docs/shard-directory.md#skew
+      - alert: ScatterGatherPartial
+        expr: sum by (mode) (increase(ep_scatter_partial_total[10m])) > 0
+        for: 0m
+        labels: {severity: info}
+        annotations:
+          summary: "cross-tenant admin reads missed a shard ({{ $labels.mode }})"
+          description: "A scatter-gather (GET /v1/admin/tenants or /v1/admin/alerts) did not get every shard's answer within its timeout: partial answers (mode partial) or 503 (all-or-error). A shard is down or slow (ep_scatter_shard_duration_seconds{result!=\"ok\"})."
+          runbook_url: docs/sharding-strategy.md#scatter-gather-rules

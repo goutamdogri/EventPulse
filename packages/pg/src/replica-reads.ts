@@ -64,8 +64,9 @@ export function createReplicaReads(o: {
   poolMax?: number;
   queryTimeoutMs?: number;
 }): ReplicaReads {
-  const routerMetrics = o.metrics?.router ?? (o.registry ? new ReadRouterMetrics(o.registry) : undefined);
-  const lagMetrics = o.metrics?.lag ?? (o.registry ? new LagMetrics(o.registry) : undefined);
+  // one family per registry (S6-F5: a process may hold several routers: the core one and one per shard)
+  const routerMetrics = o.metrics?.router ?? (o.registry ? readRouterMetricsFor(o.registry) : undefined);
+  const lagMetrics = o.metrics?.lag ?? (o.registry ? lagMetricsFor(o.registry) : undefined);
   let replicaPool: Pool | undefined;
   let probe: ReplicaLagProbe | undefined;
   if (o.config.replicaUrl) {
@@ -91,4 +92,19 @@ export function createReplicaReads(o: {
       await replicaPool?.end().catch(() => undefined);
     },
   };
+}
+
+const routerByRegistry = new WeakMap<Registry, ReadRouterMetrics>();
+const lagByRegistry = new WeakMap<Registry, LagMetrics>();
+/** The ReadRouterMetrics of a registry (created once: several routers of one process share the family). */
+export function readRouterMetricsFor(registry: Registry): ReadRouterMetrics {
+  let m = routerByRegistry.get(registry);
+  if (!m) routerByRegistry.set(registry, (m = new ReadRouterMetrics(registry)));
+  return m;
+}
+/** The LagMetrics of a registry (created once). */
+export function lagMetricsFor(registry: Registry): LagMetrics {
+  let m = lagByRegistry.get(registry);
+  if (!m) lagByRegistry.set(registry, (m = new LagMetrics(registry)));
+  return m;
 }

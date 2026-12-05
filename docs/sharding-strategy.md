@@ -1,0 +1,85 @@
+# Sharding strategy (Stage 6, S6-F5)
+
+Started in step 5c, finished at the Stage 6 close-out. How tenant data is spread over Postgres shards, how every
+service finds it, and what each failure costs. Companions: [shard directory](shard-directory.md),
+[ADR 0024](adr/0024-shard-directory-and-placement.md), [Redis rings](adr/0023-redis-client-side-sharding.md),
+[Postgres notes](postgres-notes.md).
+
+## What is sharded, and by what
+
+**Shard key: `tenant_id`.** Everything a tenant owns lives on ONE shard, so every request of a tenant is a
+single-shard transaction (the admin write path, the rule engine's tick, the notifier's delivery bookkeeping); only
+operator reads cross shards (scatter-gather).
+
+| Where | Tables | Why |
+| --- | --- | --- |
+| **every shard** (s1 = the core database, s2, s3; s4 spare) | `tenants`, `tenant_config`, `tenant_limits`, `api_keys`, `rules`, `webhook_endpoints`, `alerts`, `alert_transitions`, `actions`, `action_log`, `endpoint_breaker_state`, `webhook_security_audit`, `outbox`, `rule_engine_offsets` | tenant-scoped (or, for the outbox and the offsets, written in the same transactions as tenant rows) |
+| **core only** (s1) | `dlq_meta`, `dlq_replays`, `processor_checkpoint`, `processor_state`, `replication_heartbeat`, the Stage 3 archive | global: per Kafka partition or per dead letter, not per tenant |
+| **pg-directory** | `shards`, `shard_map_epoch`, `tenant_placement`, `tenant_override`, `api_key_index`, `ring_membership`, `directory_audit`, its `outbox` | the control plane |
+
+Schemas: `db/shard-migrations` on every shard (`make migrate-shards`, parity tested), `db/migrations` on the core,
+`db/directory-migrations` on the directory.
+
+## How a service finds a tenant
+
+1. **Placement** (`tenant_placement`, the directory): where the tenant's data IS. Every service holds the whole map
+   in memory (`packages/shard-router` ShardRouter), refreshed by `config.changed kind=shard_map` (median ~30 ms) and a
+   poll (`SHARD_MAP_POLL_MS`, 5 s); a tenant missing from the cache costs one row read.
+2. **TenantDb** (`packages/shard-router`): the only door to tenant rows: `withTx(tenant)`, `read(tenant, ...)`
+   (step 2b's replica routing on the tenant's shard; only s1 has a replica today), `poolFor(tenant)`, `scatter`.
+   `tests/sharding/test/sharding-lint.spec.ts` fails on tenant SQL anywhere else.
+3. **New tenants** (`POST /v1/admin/tenants`): placed first (override > the hash ring over active shards by weight),
+   then created on that shard. Directory down: 503 `directory_unavailable`, nothing created.
+4. **API keys**: `api_key_index` (directory, global) maps the key hash to the tenant; the key row (label,
+   revocation) lives on the tenant's shard and is what the lookup finally reads. Create = index first, then shard;
+   revoke = shard first (the key stops at that commit), then index; `shard-migrator keys reconcile` repairs drift.
+
+| Component | Tenant data |
+| --- | --- |
+| admin-api | every service through `TENANT_DB`; writes in `TenantWriteService` (one transaction on the tenant's shard, with its outbox row) |
+| ingest-api, query-api | config snapshot and API key through the Stage 5 caches, loaded on the tenant's shard (`tenantScopedReads`, `apiKeyReads`) |
+| rule-engine | rules, states, transitions, actions and offsets per shard (`ShardedRuleStore`) |
+| notifier | `action_log`, `actions`, breaker state, endpoints, audit on the action's tenant's shard |
+| outbox-relay | one relay per database (directory + every shard), one leader each |
+| processor, sink-clickhouse, DLQ tools | unchanged: core tables |
+
+## Outbox per shard
+
+A tenant's change and its `config.changed` row commit together on the tenant's shard; the directory's own changes
+(`shard_map`, `ring`) on the directory. One relay process relays every database (`RELAY_SOURCES=directory`): one
+`PollingRelay` per database, each with its own advisory lock ON that database, so two relay processes elect a leader
+per database and a shard whose Postgres is down stops only its own relay. New shards are picked up from the map
+(epoch poll) without a restart. Ordering per tenant is kept (one tenant = one shard = one relay leader).
+
+## Rule engine offsets per shard
+
+The engine's offsets of `aggregates.out` are written on EVERY shard, in the same transaction as that shard's part of
+a tick. A crash between two shards' commits (crash point `rule-engine:between-shard-commits`) leaves one shard ahead:
+on restart the engine resumes from the minimum offset over the shards; the shard that had committed sees its
+tenants' records again, and nothing happens twice there (the rules' persisted states suppress evaluated windows, a
+transition is a primary key). Crash-matrix scenario and `tests/rules` `[G22.shards]`: each shard ends with exactly its
+golden transitions.
+
+## Scatter-gather rules
+
+- Only operator reads cross shards: `GET /v1/admin/tenants`, `GET /v1/admin/alerts`. Request paths never fan out.
+- Every shard holding data (active, draining) is queried in parallel, each with its own timeout (`timeout_ms`).
+- `mode=partial` (default): the shards that answered; `X-EP-Partial: true`, `X-EP-Failed-Shards`, `shards[]` in the
+  body. `mode=all-or-error`: any missing shard is a 503 `scatter_incomplete` with the failed shards.
+- A row counts only on its tenant's placement shard (a copy left by a migration in progress is not shown twice).
+- Cost: the slowest shard, capped by the timeout (measured: `docs/generated/scatter-gather.json`).
+
+## Failure costs
+
+| Failure | Effect |
+| --- | --- |
+| directory down | data plane unaffected (cached map); new tenants 503; map changes and new keys wait; `ShardMapStale` |
+| one shard down | that shard's tenants fail (admin 503, rule ticks for them retry); other tenants unaffected; that shard's relay stops alone |
+| relay of one shard stuck | that shard's events wait; the others flow (`ep_outbox_oldest_unpublished_age_seconds{db}`) |
+| directory event lost | the poll converges within `SHARD_MAP_POLL_MS` |
+
+## Not yet (later steps)
+
+Moving a tenant (step 6: fencing with SQLSTATE `EP001`, which `withTenantTx` already retries once), hot-tenant
+handling (step 8), rebalancing existing tenants to their ring position (step 9). Until then existing tenants stay on
+s1 (`shard-migrator bootstrap`), new ones are spread by the ring.

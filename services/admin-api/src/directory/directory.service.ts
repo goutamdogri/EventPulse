@@ -7,7 +7,7 @@
 import { ConflictException, HttpException, HttpStatus, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import type { OnApplicationShutdown, OnModuleInit } from '@nestjs/common';
 import type { Pool } from 'pg';
-import { DirectoryConflictError, DirectoryUnavailableError, NotPlacedError, ShardRouter, UnknownShardError, openDirectory } from '@eventpulse/shard-router';
+import { DirectoryConflictError, DirectoryUnavailableError, NotPlacedError, ScatterError, ShardRouter, UnknownShardError, openDirectory } from '@eventpulse/shard-router';
 import type { DirectoryStore } from '@eventpulse/shard-router';
 import { CONFIG } from '../config.js';
 import type { AppConfig } from '../config.js';
@@ -20,7 +20,8 @@ export function httpOf(e: unknown): unknown {
   if (e instanceof DirectoryUnavailableError) return new ServiceUnavailableException({ error: 'directory_unavailable', message: e.message });
   if (e instanceof DirectoryConflictError) return new ConflictException({ error: 'conflict', message: e.message });
   if (e instanceof UnknownShardError) return new NotFoundException({ error: 'unknown_shard', message: e.message });
-  if (e instanceof NotPlacedError) return new NotFoundException({ error: 'not_placed', message: e.message });
+  if (e instanceof NotPlacedError) return new NotFoundException({ error: 'not_found', message: `unknown tenant ${e.tenantId}` });
+  if (e instanceof ScatterError) return new ServiceUnavailableException({ error: 'scatter_incomplete', message: e.message, failed_shards: e.failed, shards: e.shards });
   return e;
 }
 
@@ -63,6 +64,9 @@ export class DirectoryService implements OnModuleInit, OnApplicationShutdown {
       credentialsFrom: cfg.databaseUrl,
       pollMs: cfg.directory.pollMs,
       registry: metrics.registry,
+      // S6-F5: step 2b routing on each shard that has a replica (s1); same REPLICA_MAX_LAG_MS / LAG_PROBE_MS
+      readRouting: cfg.readRouting.replicaUrl ? { maxLagMs: cfg.readRouting.maxLagMs, probeMs: cfg.readRouting.probeMs } : undefined,
+      queryTimeoutMs: cfg.pgStatementTimeoutMs || undefined,
       log: (l) => this.log.log(l),
     });
   }
@@ -90,13 +94,14 @@ export class DirectoryService implements OnModuleInit, OnApplicationShutdown {
 
   /**
    * Create a tenant: place it in the directory first (override > ring over active shards; idempotent), then its row
-   * on the core database. Directory down -> 503 directory_unavailable and nothing is created. Step 5c creates the
-   * row on the placed shard instead of the core database.
+   * on THAT shard (step 5c; the core database with SHARDING=off). Directory down -> 503 directory_unavailable and
+   * nothing is created.
    */
   async createTenant(tenantId: string, name: string, operator: string) {
     const { router } = this.need();
     const placed = await viaHttp(() => router.placeNewTenant(tenantId, operator));
-    const r = await this.core.query('INSERT INTO tenants (tenant_id, name) VALUES ($1, $2) ON CONFLICT (tenant_id) DO NOTHING RETURNING tenant_id', [tenantId, name]);
+    const pool = this.cfg.sharding ? router.pool(placed.shard.shardId, 'txn') : this.core;
+    const r = await pool.query('INSERT INTO tenants (tenant_id, name) VALUES ($1, $2) ON CONFLICT (tenant_id) DO NOTHING RETURNING tenant_id', [tenantId, name]);
     return { tenant_id: tenantId, created: (r.rowCount ?? 0) > 0, shard_id: placed.shard.shardId, placement_created: placed.created, map_epoch: router.epoch() };
   }
 }

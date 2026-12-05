@@ -28,7 +28,7 @@ import { OutboxLane, metricValue, spawnService, waitHttpReady } from '../outbox.
 import { AggProbe, ChProbe, aggRecord, fixedEvents as chFixedEvents, produceAggregates, produceFixed as chProduceFixed, spawnChSink } from '../../../../services/sink-clickhouse/test/helpers.js';
 import type { ChSinkProcess } from '../../../../services/sink-clickhouse/test/helpers.js';
 import { pipeline as streamPipeline, streamEvents } from '../../../stream/src/pipeline.js';
-import { ABSENCE_RULE, RulesLane, THRESHOLD_RULE, golden, produce as produceRuleStream, script as ruleScript } from '../../../rules/src/harness.js';
+import { ABSENCE_RULE, RulesLane, THRESHOLD_RULE, golden, produce as produceRuleStream, script as ruleScript, twoShardCrashRun } from '../../../rules/src/harness.js';
 import { NotifierLane } from '../../../rules/src/notifier-harness.js';
 import { metricValue as promValue, produceGolden, readTopic as readStreamTopic, groupOffsets as streamGroupOffsets } from '../../../stream/src/processes.js';
 
@@ -599,6 +599,7 @@ async function readCheckpoint(processorId: string): Promise<{ checkpointId: numb
 // transitions written when it died, "committed" = offsets saved; "processed again" = windows the restarted engine
 // re-read and skipped as already evaluated (ep_rule_suppressed_total{reason=duplicate}).
 async function ruleEngineScenario(point: CrashPointInfo): Promise<CrashResult> {
+  if (point.name === 'rule-engine:between-shard-commits') return ruleEngineTwoShardScenario(point);
   const l = await RulesLane.create();
   try {
     await l.addRule(THRESHOLD_RULE(l.endpointId));
@@ -770,6 +771,33 @@ async function partitionMaintScenario(point: CrashPointInfo): Promise<CrashResul
     for (const r of await q(`SELECT relname AS n FROM pg_class WHERE relkind = 'r' AND relname LIKE $1`, [`${table}%`]).catch(() => [])) await q(`DROP TABLE IF EXISTS ${r.n}`).catch(() => undefined);
     await pool.end();
   }
+}
+
+// rule-engine (S6-F5 step 5c): the crash between two shards' commits. Two tenants of one lane on two shards, the same
+// rules and script each (interleaved); killed after the first shard of a tick committed, restarted. Each shard must end
+// with exactly its tenant's golden transitions: the restarted engine resumes at the minimum offset over the shards and
+// the shard that had committed skips what it already applied (per-shard offsets, db/shard-migrations 0004).
+async function ruleEngineTwoShardScenario(point: CrashPointInfo): Promise<CrashResult> {
+  const r = await twoShardCrashRun(point.name);
+  if (!r.crashed) throw new Error(`${point.name}: rule-engine did not crash there\n${r.log.slice(-3000)}`);
+  const key = (x: { rule_id: string; alert_id: string; seq: number; transition: string }) => `${x.rule_id}|${x.alert_id}|${x.seq}|${x.transition}`;
+  const wantKeys = new Set(r.wants.flat().map(key));
+  const gotKeys = r.got.flat().map(key);
+  return {
+    point: point.name,
+    component: point.component,
+    description: point.description,
+    sent: r.want,
+    duplicatesProduced: 0,
+    storedAtCrash: r.atCrash,
+    committedAtCrash: r.atCrash,
+    duplicatesProcessed: r.duplicatesProcessed,
+    duplicatesStored: gotKeys.length - new Set(gotKeys).size + gotKeys.filter((k) => !wantKeys.has(k)).length,
+    lost: [...wantKeys].filter((k) => !gotKeys.includes(k)).length,
+    recoveryMs: r.recoveryMs,
+    crashed: r.crashed,
+    notes: `tenants on ${r.shards.join(' and ')}; transitions at crash ${r.atCrash} of ${r.want} (the first shard committed, the second not)`,
+  };
 }
 
 export const SCENARIOS: Readonly<Record<string, Scenario>> = {

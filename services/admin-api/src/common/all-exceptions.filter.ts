@@ -6,6 +6,7 @@ import { ArgumentsHost, Catch, HttpException, HttpStatus } from '@nestjs/common'
 import type { ExceptionFilter } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { classifyError } from '@eventpulse/retry';
+import { httpOf } from '../directory/directory.service.js';
 import type { AdminMetrics, PutResult } from '../observability/metrics.js';
 
 function resultOf(status: number): PutResult {
@@ -20,7 +21,8 @@ function resultOf(status: number): PutResult {
 export class AllExceptionsFilter implements ExceptionFilter {
   constructor(private readonly metrics: AdminMetrics, private readonly retryAfterS: number) {}
 
-  catch(e: unknown, host: ArgumentsHost) {
+  catch(e0: unknown, host: ArgumentsHost) {
+    const e = httpOf(e0); // S6-F5: NotPlacedError 404, DirectoryUnavailableError 503, DirectoryConflictError 409
     const http = host.switchToHttp();
     const req = http.getRequest<Request>();
     const res = http.getResponse<Response>();

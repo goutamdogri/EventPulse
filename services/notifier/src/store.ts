@@ -1,5 +1,7 @@
 // S5-F8 (step 9b): the notifier's Postgres side: action_log (dedup + delivery state), actions.status, endpoints, and
 // the auto-disable of a gone endpoint (one admin-style write: endpoint row + config.changed through the outbox).
+import { SingleTenantDb } from '@eventpulse/shard-router';
+import type { TenantDb } from '@eventpulse/shard-router';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { primaryOnlyRouter } from '@eventpulse/pg';
@@ -46,18 +48,58 @@ const promotionDue = (x: { secret_next_enc: unknown; secret_overlap_until: Date 
  */
 export const windowStart = (a: Pick<ActionRecord, 'window'>): Date => new Date(a.window.start);
 
+// S6-F5 (step 5c): every tenant table (action_log, actions, endpoint_breaker_state, webhook_endpoints, tenant_limits,
+// webhook_security_audit, tenants + outbox for disableEndpoint) on the TENANT's shard through the TenantDb; dlq_meta
+// stays on the core database. Endpoint-keyed calls find the shard through the tenant the action named (hint()), or,
+// on a cold miss, by asking every shard (endpoint ids are global).
 export class NotifierStore {
   readonly reads: ReadRouter;
+  readonly db: TenantDb;
+  /** endpoint id -> tenant id, learned from the actions (bounded) */
+  private readonly tenantOfEndpoint = new Map<string, string>();
   constructor(
+    /** the core database: dlq_meta (and every tenant table when no TenantDb is given) */
     readonly pool: pg.Pool,
     private readonly configTopic: string,
     private readonly configSerde: ConfigChangedSerde | null,
     /** S5-F9: WEBHOOK_SECRET_KEY, to decrypt the endpoints' signing secrets. */
     private readonly masterKey: MasterKey | null = null,
-    /** S6-F2: read routing (packages/pg); default every read on the primary. */
+    /** S6-F2: read routing of the core database (packages/pg); default every read on the primary. */
     reads?: ReadRouter,
+    /** S6-F5: the tenants' shards; default the core database for every tenant. */
+    db?: TenantDb,
   ) {
     this.reads = reads ?? primaryOnlyRouter('notifier', pool);
+    this.db = db ?? new SingleTenantDb(pool, this.reads);
+  }
+
+  /** The action's endpoint belongs to its tenant (the shard of every endpoint-keyed call). */
+  hint(endpointId: string, tenantId: string): void {
+    if (this.tenantOfEndpoint.size >= 100_000) this.tenantOfEndpoint.clear();
+    this.tenantOfEndpoint.set(endpointId, tenantId);
+  }
+
+  /** The tenant of an endpoint: the hint, else every shard is asked (the row on its tenant's placement wins). */
+  private async endpointTenant(endpointId: string): Promise<string | null> {
+    const t = this.tenantOfEndpoint.get(endpointId);
+    if (t) return t;
+    for (const { shardId, pool } of this.db.shardPools()) {
+      const r = await pool.query('SELECT tenant_id FROM webhook_endpoints WHERE endpoint_id = $1', [endpointId]);
+      const tenant = r.rows[0]?.tenant_id as string | undefined;
+      if (!tenant) continue;
+      try {
+        if ((await this.db.shardOf(tenant)) !== shardId) continue; // a copy left on another shard
+      } catch {
+        continue;
+      }
+      this.hint(endpointId, tenant);
+      return tenant;
+    }
+    return null;
+  }
+
+  private poolFor(tenantId: string): Promise<pg.Pool> {
+    return this.db.poolFor(tenantId);
   }
 
   /**
@@ -66,7 +108,7 @@ export class NotifierStore {
    */
   async beginAttempt(a: ActionRecord): Promise<number | null> {
     // S6-F1: action_log is partitioned by window_start (the action's window: deterministic), part of the dedup key
-    const r = await this.pool.query(
+    const r = await (await this.poolFor(a.tenant_id)).query(
       `INSERT INTO action_log (idempotency_key, window_start, action_id, endpoint_id, tenant_id, status, attempts, first_attempt_at)
        VALUES ($1, $5, $2, $3, $4, 'delivering', 1, now())
        ON CONFLICT (idempotency_key, window_start) DO UPDATE SET attempts = action_log.attempts + 1, status = 'delivering', updated_at = now()
@@ -78,7 +120,7 @@ export class NotifierStore {
   }
 
   async markDelivered(a: ActionRecord, status: number): Promise<void> {
-    const c = await this.pool.connect();
+    const c = await (await this.poolFor(a.tenant_id)).connect();
     try {
       await c.query('BEGIN');
       await c.query(`UPDATE action_log SET status = 'delivered', last_status_code = $2, last_error = NULL, delivered_at = now(), updated_at = now() WHERE idempotency_key = $1 AND window_start = $3`, [a.idempotency_key, status, windowStart(a)]);
@@ -93,16 +135,16 @@ export class NotifierStore {
   }
 
   /** Is this action delivered already? (a duplicate message, or a retry copy whose key was delivered meanwhile) */
-  async isDelivered(a: Pick<ActionRecord, 'idempotency_key' | 'window'>): Promise<boolean> {
+  async isDelivered(a: Pick<ActionRecord, 'idempotency_key' | 'window' | 'tenant_id'>): Promise<boolean> {
     // primary: the dedup decision must see the latest delivery (a replica behind it would re-deliver)
     // S6-F1: window_start prunes to one partition of action_log
-    const r = await this.reads.read(`SELECT 1 FROM action_log WHERE idempotency_key = $1 AND window_start = $2 AND status = 'delivered'`, [a.idempotency_key, windowStart(a)], { route: 'notifier.is_delivered', class: 'primary' });
+    const r = await this.db.read(a.tenant_id, `SELECT 1 FROM action_log WHERE idempotency_key = $1 AND window_start = $2 AND status = 'delivered'`, [a.idempotency_key, windowStart(a)], { route: 'notifier.is_delivered', class: 'primary' });
     return (r.rowCount ?? 0) > 0;
   }
 
   /** 9c: a transient failure, the action now waits on a retry tier (attempts and the last error kept). */
   async markRetrying(a: ActionRecord, status: number | null, error: string): Promise<void> {
-    await this.pool.query(`UPDATE action_log SET status = 'retrying', last_status_code = $2, last_error = $3, updated_at = now() WHERE idempotency_key = $1 AND window_start = $4 AND status <> 'delivered'`, [a.idempotency_key, status, error.slice(0, 500), windowStart(a)]);
+    await (await this.poolFor(a.tenant_id)).query(`UPDATE action_log SET status = 'retrying', last_status_code = $2, last_error = $3, updated_at = now() WHERE idempotency_key = $1 AND window_start = $4 AND status <> 'delivered'`, [a.idempotency_key, status, error.slice(0, 500), windowStart(a)]);
   }
 
   /**
@@ -110,7 +152,7 @@ export class NotifierStore {
    * disabled / deleted / unknown). `status` / `error`: the last attempt's, when there was one.
    */
   async markDlq(a: ActionRecord, reason: string, status: number | null = null): Promise<void> {
-    const c = await this.pool.connect();
+    const c = await (await this.poolFor(a.tenant_id)).connect();
     try {
       await c.query('BEGIN');
       await c.query(
@@ -132,13 +174,13 @@ export class NotifierStore {
   /** tenant_limits.action_concurrency (default when the tenant has no row). */
   async actionConcurrency(tenantId: string, def: number): Promise<number> {
     // tolerant: a cap that changed seconds ago may apply a moment later (it is also cached by the caller)
-    const r = await this.reads.read('SELECT action_concurrency FROM tenant_limits WHERE tenant_id = $1', [tenantId], { route: 'notifier.action_concurrency', class: 'tolerant' });
+    const r = await this.db.read(tenantId, 'SELECT action_concurrency FROM tenant_limits WHERE tenant_id = $1', [tenantId], { route: 'notifier.action_concurrency', class: 'tolerant' });
     return r.rows[0] ? Number(r.rows[0].action_concurrency) : def;
   }
 
   /** Mirror one endpoint breaker of this instance (9c: shared view for the other instances and the admin API). */
   async saveBreaker(b: { endpointId: string; tenantId: string; instance: string; state: string; failures: number; cooldownMs: number; halfOpenAt: number | null }): Promise<void> {
-    await this.pool.query(
+    await (await this.poolFor(b.tenantId)).query(
       `INSERT INTO endpoint_breaker_state (endpoint_id, instance, tenant_id, state, consecutive_failures, cooldown_ms, half_open_at, changed_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, now())
        ON CONFLICT (endpoint_id, instance) DO UPDATE SET state = EXCLUDED.state, consecutive_failures = EXCLUDED.consecutive_failures,
@@ -162,8 +204,10 @@ export class NotifierStore {
    *     due, the primary is read: signing must never use a secret the primary has already dropped.
    */
   async loadEndpoint(endpointId: string, minVersion = 0): Promise<EndpointRow | null> {
+    const tenant = await this.endpointTenant(endpointId);
+    if (!tenant) return null;
     const promoted = await this.promoteSecret(endpointId); // S5-F9: a finished rotation overlap is folded in first (lazy drop of the old secret)
-    const r = await this.reads.read<Record<string, any>>(ENDPOINT_ROW_SQL, [endpointId], {
+    const r = await this.db.read<Record<string, any>>(tenant, ENDPOINT_ROW_SQL, [endpointId], {
       route: 'notifier.endpoint',
       class: promoted ? 'primary' : 'tolerant',
       minVersion,
@@ -203,7 +247,9 @@ export class NotifierStore {
    * a reader holding the row in cache computes the same thing from secret_overlap_until.
    */
   async promoteSecret(endpointId: string): Promise<boolean> {
-    const r = await this.pool.query(
+    const tenant = await this.endpointTenant(endpointId);
+    if (!tenant) return false;
+    const r = await (await this.poolFor(tenant)).query(
       `UPDATE webhook_endpoints SET secret_enc = secret_next_enc, secret_next_enc = NULL, secret_overlap_until = NULL
         WHERE endpoint_id = $1 AND secret_next_enc IS NOT NULL AND secret_overlap_until <= now()`,
       [endpointId],
@@ -213,7 +259,7 @@ export class NotifierStore {
 
   /** S5-F9: one webhook_security_audit row (stage connect / redirect). */
   async audit(e: AuditEntry): Promise<void> {
-    await writeAudit(this.pool, e);
+    await writeAudit(e.tenantId ? await this.poolFor(e.tenantId) : this.pool, e);
   }
 
   /**
@@ -223,7 +269,9 @@ export class NotifierStore {
    */
   async disableEndpoint(endpointId: string): Promise<boolean> {
     if (!this.configSerde) throw new Error('disableEndpoint needs the config.changed serde');
-    const c = await this.pool.connect();
+    const owner = await this.endpointTenant(endpointId);
+    if (!owner) return false;
+    const c = await (await this.poolFor(owner)).connect(); // the tenant's shard: its outbox carries the event
     try {
       await c.query('BEGIN');
       const t = await c.query('SELECT tenant_id FROM webhook_endpoints WHERE endpoint_id = $1', [endpointId]);

@@ -66,6 +66,10 @@ class MemStore {
   async loadEndpoint(id: string) {
     return this.endpoints.get(id) ?? null;
   }
+  hints: [string, string][] = [];
+  hint(endpointId: string, tenantId: string) {
+    this.hints.push([endpointId, tenantId]); // S6-F5: the endpoint's shard is its tenant's
+  }
   async disableEndpoint(id: string) {
     const e = this.endpoints.get(id);
     if (!e || !e.enabled) return false;

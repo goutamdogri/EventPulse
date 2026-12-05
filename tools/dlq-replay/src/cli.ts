@@ -18,7 +18,7 @@
 
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
-import { Pool } from 'pg';
+import { createPool } from '@eventpulse/pg';
 import { FaultInjector, loadFaultConfig } from '@eventpulse/fault-injector';
 import { createKafka, readRecordsAt, scanTopic } from '@eventpulse/kafka-config';
 import { loadReplayConfig } from './config.ts';
@@ -69,8 +69,7 @@ async function main(argv: string[]): Promise<number> {
   }
   const json = values.json === true;
   const cfg = loadReplayConfig();
-  const pool = new Pool({ connectionString: cfg.databaseUrl, max: 2 });
-  pool.on('error', () => undefined);
+  const pool = createPool({ url: cfg.databaseUrl, name: 'dlq-replay', max: 2, onIdleError: () => undefined }); // S6-F5 lint: pools only from packages/pg
   const store = new Store(pool);
   try {
     switch (cmd) {

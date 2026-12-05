@@ -49,8 +49,8 @@ const toOverride = (r: any): Override => ({ tenantId: r.tenant_id, shardId: r.sh
 export class DirectoryStore {
   constructor(readonly o: DirectoryStoreOptions) {}
 
-  /** Run a read; connection failures become DirectoryUnavailableError. */
-  private async q<T = any>(sql: string, params: unknown[] = []): Promise<T[]> {
+  /** Run one statement; connection failures become DirectoryUnavailableError. */
+  async q<T = any>(sql: string, params: unknown[] = []): Promise<T[]> {
     try {
       return (await this.o.pool.query(sql, params)).rows as T[];
     } catch (e) {
@@ -127,6 +127,16 @@ export class DirectoryStore {
         GROUP BY s.shard_id ORDER BY s.shard_id`,
     );
     return Object.fromEntries(rows.map((r) => [r.shard_id, { active: Number(r.active), migrating: Number(r.migrating), overrides: Number(r.overrides) }]));
+  }
+
+  /** Tenants without a placement, out of `tenantIds`. */
+  async unplaced(tenantIds: string[]): Promise<string[]> {
+    const r = await this.q<{ t: string }>('SELECT t FROM unnest($1::text[]) t WHERE NOT EXISTS (SELECT 1 FROM tenant_placement p WHERE p.tenant_id = t)', [tenantIds]);
+    return r.map((x) => x.t);
+  }
+
+  get keys(): KeyIndex {
+    return new KeyIndex(this);
   }
 
   async rings(): Promise<RingRow[]> {
@@ -230,6 +240,19 @@ export class DirectoryStore {
     return { placement: existing.placement, created: false, epoch: null };
   }
 
+  /** Bootstrap (step 5c): place every given tenant that has no placement on shardId, in ONE change (one epoch). */
+  async placeExisting(tenantIds: string[], shardId: string, operator: string): Promise<ChangeResult<number | null>> {
+    return this.change(operator, 'bootstrap_placements', { shard_id: shardId, tenants: tenantIds.length }, async (tx, epoch) => {
+      const s = await tx.query('SELECT state FROM shards WHERE shard_id = $1', [shardId]);
+      if (s.rowCount === 0) throw new UnknownShardError(shardId);
+      const r = await tx.query(
+        "INSERT INTO tenant_placement (tenant_id, shard_id, epoch, status) SELECT t, $2, $3, 'active' FROM unnest($1::text[]) t ON CONFLICT (tenant_id) DO NOTHING",
+        [tenantIds, shardId, epoch],
+      );
+      return (r.rowCount ?? 0) === 0 ? NOOP : (r.rowCount ?? 0);
+    });
+  }
+
   async registerShard(s: Omit<ShardInfo, 'state'> & { state?: ShardState }, operator: string): Promise<ChangeResult<ShardInfo | null>> {
     const state = s.state ?? 'spare';
     if (!(SHARD_STATES as readonly string[]).includes(state)) throw new DirectoryConflictError(`state: ${SHARD_STATES.join(' | ')}`);
@@ -305,6 +328,52 @@ export class DirectoryStore {
       },
       { kind: 'ring', ring: { id: ringId, epoch: membership.epoch } },
     );
+  }
+}
+
+// ----------------------------------------------------------------------------------- API key index (step 5c)
+export interface KeyIndexRow {
+  keyHash: string;
+  tenantId: string;
+  revokedAt: Date | null;
+}
+
+/** The API key index: key hash -> tenant, global (the key row itself lives on the tenant's shard). */
+export class KeyIndex {
+  constructor(private readonly store: DirectoryStore) {}
+  private q<T = any>(sql: string, params: unknown[] = []): Promise<T[]> {
+    return this.store.q<T>(sql, params);
+  }
+  async lookup(keyHash: string): Promise<KeyIndexRow | null> {
+    const r = await this.q('SELECT key_hash, tenant_id, revoked_at FROM api_key_index WHERE key_hash = $1', [keyHash]);
+    return r[0] ? { keyHash: r[0].key_hash, tenantId: r[0].tenant_id, revokedAt: r[0].revoked_at } : null;
+  }
+  /** A new key: the index row FIRST (the key is unusable until its shard row exists). Idempotent for the same tenant. */
+  async add(keyHash: string, tenantId: string): Promise<void> {
+    const r = await this.q('INSERT INTO api_key_index (key_hash, tenant_id) VALUES ($1, $2) ON CONFLICT (key_hash) DO UPDATE SET tenant_id = api_key_index.tenant_id RETURNING tenant_id', [keyHash, tenantId]);
+    if (r[0]?.tenant_id !== tenantId) throw new DirectoryConflictError('this API key hash belongs to another tenant');
+  }
+  async revoke(keyHash: string, at: Date = new Date()): Promise<void> {
+    await this.q('UPDATE api_key_index SET revoked_at = coalesce(revoked_at, $2) WHERE key_hash = $1', [keyHash, at]);
+  }
+  async remove(keyHash: string): Promise<void> {
+    await this.q('DELETE FROM api_key_index WHERE key_hash = $1', [keyHash]);
+  }
+  async all(): Promise<KeyIndexRow[]> {
+    return (await this.q('SELECT key_hash, tenant_id, revoked_at FROM api_key_index')).map((r) => ({ keyHash: r.key_hash, tenantId: r.tenant_id, revokedAt: r.revoked_at }));
+  }
+  /** Bulk upsert from the shards (bootstrap, reconciler): the shard row is the truth for tenant and revocation. */
+  async upsertMany(rows: KeyIndexRow[]): Promise<number> {
+    if (rows.length === 0) return 0;
+    const r = await this.q(
+      `INSERT INTO api_key_index (key_hash, tenant_id, revoked_at)
+       SELECT * FROM unnest($1::text[], $2::text[], $3::timestamptz[])
+       ON CONFLICT (key_hash) DO UPDATE SET tenant_id = excluded.tenant_id, revoked_at = excluded.revoked_at
+         WHERE api_key_index.tenant_id IS DISTINCT FROM excluded.tenant_id OR api_key_index.revoked_at IS DISTINCT FROM excluded.revoked_at
+       RETURNING key_hash`,
+      [rows.map((x) => x.keyHash), rows.map((x) => x.tenantId), rows.map((x) => x.revokedAt)],
+    );
+    return r.length;
   }
 }
 

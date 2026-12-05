@@ -9,16 +9,20 @@
 //
 // Shutdown (SIGTERM/SIGINT): stop polling, finish the in-flight batch, release the advisory lock (a standby takes
 // over at once), disconnect.
+//
+// S6-F5 (step 5c): one PollingRelay per database (sources.ts): the directory and every shard of the map, each with its
+// own leader lock on that database; RELAY_SOURCES=single relays DATABASE_URL only.
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { PgPoolMetrics, createPool } from '@eventpulse/pg';
+import { openDirectory } from '@eventpulse/shard-router';
 import { FaultConfigError, FaultInjector } from '@eventpulse/fault-injector';
 import { createKafka } from '@eventpulse/kafka-config';
-import { PollingRelay } from '@eventpulse/outbox';
 import type { RelayProducer } from '@eventpulse/outbox';
 import { backoffMs } from '@eventpulse/retry';
 import { loadConfig } from './config.js';
 import { RelayMetrics } from './metrics.js';
+import { RelaySources, specsFromMap } from './sources.js';
 
 const cfg = loadConfig();
 const log = (s: string) => {
@@ -28,8 +32,8 @@ const faults = new FaultInjector(cfg.faults);
 const metrics = new RelayMetrics();
 // S6-F3: request traffic through PgBouncer (transaction pool); the leader lock and LISTEN need a session.
 const pgMetrics = new PgPoolMetrics(metrics.registry);
-const pool = pgMetrics.track('outbox-relay', createPool({ url: cfg.databaseUrl, name: 'outbox-relay', max: 4 }));
-const sessionPool = pgMetrics.track('outbox-relay:session', createPool({ url: cfg.databaseUrlSession, name: 'outbox-relay', kind: 'session', max: 2 }));
+// readiness: the process's own database answers (the core one, or the directory in directory mode)
+const pool = pgMetrics.track('outbox-relay', createPool({ url: cfg.directoryUrl ?? cfg.databaseUrl, name: 'outbox-relay', max: 1 }));
 
 const kafkaProducer = createKafka(cfg.kafka).producer({
   kafkaJS: { acks: -1, idempotent: true, allowAutoTopicCreation: false },
@@ -43,19 +47,32 @@ const producer: RelayProducer = {
   },
 };
 
-const relay = new PollingRelay(pool, producer, cfg.relay, faults, metrics, (l) => console.error(l), sessionPool);
-metrics.leadership(relay.isLeader);
-
-let lastBacklog: { unpublished: number; oldestAgeS: number | null } | null = null;
-async function pollBacklog() {
+const sources = new RelaySources({ producer, options: cfg.relay, faults, metrics, pgMetrics, log: (l) => console.error(l) });
+const directory = cfg.directoryUrl ? openDirectory({ url: cfg.directoryUrl, name: 'outbox-relay', max: 1 }) : null;
+let mapEpoch = -1;
+let mapError: string | null = null;
+/** directory mode: re-read the map when its epoch moved; add / remove sources. Single mode: DATABASE_URL. */
+async function followMap(): Promise<void> {
+  if (!directory) {
+    if (sources.sources.size === 0) await sources.reconcile([{ db: 'core', url: cfg.databaseUrl, sessionUrl: cfg.databaseUrlSession }]);
+    return;
+  }
   try {
-    lastBacklog = await relay.backlog();
-    metrics.unpublished.set(lastBacklog.unpublished);
-    metrics.oldestAge.set(lastBacklog.oldestAgeS ?? 0);
-  } catch {
-    /* Postgres down: keep the last values */
+    const epoch = await directory.epoch();
+    if (epoch === mapEpoch) return;
+    const shards = await directory.shards();
+    await sources.reconcile(specsFromMap(cfg.directoryUrl!, shards, cfg.databaseUrl));
+    if (mapEpoch !== -1) log(`[relay] shard map epoch ${mapEpoch} -> ${epoch}: relaying ${[...sources.sources.keys()].join(', ')}`);
+    mapEpoch = epoch;
+    mapError = null;
+  } catch (e) {
+    const msg = (e as Error).message;
+    if (msg !== mapError) console.error(`[relay] shard map not read (${msg}); relaying ${[...sources.sources.keys()].join(', ') || 'nothing yet'}`);
+    mapError = msg;
   }
 }
+const mapTimer = setInterval(() => void followMap(), cfg.shardMapPollMs);
+const pollBacklog = () => sources.pollBacklogs();
 const gaugeTimer = setInterval(() => void pollBacklog(), cfg.gaugePollMs);
 
 function json(res: ServerResponse, status: number, body: unknown) {
@@ -92,7 +109,21 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
   if (req.method === 'GET' && path === '/debug/stats') {
     await pollBacklog();
-    return json(res, 200, { enabled: cfg.enabled, relay: relay.stats, is_leader: relay.isLeader, backlog: lastBacklog, config: { relay: cfg.relay, brokers: cfg.kafka.brokers, send_timeout_ms: cfg.sendTimeoutMs }, faults: faults.describe() });
+    const per = Object.fromEntries([...sources.sources.values()].map((x) => [x.db, { relay: x.relay.stats, is_leader: x.relay.isLeader, backlog: x.backlog }]));
+    const all = [...sources.sources.values()];
+    // the Stage 3-5 top-level fields, summed over the sources (tests and scripts/lag.sh read them)
+    const relay = { mode: cfg.relay.mode, leader: all.some((x) => x.relay.isLeader), cycles: 0, published: 0, republished: 0, failedCycles: 0, consecutiveFailures: 0, lastError: null as string | null, retentionDeleted: 0 };
+    for (const x of all) {
+      relay.cycles += x.relay.stats.cycles;
+      relay.published += x.relay.stats.published;
+      relay.republished += x.relay.stats.republished;
+      relay.failedCycles += x.relay.stats.failedCycles;
+      relay.consecutiveFailures = Math.max(relay.consecutiveFailures, x.relay.stats.consecutiveFailures);
+      relay.lastError = relay.lastError ?? x.relay.stats.lastError;
+      relay.retentionDeleted += x.relay.stats.retentionDeleted;
+    }
+    const backlog = { unpublished: all.reduce((n, x) => n + (x.backlog?.unpublished ?? 0), 0), oldestAgeS: all.reduce<number | null>((m, x) => (x.backlog?.oldestAgeS == null ? m : Math.max(m ?? 0, x.backlog.oldestAgeS)), null) };
+    return json(res, 200, { enabled: cfg.enabled, relay, is_leader: relay.leader, backlog, sources: per, shard_map: directory ? { epoch: mapEpoch, error: mapError } : null, config: { relay: cfg.relay, brokers: cfg.kafka.brokers, send_timeout_ms: cfg.sendTimeoutMs, sources: directory ? 'directory' : 'single' }, faults: faults.describe() });
   }
   if (path === '/debug/faults') {
     if (!faults.enabled) return json(res, 404, { message: 'fault injection is disabled' });
@@ -132,23 +163,26 @@ async function shutdown(signal: string) {
   stopping = true;
   console.log(`[relay] ${signal}: finishing the in-flight batch`);
   clearInterval(gaugeTimer);
+  clearInterval(mapTimer);
   server.close();
-  await relay.stop();
+  await sources.stop();
   if (producerConnected) await kafkaProducer.disconnect().catch(() => undefined);
   await pool.end().catch(() => undefined);
+  await directory?.o.pool.end().catch(() => undefined);
   process.exit(0);
 }
 process.on('SIGTERM', () => void shutdown('SIGTERM'));
 process.on('SIGINT', () => void shutdown('SIGINT'));
 
 server.listen(cfg.port, '0.0.0.0', () => {
-  console.log(`outbox-relay listening on :${cfg.port} pid=${process.pid} mode=${cfg.relay.mode} enabled=${cfg.enabled} topics=${cfg.relay.topics.join(',') || '(all)'}`);
+  console.log(`outbox-relay listening on :${cfg.port} pid=${process.pid} mode=${cfg.relay.mode} enabled=${cfg.enabled} topics=${cfg.relay.topics.join(',') || '(all)'} sources=${directory ? 'directory + every shard' : 'DATABASE_URL'}`);
 });
-void pollBacklog();
+void followMap().then(() => pollBacklog());
 if (cfg.enabled) {
-  void connectProducer().then(() => {
+  void connectProducer().then(async () => {
     if (stopping) return;
-    relay.start();
-    log('[relay] started');
+    await followMap();
+    sources.start();
+    log(`[relay] started: ${[...sources.sources.keys()].join(', ')}`);
   });
 }

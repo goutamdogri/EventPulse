@@ -64,6 +64,10 @@ export interface EngineConfig {
   actionLimiter: ResilientConfig;
   /** S6-F5: the action limiter's buckets on the limiter ring (REDIS_RINGS); rule state stays on ep-main. */
   rings: RingsEnvConfig;
+  /** S6-F5 (step 5c): SHARDING (default true): tenant tables on their shards via the directory. */
+  sharding: boolean;
+  /** SHARD_MAP_POLL_MS (default 5000). */
+  shardMapPollMs: number;
   kafka: KafkaClientConfig;
   logEnabled: boolean;
   faults: FaultConfig;
@@ -97,6 +101,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     actionRateLimit: envBool(env, 'ACTION_RATE_LIMIT_ENABLED', true),
     actionLimiter: resilientConfigFromEnv(env, 'open'),
     rings: ringsConfigFromEnv(env),
+    sharding: envBool(env, 'SHARDING', true),
+    shardMapPollMs: envInt(env, 'SHARD_MAP_POLL_MS', 5_000, 100),
     kafka: { ...loadKafkaClientConfig(env, 'rule-engine'), logLevel: (env.KAFKA_LOG_LEVEL as KafkaClientConfig['logLevel']) || 'error' },
     logEnabled: env.LOG_ENABLED === 'true',
     faults: loadFaultConfig(env),

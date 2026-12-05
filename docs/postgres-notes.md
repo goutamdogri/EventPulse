@@ -164,14 +164,19 @@ here and gone from the code, fails it).
 | `notifier.is_delivered` | notifier | primary | | the dedup decision must see the latest delivery |
 | `notifier.action_concurrency` | notifier | tolerant | | a cap changed seconds ago may apply a moment later |
 | `notifier.dlq_sizes` | notifier | tolerant | | a gauge |
+| `endpoints.tenant_exists` | admin-api (endpoints) | primary | | S6-F5: on the tenant's shard before a write (create / update); was the request-pool helper |
+| `actions.rate` | rule-engine (action limiter) | tolerant | | S6-F5: tenant_limits.action_rate_per_min on the tenant's shard, cached 60 s by the caller |
+
+Since step 5c (S6-F5) every route above runs on the TENANT's shard (packages/shard-router TenantDb, step 2b routing per
+shard: only s1 has a replica today, the other shards read their primary).
 
 ### Reads that are not routed (primary by construction)
 
 | Component | Reads | Why primary |
 | --- | --- | --- |
 | admin-api `TenantWriteService` and every write path | inside the write transaction | the transaction is on the primary |
-| admin-api `endpoints.tenantExists` helper, readyz | request pool | before a write (create / update) or a primary health check |
-| rule-engine (`RuleStore`: rule reload, alert state, offsets) | primary pool | a rule reload must match the `config.changed` it reacts to; offsets and alert state are written in the same transactions |
+| admin-api readyz | request pool | a primary health check |
+| rule-engine (`RuleStore` per shard: rule reload, alert state, offsets) | each shard's primary pool | a rule reload must match the `config.changed` it reacts to; offsets and alert state are written in the same transactions (S6-F5: one per shard) |
 | outbox-relay, processor (checkpoints), sink-clickhouse (DLQ) | primary pool | writers and control paths |
 | notifier writes (`action_log`, breakers, audit, auto-disable) | primary pool | writes |
 

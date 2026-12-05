@@ -65,6 +65,8 @@ export interface AppConfig {
    * config.changed rows (default CONFIG_TOPIC).
    */
   directory: { url?: string; pollMs: number; topic: string };
+  /** S6-F5 (step 5c): SHARDING (default true): tenant rows on their shards via the directory; false = the core database. */
+  sharding: boolean;
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
@@ -102,6 +104,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       pollMs: envInt(env, 'SHARD_MAP_POLL_MS', 5_000, 100),
       topic: env.DIRECTORY_CONFIG_TOPIC || env.CONFIG_TOPIC || TOPIC_CONFIG_CHANGED,
     },
+    sharding: envBool(env, 'SHARDING', true),
   };
 }
 

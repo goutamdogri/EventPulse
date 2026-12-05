@@ -46,6 +46,38 @@ export interface ShardRouterOptions {
   clock?: () => number;
 }
 
+export type ScatterMode = 'all-or-error' | 'partial';
+
+export interface ScatterShard {
+  id: string;
+  ok: boolean;
+  ms: number;
+  error?: string;
+}
+
+export interface ScatterResult<R> {
+  /** Every answering shard's rows, each with its shard_id. */
+  rows: (R & { shard_id: string })[];
+  shards: ScatterShard[];
+  /** At least one shard did not answer (mode partial only: all-or-error throws instead). */
+  partial: boolean;
+}
+
+class ScatterTimeout extends Error {
+  constructor(shard: string, ms: number) {
+    super(`shard ${shard} did not answer within ${ms} ms`);
+  }
+}
+
+/** all-or-error and a shard did not answer: the caller answers 503 with the failed shard ids. */
+export class ScatterError extends Error {
+  readonly code = 'scatter_incomplete';
+  constructor(readonly failed: string[], readonly shards: ScatterShard[]) {
+    super(`shards ${failed.join(', ')} did not answer`);
+    this.name = 'ScatterError';
+  }
+}
+
 /** The error a shard raises when a tenant was fenced by a migration (step 6): refresh the map and retry once. */
 export const FENCED_SQLSTATE = 'EP001';
 
@@ -140,6 +172,7 @@ export class ShardRouter {
         this.lastError = undefined;
         this.m?.epoch.labels(this.o.service).set(raw.epoch);
         this.m?.refresh.labels(this.o.service, trigger, 'ok').inc();
+        this.warmReads();
         if (before !== raw.epoch) this.o.log?.(`[shard-router] map epoch ${before ?? '-'} -> ${raw.epoch} (${trigger}): ${raw.shards.length} shards, ${raw.placements.length} placements`);
       } catch (e) {
         this.m?.refresh.labels(this.o.service, trigger, 'error').inc();
@@ -323,24 +356,74 @@ export class ShardRouter {
     }
   }
 
-  /** A read on the tenant's shard with step 2b's routing (replica when the shard has one and it is fresh). */
-  async read<R = Record<string, any>>(tenantId: string, sql: string, params: unknown[], opts: ReadOpts<R>): Promise<RoutedResult<R>> {
-    const shard = await this.resolve(tenantId);
+  /** The step 2b reads of a shard (its replica when it has one and readRouting is configured), created once. */
+  private readsOf(shard: ShardInfo): ReplicaReads {
     let r = this.reads.get(shard.shardId);
     if (!r) {
       r = createReplicaReads({
         service: `${this.o.service}:${shard.shardId}`,
         primary: this.pool(shard.shardId, 'txn'),
         config: { maxLagMs: this.o.readRouting?.maxLagMs ?? 3_000, probeMs: this.o.readRouting?.probeMs ?? 1_000, replicaUrl: shard.dsnReplica && this.o.readRouting ? withCredentials(shard.dsnReplica, this.o.credentialsFrom) : undefined },
-        registry: undefined,
+        registry: this.o.registry, // ep_pg_read_route_total / lag metrics per shard ("<service>:<shard>")
         poolMax: this.o.poolMax ?? 4,
         queryTimeoutMs: this.o.queryTimeoutMs,
       });
       r.start();
       this.reads.set(shard.shardId, r);
     }
+    return r;
+  }
+
+  /** Shards with a replica get their lag probe at once (a cold probe would send the first reads to the primary). */
+  private warmReads(): void {
+    if (!this.o.readRouting || !this.state) return;
+    for (const s of this.state.shards.values()) if (s.dsnReplica && (s.state === 'active' || s.state === 'draining')) this.readsOf(s);
+  }
+
+  /** A read on the tenant's shard with step 2b's routing (replica when the shard has one and it is fresh). */
+  async read<R = Record<string, any>>(tenantId: string, sql: string, params: unknown[], opts: ReadOpts<R>): Promise<RoutedResult<R>> {
+    const shard = await this.resolve(tenantId);
     this.m?.routes.labels(shard.shardId, 'read').inc();
-    return r.router.read<R>(sql, params, opts);
+    return this.readsOf(shard).router.read<R>(sql, params, opts);
+  }
+
+  /**
+   * Scatter-gather (step 5c): the query on every shard that holds data (active and draining), in parallel, each with
+   * its own timeout. mode 'partial': the rows of the shards that answered, partial = true when one did not;
+   * 'all-or-error': any missing shard -> ScatterError (the caller answers 503). Cross-tenant admin reads only.
+   */
+  async scatter<R = Record<string, any>>(sql: string, params: unknown[], o: { perShardTimeoutMs?: number; mode?: ScatterMode } = {}): Promise<ScatterResult<R>> {
+    const mode = o.mode ?? 'partial';
+    const timeoutMs = o.perShardTimeoutMs ?? 2_000;
+    const targets = this.shards().filter((s) => s.state === 'active' || s.state === 'draining');
+    const t0 = performance.now();
+    const parts = await Promise.all(
+      targets.map(async (s) => {
+        const t = performance.now();
+        let timer: NodeJS.Timeout | undefined;
+        try {
+          const q = this.pool(s.shardId, 'txn').query(sql, params);
+          q.catch(() => undefined); // a late failure after the timeout must not be unhandled
+          const r = await Promise.race([q, new Promise<never>((_, rej) => (timer = setTimeout(() => rej(new ScatterTimeout(s.shardId, timeoutMs)), timeoutMs)))]);
+          const ms = performance.now() - t;
+          this.m?.scatterShard.labels(s.shardId, 'ok').observe(ms / 1000);
+          return { id: s.shardId, ok: true, ms: Math.round(ms), rows: (r.rows as R[]).map((row) => ({ ...row, shard_id: s.shardId })) };
+        } catch (e) {
+          const ms = performance.now() - t;
+          const result = e instanceof ScatterTimeout ? 'timeout' : 'error';
+          this.m?.scatterShard.labels(s.shardId, result).observe(ms / 1000);
+          return { id: s.shardId, ok: false, ms: Math.round(ms), error: `${result}: ${(e as Error).message}`, rows: [] as (R & { shard_id: string })[] };
+        } finally {
+          clearTimeout(timer);
+        }
+      }),
+    );
+    this.m?.scatterGather.labels(mode).observe((performance.now() - t0) / 1000);
+    const partial = parts.some((p) => !p.ok);
+    if (partial) this.m?.scatterPartial.labels(mode).inc();
+    const shards = parts.map(({ rows: _rows, ...p }) => p);
+    if (partial && mode === 'all-or-error') throw new ScatterError(shards.filter((p) => !p.ok).map((p) => p.id), shards);
+    return { rows: parts.flatMap((p) => p.rows), shards, partial };
   }
 
   describe(): Record<string, unknown> {

@@ -1,5 +1,5 @@
-export { DirectoryStore, NOOP, openDirectory } from './directory.js';
-export type { ChangeResult, DirectoryStoreOptions, RingRow } from './directory.js';
+export { DirectoryStore, KeyIndex, NOOP, openDirectory } from './directory.js';
+export type { ChangeResult, DirectoryStoreOptions, KeyIndexRow, RingRow } from './directory.js';
 export { FENCED_SQLSTATE, ShardRouter } from './router.js';
 export type { PoolKindForShard, ShardRouterOptions } from './router.js';
 export { ShardRouterMetrics, shardRouterMetricsFor } from './metrics.js';
@@ -7,3 +7,9 @@ export { DirectoryConflictError, DirectoryUnavailableError, NotPlacedError, SHAR
 export type { Override, Placement, RawMap, ShardInfo, ShardState } from './types.js';
 export { defaultShards, shardMapConfigFromEnv } from './env.js';
 export type { ShardMapEnvConfig } from './env.js';
+export { ScatterError } from './router.js';
+export type { ScatterMode, ScatterResult, ScatterShard } from './router.js';
+export { ShardedTenantDb, SingleTenantDb } from './tenant-db.js';
+export type { ShardPool, TenantDb } from './tenant-db.js';
+export { apiKeyReads, tenantScopedReads } from './adapters.js';
+export type { ReadsLike } from './adapters.js';

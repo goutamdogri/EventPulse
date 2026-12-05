@@ -128,10 +128,11 @@ export class NotifierLane {
 
   async log(keys?: string[]): Promise<Map<string, { status: string; attempts: number; last_status_code: number | null; last_error: string | null }>> {
     // by key when keys are given (any tenant of the lane), else the lane tenant's
-    const r = keys
-      ? await this.rules.lane.pool.query('SELECT idempotency_key, status, attempts, last_status_code, last_error FROM action_log WHERE idempotency_key = ANY($1)', [keys])
-      : await this.rules.lane.pool.query('SELECT idempotency_key, status, attempts, last_status_code, last_error FROM action_log WHERE tenant_id = $1', [this.tenant]);
-    return new Map(r.rows.map((x) => [x.idempotency_key, x]));
+    // S6-F5: by key the action may belong to a tenant on any shard: every shard is read
+    const rows = keys
+      ? (await Promise.all(this.rules.lane.tenants.allPools().map((p) => p.query('SELECT idempotency_key, status, attempts, last_status_code, last_error FROM action_log WHERE idempotency_key = ANY($1)', [keys])))).flatMap((r) => r.rows)
+      : (await this.rules.lane.tenantPool.query('SELECT idempotency_key, status, attempts, last_status_code, last_error FROM action_log WHERE tenant_id = $1', [this.tenant])).rows;
+    return new Map(rows.map((x) => [x.idempotency_key, x]));
   }
 
   /** Until every key has a final status (delivered / dlq). */
@@ -152,11 +153,14 @@ export class NotifierLane {
 
   async cleanup() {
     await Promise.all(this.procs.map((p) => p.kill()));
-    await this.rules.lane.pool.query('DELETE FROM action_log WHERE tenant_id = $1 OR endpoint_id IN (SELECT endpoint_id FROM webhook_endpoints WHERE tenant_id = ANY($2))', [this.tenant, this.extraTenants]).catch(() => undefined);
-    await this.rules.lane.pool.query('DELETE FROM endpoint_breaker_state WHERE tenant_id = ANY($1)', [this.extraTenants]).catch(() => undefined);
+    for (const pool of this.rules.lane.tenants.allPools()) {
+      // S6-F5: the tenants may sit on different shards
+      await pool.query('DELETE FROM action_log WHERE tenant_id = $1 OR endpoint_id IN (SELECT endpoint_id FROM webhook_endpoints WHERE tenant_id = ANY($2))', [this.tenant, this.extraTenants]).catch(() => undefined);
+      await pool.query('DELETE FROM endpoint_breaker_state WHERE tenant_id = ANY($1)', [this.extraTenants]).catch(() => undefined);
+      await pool.query('DELETE FROM webhook_security_audit WHERE tenant_id = ANY($1)', [[this.tenant, ...this.extraTenants]]).catch(() => undefined);
+    }
     await this.rules.lane.pool.query('DELETE FROM dlq_meta WHERE dlq_topic = ANY($1)', [[this.dlqTopic, ...this.oldTopics]]).catch(() => undefined);
-    await this.rules.lane.pool.query('DELETE FROM endpoint_breaker_state WHERE tenant_id = ANY($1)', [[this.tenant]]).catch(() => undefined);
-    await this.rules.lane.pool.query('DELETE FROM webhook_security_audit WHERE tenant_id = ANY($1)', [[this.tenant, ...this.extraTenants]]).catch(() => undefined);
+    await this.rules.lane.tenantPool.query('DELETE FROM endpoint_breaker_state WHERE tenant_id = ANY($1)', [[this.tenant]]).catch(() => undefined);
     await this.sim.close();
     for (const t of [this.topic, ...this.retryTopics, this.dlqTopic, ...this.oldTopics]) await deleteTopic(t);
     await this.rules.cleanup();

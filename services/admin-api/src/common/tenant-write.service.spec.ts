@@ -25,12 +25,14 @@ function fake(opts: { tenant?: boolean } = {}) {
     },
   };
   const pool = { connect: async () => client };
+  // S6-F5: the service reaches the tenant's shard through the TenantDb
+  const db = { poolFor: async () => pool };
   const cfg = { configTopic: 'config.changed', outboxNotify: false } as never;
   const serde = { serde: { ready: true, encode: () => Buffer.from('x') } } as never;
-  return { log, client, pool, cfg, serde };
+  return { log, client, pool, db, cfg, serde };
 }
 
-const make = (f: ReturnType<typeof fake>, faults = new FaultInjector()) => new TenantWriteService(f.pool as never, f.cfg, faults, f.serde, new AdminMetrics());
+const make = (f: ReturnType<typeof fake>, faults = new FaultInjector()) => new TenantWriteService(f.db as never, f.cfg, faults, f.serde, new AdminMetrics());
 
 describe('TenantWriteService', () => {
   it('lock, write, then per event: bump, snapshot, enqueue; COMMIT last; versions increase per event', async () => {
@@ -85,7 +87,7 @@ describe('TenantWriteService', () => {
 
   it('503 when the schema id is not known yet, before touching Postgres', async () => {
     const f = fake();
-    const svc = new TenantWriteService(f.pool as never, f.cfg, new FaultInjector(), { serde: { ready: false } } as never, new AdminMetrics());
+    const svc = new TenantWriteService(f.db as never, f.cfg, new FaultInjector(), { serde: { ready: false } } as never, new AdminMetrics());
     await expect(svc.run('a', async () => 1)).rejects.toMatchObject({ status: 503 });
     expect(f.log).toEqual([]);
   });

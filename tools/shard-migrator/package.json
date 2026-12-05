@@ -16,6 +16,7 @@
   "dependencies": {
     "@eventpulse/hashring": "workspace:*",
     "@eventpulse/outbox": "workspace:*",
+    "@eventpulse/pg": "workspace:*",
     "@eventpulse/redis": "workspace:*",
     "@eventpulse/redis-ring": "workspace:*",
     "@eventpulse/schema": "workspace:*",

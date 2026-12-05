@@ -8,7 +8,7 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { FaultConfigError, FaultInjector } from '@eventpulse/fault-injector';
-import { HeartbeatWriter, LagMetrics } from '@eventpulse/pg';
+import { HeartbeatWriter, lagMetricsFor } from '@eventpulse/pg';
 import { loadConfig } from './config.js';
 import { MaintMetrics } from './metrics.js';
 import { Runner } from './runner.js';
@@ -21,7 +21,7 @@ const faults = new FaultInjector(cfg.faults);
 const metrics = new MaintMetrics();
 const runner = new Runner(cfg, metrics, faults, (l) => console.log(l));
 const core = runner.pools.get('core')!;
-const heartbeat = new HeartbeatWriter(core, 'partition-maint', cfg.heartbeatIntervalMs, new LagMetrics(metrics.registry));
+const heartbeat = new HeartbeatWriter(core, 'partition-maint', cfg.heartbeatIntervalMs, lagMetricsFor(metrics.registry));
 
 function json(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'content-type': 'application/json' });

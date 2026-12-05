@@ -185,6 +185,8 @@ export interface AppConfig {
    * (redis-cache-*); REDIS_RINGS=off = the Stage 5 single nodes. Idempotency keys and usage counters stay on ep-main.
    */
   rings: RingsEnvConfig;
+  /** S6-F5 (step 5c): SHARDING (default true): tenant config and API keys read on the tenant's shard (directory). */
+  sharding: boolean;
   schema: SchemaConfig;
   /** Debug-only crash points api:* (packages/fault-injector), need DEBUG_FAULTS=true. */
   faults: FaultConfig;
@@ -271,6 +273,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     bodyLimitBytes: parseBytes(env.BODY_LIMIT || '64kb'),
     rateLimit: rateLimitConfig(env),
     rings: ringsConfigFromEnv(env),
+    sharding: envBool(env, 'SHARDING', true),
     isolation: { maxInflight: envInt(env, 'INGEST_MAX_INFLIGHT', 4_096, 0), tenantBulkhead: envBool(env, 'TENANT_BULKHEAD', true) },
     logEnabled: env.LOG_ENABLED === 'true',
     retryAfterS: envInt(env, 'RETRY_AFTER_S', 1, 0),

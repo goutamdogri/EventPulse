@@ -25,8 +25,8 @@ import { EventEmitter } from 'node:events';
 import { directoryUrlFromEnv } from '@eventpulse/pg';
 import { openRing } from '@eventpulse/redis-ring';
 import type { RingFollower, RingsEnvConfig } from '@eventpulse/redis-ring';
-import { openDirectory } from '@eventpulse/shard-router';
-import type { DirectoryStore } from '@eventpulse/shard-router';
+import { ShardRouter, ShardedTenantDb, SingleTenantDb, apiKeyReads, openDirectory, tenantScopedReads } from '@eventpulse/shard-router';
+import type { DirectoryStore, TenantDb } from '@eventpulse/shard-router';
 import type { DirectoryKind } from '@eventpulse/outbox';
 import { RegistryClient } from '@eventpulse/schema';
 import { createApiKeyCache, resolverFor } from '@eventpulse/tenant-auth';
@@ -62,6 +62,14 @@ export interface TenantCachesOptions {
    * from databaseUrl (packages/pg directoryUrlFromEnv).
    */
   directoryUrl?: string;
+  /**
+   * S6-F5 (step 5c): tenant data on the shards (default: on whenever a directory URL is known). The config snapshot
+   * is read on the tenant's shard; an API key is looked up in api_key_index (directory) and read on its tenant's shard.
+   * false = every tenant on the core database (Stage 5).
+   */
+  sharding?: boolean;
+  /** SHARD_MAP_POLL_MS for the router (default 5000). */
+  shardMapPollMs?: number;
   log?: (line: string) => void;
 }
 
@@ -86,6 +94,9 @@ export class TenantCaches {
    * (epoch). The cache ring follows them itself; other followers of the process (the limiter ring) subscribe.
    */
   readonly directoryEvents = new EventEmitter();
+  /** S6-F5 (step 5c): where tenant rows are read (the shards through the router, or the core database). */
+  readonly tenantDb?: TenantDb;
+  readonly shardRouter?: ShardRouter;
   readonly cfgCache?: CacheAside<TenantConfig>;
   readonly keyCache?: CacheAside<string>;
   readonly resolver: KeyResolver;
@@ -100,9 +111,9 @@ export class TenantCaches {
       this.pool = createPool({ url: o.databaseUrl, name: `${o.service}-cache`, max: o.pgPoolMax ?? 4, onIdleError: () => undefined });
     }
     const metrics = new CacheMetrics(o.registry);
+    this.directory = this.openDirectoryFor(o);
     if (this.pool && o.shared.l2 === 'redis') {
       if (o.rings?.enabled) {
-        this.directory = this.openDirectoryFor(o);
         this.ring = openRing({ ringId: 'cache', config: o.rings, base: o.shared.redis, profile: 'hot', clientName: 'cache', registry: o.registry, redisMetrics: o.redisMetrics, log: o.log, directory: this.directory });
       } else {
         this.redis = createRedis(o.shared.redis, { profile: 'hot', name: 'cache', metrics: o.redisMetrics });
@@ -120,8 +131,26 @@ export class TenantCaches {
         poolMax: o.pgPoolMax ?? 4,
       });
     }
-    if (this.reads && o.cfg) this.cfgCache = createTenantConfigCache(this.reads.router, o.shared, o.cfg, deps);
-    if (this.reads && o.authSource === 'postgres') this.keyCache = createApiKeyCache(this.reads.router, o.shared, o.keys, deps);
+    if (this.pool && this.reads) {
+      if (this.directory && o.sharding !== false) {
+        this.shardRouter = new ShardRouter({
+          directory: this.directory,
+          service: `${o.service}-cache`,
+          credentialsFrom: o.databaseUrl,
+          pollMs: o.shardMapPollMs ?? 5_000,
+          registry: o.registry,
+          poolMax: o.pgPoolMax ?? 4,
+          readRouting: o.readRouting ? { maxLagMs: o.readRouting.maxLagMs, probeMs: o.readRouting.probeMs } : undefined,
+          log: o.log,
+        });
+        this.tenantDb = new ShardedTenantDb(this.shardRouter);
+      } else {
+        this.tenantDb = new SingleTenantDb(this.pool, this.reads.router);
+      }
+    }
+    const keyIndex = this.shardRouter ? this.directory!.keys : null;
+    if (this.tenantDb && o.cfg) this.cfgCache = createTenantConfigCache(tenantScopedReads(this.tenantDb), o.shared, o.cfg, deps);
+    if (this.tenantDb && o.authSource === 'postgres') this.keyCache = createApiKeyCache(apiKeyReads(this.tenantDb, keyIndex), o.shared, o.keys, deps);
     this.resolver = resolverFor(o.authSource, { pool: this.pool, apiKeys: o.apiKeys, cache: this.keyCache });
     if (o.invalidator.enabled && (this.cfgCache || this.keyCache)) {
       this.invalidator = new ConfigInvalidator({
@@ -139,22 +168,37 @@ export class TenantCaches {
     }
   }
 
-  /** The directory for ring memberships (RING_SOURCE=directory), or undefined (file source, no URL). */
+  /** The directory (shard map, key index, ring memberships), or undefined when no URL is known or derivable. */
   openDirectoryFor(o: TenantCachesOptions): DirectoryStore | undefined {
     if (this.directory) return this.directory;
-    if (!o.rings?.enabled || o.rings.source !== 'directory') return undefined;
+    const wanted = (o.sharding !== false && !!o.databaseUrl) || (o.rings?.enabled && o.rings.source === 'directory');
+    if (!wanted) return undefined;
     const url = o.directoryUrl ?? directoryUrlFromEnv({ ...process.env, DATABASE_URL: o.databaseUrl ?? process.env.DATABASE_URL });
     return url ? openDirectory({ url, name: o.service, max: 2 }) : undefined;
   }
 
   private onDirectory(kind: DirectoryKind, epoch: number | null, ringId: string | null): void {
     if (kind === 'ring' && (ringId === null || ringId === 'cache')) void this.ring?.poll(true);
+    if (kind === 'shard_map') void this.shardRouter?.onEvent(epoch).catch(() => undefined);
     this.directoryEvents.emit(kind, ringId, epoch);
+  }
+
+  private routerStarted?: Promise<unknown>;
+
+  /**
+   * S6-F5 (step 5c): start, and wait (at most `timeoutMs`) for the first shard map, so the first request is routed.
+   * A directory that is down at start does not block the service: after the timeout it serves (tenant reads answer
+   * directory_unavailable until the router's poll loads the map).
+   */
+  async startAndRoute(timeoutMs = 5_000): Promise<void> {
+    this.start();
+    if (this.routerStarted) await Promise.race([this.routerStarted, new Promise((r) => setTimeout(r, timeoutMs).unref?.())]);
   }
 
   /** Start the invalidation consumer in the background; retried every 5 s until it runs. */
   start(): void {
     this.reads?.start(); // S6-F2: the replica lag probe (idempotent)
+    this.routerStarted ??= this.shardRouter?.start(); // S6-F5: the shard map (retried by its poll while the directory is down)
     if (!this.invalidator || this.stopped) return;
     this.invalidator.start().then(
       () => {
@@ -180,6 +224,7 @@ export class TenantCaches {
     this.ring?.stop();
     await this.ring?.ring.close();
     await this.directory?.o.pool.end().catch(() => undefined);
+    await this.shardRouter?.stop();
     await this.reads?.stop();
     await this.pool?.end().catch(() => undefined);
   }
@@ -199,7 +244,7 @@ export class TenantCaches {
     return cache.peek(k);
   }
 
-  stats(): { caches: CacheStats[]; l2: string; ring?: unknown; invalidator: ReturnType<ConfigInvalidator['status']> | null; invalidatorStartError?: string; lostInvalidationBoundMs?: number; replica: unknown } {
+  stats(): { caches: CacheStats[]; l2: string; ring?: unknown; shards: unknown; invalidator: ReturnType<ConfigInvalidator['status']> | null; invalidatorStartError?: string; lostInvalidationBoundMs?: number; replica: unknown } {
     return {
       caches: [this.cfgCache, this.keyCache].filter((c): c is CacheAside<any> => !!c).map((c) => c.stats()),
       l2: this.ring ? `ring ${this.ring.ring.status()}` : this.redis ? this.redis.status : 'off',
@@ -208,6 +253,7 @@ export class TenantCaches {
       invalidatorStartError: this.startError,
       lostInvalidationBoundMs: this.o.cfg ? lostInvalidationBoundMs(this.o.cfg) : undefined,
       replica: this.reads?.probe ? { maxLagMs: this.o.readRouting?.maxLagMs, ...this.reads.probe.current } : null,
+      shards: this.shardRouter?.describe() ?? null,
     };
   }
 }

@@ -79,7 +79,7 @@ describe('read routing under replica lag (S6-F2)', () => {
     const [{ r }] = await q<{ r: boolean }>(replicaUrl, 'SELECT pg_is_in_recovery() AS r');
     if (!r) throw new Error(`${replicaNode} is not a standby (scripts/pg-failover.sh status)`);
     await resumeReplay(); // a previous run that died mid-test
-    lane = await OutboxLane.create(1);
+    lane = await OutboxLane.create(1, 's1'); // S6-F5: s1 is the shard with a replica (the core pair)
     eventsTopic = await createTopicNamed(`events-reads-${randomUUID()}`, 1);
     admin = lane.admin({ LAG_PROBE_MS: '250' });
     lane.relay();

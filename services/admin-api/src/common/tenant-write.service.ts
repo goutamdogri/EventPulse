@@ -1,5 +1,8 @@
 // ONE write path for everything the admin API changes about a tenant (S3-F4, extended in S5-F6):
 //
+//   S6-F5 (step 5c): on the tenant's SHARD (TenantDb: its placement in the directory); the outbox row goes to that
+//   shard's outbox, published by the relay of that shard. A tenant without placement is a 404.
+//
 //   BEGIN
 //     SELECT config_version FROM tenants WHERE tenant_id = $1 FOR UPDATE      404 unknown tenant; serializes every
 //                                                                            write of one tenant (any kind)
@@ -17,14 +20,15 @@
 import { beginTx } from '@eventpulse/pg';
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
-import type { Pool, PoolClient } from 'pg';
+import type { PoolClient } from 'pg';
 import { FaultInjector } from '@eventpulse/fault-injector';
 import { CONTENT_TYPE_CONFIG_AVRO, HEADER_EVENT_ID, HEADER_KIND, HEADER_VERSION, enqueue } from '@eventpulse/outbox';
 import type { ConfigKind } from '@eventpulse/outbox';
 import { limitsForEvent, loadTenantSnapshot } from '@eventpulse/tenant-config';
 import { CONFIG } from '../config.js';
 import type { AppConfig } from '../config.js';
-import { PG_POOL } from '../db.module.js';
+import { TENANT_DB } from './reads.js';
+import type { TenantDb } from '@eventpulse/shard-router';
 import { AdminMetrics } from '../observability/metrics.js';
 import { ConfigSerdeService } from '../tenant-config/config-serde.service.js';
 
@@ -60,7 +64,7 @@ export interface WriteCtx {
 @Injectable()
 export class TenantWriteService {
   constructor(
-    @Inject(PG_POOL) private readonly pool: Pool,
+    @Inject(TENANT_DB) private readonly db: TenantDb,
     @Inject(CONFIG) private readonly cfg: AppConfig,
     @Inject(FAULT_INJECTOR) private readonly faults: FaultInjector,
     private readonly serde: ConfigSerdeService,
@@ -70,7 +74,7 @@ export class TenantWriteService {
   /** Run fn in one transaction holding the tenant's lock; returns its result and the events it emitted. */
   async run<T>(tenantId: string, fn: (ctx: WriteCtx) => Promise<T>): Promise<{ result: T; events: EmittedEvent[] }> {
     if (!this.serde.serde.ready) throw new ServiceUnavailableException('config.changed schema id not known yet (schema registry unreachable at startup?)');
-    const c = await this.pool.connect();
+    const c = await (await this.db.poolFor(tenantId)).connect(); // NotPlacedError -> 404, directory down -> 503
     const events: EmittedEvent[] = [];
     let broken = false;
     try {

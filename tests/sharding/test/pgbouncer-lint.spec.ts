@@ -67,8 +67,9 @@ describe('PgBouncer transaction-mode lint (S6-F3)', () => {
     }
     const ruleMain = readFileSync(resolve(ROOT, 'services/rule-engine/src/main.ts'), 'utf8');
     expect(ruleMain).toMatch(/new LeaderLock\(cfg\.databaseUrlSession/);
-    const relayMain = readFileSync(resolve(ROOT, 'services/outbox-relay/src/main.ts'), 'utf8');
-    expect(relayMain).toMatch(/kind: 'session'/);
+    // S6-F5 (step 5c): one relay per database, built in sources.ts, each with its own session pool
+    const relaySources = readFileSync(resolve(ROOT, 'services/outbox-relay/src/sources.ts'), 'utf8');
+    expect(relaySources).toMatch(/kind: 'session'/);
   });
 
   it('no temp tables or WITH HOLD cursors (session objects)', () => {

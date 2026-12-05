@@ -18,7 +18,8 @@ import { ConfigChangedSerde } from '@eventpulse/outbox';
 import { closeRedis, createRedis } from '@eventpulse/redis';
 import { LimiterMetrics, ResilientLimiter, createLimiter } from '@eventpulse/ratelimit';
 import { openRing } from '@eventpulse/redis-ring';
-import { openDirectory } from '@eventpulse/shard-router';
+import { ShardRouter, ShardedTenantDb, SingleTenantDb, openDirectory } from '@eventpulse/shard-router';
+import type { TenantDb } from '@eventpulse/shard-router';
 import { directoryUrlFromEnv } from '@eventpulse/pg';
 import { RecordSerde, RegistryClient, SUBJECT_ACTIONS_PENDING, SUBJECT_AGGREGATES_OUT, latestSchema } from '@eventpulse/schema';
 import { ActionLimiter } from './action-limiter.js';
@@ -28,6 +29,8 @@ import { loadConfig } from './config.js';
 import { RuleEngine } from './engine.js';
 import { EngineMetrics } from './metrics.js';
 import { LeaderLock, RuleStore } from './store.js';
+import type { EngineStore } from './store.js';
+import { ShardedRuleStore } from './sharded-store.js';
 
 const cfg = loadConfig();
 const log = (s: string) => {
@@ -36,7 +39,14 @@ const log = (s: string) => {
 const faults = new FaultInjector(cfg.faults);
 const metrics = new EngineMetrics();
 const pool = createPool({ url: cfg.databaseUrl, name: 'rule-engine', max: 4 }); // S6-F3: PgBouncer, transaction pool
-const store = new RuleStore(pool, cfg.topic, (id, why) => console.error(`[rule-engine] rule ${id} does not parse (${why}): not evaluated`));
+const onBadRule = (id: string, why: string) => console.error(`[rule-engine] rule ${id} does not parse (${why}): not evaluated`);
+// S6-F5 (step 5c): rules, alerts, transitions, actions and offsets on the tenants' shards (directory placement);
+// SHARDING=off or no directory = the core database (Stage 5). The leader lock stays on the core database.
+const shardDirectoryUrl = cfg.sharding ? directoryUrlFromEnv(process.env) : undefined;
+const shardDirectory = shardDirectoryUrl ? openDirectory({ url: shardDirectoryUrl, name: 'rule-engine-shards', max: 2 }) : undefined;
+const shardRouter = shardDirectory ? new ShardRouter({ directory: shardDirectory, service: 'rule-engine', credentialsFrom: cfg.databaseUrl, pollMs: cfg.shardMapPollMs, registry: metrics.registry, log }) : undefined;
+const tenantDb: TenantDb = shardRouter ? new ShardedTenantDb(shardRouter) : new SingleTenantDb(pool);
+const store: EngineStore = shardRouter ? new ShardedRuleStore(tenantDb, cfg.topic, onBadRule, () => faults.hit('rule-engine:between-shard-commits')) : new RuleStore(pool, cfg.topic, onBadRule);
 const registry = new RegistryClient({ url: cfg.registryUrl, timeoutMs: 3_000 });
 const serde = new RecordSerde<AggregateRecord>(registry, { subject: SUBJECT_AGGREGATES_OUT, schema: latestSchema(SUBJECT_AGGREGATES_OUT).parsed });
 const configSerde = new ConfigChangedSerde(registry);
@@ -66,7 +76,8 @@ const actionLimiter = limiterBackend
         metrics: limiterMetrics,
         partitionOf: limiterRing ? (k) => limiterRing.ring.nodeFor(k) : undefined,
       }),
-      pool,
+      // S6-F5: tenant_limits on the tenant's shard (an unplaced tenant reads as none: the default rate)
+      { query: async (sql: string, params?: unknown[]) => tenantDb.read(String(params?.[0]), sql, params ?? [], { route: 'actions.rate', class: 'tolerant' }).catch((e: unknown) => ((e as Error).name === 'NotPlacedError' ? { rows: [], rowCount: 0 } : Promise.reject(e))) } as never,
     )
   : null;
 const engine = new RuleEngine(cfg, {
@@ -79,6 +90,7 @@ const engine = new RuleEngine(cfg, {
   actions: { outbox: { topic: cfg.actionsTopic, encode: (a) => actionSerde.encode(a) }, allow: (t) => (actionLimiter ? actionLimiter.allow(t) : Promise.resolve(true)) },
   log,
   onRingChanged: () => void limiterRing?.poll(true),
+  onShardMapChanged: (epoch) => void shardRouter?.onEvent(epoch).catch(() => undefined),
 });
 let stopping = false;
 const lock = new LeaderLock(cfg.databaseUrlSession, cfg.lockName, (why) => {
@@ -149,6 +161,7 @@ async function becomeLeader() {
         metrics.isLeader.set(1);
         log(`[rule-engine] acquired the lock "${cfg.lockName}"`);
         await actionSerde.init(); // the writer schema id of actions.pending-value (throws if not registered)
+        await shardRouter?.start(); // S6-F5: the shard map before the first rule load (retried by its poll)
         await engine.start();
         return;
       }
@@ -171,6 +184,8 @@ async function shutdown(signal: string) {
   limiterRing?.stop();
   await limiterRing?.ring.close();
   await ringDirectory?.o.pool.end().catch(() => undefined);
+  await shardRouter?.stop();
+  await shardDirectory?.o.pool.end().catch(() => undefined);
   await pool.end().catch(() => undefined);
   process.exit(0);
 }

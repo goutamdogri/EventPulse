@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Stage 6 dashboards, one per step that adds metrics (step 1: pgbouncer, step 2a/2b: replica, step 3b: partitions,
-step 5a: ring, step 5b: shards).
+step 5a: ring, step 5b/5c: shards).
 
 Same rendering as stage-5/generate.py (Grafana 13, schemaVersion 39, datasource uid "prometheus"), reused from there so
 both stages look alike; tags say stage-6. Imported by hand like the other stage JSONs:
@@ -175,6 +175,20 @@ SHARDS = dashboard("ep-stage6-shards", "EventPulse Stage 6 - Shard directory and
          "targets": [q('sum by (kind, outcome) (increase(ep_admin_writes_total{kind=~"tenant|shard|override"}[5m]))', "{{kind}} {{outcome}}")]},
         {"title": "Directory database connections", "desc": "pg-directory backends (postgres-exporter-stage6).",
          "targets": [q('sum by (datname) (pg_stat_database_numbackends{datname=~"directory.*"})', "{{datname}}")]},
+    ]),
+    ("Outbox per shard and scatter-gather (5c)", [
+        {"title": "Outbox unpublished per database", "desc": "One relay leader per database (directory, s1, s2, ...): a stuck shard shows here alone.",
+         "targets": [q("max by (db) (ep_outbox_unpublished)", "{{db}}")]},
+        {"title": "Oldest unpublished per database (s)", "unit": "s",
+         "targets": [q("max by (db) (ep_outbox_oldest_unpublished_age_seconds)", "{{db}}")]},
+        {"title": "Relay leader per database", "desc": "Exactly one relay process should be leader for each database.",
+         "targets": [q("sum by (db) (ep_outbox_relay_is_leader)", "{{db}}")]},
+        {"title": "Scatter: per-shard p99 (s)", "unit": "s", "desc": "One shard's part of a cross-tenant admin read; result timeout / error = that shard missed.",
+         "targets": [q(p99("ep_scatter_shard_duration_seconds", "shard", "15m"), "{{shard}}")]},
+        {"title": "Scatter: gather p99 (s)", "unit": "s", "desc": "About the slowest shard, capped by timeout_ms.",
+         "targets": [q(p99("ep_scatter_gather_duration_seconds", "mode", "15m"), "{{mode}}")]},
+        {"title": "Scatter: partial gathers (per 15 min)", "desc": "partial answers (mode partial) or 503 (all-or-error). Alert ScatterGatherPartial.",
+         "targets": [q("sum by (mode) (increase(ep_scatter_partial_total[15m]))", "{{mode}}")]},
     ]),
 ])
 

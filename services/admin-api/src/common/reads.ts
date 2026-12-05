@@ -15,4 +15,12 @@ import type { ReadClass } from '@eventpulse/pg';
 
 export const READ_ROUTER = Symbol('READ_ROUTER');
 
+/**
+ * S6-F5 (step 5c): every tenant-scoped read and write of admin-api goes through the TenantDb (packages/shard-router):
+ * the tenant's shard from the directory (reads with step 2b routing on that shard), or the core database when no
+ * directory is configured (SHARDING=off or no DIRECTORY_URL). READ_ROUTER (the core database) is left for nothing
+ * tenant-scoped.
+ */
+export const TENANT_DB = Symbol('TENANT_DB');
+
 export const adminRead = (): ReadClass => (requestedConsistency() === 'eventual' ? 'tolerant' : 'primary');

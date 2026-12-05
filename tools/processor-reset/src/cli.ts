@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseEnv } from 'node:util';
 import { createKafka, loadKafkaClientConfig } from '@eventpulse/kafka-config';
-import pg from 'pg';
+import { createPool } from '@eventpulse/pg';
 import { USAGE, UsageError, parseArgs, planBackfill, settingsFromEnv } from './plan.ts';
 import type { Args, BackfillArgs, CheckpointArgs } from './plan.ts';
 
@@ -91,7 +91,7 @@ async function checkpoints(a: CheckpointArgs): Promise<number> {
   const { env } = processorEnv(a.envFile);
   if (!env.DATABASE_URL) throw new UsageError('DATABASE_URL is not set (services/processor/.env)');
   const id = a.processorId || env.PROCESSOR_ID || 'processor-1';
-  const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 1, application_name: 'processor-reset' });
+  const pool = createPool({ url: env.DATABASE_URL, name: 'processor-reset', max: 1 }); // S6-F5 lint: pools only from packages/pg
   try {
     const rows = (
       await pool.query(

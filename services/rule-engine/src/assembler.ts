@@ -123,6 +123,22 @@ export class Assembler {
     return n;
   }
 
+  /**
+   * lowWater as it will be once the windows matching isClosed are retired (S6-F5 step 5c: the offsets are written in
+   * the same transaction as the tick's effects, i.e. before the in-memory retire).
+   */
+  lowWaterAfter(kafkaPartition: number, isClosed: (series: string, start: number, end: number) => boolean): bigint | null {
+    let min: bigint | null = null;
+    for (const [sk, byStart] of this.series) {
+      for (const [start, w] of byStart) {
+        if (isClosed(sk, start, w.end)) continue;
+        const o = w.minOffset.get(kafkaPartition);
+        if (o !== undefined && (min === null || o < min)) min = o;
+      }
+    }
+    return min;
+  }
+
   /** The smallest offset an open window still needs on this partition; null = none (everything read is done). */
   lowWater(kafkaPartition: number): bigint | null {
     let min: bigint | null = null;

@@ -39,10 +39,12 @@ for i in $(seq 1 120); do curl -sf localhost:8081/subjects >/dev/null && break; 
 pnpm --filter @eventpulse/schema build >/dev/null
 node tools/schema-check/src/cli.ts register >/dev/null   # idempotent: the API only looks its schema id up
 scripts/seed-tenants.sh >/dev/null                         # S3-F4: tenants from ingest-api's API_KEYS
-# S6-F5 (step 5b): the shard directory: its migrations, then the compose shards and the seed Redis rings (idempotent)
+# S6-F5 (step 5b/5c): the shard directory: its migrations, the compose shards, the seed Redis rings, every existing
+# tenant placed on s1 and every API key indexed (idempotent)
+pnpm --filter @eventpulse/pg-migrate -s migrate:shards >/dev/null
 pnpm --filter @eventpulse/pg-migrate -s migrate:directory >/dev/null
 pnpm --filter @eventpulse/shard-migrator -s build:deps >/dev/null
-node --env-file-if-exists=infra/compose/.env tools/shard-migrator/src/cli.ts directory seed >/dev/null
+node --env-file-if-exists=infra/compose/.env tools/shard-migrator/src/cli.ts bootstrap >/dev/null   # S6-F5 5c: + existing tenants on s1, keys indexed
 echo "[4/6] build"
 pnpm --filter @eventpulse/ingest-api build >/dev/null
 pnpm --filter @eventpulse/admin-api --filter @eventpulse/outbox-relay build >/dev/null
@@ -67,16 +69,8 @@ for svc in "admin-api 8020" "outbox-relay 8021" "processor 8040" "query-api 8050
   set -- $svc
   if [ -f "services/$1/.env" ]; then echo "[+] $1 (:$2)"; start "$1" "$1" "$2"; else echo "[skip] $1: no services/$1/.env (copy .env.example)"; fi
 done
-# S6-F5 (step 5b): a second relay for the directory's outbox (config.changed kind=shard_map | ring): the outbox-relay
-# build with the directory as its database (same credentials as outbox-relay's DATABASE_URL), its own lock and port.
-if [ -f services/outbox-relay/.env ]; then
-  dburl=$(grep -E '^DATABASE_URL=' services/outbox-relay/.env | head -1 | cut -d= -f2- | tr -d '"'"'"'')
-  dirurl="${DIRECTORY_URL:-$(printf '%s' "$dburl" | sed -E 's#/[^/?]+(\?|$)#/directory\1#')}"
-  echo "[+] directory-relay (:8023)"
-  (cd services/outbox-relay && DATABASE_URL="$dirurl" DATABASE_URL_SESSION= PORT=8023 RELAY_LOCK_KEY=4281005 exec node --env-file=.env dist/main.js) >"$RUN/directory-relay.log" 2>&1 &
-  echo $! >"$RUN/directory-relay.pid"
-  for i in $(seq 1 60); do curl -sf localhost:8023/readyz >/dev/null && break; [ "$i" = 60 ] && echo "directory-relay not ready after 60 s, see $RUN/directory-relay.log"; sleep 1; done
-fi
+# S6-F5 (step 5c): outbox-relay relays the directory and every shard itself (RELAY_SOURCES=directory, one leader per
+# database); the separate directory-relay of step 5b is gone.
 # S5-F8: the webhook simulator for local endpoints (dev only; the notifier needs the dev SSRF settings to reach it)
 if [ "${WEBHOOK_SIM:-1}" != 0 ] && [ "${NODE_ENV:-}" != production ]; then
   echo "[+] webhook-sim (:8090, dev)"

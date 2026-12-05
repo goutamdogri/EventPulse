@@ -243,7 +243,7 @@ migrate-new: ## New migration file: make migrate-new NAME=add_something
 # --- Stage 6 data layer (docs/plans/stage-6-server-build-plan.md) ---
 # Three migration sets: core (db/migrations, the targets above), shards (db/shard-migrations, EVERY tenant shard:
 # s1 = core :5434, s2..s4 :5442-5444) and directory (db/directory-migrations, pg-directory :5437).
-.PHONY: migrate-all migrate-all-test migrate-shards migrate-shards-test migrate-directory migrate-directory-test migrate-status psql-core psql-directory psql-shard redis-ring-cli ring ring-show ring-reset redis-ring-int directory-seed directory-seed-test shards-show shard-parity-test sharding-int pgbouncer-admin pgbouncer-pools prom-rules-check prom-rules-test partition-maint-test-int partition-maint-run pg-failover-status pg-failover-promote pg-failover-rebuild pg-failover-drill
+.PHONY: migrate-all migrate-all-test migrate-shards migrate-shards-test migrate-directory migrate-directory-test migrate-status psql-core psql-directory psql-shard redis-ring-cli ring ring-show ring-reset redis-ring-int directory-seed directory-seed-test shards-show shard-bootstrap shard-bootstrap-test keys-reconcile shard-parity-test sharding-int pgbouncer-admin pgbouncer-pools prom-rules-check prom-rules-test partition-maint-test-int partition-maint-run pg-failover-status pg-failover-promote pg-failover-rebuild pg-failover-drill
 migrate-all: migrate migrate-shards migrate-directory ## Every dev database: core, then every shard, then the directory
 migrate-all-test: migrate-test migrate-shards-test migrate-directory-test ## Every TEST database (eventpulse_test, directory_test)
 migrate-shards: ## db/shard-migrations on every dev shard (s1 = core records the baseline without running it)
@@ -281,12 +281,18 @@ directory-seed-test: migrate-directory-test ## The same in directory_test (the s
 	$(SHARD_MIGRATOR) directory seed --env test
 shards-show: ## S6-F5 (5b): the shard registry, map epoch and tenants per shard [ARGS="--env test"]
 	$(SHARD_MIGRATOR) shards show $(ARGS)
+shard-bootstrap: migrate-directory migrate-shards ## S6-F5 (5c): directory seed + every existing tenant placed on s1 + every API key indexed (idempotent; make up does it)
+	$(SHARD_MIGRATOR) bootstrap
+shard-bootstrap-test: migrate-directory-test migrate-shards-test ## The same for the test databases
+	$(SHARD_MIGRATOR) bootstrap --env test
+keys-reconcile: ## S6-F5 (5c): api_key_index vs the shards' api_keys, drift repaired (exit 2 when drift was found) [ARGS="--dry-run" / "--env test"]
+	$(SHARD_MIGRATOR) keys reconcile $(ARGS)
 redis-ring-int: toxiproxy ## S6-F5 Redis ring integration tests only (real ring nodes, database 15, Toxiproxy node cut)
 	pnpm --filter @eventpulse/redis-ring --filter @eventpulse/cache --filter @eventpulse/ratelimit build >/dev/null
 	pnpm --filter @eventpulse/sharding-tests test:int test/redis-ring.int-spec.ts
 shard-parity-test: ## Every shard's tenant schema identical (test databases; make migrate-shards-test first)
 	pnpm --filter @eventpulse/sharding-tests test:int test/schema-parity.int-spec.ts
-sharding-int: toxiproxy migrate-test migrate-shards-test directory-seed-test ## Stage 6 integration suites (tests/sharding): shard schema parity, PgBouncer (S6-F3), replica + read routing (S6-F2), partitions (S6-F1), Redis rings + shard directory (S6-F5); writes the sharding-int report
+sharding-int: toxiproxy migrate-test migrate-shards-test shard-bootstrap-test ## Stage 6 integration suites (tests/sharding): shard schema parity, PgBouncer (S6-F3), replica + read routing (S6-F2), partitions (S6-F1), Redis rings + shard directory (S6-F5); writes the sharding-int report
 	@mkdir -p $(REPORT_TMP)
 	pnpm --filter @eventpulse/pg --filter @eventpulse/redis-ring --filter @eventpulse/cache --filter @eventpulse/ratelimit --filter @eventpulse/shard-router --filter @eventpulse/config-invalidator build >/dev/null
 	pnpm --filter @eventpulse/admin-api --filter @eventpulse/outbox-relay build >/dev/null

@@ -1,0 +1,14 @@
+{
+  "measured_at": "2026-12-05T04:33:36.241Z",
+  "what": "GET /v1/admin/tenants scatter over 4 shards, one with +150 ms (Toxiproxy latency, each round trip)",
+  "slow_shard_ms": {
+    "p50": 151,
+    "p99": 611
+  },
+  "other_shards_ms": [
+    1,
+    1,
+    1
+  ],
+  "caveat": "one machine; relative, not capacity"
+}

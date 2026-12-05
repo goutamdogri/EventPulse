@@ -5,6 +5,13 @@
 //                                                         the seed rings (infra/compose/redis/rings.json) if missing
 //   node src/cli.ts shards show [--env dev|test]          registry, map epoch, tenants per shard
 //
+// Step 5c: tenant data on the shards.
+//   node src/cli.ts bootstrap [--env dev|test]           directory seed + every existing tenant of the core database
+//                                                         placed on s1 (its data is there) + every API key indexed
+//   node src/cli.ts keys reconcile [--env dev|test] [--dry-run]   api_key_index vs the shards' api_keys: missing or
+//                                                         stale index rows fixed (a revocation always wins), orphans
+//                                                         older than 10 min removed; exit 2 when drift was found
+//
 // Step 5a, now on the directory (RING_SOURCE=directory, default; --source file = the rings file of step 5a):
 //   node src/cli.ts ring show [--ring limiter]                         memberships, epochs, keys per node
 //   node src/cli.ts ring add --ring limiter --node redis-rl-4 [--weight 1]
@@ -28,6 +35,7 @@ import type { Redis } from '@eventpulse/redis';
 import { DEFAULT_RINGS_FILE, SEED_RINGS_FILE, drainNode, ensureRingsFile, nodeConfigResolver, readRingsFile, ringsConfigFromEnv, writeRingsFile } from '@eventpulse/redis-ring';
 import type { RingsFile } from '@eventpulse/redis-ring';
 import { RegistryClient } from '@eventpulse/schema';
+import { createPool, withCredentials } from '@eventpulse/pg';
 import { defaultShards, openDirectory } from '@eventpulse/shard-router';
 import type { DirectoryStore } from '@eventpulse/shard-router';
 
@@ -247,6 +255,83 @@ async function directorySeed() {
   }
 }
 
+function credsUrl(): string {
+  return directoryUrl(); // same Postgres credentials as every database of the compose deployment
+}
+
+/** Each shard of the registry with a pool (credentials of this tool's environment). */
+async function shardPools() {
+  const d = await dir();
+  const shards = (await d.shards()).filter((s) => s.state !== 'retired');
+  return shards.map((s) => ({ id: s.shardId, state: s.state, pool: createPool({ url: withCredentials(s.dsnTxn, credsUrl()), name: `shard-migrator:${s.shardId}`, max: 2, queryTimeoutMs: 30_000 }) }));
+}
+
+async function bootstrap() {
+  await directorySeed();
+  const d = await dir();
+  const pools = await shardPools();
+  try {
+    const core = pools.find((p) => p.id === 's1');
+    if (!core) throw new Error('no shard s1 (the core database) in the directory');
+    const tenants = (await core.pool.query('SELECT tenant_id FROM tenants ORDER BY tenant_id')).rows.map((r) => r.tenant_id as string);
+    const unplaced = await d.unplaced(tenants);
+    if (unplaced.length > 0) {
+      const r = await d.placeExisting(unplaced, 's1', operator);
+      console.log(`placements: ${r.result ?? 0} existing tenants placed on s1 (map epoch ${r.epoch}); ${tenants.length - unplaced.length} were placed already`);
+    } else console.log(`placements: all ${tenants.length} tenants of the core database are placed`);
+    const keys = (await core.pool.query('SELECT key_hash, tenant_id, revoked_at FROM api_keys')).rows.map((r) => ({ keyHash: r.key_hash, tenantId: r.tenant_id, revokedAt: r.revoked_at }));
+    console.log(`api_key_index: ${await d.keys.upsertMany(keys)} of ${keys.length} keys written`);
+    console.log('new tenants are placed by the ring from now on; moving existing tenants is a rebalance (step 9)');
+  } finally {
+    await Promise.all(pools.map((p) => p.pool.end()));
+  }
+}
+
+async function keysReconcile(): Promise<number> {
+  const d = await dir();
+  const pools = await shardPools();
+  const dry = flag('dry-run');
+  let drift = 0;
+  try {
+    const onShards = new Map<string, { tenantId: string; revokedAt: Date | null; createdAt: Date; shard: string }>();
+    for (const p of pools) {
+      for (const r of (await p.pool.query('SELECT key_hash, tenant_id, revoked_at, created_at FROM api_keys')).rows) onShards.set(r.key_hash, { tenantId: r.tenant_id, revokedAt: r.revoked_at, createdAt: r.created_at, shard: p.id });
+    }
+    const index = new Map((await d.keys.all()).map((r) => [r.keyHash, r]));
+    const fix: { keyHash: string; tenantId: string; revokedAt: Date | null }[] = [];
+    for (const [h, s] of onShards) {
+      const i = index.get(h);
+      if (!i) {
+        console.log(`missing index row: ${h.slice(0, 12)}... (tenant ${s.tenantId}, ${s.shard})`);
+        fix.push({ keyHash: h, tenantId: s.tenantId, revokedAt: s.revokedAt });
+      } else if (i.tenantId !== s.tenantId) {
+        console.log(`index points at the wrong tenant: ${h.slice(0, 12)}... ${i.tenantId} -> ${s.tenantId}`);
+        fix.push({ keyHash: h, tenantId: s.tenantId, revokedAt: s.revokedAt ?? i.revokedAt });
+      } else if (!!i.revokedAt !== !!s.revokedAt) {
+        // a revocation wins on both sides: revoke = shard row and index; a half-done one is finished
+        const at = s.revokedAt ?? i.revokedAt;
+        console.log(`revocation half done: ${h.slice(0, 12)}... (tenant ${s.tenantId}): revoked on both`);
+        fix.push({ keyHash: h, tenantId: s.tenantId, revokedAt: at });
+        if (!s.revokedAt && !dry) await pools.find((p) => p.id === s.shard)!.pool.query('UPDATE api_keys SET revoked_at = $2 WHERE key_hash = $1 AND revoked_at IS NULL', [h, at]);
+      }
+    }
+    drift += fix.length;
+    if (!dry) await d.keys.upsertMany(fix);
+    // a create that wrote the index and crashed before the shard row: the key never worked; removed after 10 min
+    const old = new Set((await d.q<{ key_hash: string }>("SELECT key_hash FROM api_key_index WHERE created_at < now() - interval '10 minutes'")).map((r) => r.key_hash));
+    for (const [h, i] of index) {
+      if (onShards.has(h) || !old.has(h)) continue;
+      console.log(`orphan index row: ${h.slice(0, 12)}... (tenant ${i.tenantId}): no key on any shard`);
+      drift++;
+      if (!dry) await d.keys.remove(h);
+    }
+    console.log(drift === 0 ? 'api_key_index consistent with the shards' : `${drift} drifted keys ${dry ? 'found (dry run)' : 'fixed'}`);
+    return drift;
+  } finally {
+    await Promise.all(pools.map((p) => p.pool.end()));
+  }
+}
+
 async function shardsShow() {
   const d = await dir();
   const [epoch, counts, shards] = await Promise.all([d.epoch(), d.counts(), d.shards()]);
@@ -262,7 +347,12 @@ async function main() {
   if (group === 'ring') return ringCommand(cmd);
   if (group === 'directory' && cmd === 'seed') return directorySeed();
   if (group === 'shards' && (cmd === 'show' || cmd === undefined)) return shardsShow();
-  throw new Error('usage: shard-migrator ring <show|add|remove|drain|move|activate|reweight|reset> | directory seed | shards show  [--env dev|test] [--source directory|file]');
+  if (group === 'bootstrap') return bootstrap();
+  if (group === 'keys' && cmd === 'reconcile') {
+    if ((await keysReconcile()) > 0) process.exitCode = 2;
+    return;
+  }
+  throw new Error('usage: shard-migrator ring <show|add|remove|drain|move|activate|reweight|reset> | directory seed | shards show | bootstrap | keys reconcile  [--env dev|test] [--source directory|file]');
 }
 
 main()

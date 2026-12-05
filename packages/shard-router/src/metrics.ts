@@ -6,7 +6,10 @@
 //   ep_shard_map_refresh_total{service,trigger,result}  trigger start | event | poll | miss; result ok | error | stale
 //   ep_shard_route_total{shard,kind}                    tenant routings by shard and pool kind (txn | session | read)
 //   ep_shard_route_errors_total{reason}                 not_placed | unknown_shard | directory_unavailable
-import { Counter, Gauge } from '@prometheus-io/client';
+//   ep_scatter_shard_duration_seconds{shard,result}     one shard's part of a scatter (ok | error | timeout)
+//   ep_scatter_gather_duration_seconds{mode}            a whole scatter-gather (~ the slowest shard, capped by the timeout)
+//   ep_scatter_partial_total{mode}                      gathers that missed at least one shard (partial / 503)
+import { Counter, Gauge, Histogram } from '@prometheus-io/client';
 import type { Registry } from '@prometheus-io/client';
 
 export class ShardRouterMetrics {
@@ -15,6 +18,9 @@ export class ShardRouterMetrics {
   readonly refresh: Counter<string>;
   readonly routes: Counter<string>;
   readonly errors: Counter<string>;
+  readonly scatterShard: Histogram<string>;
+  readonly scatterGather: Histogram<string>;
+  readonly scatterPartial: Counter<string>;
   /** service -> seconds since confirmation, read at scrape time */
   readonly ages = new Map<string, () => number>();
 
@@ -33,6 +39,10 @@ export class ShardRouterMetrics {
     });
     this.refresh = new Counter({ name: 'ep_shard_map_refresh_total', help: 'Shard map refreshes by trigger (start | event | poll | miss) and result (ok | error | stale).', labelNames: ['service', 'trigger', 'result'], registers });
     this.routes = new Counter({ name: 'ep_shard_route_total', help: 'Tenant routings by shard and pool kind.', labelNames: ['shard', 'kind'], registers });
+    const buckets = [0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5];
+    this.scatterShard = new Histogram({ name: 'ep_scatter_shard_duration_seconds', help: 'One shard\'s part of a scatter-gather, by result (ok | error | timeout).', labelNames: ['shard', 'result'], buckets, registers });
+    this.scatterGather = new Histogram({ name: 'ep_scatter_gather_duration_seconds', help: 'A whole scatter-gather (the slowest shard, capped by the per-shard timeout).', labelNames: ['mode'], buckets, registers });
+    this.scatterPartial = new Counter({ name: 'ep_scatter_partial_total', help: 'Scatter-gathers that missed at least one shard: partial answers (mode partial) or 503 (all-or-error).', labelNames: ['mode'], registers });
     this.errors = new Counter({ name: 'ep_shard_route_errors_total', help: 'Routings that failed: not_placed | unknown_shard | directory_unavailable.', labelNames: ['reason'], registers });
   }
 }

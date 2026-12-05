@@ -1,4 +1,4 @@
-# The shard directory and the shard router (S6-F5, step 5b)
+# The shard directory and the shard router (S6-F5, steps 5b and 5c)
 
 `pg-directory` (database `directory`, `directory_test` for tests; migrations `db/directory-migrations/0002`) maps
 every tenant to the Postgres shard that holds its data, with operator pins for big tenants. Every service that routes
@@ -6,7 +6,9 @@ by tenant holds a `ShardRouter` (`packages/shard-router`) with the whole map cac
 
 ```bash
 make shards-show                      # registry, map epoch, tenants per shard (ARGS="--env test")
-make directory-seed                   # register s1..s3 (active) + s4 (spare) and the seed Redis rings (make up does it)
+make directory-seed                   # register s1..s3 (active) + s4 (spare) and the seed Redis rings
+make shard-bootstrap                  # + every existing tenant placed on s1, every API key indexed (make up does it)
+make keys-reconcile                   # api_key_index vs the shards' api_keys (ARGS="--dry-run")
 curl -s -H "authorization: Bearer $ADMIN_API_KEY" localhost:8020/v1/admin/shards/map | jq
 ```
 
@@ -20,7 +22,7 @@ Dashboard: *EventPulse Stage 6 - Shard directory and routing* (`infra/observabil
 | `shard_map_epoch` | one row: +1 on every change | every change |
 | `tenant_placement` | where a tenant's data **is** (`active` / `migrating`) | tenant creation (placement), the migrator (step 6) |
 | `tenant_override` | operator pins | admin-api `PUT/DELETE /v1/admin/tenants/:id/override` |
-| `api_key_index` | key hash -> tenant, global | step 5c |
+| `api_key_index` | key hash -> tenant, global (the key row with its revocation lives on the tenant's shard) | admin-api API keys (index first on create, shard first on revoke), `shard-migrator bootstrap` / `keys reconcile` |
 | `ring_membership` | the Redis ring memberships (step 5a) + node addresses | `shard-migrator ring ...` |
 | `directory_audit` | operator, action, epoch, detail | every change |
 | `outbox` | `config.changed` kind `shard_map` / `ring` (partitioned by day, partition-maint keeps it) | every change |
@@ -29,8 +31,9 @@ Dashboard: *EventPulse Stage 6 - Shard directory and routing* (`infra/observabil
 not at all (`DirectoryStore.change`). A no-op (a tenant another node placed first) rolls back: the epoch moves only
 when the map does. The epoch row lock serializes changes, so concurrent placements of one new tenant end with one row.
 
-**Events:** a second relay (`directory-relay`, the outbox-relay build on the directory database, `:8023`, its own
-lock) publishes the directory's outbox to `config.changed`, key and `tenant_id` `__directory__`, `version` = the new
+**Events:** outbox-relay relays the directory too (step 5c: one `PollingRelay` per database, the directory and every
+shard, each with its own lock on that database; step 5b ran a separate `directory-relay` on `:8023`). It publishes the
+directory's outbox to `config.changed`, key and `tenant_id` `__directory__`, `version` = the new
 map epoch, header `kind` = `shard_map` | `ring`. `kind` is a string with a default in schema v2, so no new schema
 version was needed. Consumers that apply tenant snapshots skip these kinds (the rule engine and the notifier filter by
 the header; the config invalidator hands them to `onDirectory`).
@@ -92,3 +95,10 @@ Check that process's log (`[shard-router] map refresh failed`) and its connectio
 | `RING_SOURCE` | `directory` | services with a Redis ring (step 5a; `file` = the rings file) |
 | `DIRECTORY_CONFIG_TOPIC` | `CONFIG_TOPIC` | admin-api |
 | `PARTITION_MAINT_DIRECTORY_URL` | the derived directory; `off` = none | partition-maint |
+
+## Step 5c: tenant data on the shards
+
+What every service does with the map is in [sharding-strategy.md](sharding-strategy.md): `TenantDb` for every tenant
+row, the outbox and the rule engine's offsets per shard, scatter-gather for cross-tenant admin reads
+(`GET /v1/admin/tenants`, `GET /v1/admin/alerts`), and [ADR 0024](adr/0024-shard-directory-and-placement.md) for
+placement vs override.

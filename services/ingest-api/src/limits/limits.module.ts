@@ -8,7 +8,7 @@
 // {tenant} tag, membership followed from the rings file) and the breaker is per ring node: a dead node sends only its
 // tenants to the failure policy. Usage counters stay on ep-main (durable daily counters, not limiter state).
 import { Global, Inject, Injectable, Logger, Module } from '@nestjs/common';
-import type { OnApplicationShutdown } from '@nestjs/common';
+import type { OnApplicationShutdown, OnModuleInit } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { Gauge, Registry } from '@prometheus-io/client';
 import { RedisMetrics, SingleRedis, closeRedis, createRedis } from '@eventpulse/redis';
@@ -71,12 +71,35 @@ export function createRateLimiter(cfg: AppConfig, backend: LimiterBackend, metri
 }
 
 @Injectable()
-class LimiterLifecycle implements OnApplicationShutdown {
+class LimiterLifecycle implements OnModuleInit, OnApplicationShutdown {
   constructor(
     @Inject(LIMITER_REDIS) private readonly limiter: LimiterBackend,
     @Inject(USAGE_REDIS) private readonly usageRedis: Redis,
     @Inject(USAGE_RECORDER) private readonly usage: UsageRecorder | null,
+    @Inject(CONFIG) private readonly cfg: AppConfig,
   ) {}
+
+  /**
+   * With rate limiting on, wait (at most 2 s) for the limiter's Redis connection(s) before the node takes traffic: the
+   * hot profile has no offline queue, so a request arriving while the client still connects would be decided by the
+   * failure policy instead of Redis. A Redis that is down at start does not block the node (the policy applies).
+   */
+  async onModuleInit() {
+    if (!this.cfg.rateLimit.enabled) return;
+    if (this.limiter.ring) {
+      await this.limiter.ring.ring.ready(2_000);
+      return;
+    }
+    const c = this.limiter.router.clientFor('');
+    if (c.status === 'ready') return;
+    await new Promise<void>((r) => {
+      const t = setTimeout(r, 2_000);
+      c.once('ready', () => {
+        clearTimeout(t);
+        r();
+      });
+    });
+  }
   async onApplicationShutdown() {
     await this.usage?.stop(); // last flush before the client closes
     await Promise.all([this.limiter.close(), closeRedis(this.usageRedis)]);
