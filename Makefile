@@ -284,10 +284,10 @@ redis-ring-int: toxiproxy ## S6-F5 Redis ring integration tests only (real ring 
 	pnpm --filter @eventpulse/sharding-tests test:int test/redis-ring.int-spec.ts
 shard-parity-test: ## Every shard's tenant schema identical (test databases; make migrate-shards-test first)
 	pnpm --filter @eventpulse/sharding-tests test:int test/schema-parity.int-spec.ts
-sharding-int: toxiproxy migrate-test migrate-shards-test shard-bootstrap-test ## Stage 6 integration suites (tests/sharding): shard schema parity, PgBouncer (S6-F3), replica + read routing (S6-F2), partitions (S6-F1), Redis rings + shard directory (S6-F5); writes the sharding-int report
+sharding-int: toxiproxy migrate-test migrate-shards-test shard-bootstrap-test ## Stage 6 integration suites (tests/sharding): shard schema parity, PgBouncer (S6-F3), replica + read routing (S6-F2), partitions (S6-F1), Redis rings + shard directory (S6-F5), hot-tenant salting (S6-F7); writes the sharding-int report
 	@mkdir -p $(REPORT_TMP)
 	pnpm --filter @eventpulse/pg --filter @eventpulse/redis-ring --filter @eventpulse/cache --filter @eventpulse/ratelimit --filter @eventpulse/shard-router --filter @eventpulse/config-invalidator build >/dev/null
-	pnpm --filter @eventpulse/admin-api --filter @eventpulse/outbox-relay build >/dev/null
+	pnpm --filter @eventpulse/admin-api --filter @eventpulse/outbox-relay --filter @eventpulse/ingest-api build >/dev/null
 	pnpm --filter @eventpulse/sharding-tests test:int $(call json_report,sharding-int); $(call stamp,sharding-int)
 pgbouncer-admin: ## PgBouncer admin console (:6432/pgbouncer): make pgbouncer-admin [ARGS="SHOW POOLS"] (SHOW CLIENTS|SERVERS|STATS|CONFIG, RELOAD, PAUSE db)
 	docker exec -it ep-pgbouncer sh -c 'PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1 -p 6432 -U "$$POSTGRES_USER" pgbouncer $(if $(ARGS),-c "$(ARGS)")'

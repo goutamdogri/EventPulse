@@ -83,3 +83,14 @@ describe('S6-F1: dlq_meta.source_ts (partition key) from the source record\'s Ka
     expect(cols[15]).toEqual([new Date(1796000000123).toISOString()]);
   });
 });
+
+// S6-F7 (step 7a): a salted record's dead letter keeps its key (tenant:bucket) and salt headers byte for byte, so a
+// replay lands on the same partition as the original; the tenant of the dlq_meta row comes from the parsed value.
+describe('toDlqMessage with a salted key', () => {
+  it('keeps the salted key and the ep-salt / ep-bucket headers', () => {
+    const raw = { partition: 3, offset: '7', key: Buffer.from('acme:5'), value: Buffer.from('{}'), headers: { 'ep-salt': Buffer.from('8'), 'ep-bucket': Buffer.from('5') } };
+    const m = toDlqMessage({ raw, errorClass: 'PERMANENT_PARSE', errorCode: 'x', errorMessage: 'x', attempts: 1, tenantId: 'acme' }, { sourceTopic: 'events.raw', groupId: 'g' });
+    expect(m.key).toBe(raw.key);
+    expect(m.headers).toMatchObject({ 'ep-salt': raw.headers['ep-salt'], 'ep-bucket': raw.headers['ep-bucket'] });
+  });
+});

@@ -17,3 +17,5 @@ export { NOT_MIGRATED, TENANT_SCOPED_TABLE_NAMES, TENANT_TABLES, tenantTable } f
 export type { TenantTable } from './tenant-tables.js';
 export { FINAL_STATES, IllegalTransitionError, LeaseLostError, MIGRATION_STATES, MigrationStore, TRANSITIONS, UnknownMigrationError, canTransition, newMigrationId } from './migrations.js';
 export type { Migration, MigrationState, MigrationTransition } from './migrations.js';
+export { HotList, HotListMetrics, HotTenants, LeaderLease, SALT_BUCKETS, isSaltBuckets } from './hot-tenants.js';
+export type { HotListOptions, HotSource, HotTenant, LeaseState } from './hot-tenants.js';

@@ -21,13 +21,15 @@ export type ConfigKind = (typeof CONFIG_KINDS)[number];
  *   shard_map   a placement, override or shard changed; `version` = the new shard_map_epoch
  *   ring        a Redis ring membership changed; `version` = the shard_map_epoch, entity_id = the ring id,
  *               entity_version = the ring's membership epoch
+ *   hot_list    (step 7a, S6-F7) the hot-tenant list (salted events.raw keys) changed; `version` = the
+ *               shard_map_epoch, entity = { action, tenant_id, buckets, source }
  * tenant_id (and the Kafka key) is DIRECTORY_AGGREGATE, never a tenant: a consumer that applies snapshots by tenant
  * must skip these kinds (they carry an empty snapshot). `kind` is a string with a default in v2, so no new schema.
  */
-export const DIRECTORY_KINDS = ['shard_map', 'ring'] as const;
+export const DIRECTORY_KINDS = ['shard_map', 'ring', 'hot_list'] as const;
 export type DirectoryKind = (typeof DIRECTORY_KINDS)[number];
 export const DIRECTORY_AGGREGATE = '__directory__';
-export const isDirectoryKind = (k: string | undefined | null): k is DirectoryKind => k === 'shard_map' || k === 'ring';
+export const isDirectoryKind = (k: string | undefined | null): k is DirectoryKind => (DIRECTORY_KINDS as readonly string[]).includes(k ?? '');
 
 /**
  * A config.changed event. `version` = tenants.config_version (Stage 5: every admin write of the tenant, any kind).

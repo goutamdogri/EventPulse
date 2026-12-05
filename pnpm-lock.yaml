@@ -338,6 +338,9 @@ importers:
       '@confluentinc/kafka-javascript':
         specifier: 1.11.0
         version: 1.11.0(supports-color@7.2.0)
+      '@eventpulse/hashring':
+        specifier: workspace:*
+        version: link:../hashring
     devDependencies:
       '@types/node':
         specifier: ^24.19.2
@@ -1329,6 +1332,9 @@ importers:
       '@eventpulse/pg':
         specifier: workspace:*
         version: link:../../packages/pg
+      '@eventpulse/redis':
+        specifier: workspace:*
+        version: link:../../packages/redis
       '@eventpulse/schema':
         specifier: workspace:*
         version: link:../../packages/schema

@@ -1232,12 +1232,52 @@ CREATE TABLE hot_tenants (
 
 ### 7a.6 Implementation notes (where the build differs from the plan above)
 
-*(fill in while building)*
+Only the unit, lint and integration tests of the step ran; the full e2e sweep is at the Stage 6 close-out.
+
+- **Directory migration `0005_hot_tenants.sql`** (0003 / 0004 were taken by steps 5c / 6a). Additions to the sketch:
+  `hot_tenants.reason` (jsonb: the detector's rate / threshold / intervals, or the operator's note) and
+  `leader_lease(name, owner, until, token)`: the detector's single leader. PgBouncer transaction mode allows no session
+  advisory lock, so the lease is a row taken with `INSERT ... ON CONFLICT ... WHERE owner = me OR until < now()`.
+- **Store and client in `packages/shard-router/src/hot-tenants.ts`:** `HotTenants` (every change through
+  `DirectoryStore.change` with the new event kind `hot_list`; `DIRECTORY_KINDS` in `packages/outbox` gets it, the rule
+  engine and the notifier already skip unknown kinds), `HotList` (the producer's cache: event with a newer epoch,
+  poll of the directory epoch, cache kept while the directory is down), `LeaderLease`. A hot-list change bumps
+  `shard_map_epoch`, so routers polling the epoch also reload the map once: a small table, accepted.
+- **Manual vs auto:** an auto write never touches a manual row and an unchanged auto row is a no-op (no epoch bump);
+  an operator's PUT turns any row manual; DELETE removes either.
+- **Admin:** `PUT /v1/admin/tenants/:id/salting { buckets, reason? }` (200 with `changed`), `DELETE`, plus
+  `GET /v1/admin/tenants/:id/salting` and `GET /v1/admin/hot-tenants`. Write metric kind `salting`.
+- **Producer:** `encodeEvent({ ..., saltBuckets })` in `packages/kafka-config` (now depends on `packages/hashring` for
+  murmur3), `saltBucket` hashes the **lower-cased** event id (the idempotency key is lower-cased too, so a retry with
+  another case lands on the same bucket). Headers `ep-salt` / `ep-bucket` (`HEADER_SALT` / `HEADER_BUCKET` in
+  `topics.ts`) also for K = 1. ingest-api `SaltingModule` (`SALTING`, `HOT_LIST_POLL_MS`, `GET /debug/hot-list`,
+  `ep_ingest_salted_events_total{buckets}`) uses the directory of TenantCaches, or opens its own from `DIRECTORY_URL`
+  (AUTH_SOURCE=env nodes have no TenantCaches directory); the `hot_list` event arrives through TenantCaches'
+  `directoryEvents` when its invalidation consumer runs, the poll otherwise.
+- **Detector** in `services/tenant-migrator` (`src/hot-detector.ts`, not "shard-migrator": that name is the operator
+  CLI): `HotDecider` (pure, unit-tested), rate sources `prometheus` (default, the Stage 5 per-tenant
+  `ep_ratelimit_requests_total{decision="allowed"}`) and `redis` (the usage counters, a difference over time),
+  `HOT_UNSALT_FOR` (12) for the longer unsalt period, `GET /hot-detector`, `ep_hot_detect_leader` beside the two
+  planned metrics. A failed reading skips the interval (no decision on missing data).
+- **Key audit:** no consumer of events.raw read the key as the tenant before this step (processor, sink-clickhouse
+  raw, DLQ, dlq-replay and the audit tool all parse the envelope); tests with salted keys added to each (processor
+  `decode.spec`, sink-common `parse.spec` / `dlq.spec`, sink-clickhouse `writer.spec`, dlq-replay `replay.spec`: the
+  salted key and headers survive a replay). The config invalidator reads the key of config.changed, not events.raw.
+- **Integration** `tests/sharding/test/salting.int-spec.ts` (part of `make sharding-int`, which now also builds
+  ingest-api; report `docs/generated/salting.json`). Measured: change -> two ingest nodes (200 ms poll) salting in
+  57 ms, unsalting in 160 ms; detector at a 300 ms interval salted a 10x flood in 921 ms (first sample + 3 intervals),
+  kept it salted in the hysteresis band (70 eps vs 100), unsalted 1.5 s after the flood stopped.
+- **Finding: buckets share partitions.** The partitioner hashes the K bucket keys, so the plan's "spreads over
+  min(K, partitions) partitions" does not hold: with K = 8 over 8 partitions the 8 keys used 5 partitions (expected
+  5.25) and the busiest carried 40 % of the tenant. The test asserts what key salting guarantees (uniform over buckets,
+  each bucket on one partition, the partitions used are exactly the buckets' partitions, more than one); documented in
+  `docs/hot-tenants.md` for step 7b / ADR 0026.
+- Docs: `docs/hot-tenants.md`, `docs/shard-directory.md` table, `db/directory-migrations/README.md`, env examples.
 
 ### Done when
 
-- [ ] Hot list in the directory with manual and automatic entries; ingest nodes converge on changes.
-- [ ] Salted keys produced; no consumer parses the key as a tenant (tests per consumer).
+- [x] Hot list in the directory with manual and automatic entries; ingest nodes converge on changes.
+- [x] Salted keys produced; no consumer parses the key as a tenant (tests per consumer).
 
 ---
 

@@ -122,3 +122,24 @@ describe('RawBatchWriter', () => {
     expect(r).toMatchObject({ records: 1, rows: 0, inserts: 0 });
   });
 });
+
+// S6-F7 (step 7a) key audit: salted records (key tenant:bucket) are stored under the envelope's tenant.
+describe('RawBatchWriter with salted keys', () => {
+  it('tenant_id of every row is the envelope tenant, not the key', async () => {
+    const ch = new FakeCh();
+    const batch: RawMessage[] = [0, 1, 2].map((i) => {
+      const e = encodeEvent({
+        tenantId: 'hot_t',
+        event: { event_id: randomUUID(), type: 'x', occurred_at: '2026-11-28T10:00:00.000Z', schema_version: 1, payload: { value: i } },
+        receivedAt: new Date('2026-11-28T10:00:01.000Z'),
+        requestId: 'r',
+        keyMode: 'tenant',
+        saltBuckets: 4,
+      });
+      return { partition: i, offset: String(i), key: e.key, value: e.value, headers: e.headers };
+    });
+    expect(batch.every((m) => /^hot_t:[0-3]$/.test(String(m.key)))).toBe(true);
+    await writer(ch).write(batch, 't');
+    expect(ch.stored.map((s) => s.tenant_id)).toEqual(['hot_t', 'hot_t', 'hot_t']);
+  });
+});

@@ -6,7 +6,7 @@ export const PUT_RESULTS = ['ok', 'invalid', 'not_found', 'precondition_failed',
 export type PutResult = (typeof PUT_RESULTS)[number];
 
 /** Stage 5 (S5-F6): every admin write, by what it changes. */
-export const WRITE_KINDS = ['tenant_config', 'limits', 'rule', 'endpoint', 'api_key', 'tenant', 'shard', 'override'] as const; // S6-F5: tenant, shard, override (directory)
+export const WRITE_KINDS = ['tenant_config', 'limits', 'rule', 'endpoint', 'api_key', 'tenant', 'shard', 'override', 'salting'] as const; // S6-F5: tenant, shard, override (directory)
 export type WriteKind = (typeof WRITE_KINDS)[number];
 export const WRITE_OUTCOMES = ['ok', 'invalid', 'not_found', 'conflict', 'precondition_failed', 'unavailable', 'error'] as const;
 export type WriteOutcome = (typeof WRITE_OUTCOMES)[number];

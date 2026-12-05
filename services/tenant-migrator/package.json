@@ -9,7 +9,7 @@
     "tenant-migrator": "dist/cli.js"
   },
   "scripts": {
-    "build": "pnpm --filter @eventpulse/pg --filter @eventpulse/fault-injector --filter @eventpulse/kafka-config --filter @eventpulse/hashring --filter @eventpulse/outbox --filter @eventpulse/shard-router build && tsc -p tsconfig.json",
+    "build": "pnpm --filter @eventpulse/pg --filter @eventpulse/fault-injector --filter @eventpulse/kafka-config --filter @eventpulse/hashring --filter @eventpulse/outbox --filter @eventpulse/shard-router --filter @eventpulse/redis build && tsc -p tsconfig.json",
     "start:prod": "node --env-file=.env dist/main.js",
     "cli": "node --env-file-if-exists=.env dist/cli.js",
     "test": "vitest run",
@@ -20,6 +20,7 @@
     "@eventpulse/kafka-config": "workspace:*",
     "@eventpulse/outbox": "workspace:*",
     "@eventpulse/pg": "workspace:*",
+    "@eventpulse/redis": "workspace:*",
     "@eventpulse/schema": "workspace:*",
     "@eventpulse/shard-router": "workspace:*",
     "@prometheus-io/client": "^0.16.1",

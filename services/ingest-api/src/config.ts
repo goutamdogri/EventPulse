@@ -1,5 +1,5 @@
 import { Global, Module } from '@nestjs/common';
-import { readRoutingFromEnv } from '@eventpulse/pg';
+import { directoryUrlFromEnv, readRoutingFromEnv } from '@eventpulse/pg';
 import type { ReadRoutingConfig } from '@eventpulse/pg';
 import {
   KEY_MODES,
@@ -187,6 +187,13 @@ export interface AppConfig {
   rings: RingsEnvConfig;
   /** S6-F5 (step 5c): SHARDING (default true): tenant config and API keys read on the tenant's shard (directory). */
   sharding: boolean;
+  /**
+   * S6-F7 (step 7a): hot-tenant salting. SALTING (default true): a tenant in the directory's hot list is keyed
+   * tenant:bucket on events.raw (KAFKA_KEY_MODE=tenant only). HOT_LIST_POLL_MS (default 5000): the lost-event safety
+   * net (config.changed kind=hot_list refreshes at once when the invalidation consumer runs). DIRECTORY_URL (or derived
+   * from DATABASE_URL): where the list is; none known = no salting.
+   */
+  salting: { enabled: boolean; pollMs: number; directoryUrl?: string };
   schema: SchemaConfig;
   /** Debug-only crash points api:* (packages/fault-injector), need DEBUG_FAULTS=true. */
   faults: FaultConfig;
@@ -274,6 +281,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     rateLimit: rateLimitConfig(env),
     rings: ringsConfigFromEnv(env),
     sharding: envBool(env, 'SHARDING', true),
+    salting: { enabled: envBool(env, 'SALTING', true), pollMs: envInt(env, 'HOT_LIST_POLL_MS', 5_000, 0), directoryUrl: directoryUrlFromEnv(env as NodeJS.ProcessEnv) },
     isolation: { maxInflight: envInt(env, 'INGEST_MAX_INFLIGHT', 4_096, 0), tenantBulkhead: envBool(env, 'TENANT_BULKHEAD', true) },
     logEnabled: env.LOG_ENABLED === 'true',
     retryAfterS: envInt(env, 'RETRY_AFTER_S', 1, 0),

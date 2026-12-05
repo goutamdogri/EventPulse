@@ -29,11 +29,25 @@
 //   SCHEMA_REGISTRY_URL     the config.changed schema (the directory flip announces kind=shard_map; default
 //                           http://localhost:8081)
 //   DEBUG_FAULTS / FAULTS   crash points migrator:*
+// Step 7a (S6-F7) hot-tenant detection (src/hot-detector.ts; one leader through the directory's leader_lease):
+//   HOT_DETECT              on (default) | off
+//   HOT_DETECT_INTERVAL_MS  one rate reading and decision round (default 10000)
+//   HOT_TENANT_SHARE        a tenant above this share of one partition's capacity is hot (default 0.25; 0 = off)
+//   HOT_PARTITION_CAPACITY_EPS  one events.raw partition's measured capacity, events/s (default 2000)
+//   HOT_TENANT_EVENTS_PER_S absolute limit, events/s (default 0 = off); the lower enabled limit wins
+//   HOT_DETECT_FOR          intervals above the limit before salting (default 3)
+//   HOT_UNSALT_FOR          intervals below half the limit before an auto entry is removed (default 12: hysteresis)
+//   HOT_DEFAULT_BUCKETS     K for an auto entry (default 8; 1, 2, 4, 8, 16 or 32)
+//   HOT_RATE_SOURCE         prometheus (default) | redis (usage counters in REDIS_URL)
+//   PROMETHEUS_URL          default http://localhost:9090; HOT_PROM_QUERY: the per-tenant rate vector (label tenant)
+//   HOT_DETECT_LEASE_MS     leader lease (default 3 x the interval)
 import { hostname } from 'node:os';
 import { envBool, envInt, envList } from '@eventpulse/kafka-config';
 import { loadFaultConfig } from '@eventpulse/fault-injector';
 import type { FaultConfig } from '@eventpulse/fault-injector';
 import { directoryUrlFromEnv } from '@eventpulse/pg';
+import { SALT_BUCKETS, isSaltBuckets } from '@eventpulse/shard-router';
+import type { HotDetectConfig } from './hot-detector.js';
 
 export interface MigratorConfig {
   port: number;
@@ -61,6 +75,41 @@ export interface MigratorConfig {
   schemaRegistryUrl: string;
   logEnabled: boolean;
   faults: FaultConfig;
+  hot: HotDetectConfig;
+}
+
+export const DEFAULT_HOT_PROM_QUERY = 'sum by (tenant) (rate(ep_ratelimit_requests_total{decision="allowed"}[30s]))';
+
+function envFloat(env: Record<string, string | undefined>, key: string, def: number, min: number, max = Infinity): number {
+  const raw = env[key];
+  if (raw === undefined || raw === '') return def;
+  const v = Number(raw);
+  if (!Number.isFinite(v) || v < min || v > max) throw new Error(`${key} must be a number in [${min}, ${max}], got "${raw}"`);
+  return v;
+}
+
+export function hotDetectConfigFromEnv(env: Record<string, string | undefined>): HotDetectConfig {
+  const onOff = (env.HOT_DETECT ?? 'on').toLowerCase();
+  if (!['on', 'off'].includes(onOff)) throw new Error(`HOT_DETECT must be on or off, got "${env.HOT_DETECT}"`);
+  const source = (env.HOT_RATE_SOURCE ?? 'prometheus').toLowerCase();
+  if (source !== 'prometheus' && source !== 'redis') throw new Error(`HOT_RATE_SOURCE must be prometheus or redis, got "${env.HOT_RATE_SOURCE}"`);
+  const buckets = envInt(env, 'HOT_DEFAULT_BUCKETS', 8, 1);
+  if (!isSaltBuckets(buckets)) throw new Error(`HOT_DEFAULT_BUCKETS must be one of ${SALT_BUCKETS.join(', ')}, got ${buckets}`);
+  const intervalMs = envInt(env, 'HOT_DETECT_INTERVAL_MS', 10_000, 50);
+  return {
+    enabled: onOff === 'on',
+    intervalMs,
+    share: envFloat(env, 'HOT_TENANT_SHARE', 0.25, 0, 1),
+    partitionCapacityEps: envFloat(env, 'HOT_PARTITION_CAPACITY_EPS', 2_000, 0),
+    eventsPerS: envFloat(env, 'HOT_TENANT_EVENTS_PER_S', 0, 0),
+    detectFor: envInt(env, 'HOT_DETECT_FOR', 3, 1),
+    unsaltFor: envInt(env, 'HOT_UNSALT_FOR', 12, 1),
+    defaultBuckets: buckets,
+    rateSource: source,
+    prometheusUrl: env.PROMETHEUS_URL || 'http://localhost:9090',
+    promQuery: env.HOT_PROM_QUERY || DEFAULT_HOT_PROM_QUERY,
+    leaseMs: envInt(env, 'HOT_DETECT_LEASE_MS', 3 * intervalMs, 100),
+  };
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): MigratorConfig {
@@ -100,5 +149,6 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     schemaRegistryUrl: env.SCHEMA_REGISTRY_URL || 'http://localhost:8081',
     logEnabled: envBool(env, 'LOG_ENABLED', true),
     faults: loadFaultConfig(env),
+    hot: hotDetectConfigFromEnv(env),
   };
 }

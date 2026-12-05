@@ -11,12 +11,18 @@
 //   PUT    /v1/admin/tenants/:tenantId/override   pin { shard_id, reason }; a placed tenant elsewhere is NOT moved:
 //                                                 202 with a PLANNED migration (step 6a; the tenant migrator runs it)
 //   DELETE /v1/admin/tenants/:tenantId/override   unpin
+//   GET    /v1/admin/hot-tenants                  step 7a (S6-F7): the hot list (salted events.raw keys, auto | manual)
+//   GET    /v1/admin/tenants/:tenantId/salting    one tenant's entry (404 when not salted)
+//   PUT    /v1/admin/tenants/:tenantId/salting    { buckets: 1|2|4|8|16|32, reason? }: salt (source manual; an auto
+//                                                 entry becomes manual: the detector never touches it again)
+//   DELETE /v1/admin/tenants/:tenantId/salting    unsalt (auto or manual; the detector may salt it again later)
+//   Hot-list changes publish config.changed kind=hot_list (ingest nodes reload their list).
 //
 // Operator (audit): header X-EP-Operator, default "admin-api". Every change bumps the map epoch and publishes
 // config.changed kind=shard_map from the directory's outbox.
-import { BadRequestException, Body, Controller, Delete, Get, Headers, HttpCode, Param, Patch, Post, Put, Query, Res, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, NotFoundException, Controller, Delete, Get, Headers, HttpCode, Param, Patch, Post, Put, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
-import { MigrationStore, SHARD_STATES } from '@eventpulse/shard-router';
+import { HotTenants, MigrationStore, SALT_BUCKETS, SHARD_STATES, isSaltBuckets } from '@eventpulse/shard-router';
 import type { ShardState } from '@eventpulse/shard-router';
 import { AdminKeyGuard } from '../common/admin-key.guard.js';
 import { isPlainObject, tenantParam } from '../common/http.js';
@@ -152,4 +158,45 @@ export class DirectoryController {
     const r = await this.metrics.track('override', () => viaHttp(() => store.deleteOverride(t, operatorOf(op))));
     return this.dir.refreshed({ deleted: r.result === true, map_epoch: r.epoch });
   }
+
+  @Get('hot-tenants')
+  async hotTenants() {
+    const { store } = this.dir.need();
+    const [epoch, list] = await viaHttp(() => Promise.all([store.epoch(), new HotTenants(store).list()]));
+    return { map_epoch: epoch, hot_tenants: list.map(hotView) };
+  }
+
+  @Get('tenants/:tenantId/salting')
+  async salting(@Param('tenantId') tenantId: string) {
+    const t = tenantParam(tenantId);
+    const { store } = this.dir.need();
+    const h = await viaHttp(() => new HotTenants(store).get(t));
+    if (!h) throw new NotFoundException({ error: 'not_found', message: `tenant ${t} is not salted` });
+    return hotView(h);
+  }
+
+  @Put('tenants/:tenantId/salting')
+  async salt(@Param('tenantId') tenantId: string, @Body() body: unknown, @Headers('x-ep-operator') op: string | undefined) {
+    const t = tenantParam(tenantId);
+    if (!isPlainObject(body)) throw new BadRequestException('body must be an object');
+    if (!isSaltBuckets(body.buckets)) throw new BadRequestException(`buckets must be one of ${SALT_BUCKETS.join(', ')}`);
+    const reason = typeof body.reason === 'string' && body.reason.trim() ? { note: body.reason.trim().slice(0, 500) } : {};
+    const { store } = this.dir.need();
+    const hot = new HotTenants(store);
+    const r = await this.metrics.track('salting', () => viaHttp(() => hot.set(t, body.buckets as number, 'manual', operatorOf(op), reason)));
+    const row = r.hot ?? (await viaHttp(() => hot.get(t)));
+    return { hot_tenant: row ? hotView(row) : null, changed: r.epoch !== null, map_epoch: r.epoch };
+  }
+
+  @Delete('tenants/:tenantId/salting')
+  async unsalt(@Param('tenantId') tenantId: string, @Headers('x-ep-operator') op: string | undefined) {
+    const t = tenantParam(tenantId);
+    const { store } = this.dir.need();
+    const r = await this.metrics.track('salting', () => viaHttp(() => new HotTenants(store).unset(t, operatorOf(op))));
+    return { deleted: r.removed, map_epoch: r.epoch };
+  }
+}
+
+function hotView(h: { tenantId: string; buckets: number; source: string; since: Date; epoch: number; reason: Record<string, unknown> }) {
+  return { tenant_id: h.tenantId, buckets: h.buckets, source: h.source, since: h.since, epoch: h.epoch, reason: h.reason };
 }

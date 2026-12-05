@@ -24,8 +24,10 @@ Dashboard: *EventPulse Stage 6 - Shard directory and routing* (`infra/observabil
 | `tenant_override` | operator pins | admin-api `PUT/DELETE /v1/admin/tenants/:id/override` |
 | `api_key_index` | key hash -> tenant, global (the key row with its revocation lives on the tenant's shard) | admin-api API keys (index first on create, shard first on revoke), `shard-migrator bootstrap` / `keys reconcile` |
 | `ring_membership` | the Redis ring memberships (step 5a) + node addresses | `shard-migrator ring ...` |
+| `hot_tenants` | step 7a: tenants whose events.raw key is salted (K buckets, source auto / manual); see [hot-tenants.md](hot-tenants.md) | admin-api `PUT/DELETE /v1/admin/tenants/:id/salting`, the hot detector (tenant-migrator) |
+| `leader_lease` | step 7a: single-leader leases (the hot detector) | the lease holder |
 | `directory_audit` | operator, action, epoch, detail | every change |
-| `outbox` | `config.changed` kind `shard_map` / `ring` (partitioned by day, partition-maint keeps it) | every change |
+| `outbox` | `config.changed` kind `shard_map` / `ring` / `hot_list` (partitioned by day, partition-maint keeps it) | every change |
 
 **One change = one transaction:** the change, `shard_map_epoch + 1`, an audit row and the outbox row commit together or
 not at all (`DirectoryStore.change`). A no-op (a tenant another node placed first) rolls back: the epoch moves only
@@ -34,7 +36,7 @@ when the map does. The epoch row lock serializes changes, so concurrent placemen
 **Events:** outbox-relay relays the directory too (step 5c: one `PollingRelay` per database, the directory and every
 shard, each with its own lock on that database; step 5b ran a separate `directory-relay` on `:8023`). It publishes the
 directory's outbox to `config.changed`, key and `tenant_id` `__directory__`, `version` = the new
-map epoch, header `kind` = `shard_map` | `ring`. `kind` is a string with a default in schema v2, so no new schema
+map epoch, header `kind` = `shard_map` | `ring` | `hot_list` (step 7a). `kind` is a string with a default in schema v2, so no new schema
 version was needed. Consumers that apply tenant snapshots skip these kinds (the rule engine and the notifier filter by
 the header; the config invalidator hands them to `onDirectory`).
 

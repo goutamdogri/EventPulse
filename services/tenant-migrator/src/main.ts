@@ -7,6 +7,7 @@
 //   GET  /migrations[?state=&tenant=] | /migrations/:id (with its transitions)
 //   POST /migrations/:id/abort        { reason }   (ABORTING: a worker cleans the target)
 //   POST /migrations/:id/resume       clears the error, frees the lease
+//   GET  /hot-detector                step 7a: leader?, threshold, streaks, last run, recent decisions
 // POST needs Authorization: Bearer <MIGRATOR_ADMIN_KEY> when that is set.
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -19,6 +20,9 @@ import { RegistryClient } from '@eventpulse/schema';
 import { loadConfig } from './config.js';
 import { MigratorMetrics } from './metrics.js';
 import { Worker } from './worker.js';
+import { HotDetectMetrics, HotDetector, PrometheusRateSource, RedisUsageRateSource } from './hot-detector.js';
+import type { RateSource } from './hot-detector.js';
+import { createRedis, redisConfigFromEnv } from '@eventpulse/redis';
 
 const cfg = loadConfig();
 const log = (s: string) => {
@@ -44,6 +48,17 @@ void (async () => {
 const store = new MigrationStore(directory);
 const router = new ShardRouter({ directory, service: 'tenant-migrator', credentialsFrom: cfg.databaseUrl, pollMs: 5_000, registry: metrics.registry, poolMax: 2 * cfg.concurrency + 2, log });
 const worker = new Worker(cfg, store, router, faults, metrics, log);
+// step 7a (S6-F7): hot-tenant detection, one leader (directory lease 'hot-detector')
+let usageRedis: ReturnType<typeof createRedis> | undefined;
+let rateSource: RateSource;
+if (cfg.hot.rateSource === 'redis') {
+  usageRedis = createRedis(redisConfigFromEnv(process.env), { profile: 'background', name: 'hot-detector' });
+  usageRedis.on('error', () => undefined);
+  rateSource = new RedisUsageRateSource(usageRedis as any);
+} else {
+  rateSource = new PrometheusRateSource(cfg.hot.prometheusUrl, cfg.hot.promQuery);
+}
+const hotDetector = new HotDetector(cfg.hot, directory, rateSource, cfg.migratorId, new HotDetectMetrics(metrics.registry), log);
 
 function json(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'content-type': 'application/json' });
@@ -89,6 +104,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (req.method === 'GET' && path === '/debug/stats') {
     return json(res, 200, { migrator: cfg.migratorId, slots: cfg.concurrency, running: Object.fromEntries(worker.running), only: cfg.only, config: { lease_ms: cfg.leaseMs, batch: cfg.batch, rows_per_s: cfg.rowsPerS, catchup_max_rows: cfg.catchupMaxRows, catchup_stable_ms: cfg.catchupStableMs, capture: cfg.capture, fencing: cfg.fencing, hold_at: cfg.holdAt, max_freeze_ms: cfg.maxFreezeMs, safety_period_ms: cfg.safetyPeriodMs, verify_max_retries: cfg.verifyMaxRetries, schema_ready: serde.ready }, faults: faults.describe() });
   }
+  if (req.method === 'GET' && path === '/hot-detector') return json(res, 200, hotDetector.describe());
   if (path === '/debug/faults') {
     if (!faults.enabled) return json(res, 404, { message: 'fault injection is disabled' });
     try {
@@ -140,6 +156,8 @@ async function shutdown(signal: string) {
   log(`[migrator] ${signal}: finishing the current batch, releasing leases`);
   server.close();
   await worker.stop();
+  await hotDetector.stop();
+  usageRedis?.disconnect();
   await router.stop();
   await directory.o.pool.end().catch(() => undefined);
   process.exit(0);
@@ -151,3 +169,4 @@ server.listen(cfg.port, '0.0.0.0', () => {
   console.log(`tenant-migrator listening on :${cfg.port} pid=${process.pid} id=${cfg.migratorId} slots=${cfg.concurrency} capture=${cfg.capture ? 'on' : 'OFF (experiment)'}${cfg.only.length ? ` only=${cfg.only.join(',')}` : ''}`);
 });
 void router.start().then(() => worker.start());
+hotDetector.start();
