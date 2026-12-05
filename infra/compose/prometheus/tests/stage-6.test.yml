@@ -689,3 +689,21 @@ tests:
               summary: "tenant acme is salted over 8 buckets (auto)"
               description: "Its events.raw keys are tenant:bucket: per-tenant order is per bucket only, and every window of it is merged from up to K partials (docs/hot-tenants.md)."
               runbook_url: docs/runbooks/skew.md#hot-tenant
+
+  # step 9: a plan paused by a guard rail for longer than 10 minutes
+  - interval: 1m
+    input_series:
+      - series: 'ep_rebalance_paused{plan="rb_1", reason="guard:ingest_p99_s", job="eventpulse-tenant-migrator", instance="a"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RebalancePlanPaused
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: RebalancePlanPaused
+        exp_alerts:
+          - exp_labels: {severity: warning, plan: rb_1, reason: "guard:ingest_p99_s"}
+            exp_annotations:
+              summary: "rebalance plan rb_1 has been paused for 10 minutes (guard:ingest_p99_s)"
+              description: "No more tenants are released; the ones moving finished. guard:<name> = that guard rail was over its bound before the next batch (GET /rebalancer shows the values). Resume once it is back: shard-migrator rebalance resume --plan rb_1."
+              runbook_url: docs/runbooks/tenant-migration.md#rebalance

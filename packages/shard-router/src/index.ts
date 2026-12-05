@@ -19,3 +19,5 @@ export { FINAL_STATES, IllegalTransitionError, LeaseLostError, MIGRATION_STATES,
 export type { Migration, MigrationState, MigrationTransition } from './migrations.js';
 export { HotList, HotListMetrics, HotTenants, LeaderLease, SALT_BUCKETS, isSaltBuckets } from './hot-tenants.js';
 export type { HotListOptions, HotSource, HotTenant, LeaseState } from './hot-tenants.js';
+export { OPEN_PLAN_STATES, PLAN_KINDS, PLAN_STATES, RebalanceStore, UnknownPlanError, isMoved, newPlanId, planMoves, planProgress, ringOf } from './rebalance.js';
+export type { CreatePlan, PlanInput, PlanKind, PlanOutcome, PlanProgress, PlanState, PlannedMove, RebalancePlan } from './rebalance.js';

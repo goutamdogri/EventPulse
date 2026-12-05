@@ -91,6 +91,39 @@ Plan the reverse move: `make migrate-tenant TENANT=<t> TO=<old source>`. The old
 fence (and, before CLEANUP ran, its old copy, which the target check reports: wait for CLEANUP / DONE first). The
 reverse cutover removes that fence before its flip and fences the shard it leaves.
 
+## Rebalance
+
+Step 9 (S6-F9): a rebalance plan is a set of tenant migrations run in batches by the **rebalancer** (one leader
+among the tenant-migrators, directory lease `rebalancer`). Plans and their migrations live in the directory
+(`rebalance_plans`, `tenant_migrations.plan_id`); one plan is open at a time.
+
+| Plan | Moves | At the end |
+| --- | --- | --- |
+| `make rebalance ARGS="add-shard --shard s4"` | the tenants the ring with s4 gives to s4 (~ weight(s4) / total), pinned tenants excluded | s4 `active`: the ring places new tenants on it |
+| `make rebalance ARGS="drain-shard --shard s2"` | every tenant of s2, to its override or its owner on the ring without s2 (refused while a tenant is pinned TO s2) | s2 marked `draining` at the start (no new tenants), `retired` when empty |
+| `make rebalance ARGS="rebalance"` | every tenant whose override or ring position is not its placement (bootstrapped tenants, pins) | nothing |
+
+Options: `--batch 5` (tenants per batch), `--parallel 2` (moving at once), `--prefix x` (only tenants whose id starts
+with it), `--plan-only` (PLANNED; `start` later). Watch: `make rebalance ARGS="show [--plan rb_...]"`, the migration
+dashboard's "Rebalance plans" row, `GET :8100/rebalancer`.
+
+**Guard rails.** Before each batch the rebalancer evaluates `REBALANCE_GUARDS` (default: ingest p99 <= 1 s, ingest
+5xx ratio <= 5 %, core replica lag <= 5 s, shard transaction p99 <= 0.5 s; an empty answer passes). One over its bound
+-> the plan is `PAUSED` with `paused_reason guard:<name>` (`totals.last_pause` has the value); the tenants moving
+finish, nothing more is released. Alert `RebalancePlanPaused` after 10 minutes. Once the cause is gone:
+`make rebalance ARGS="resume --plan rb_..."` (the guards are checked again before the next batch). `pause` does the
+same by hand.
+
+**Interruption.** Nothing to do: the plan stays `RUNNING` in the directory. A killed migrator's rebalancer lease
+expires (`REBALANCE_LEASE_MS`) and the next tenant-migrator (or the restarted one) continues the plan; its migrations
+are claimed again when their leases expire, each from its own state (sections above). Measured:
+`docs/reports/stage-6-rebalance.md`.
+
+**Abort.** `make rebalance ARGS="abort --plan rb_..."`: the plan is `ABORTED`, every migration of it before its
+directory flip is aborted (target copy removed), the ones past the flip are **kept** (those tenants live on their new
+shard: a placement like any other). An aborted add-shard leaves the new shard `spare` but holding the kept tenants:
+`drain-shard` it to move them back, or start a new add-shard plan, which finishes the job.
+
 ## Manual recovery
 
 Every sub-step is idempotent; restarting the migrator is always the first move. If you must act by hand:

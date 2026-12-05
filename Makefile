@@ -225,7 +225,7 @@ migrate-new: ## New migration file: make migrate-new NAME=add_something
 # --- Stage 6 data layer (docs/plans/stage-6-server-build-plan.md) ---
 # Three migration sets: core (db/migrations, the targets above), shards (db/shard-migrations, EVERY tenant shard:
 # s1 = core :5434, s2..s4 :5442-5444) and directory (db/directory-migrations, pg-directory :5437).
-.PHONY: migrate-all migrate-all-test migrate-shards migrate-shards-test migrate-directory migrate-directory-test migrate-status psql-core psql-directory psql-shard redis-ring-cli ring ring-show ring-reset redis-ring-int directory-seed directory-seed-test shards-show shard-bootstrap shard-bootstrap-test keys-reconcile migration-int migrate-tenant shard-parity-test sharding-int pgbouncer-admin pgbouncer-pools prom-rules-check prom-rules-test skew-int partition-maint-test-int partition-maint-run pg-failover-status pg-failover-promote pg-failover-rebuild pg-failover-drill
+.PHONY: migrate-all migrate-all-test migrate-shards migrate-shards-test migrate-directory migrate-directory-test migrate-status psql-core psql-directory psql-shard redis-ring-cli ring ring-show ring-reset redis-ring-int directory-seed directory-seed-test shards-show shard-bootstrap shard-bootstrap-test keys-reconcile migration-int migrate-tenant shard-parity-test sharding-int pgbouncer-admin pgbouncer-pools prom-rules-check prom-rules-test skew-int rebalance-measure rebalance partition-maint-test-int partition-maint-run pg-failover-status pg-failover-promote pg-failover-rebuild pg-failover-drill
 migrate-all: migrate migrate-shards migrate-directory ## Every dev database: core, then every shard, then the directory
 migrate-all-test: migrate-test migrate-shards-test migrate-directory-test ## Every TEST database (eventpulse_test, directory_test)
 migrate-shards: ## db/shard-migrations on every dev shard (s1 = core records the baseline without running it)
@@ -294,6 +294,11 @@ skew-int: shard-bootstrap-test ## S6-F8 skew rules on real traffic (tests/skew):
 	pnpm --filter @eventpulse/pg --filter @eventpulse/shard-router --filter @eventpulse/outbox --filter @eventpulse/schema --filter @eventpulse/kafka-config build >/dev/null
 	pnpm --filter @eventpulse/ingest-api build >/dev/null
 	pnpm --filter @eventpulse/skew-tests test:int $(call json_report,skew-int); $(call stamp,skew-int)
+rebalance-measure: ## S6-F9 measured rebalance on the DEV stack: add shard s4 then drain it under load (migrator killed midway) -> docs/generated/rebalance.json + docs/reports/stage-6-rebalance.md [SHORT=1] (ports 8000/8020/8100 must be free)
+	pnpm --filter @eventpulse/rebalance-report -s build:deps >/dev/null
+	$(if $(SHORT),SHORT=1) node --env-file-if-exists=infra/compose/.env tools/rebalance-report/src/cli.ts $(ARGS)
+rebalance: ## S6-F9 rebalance plans: make rebalance ARGS="add-shard --shard s4 [--batch 5 --parallel 2 --prefix x]" | ARGS="show" | ARGS="pause|resume|abort|wait --plan rb_..." (a running tenant-migrator executes them)
+	$(SHARD_MIGRATOR) rebalance $(ARGS)
 pgbouncer-admin: ## PgBouncer admin console (:6432/pgbouncer): make pgbouncer-admin [ARGS="SHOW POOLS"] (SHOW CLIENTS|SERVERS|STATS|CONFIG, RELOAD, PAUSE db)
 	docker exec -it ep-pgbouncer sh -c 'PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1 -p 6432 -U "$$POSTGRES_USER" pgbouncer $(if $(ARGS),-c "$(ARGS)")'
 pgbouncer-pools: ## PgBouncer pools at a glance: clients active/waiting, server connections per database

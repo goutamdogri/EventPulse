@@ -54,6 +54,8 @@ export interface Migration {
   leaseUntil: Date | null;
   leaseToken: number;
   planId: string | null;
+  /** step 9: a rebalance plan's migration waiting for its batch (no worker claims it) */
+  queued: boolean;
   cleanupAfter: Date | null;
   error: string | null;
   createdBy: string;
@@ -114,7 +116,7 @@ export function newMigrationId(now = Date.now()): string {
   return `m_${time}${rand}`;
 }
 
-const COLS = 'migration_id, tenant_id, source_shard, target_shard, state, progress, lease_owner, lease_until, lease_token, plan_id, cleanup_after, error, created_by, created_at, updated_at';
+const COLS = 'migration_id, tenant_id, source_shard, target_shard, state, progress, lease_owner, lease_until, lease_token, plan_id, queued, cleanup_after, error, created_by, created_at, updated_at';
 const toMigration = (r: any): Migration => ({
   migrationId: r.migration_id,
   tenantId: r.tenant_id,
@@ -126,6 +128,7 @@ const toMigration = (r: any): Migration => ({
   leaseUntil: r.lease_until,
   leaseToken: Number(r.lease_token),
   planId: r.plan_id,
+  queued: !!r.queued,
   cleanupAfter: r.cleanup_after,
   error: r.error,
   createdBy: r.created_by,
@@ -212,13 +215,20 @@ export class MigrationStore {
     return r.map(toMigration);
   }
 
+  /** Step 9: the migrations of a rebalance plan, in creation order (the batch order). */
+  async listByPlan(planId: string): Promise<Migration[]> {
+    const r = await this.dir.q(`SELECT ${COLS} FROM tenant_migrations WHERE plan_id = $1 ORDER BY migration_id`, [planId]);
+    return r.map(toMigration);
+  }
+
   async transitions(id: string): Promise<MigrationTransition[]> {
     const r = await this.dir.q('SELECT seq, from_state, to_state, at, operator, lease_token, detail FROM migration_transitions WHERE migration_id = $1 ORDER BY seq', [id]);
     return r.map((x) => ({ seq: x.seq, fromState: x.from_state, toState: x.to_state, at: x.at, operator: x.operator, leaseToken: Number(x.lease_token), detail: x.detail }));
   }
 
   /**
-   * Claim the oldest active migration whose lease is free or expired (a specific one with `id`). lease_token + 1:
+   * Claim the oldest active migration whose lease is free or expired and that is not queued (a rebalance plan's
+   * migration waits for the rebalancer to release it; step 9); a specific one with `id`. lease_token + 1:
    * from now on only this worker's token moves it. null = nothing to do.
    */
   async claim(owner: string, leaseMs: number, id?: string): Promise<Migration | null> {
@@ -226,7 +236,7 @@ export class MigrationStore {
       `UPDATE tenant_migrations SET lease_owner = $1, lease_until = now() + make_interval(secs => $2::float8 / 1000), lease_token = lease_token + 1, updated_at = now()
         WHERE migration_id = (
           SELECT migration_id FROM tenant_migrations
-           WHERE state NOT IN ('DONE', 'ABORTED') AND (lease_until IS NULL OR lease_until < now()) AND ($3::text IS NULL OR migration_id = $3)
+           WHERE state NOT IN ('DONE', 'ABORTED') AND NOT queued AND (lease_until IS NULL OR lease_until < now()) AND ($3::text IS NULL OR migration_id = $3)
            ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
         RETURNING ${COLS}`,
       [owner, leaseMs, id ?? null],
@@ -320,7 +330,7 @@ export class MigrationStore {
       // after the directory flip the tenant lives on the target: going back is a reverse migration, not an abort
       if (from === 'CUTOVER' && cur.rows[0].progress?.flipped_at) throw new IllegalTransitionError(id, from, 'ABORTING');
       const r = await c.query(
-        `UPDATE tenant_migrations SET state = 'ABORTING', lease_token = lease_token + 1, lease_owner = NULL, lease_until = NULL, error = $2, updated_at = now()
+        `UPDATE tenant_migrations SET state = 'ABORTING', queued = false, lease_token = lease_token + 1, lease_owner = NULL, lease_until = NULL, error = $2, updated_at = now()
           WHERE migration_id = $1 RETURNING ${COLS}`,
         [id, reason],
       );

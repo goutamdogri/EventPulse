@@ -227,6 +227,20 @@ MIGRATION = dashboard("ep-stage6-migration", "EventPulse Stage 6 - Tenant migrat
         {"title": "Lease losses and handler errors (per 15 min)", "desc": "A lease loss = another worker or an operator abort took over; handler errors are retried after MIGRATION_RETRY_MS.",
          "targets": [q(f"sum(increase(ep_migration_lease_lost_total{MIG}[15m]))", "lease lost"), q(f"sum by (state) (increase(ep_migration_handler_errors_total{MIG}[15m]))", "error {{state}}")]},
     ]),
+    ("Rebalance plans (step 9)", [
+        {"title": "Plan tenants by state", "stack": True, "desc": "ep_rebalance_tenants: queued (waiting for their batch), moving, moved (past the directory flip), aborted. From the rebalancer leader.",
+         "targets": [q(f"max by (plan, state) (ep_rebalance_tenants{MIG})", "{{plan}} {{state}}")]},
+        {"title": "Paused plans", "desc": "ep_rebalance_paused: reason guard:<name> = a guard rail was over its bound before a batch (alert RebalancePlanPaused after 10 min).",
+         "targets": [q(f"max by (plan, reason) (ep_rebalance_paused{MIG})", "{{plan}} {{reason}}")]},
+        {"title": "Guard rail values", "desc": "ep_rebalance_guard_value at the last batch boundary (REBALANCE_GUARDS; defaults: ingest p99 and 5xx ratio, replica lag, shard tx p99).",
+         "targets": [q(f"max by (guard) (ep_rebalance_guard_value{MIG})", "{{guard}}")]},
+        {"title": "Rows moved by plans (per min)", "unit": "ops",
+         "targets": [q(f"sum(increase(ep_rebalance_rows_moved_total{MIG}[1m]))", "rows")]},
+        {"title": "Per-tenant move p50 / p99 (s)", "unit": "s", "desc": "Released by the rebalancer -> directory flip.",
+         "targets": [q(f'histogram_quantile(0.5, sum by (le) (rate(ep_rebalance_duration_seconds_bucket{{job="eventpulse-tenant-migrator", scope="tenant"}}[30m])))', "p50"), q(f'histogram_quantile(0.99, sum by (le) (rate(ep_rebalance_duration_seconds_bucket{{job="eventpulse-tenant-migrator", scope="tenant"}}[30m])))', "p99")]},
+        {"title": "Rebalancer leader", "type": "stat", "desc": "ep_rebalancer_leader: exactly one tenant-migrator runs the plans.",
+         "targets": [q(f"sum(ep_rebalancer_leader{MIG})", "leaders")]},
+    ]),
 ])
 
 

@@ -13,12 +13,15 @@
   "dependencies": {
     "@eventpulse/pg": "workspace:*",
     "@eventpulse/shard-router": "workspace:*",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "@eventpulse/outbox": "workspace:*",
+    "@eventpulse/schema": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^24.19.2",
     "@types/pg": "^8.23.1",
     "typescript": "^6.0.3",
-    "vitest": "^4.1.12"
+    "vitest": "^4.1.12",
+    "@prometheus-io/client": "^0.16.1"
   }
 }

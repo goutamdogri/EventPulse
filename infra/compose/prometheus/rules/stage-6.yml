@@ -207,6 +207,15 @@ groups:
           summary: "{{ $value }} cutovers backed off in 30 minutes"
           description: "The freeze exceeded CUTOVER_MAX_FREEZE_MS or the final verification differed: the migration returns to DUAL_WRITE and aborts after VERIFY_MAX_RETRIES."
           runbook_url: docs/runbooks/tenant-migration.md#freeze
+      # Step 9 (S6-F9): a rebalance plan stopped by a guard rail (or an operator) waits for a resume.
+      - alert: RebalancePlanPaused
+        expr: max by (plan, reason) (ep_rebalance_paused) == 1
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "rebalance plan {{ $labels.plan }} has been paused for 10 minutes ({{ $labels.reason }})"
+          description: "No more tenants are released; the ones moving finished. guard:<name> = that guard rail was over its bound before the next batch (GET /rebalancer shows the values). Resume once it is back: shard-migrator rebalance resume --plan {{ $labels.plan }}."
+          runbook_url: docs/runbooks/tenant-migration.md#rebalance
       - alert: FencedWritesAfterCutover
         expr: sum by (job, shard) (increase(ep_fenced_writes_total{reason="moved"}[10m])) > 20
         for: 10m

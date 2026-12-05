@@ -1504,13 +1504,66 @@ CREATE TABLE rebalance_plans (
 
 ### 9.5 Implementation notes (where the build differs from the plan above)
 
-*(fill in while building)*
+- **Names and places.** The directory migration is `0006_rebalance.sql` (0004 / 0005 were taken by steps 6a and 7a).
+  The orchestrator is not a `shard-migrator` process but the **rebalancer** inside `services/tenant-migrator`
+  (`src/rebalancer.ts`), one leader through the directory lease `rebalancer` (like the hot detector): a plan is data
+  in the directory, the CLI (`shard-migrator rebalance ...`, `make rebalance ARGS=...`) and the HTTP API
+  (`/rebalance/plans`) only write intent, and a killed process loses nothing. Plan computation (`planMoves`,
+  `planProgress`) and `RebalanceStore` are in `packages/shard-router/src/rebalance.ts`.
+- **Queued migrations.** All of a plan's migrations are created with the plan, in one directory transaction, with a
+  new `tenant_migrations.queued` flag that `MigrationStore.claim` skips; the rebalancer releases them (creation order =
+  batch order). The unique "one active migration per tenant" index therefore also stops a single migration from
+  racing a plan. One open plan at a time (a partial unique index).
+- **What add-shard moves.** The plan's "desired placement for every tenant vs actual" would also move every tenant
+  bootstrapped on s1 in 5c (two thirds of them): that is the third kind, `rebalance`. `add_shard` moves exactly the
+  tenants the candidate ring gives to the new shard (the 1 / (N+1) property), wherever they are now. `drain_shard`
+  refuses while a tenant is pinned TO the drained shard (re-pin first) and accepts a spare holding tenants (what an
+  aborted add-shard leaves). Tenants placed on a draining shard after the plan was computed are added to the plan at
+  the end (`topUp`). `tenant_prefix` scopes a plan to some tenants (tests, the measured run, S9).
+- **Shard state.** add_shard leaves the new shard `spare` until the plan is DONE (then `active`): only the plan's
+  migrations put tenants on it meanwhile; drain_shard marks the shard `draining` when it starts and `retired` when no
+  tenant is placed on it (else DONE with `retired: false`).
+- **Batches and guards.** A batch's migrations are released while fewer than `max_parallel` move; the next batch
+  starts when the current one is past its directory flip (CLEANUP waits for the safety period without holding the
+  plan). Guard rails are PromQL queries checked before each batch (`REBALANCE_GUARDS`, defaults: ingest p99 and 5xx
+  ratio, core replica lag, shard transaction p99); a pause is not lifted automatically (operator `resume`, alert
+  `RebalancePlanPaused` after 10 minutes). No separate global copy rate limit: `MIGRATION_ROWS_PER_S` per migration x
+  `max_parallel` bounds it.
+- **Interruption.** "kill the migrator, then resume" needs no resume: the plan stays RUNNING and the restarted
+  migrator continues it (its rebalancer lease and its migrations' leases expire). `resume` is for PAUSED plans.
+- **Abort** keeps the moves already past their directory flip (documented in the runbook); an aborted add-shard
+  leaves the shard spare with the kept tenants; draining it moves them back (tested).
+- **Tests.** `tests/migration/test/rebalance.int-spec.ts` (the plan's `.e2e-spec` name follows the suite's
+  `.int-spec` convention): add-shard moves exactly the ring's tenants (24 tenants, writers running); drain with a
+  SIGKILL of the migrator midway finishes after the restart and retires s4; a guard rail on a slow writer's
+  `ep_shard_tx_duration_seconds` p99 (scraped through step 8's `eventpulse-test` job) pauses before the first batch,
+  then resumes; abort midway leaves every tenant on exactly the shard the directory names (all four shards scanned)
+  and a drain moves the kept ones back. Unit tests for `planMoves`, `planProgress` and the rebalancer's tick.
+- **The measured run** uses its own Node load generator instead of the k6 harness: the report needs ingest and admin
+  latencies cut by the run's phases, in one process with the phase clock. The admin config writes are the load
+  that meets the moves (they are routed by tenant and wait out a cutover's freeze); ingest only touches the shards
+  for API-key lookups (`AUTH_SOURCE=postgres`). Bytes moved are the logical size of the moved tenants' rows
+  (`pg_column_size`), measured after the run.
+- **Found and fixed (step 6 abort race):** the full migration suite failed once in "abort during COPYING": 100 rows
+  left on the target. The abort's takeover fences the old worker out of the directory, but the old worker only
+  notices at its next heartbeat tick (lease / 3) and kept copying batches meanwhile, after ABORTING had cleaned the
+  target. Now every copy batch and catch-up round checks the lease (a token-guarded heartbeat) right before writing
+  to the target, and ABORTING deletes the target's rows a second time after `ABORT_SETTLE_MS` (default 1 s) for the
+  one write that may already be in flight. Rebalance aborts take the same path.
+- **Measured** (`docs/generated/rebalance.json`, `docs/reports/stage-6-rebalance.md`, SHORT=1: 30 tenants, 100
+  ingest events/s and 20 admin writes/s, batches of 5, 2 in parallel): see the report for the run's numbers. Shape:
+  add-shard moved 4, 6 and 7 of 30 tenants in three runs (the ring's 1/4 with 30 random tenant ids; the integration
+  test checks the exact set and the unit test the fraction over 3000), 6-13 s for the plan, ~2.8 s per tenant
+  (released -> flip), write freezes of 16-89 ms; admin p99 stayed within a few ms of the baseline (max ~65 ms during
+  the moves) and no request failed in any phase; the
+  migrator SIGKILLed during the drain lost nothing, the next tenant moved ~14 s after the restart (the killed
+  holder's 15 s migration lease expiring) and the plan finished on its own.
 
 ### Done when
 
-- [ ] Add-shard and drain-shard plans run under load, survive interruption, and can be paused/resumed/aborted.
-- [ ] `docs/generated/rebalance.json` and `docs/reports/stage-6-rebalance.md` produced from a real run.
-- [ ] Rebalance panels on the migration dashboard.
+- [x] Add-shard and drain-shard plans run under load, survive interruption, and can be paused/resumed/aborted.
+- [x] `docs/generated/rebalance.json` and `docs/reports/stage-6-rebalance.md` produced from a real run.
+- [x] Rebalance panels on the migration dashboard.
 
 ---
 

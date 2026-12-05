@@ -22,6 +22,14 @@
 //   node src/cli.ts ring reweight --ring limiter --node redis-rl-2 --weight 2
 //   node src/cli.ts ring reset                                          back to the seed nodes (epoch + 1)
 //
+// Step 9 (S6-F9): rebalance plans (executed by the rebalancer of a running tenant-migrator, one leader):
+//   node src/cli.ts rebalance add-shard --shard s4 [--batch 5] [--parallel 2] [--prefix rb_] [--plan-only]
+//   node src/cli.ts rebalance drain-shard --shard s2 [...]          every tenant of s2 elsewhere; s2 retired when empty
+//   node src/cli.ts rebalance rebalance [...]                       every tenant to its pin or ring position
+//   node src/cli.ts rebalance show [--plan rb_...]                  open plans (or one), progress, migrations
+//   node src/cli.ts rebalance start|pause|resume|abort --plan rb_... [--reason text]
+//   node src/cli.ts rebalance wait --plan rb_... [--timeout-ms N]   until DONE / ABORTED (exit 1 on timeout / abort)
+//
 // Directory changes run in one directory transaction with the map epoch bump, an audit row (operator: --operator or
 // $USER) and config.changed kind=ring | shard_map in the directory outbox: services apply them at once (the event)
 // or within RING_POLL_MS / SHARD_MAP_POLL_MS (the poll). Directory: DIRECTORY_URL (DIRECTORY_URL_TEST with --env test)
@@ -36,7 +44,8 @@ import { DEFAULT_RINGS_FILE, SEED_RINGS_FILE, drainNode, ensureRingsFile, nodeCo
 import type { RingsFile } from '@eventpulse/redis-ring';
 import { RegistryClient } from '@eventpulse/schema';
 import { createPool, withCredentials } from '@eventpulse/pg';
-import { defaultShards, openDirectory } from '@eventpulse/shard-router';
+import { OPEN_PLAN_STATES, RebalanceStore, defaultShards, openDirectory, planProgress } from '@eventpulse/shard-router';
+import type { PlanKind } from '@eventpulse/shard-router';
 import type { DirectoryStore } from '@eventpulse/shard-router';
 
 function arg(name: string): string | undefined {
@@ -342,17 +351,75 @@ async function shardsShow() {
   }
 }
 
+// ------------------------------------------------------------------------------------------- step 9: rebalance
+async function rebalanceCommand(cmd: string | undefined): Promise<void> {
+  const plans = new RebalanceStore(await dir());
+  const kinds: Record<string, PlanKind> = { 'add-shard': 'add_shard', 'drain-shard': 'drain_shard', rebalance: 'rebalance' };
+  if (cmd && kinds[cmd]) {
+    const kind = kinds[cmd];
+    const { plan, outcome } = await plans.create({
+      kind,
+      shardId: kind === 'rebalance' ? undefined : need('shard'),
+      batchSize: Number(arg('batch') ?? 5),
+      maxParallel: Number(arg('parallel') ?? 2),
+      tenantPrefix: arg('prefix') ?? null,
+      createdBy: operator,
+      start: !flag('plan-only'),
+    });
+    console.log(`plan ${plan.planId} (${plan.kind}${plan.shardId ? ` ${plan.shardId}` : ''}) ${plan.state}: ${outcome.moves.length} of ${outcome.considered} tenants move` +
+      `${outcome.expectedFraction !== null ? ` (${((outcome.moves.length / Math.max(1, outcome.considered)) * 100).toFixed(1)} %, ring expects ${(outcome.expectedFraction * 100).toFixed(1)} %)` : ''}` +
+      `; skipped ${outcome.skipped.pinned.length} pinned, ${outcome.skipped.migrating.length} migrating; batches of ${plan.batchSize}, ${plan.maxParallel} in parallel`);
+    const byRoute = new Map<string, number>();
+    for (const m of outcome.moves) byRoute.set(`${m.from} -> ${m.to}`, (byRoute.get(`${m.from} -> ${m.to}`) ?? 0) + 1);
+    for (const [route, n] of byRoute) console.log(`  ${route}: ${n}`);
+    if (plan.state === 'RUNNING') console.log('a running tenant-migrator (its rebalancer leader) executes it: shard-migrator rebalance show --plan ' + plan.planId);
+    return;
+  }
+  if (cmd === 'show' || cmd === undefined) {
+    const id = arg('plan');
+    const list = id ? [await plans.get(id)] : await plans.list({ states: OPEN_PLAN_STATES });
+    if (list.length === 0) console.log('no open rebalance plan (shard-migrator rebalance show --plan <id> for a finished one)');
+    for (const p of list) {
+      const ms = await plans.migrationsOf(p.planId);
+      const prog = planProgress(ms, p.batchSize, p.maxParallel);
+      console.log(`${p.planId} ${p.kind}${p.shardId ? ` ${p.shardId}` : ''} ${p.state}${p.pausedReason ? ` (${p.pausedReason})` : ''}: batch ${prog.batch + 1}/${prog.batches}, ${JSON.stringify(prog.counts)}`);
+      console.log(`  totals ${JSON.stringify(p.totals)}`);
+      if (id) for (const m of ms) console.log(`  ${m.migrationId} ${m.tenantId} ${m.sourceShard} -> ${m.targetShard} ${m.queued ? 'queued' : m.state}${m.error ? ` (${m.error.slice(0, 120)})` : ''}`);
+    }
+    return;
+  }
+  const id = need('plan');
+  if (cmd === 'start') return void console.log(JSON.stringify(await plans.start(id)));
+  if (cmd === 'pause') return void console.log(JSON.stringify(await plans.pause(id, arg('reason') ?? `operator ${operator}`)));
+  if (cmd === 'resume') return void console.log(JSON.stringify(await plans.resume(id)));
+  if (cmd === 'abort') {
+    const r = await plans.abort(id, operator, arg('reason') ?? 'operator abort');
+    return void console.log(`plan ${id} ABORTED: ${r.aborted} migrations aborted (their targets are cleaned by a worker), ${r.kept} already moved and kept`);
+  }
+  if (cmd === 'wait') {
+    const deadline = Date.now() + Number(arg('timeout-ms') ?? 3_600_000);
+    for (;;) {
+      const p = await plans.get(id);
+      if (p.state === 'DONE') return void console.log(`plan ${id} DONE ${JSON.stringify(p.totals)}`);
+      if (p.state === 'ABORTED' || Date.now() > deadline) throw new Error(`plan ${id} is ${p.state}${p.pausedReason ? ` (${p.pausedReason})` : ''}`);
+      await new Promise((r) => setTimeout(r, 1_000));
+    }
+  }
+  throw new Error('usage: shard-migrator rebalance add-shard|drain-shard --shard sN | rebalance | show | start|pause|resume|abort|wait --plan rb_...');
+}
+
 async function main() {
   const [group, cmd] = process.argv.slice(2);
   if (group === 'ring') return ringCommand(cmd);
   if (group === 'directory' && cmd === 'seed') return directorySeed();
   if (group === 'shards' && (cmd === 'show' || cmd === undefined)) return shardsShow();
   if (group === 'bootstrap') return bootstrap();
+  if (group === 'rebalance') return rebalanceCommand(cmd);
   if (group === 'keys' && cmd === 'reconcile') {
     if ((await keysReconcile()) > 0) process.exitCode = 2;
     return;
   }
-  throw new Error('usage: shard-migrator ring <show|add|remove|drain|move|activate|reweight|reset> | directory seed | shards show | bootstrap | keys reconcile  [--env dev|test] [--source directory|file]');
+  throw new Error('usage: shard-migrator ring <show|add|remove|drain|move|activate|reweight|reset> | directory seed | shards show | bootstrap | keys reconcile | rebalance <add-shard|drain-shard|rebalance|show|start|pause|resume|abort|wait>  [--env dev|test] [--source directory|file]');
 }
 
 main()

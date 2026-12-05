@@ -29,6 +29,12 @@
 //   SCHEMA_REGISTRY_URL     the config.changed schema (the directory flip announces kind=shard_map; default
 //                           http://localhost:8081)
 //   DEBUG_FAULTS / FAULTS   crash points migrator:*
+// Step 9 (S6-F9) the rebalancer (src/rebalancer.ts; one leader through the directory lease 'rebalancer'):
+//   REBALANCER              on (default) | off
+//   REBALANCE_TICK_MS       how often the leader looks at the open plans (default 2000)
+//   REBALANCE_LEASE_MS      its leader lease (default 15000)
+//   REBALANCE_GUARDS        off | JSON [{name, query, max}] replacing the default guard rails (DEFAULT_GUARDS)
+//   REBALANCE_GUARD_ON_ERROR  pause (default) | ignore: a guard query that fails
 // Step 7a (S6-F7) hot-tenant detection (src/hot-detector.ts; one leader through the directory's leader_lease):
 //   HOT_DETECT              on (default) | off
 //   HOT_DETECT_INTERVAL_MS  one rate reading and decision round (default 10000)
@@ -72,10 +78,69 @@ export interface MigratorConfig {
   safetyPeriodMs: number;
   verifyMaxRetries: number;
   verifyDiffBatch: number;
+  /** ABORTING: wait this long after deleting the target's rows, then delete again (a fenced-out writer's last write) */
+  abortSettleMs: number;
   schemaRegistryUrl: string;
   logEnabled: boolean;
   faults: FaultConfig;
   hot: HotDetectConfig;
+  rebalance: RebalanceConfig;
+}
+
+/** Step 9 (S6-F9): one guard rail of the rebalancer: a PromQL expression whose value must stay <= max. */
+export interface GuardRail {
+  name: string;
+  query: string;
+  max: number;
+}
+
+export interface RebalanceConfig {
+  enabled: boolean;
+  tickMs: number;
+  leaseMs: number;
+  prometheusUrl: string;
+  guards: GuardRail[];
+  /** Prometheus unreachable or the query failed: pause the plan (default) or go on */
+  guardOnError: 'pause' | 'ignore';
+}
+
+/**
+ * The default guard rails, checked before each batch: ingest p99 and 5xx ratio (job eventpulse-nodejs), the core
+ * replica's lag, tenant transaction p99 on the shards (step 8's ep_shard_tx_duration_seconds). An empty answer (no
+ * traffic, metric not there) passes.
+ */
+export const DEFAULT_GUARDS: GuardRail[] = [
+  { name: 'ingest_p99_s', query: 'histogram_quantile(0.99, sum by (le) (rate(ep_http_request_duration_seconds_bucket{job="eventpulse-nodejs"}[1m])))', max: 1 },
+  { name: 'ingest_error_ratio', query: 'sum(rate(ep_http_request_duration_seconds_count{job="eventpulse-nodejs", status=~"5.."}[1m])) / sum(rate(ep_http_request_duration_seconds_count{job="eventpulse-nodejs"}[1m]))', max: 0.05 },
+  { name: 'replica_lag_s', query: 'max(ep:pg_replica_lag_seconds)', max: 5 },
+  { name: 'shard_tx_p99_s', query: 'histogram_quantile(0.99, sum by (le) (rate(ep_shard_tx_duration_seconds_bucket{env=""}[1m])))', max: 0.5 },
+];
+
+/** REBALANCE_GUARDS: off | a JSON array of {name, query, max} (replaces the defaults) | unset = DEFAULT_GUARDS. */
+export function parseGuards(raw: string | undefined): GuardRail[] {
+  if (raw === undefined || raw.trim() === '') return DEFAULT_GUARDS;
+  if (raw.trim().toLowerCase() === 'off') return [];
+  let v: unknown;
+  try {
+    v = JSON.parse(raw);
+  } catch {
+    throw new Error('REBALANCE_GUARDS must be off or a JSON array of {name, query, max}');
+  }
+  if (!Array.isArray(v) || !v.every((g) => g && typeof g.name === 'string' && typeof g.query === 'string' && typeof g.max === 'number')) throw new Error('REBALANCE_GUARDS must be off or a JSON array of {name, query, max}');
+  return v as GuardRail[];
+}
+
+export function rebalanceConfigFromEnv(env: Record<string, string | undefined>): RebalanceConfig {
+  const onError = (env.REBALANCE_GUARD_ON_ERROR ?? 'pause').toLowerCase();
+  if (onError !== 'pause' && onError !== 'ignore') throw new Error(`REBALANCE_GUARD_ON_ERROR must be pause or ignore, got "${env.REBALANCE_GUARD_ON_ERROR}"`);
+  return {
+    enabled: envBool(env, 'REBALANCER', true),
+    tickMs: envInt(env, 'REBALANCE_TICK_MS', 2_000, 50),
+    leaseMs: envInt(env, 'REBALANCE_LEASE_MS', 15_000, 200),
+    prometheusUrl: env.PROMETHEUS_URL || 'http://localhost:9090',
+    guards: parseGuards(env.REBALANCE_GUARDS),
+    guardOnError: onError,
+  };
 }
 
 export const DEFAULT_HOT_PROM_QUERY = 'sum by (tenant) (rate(ep_ratelimit_requests_total{decision="allowed"}[30s]))';
@@ -146,9 +211,11 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     safetyPeriodMs: envInt(env, 'MIGRATION_SAFETY_PERIOD_MS', 3_600_000, 0),
     verifyMaxRetries: envInt(env, 'VERIFY_MAX_RETRIES', 3, 1),
     verifyDiffBatch: envInt(env, 'VERIFY_DIFF_BATCH', 5_000, 1),
+    abortSettleMs: envInt(env, 'ABORT_SETTLE_MS', 1_000, 0),
     schemaRegistryUrl: env.SCHEMA_REGISTRY_URL || 'http://localhost:8081',
     logEnabled: envBool(env, 'LOG_ENABLED', true),
     faults: loadFaultConfig(env),
     hot: hotDetectConfigFromEnv(env),
+    rebalance: rebalanceConfigFromEnv(env),
   };
 }

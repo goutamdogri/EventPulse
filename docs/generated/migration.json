@@ -1,5 +1,5 @@
 {
-  "measured_at": "2026-12-05T08:28:54.453Z",
+  "measured_at": "2026-12-05T13:27:06.580Z",
   "caveat": "one machine (all shards, PgBouncer, the migrator and the writers on one host); relative, not capacity",
   "copy": {
     "rows": 1511,
@@ -8,35 +8,35 @@
   },
   "writes_during_migration": {
     "writer": {
-      "inserts": 879,
-      "updates": 293,
-      "deletes": 175,
-      "during_copy_inserts": 486,
-      "p99_ms": 6.2
+      "inserts": 871,
+      "updates": 290,
+      "deletes": 174,
+      "during_copy_inserts": 497,
+      "p99_ms": 7.1
     },
     "neighbours_write_p99_ms": {
       "before": [
-        6.3,
-        5.8
+        3.4,
+        4.8
       ],
       "during": [
-        6.3,
-        5.6
+        6.7,
+        5.9
       ]
     }
   },
   "capture_off": {
-    "writer_inserts": 519,
-    "missing_on_target": 391,
-    "extra_on_target": 6,
+    "writer_inserts": 557,
+    "missing_on_target": 415,
+    "extra_on_target": 8,
     "by_table": {
       "tenant_config": {
         "missing": 1,
         "extra": 1
       },
       "alert_transitions": {
-        "missing": 390,
-        "extra": 5
+        "missing": 414,
+        "extra": 7
       }
     }
   }

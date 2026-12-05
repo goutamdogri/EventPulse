@@ -104,6 +104,17 @@ interface TableProgress {
   done: boolean;
 }
 
+/**
+ * Before a write to the target: the lease is still ours (a token-guarded heartbeat; LeaseLostError otherwise). A
+ * takeover (an operator abort, another worker) would otherwise be seen only at the next heartbeat tick (leaseMs / 3),
+ * and this worker could write to a target the new holder has just cleaned. What is left is the one write already
+ * in flight: ABORTING deletes the target's rows a second time after ABORT_SETTLE_MS for it.
+ */
+async function stillOurs(ctx: Ctx): Promise<void> {
+  ctx.check();
+  await ctx.store.heartbeat(ctx.m.migrationId, ctx.token, ctx.cfg.leaseMs);
+}
+
 export async function copying(ctx: Ctx): Promise<Migration> {
   const t0 = performance.now();
   const { m } = ctx;
@@ -119,6 +130,7 @@ export async function copying(ctx: Ctx): Promise<Migration> {
         const b0 = performance.now();
         const rows = await readBatch(c, t, m.tenantId, p.cursor, ctx.cfg.batch);
         if (rows.length > 0) {
+          await stillOurs(ctx);
           await withBypass(ctx.target, (tc) => upsertRows(tc, t, rows));
           ctx.faults.hit('migrator:mid-copy-batch', { rows: rows.length });
           p.cursor = pkOf(t, rows[rows.length - 1]);
@@ -175,6 +187,7 @@ export async function catchUpOnce(ctx: Ctx): Promise<{ applied: number; lag: num
     if (cur) ups.push({ t, row: cur });
     else dels.push({ t, pk });
   }
+  await stillOurs(ctx);
   await withBypass(target, async (c) => {
     for (const u of ups) await upsertRows(c, u.t, [u.row]); // parents first
     for (const d of dels.reverse()) await deleteKey(c, d.t, d.pk); // children first
@@ -228,6 +241,13 @@ export async function aborting(ctx: Ctx): Promise<Migration> {
   // step 6b: an abort during the cutover (before the flip) unfreezes the tenant
   await source.query("DELETE FROM tenant_fence WHERE tenant_id = $1 AND state = 'freezing' AND migration_id = $2", [m.tenantId, m.migrationId]);
   const deleted = await withBypass(target, (c) => deleteTenant(c, m.tenantId));
+  // the previous holder (fenced out by the abort's takeover) may have had one target write in flight: let it land,
+  // then delete again (stillOurs() stops it before any further write)
+  if (ctx.cfg.abortSettleMs > 0) {
+    await sleep(ctx.cfg.abortSettleMs);
+    const late = await withBypass(target, (c) => deleteTenant(c, m.tenantId));
+    for (const [t, n] of Object.entries(late)) deleted[t] = (deleted[t] ?? 0) + n;
+  }
   if (m.progress.old_target_fence_removed) {
     // the cutover had removed the target's old moved fence: put it back (the tenant stays on the source)
     await target.query("INSERT INTO tenant_fence (tenant_id, state, moved_to, epoch, migration_id) VALUES ($1, 'moved', $2, 0, $3) ON CONFLICT (tenant_id) DO NOTHING", [m.tenantId, m.sourceShard, m.migrationId]);

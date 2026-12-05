@@ -60,9 +60,12 @@ export class MigrationLab {
     return this.router.pool(shard, 'txn');
   }
 
-  /** A tenant placed on `shard` (test data: written straight into the directory) with rows in every tenant table. */
-  async seedTenant(shard: string, transitions = 1_000, prefix = 'mt'): Promise<string> {
-    const t = `${prefix}_${randomUUID().slice(0, 8)}`;
+  /**
+   * A tenant placed on `shard` (test data: written straight into the directory) with rows in every tenant table.
+   * Its id: `id`, or prefix_<random>.
+   */
+  async seedTenant(shard: string, transitions = 1_000, prefix = 'mt', id?: string): Promise<string> {
+    const t = id ?? `${prefix}_${randomUUID().slice(0, 8)}`;
     this.tenants.push(t);
     await this.dir.q("INSERT INTO tenant_placement (tenant_id, shard_id, epoch, status) VALUES ($1, $2, (SELECT epoch FROM shard_map_epoch), 'active')", [t, shard]);
     await this.router.refresh('manual');
@@ -297,7 +300,7 @@ export class MigrationLab {
   async cleanup() {
     await this.stopProcs();
     await this.dir.q("UPDATE tenant_migrations SET state = 'ABORTED' WHERE migration_id = ANY($1) AND state NOT IN ('DONE', 'ABORTED')", [this.migrations]).catch(() => undefined);
-    for (const s of ['s1', 's2', 's3']) {
+    for (const s of ['s1', 's2', 's3', 's4']) {
       const p = this.pool(s);
       for (const t of [...TENANT_TABLES].reverse()) await p.query(`DELETE FROM ${t.table} WHERE tenant_id = ANY($1)`, [this.tenants]).catch(() => undefined);
       await p.query('DELETE FROM migration_capture WHERE tenant_id = ANY($1)', [this.tenants]).catch(() => undefined);

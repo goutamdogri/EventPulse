@@ -8,18 +8,25 @@
 //   POST /migrations/:id/abort        { reason }   (ABORTING: a worker cleans the target)
 //   POST /migrations/:id/resume       clears the error, frees the lease
 //   GET  /hot-detector                step 7a: leader?, threshold, streaks, last run, recent decisions
+//   step 9 (S6-F9), rebalance plans (src/rebalancer.ts runs them on the leader):
+//   POST /rebalance/plans             { kind: add_shard | drain_shard | rebalance, shard_id?, batch_size?, max_parallel?,
+//                                       tenant_prefix?, start? (default true) }: the plan and its moves (201)
+//   GET  /rebalance/plans[?open=1]    | /rebalance/plans/:id (with its migrations and progress)
+//   POST /rebalance/plans/:id/(start|pause|resume|abort)   { reason? }
+//   GET  /rebalancer                  leader?, last tick, guard rails and their last values
 // POST needs Authorization: Bearer <MIGRATOR_ADMIN_KEY> when that is set.
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { FaultConfigError, FaultInjector } from '@eventpulse/fault-injector';
-import { DirectoryConflictError, IllegalTransitionError, MIGRATION_STATES, MigrationStore, NotPlacedError, ShardRouter, UnknownMigrationError, UnknownShardError, openDirectory } from '@eventpulse/shard-router';
-import type { MigrationState } from '@eventpulse/shard-router';
+import { DirectoryConflictError, IllegalTransitionError, MIGRATION_STATES, MigrationStore, NotPlacedError, OPEN_PLAN_STATES, PLAN_KINDS, RebalanceStore, ShardRouter, UnknownMigrationError, UnknownPlanError, UnknownShardError, openDirectory, planProgress } from '@eventpulse/shard-router';
+import type { MigrationState, PlanKind } from '@eventpulse/shard-router';
 import { ConfigChangedSerde, TOPIC_CONFIG_CHANGED } from '@eventpulse/outbox';
 import { RegistryClient } from '@eventpulse/schema';
 import { loadConfig } from './config.js';
 import { MigratorMetrics } from './metrics.js';
 import { Worker } from './worker.js';
+import { Rebalancer } from './rebalancer.js';
 import { HotDetectMetrics, HotDetector, PrometheusRateSource, RedisUsageRateSource } from './hot-detector.js';
 import type { RateSource } from './hot-detector.js';
 import { createRedis, redisConfigFromEnv } from '@eventpulse/redis';
@@ -58,6 +65,8 @@ if (cfg.hot.rateSource === 'redis') {
 } else {
   rateSource = new PrometheusRateSource(cfg.hot.prometheusUrl, cfg.hot.promQuery);
 }
+const plans = new RebalanceStore(directory);
+const rebalancer = new Rebalancer(cfg.rebalance, plans, directory, cfg.migratorId, metrics, log);
 const hotDetector = new HotDetector(cfg.hot, directory, rateSource, cfg.migratorId, new HotDetectMetrics(metrics.registry), log);
 
 function json(res: ServerResponse, status: number, body: unknown) {
@@ -80,7 +89,7 @@ function authorized(req: IncomingMessage): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 function errorStatus(e: unknown): number {
-  if (e instanceof UnknownMigrationError || e instanceof NotPlacedError || e instanceof UnknownShardError) return 404;
+  if (e instanceof UnknownMigrationError || e instanceof NotPlacedError || e instanceof UnknownShardError || e instanceof UnknownPlanError) return 404;
   if (e instanceof DirectoryConflictError || e instanceof IllegalTransitionError) return 409;
   return 500;
 }
@@ -105,6 +114,39 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return json(res, 200, { migrator: cfg.migratorId, slots: cfg.concurrency, running: Object.fromEntries(worker.running), only: cfg.only, config: { lease_ms: cfg.leaseMs, batch: cfg.batch, rows_per_s: cfg.rowsPerS, catchup_max_rows: cfg.catchupMaxRows, catchup_stable_ms: cfg.catchupStableMs, capture: cfg.capture, fencing: cfg.fencing, hold_at: cfg.holdAt, max_freeze_ms: cfg.maxFreezeMs, safety_period_ms: cfg.safetyPeriodMs, verify_max_retries: cfg.verifyMaxRetries, schema_ready: serde.ready }, faults: faults.describe() });
   }
   if (req.method === 'GET' && path === '/hot-detector') return json(res, 200, hotDetector.describe());
+  if (req.method === 'GET' && path === '/rebalancer') return json(res, 200, rebalancer.describe());
+  if (path === '/rebalance/plans' || path.startsWith('/rebalance/plans/')) {
+    try {
+      if (req.method === 'POST' && !authorized(req)) return json(res, 401, { message: 'missing or invalid MIGRATOR_ADMIN_KEY' });
+      const operator = String(req.headers['x-ep-operator'] ?? 'http');
+      if (req.method === 'POST' && path === '/rebalance/plans') {
+        const b = await readBody(req);
+        if (!(PLAN_KINDS as readonly string[]).includes(b.kind)) return json(res, 400, { message: `kind: ${PLAN_KINDS.join(' | ')}` });
+        const created = await plans.create({ kind: b.kind as PlanKind, shardId: b.shard_id, batchSize: b.batch_size, maxParallel: b.max_parallel, tenantPrefix: b.tenant_prefix ?? null, createdBy: operator, start: b.start !== false });
+        void rebalancer.tick();
+        return json(res, 201, { plan: created.plan, moves: created.outcome.moves, skipped: created.outcome.skipped });
+      }
+      if (req.method === 'GET' && path === '/rebalance/plans') return json(res, 200, { plans: await plans.list(url.searchParams.get('open') ? { states: OPEN_PLAN_STATES } : {}) });
+      const m = path.match(/^\/rebalance\/plans\/([^/]+)(\/(start|pause|resume|abort))?$/);
+      if (m && req.method === 'GET' && !m[3]) {
+        const plan = await plans.get(m[1]);
+        const ms = await plans.migrationsOf(m[1]);
+        return json(res, 200, { plan, progress: planProgress(ms, plan.batchSize, plan.maxParallel), migrations: ms.map((x) => ({ migration_id: x.migrationId, tenant_id: x.tenantId, from: x.sourceShard, to: x.targetShard, state: x.state, queued: x.queued, error: x.error })) });
+      }
+      if (m && req.method === 'POST' && m[3]) {
+        const b = await readBody(req);
+        let out: unknown;
+        if (m[3] === 'start') out = await plans.start(m[1]);
+        else if (m[3] === 'pause') out = await plans.pause(m[1], String(b.reason ?? `operator ${operator}`));
+        else if (m[3] === 'resume') out = await plans.resume(m[1]);
+        else out = await plans.abort(m[1], operator, String(b.reason ?? 'operator abort'));
+        void rebalancer.tick();
+        return json(res, 200, out);
+      }
+    } catch (e) {
+      return json(res, errorStatus(e), { message: (e as Error).message });
+    }
+  }
   if (path === '/debug/faults') {
     if (!faults.enabled) return json(res, 404, { message: 'fault injection is disabled' });
     try {
@@ -157,6 +199,7 @@ async function shutdown(signal: string) {
   server.close();
   await worker.stop();
   await hotDetector.stop();
+  await rebalancer.stop();
   usageRedis?.disconnect();
   await router.stop();
   await directory.o.pool.end().catch(() => undefined);
@@ -170,3 +213,4 @@ server.listen(cfg.port, '0.0.0.0', () => {
 });
 void router.start().then(() => worker.start());
 hotDetector.start();
+rebalancer.start();

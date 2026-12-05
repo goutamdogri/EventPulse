@@ -13,6 +13,13 @@
 //   ep_migration_cleanup_rows_deleted_total{table}   step 6b: the source's rows deleted after the safety period
 //   ep_migration_lease_lost_total                    a worker found its lease taken over (it stopped)
 //   ep_migration_handler_errors_total{state}         a handler failed (retried after MIGRATION_RETRY_MS)
+// Step 9 (S6-F9), the rebalancer (leader only):
+//   ep_rebalance_tenants{plan,state}                 a plan's tenants: queued | moving | moved | aborted
+//   ep_rebalance_rows_moved_total                    rows copied + changelog keys applied of the plans' moved tenants
+//   ep_rebalance_duration_seconds{scope}             scope plan (start -> DONE) | tenant (released -> directory flip)
+//   ep_rebalance_paused{plan,reason}                 1 while a plan is PAUSED (reason: operator text or guard:<name>)
+//   ep_rebalance_guard_value{guard}                  the last value of each guard rail (NaN = no data)
+//   ep_rebalancer_leader                             1 on the tenant-migrator holding the 'rebalancer' lease
 // The capture trigger's own overhead is measured offline (docs/generated/migration-capture.json): a trigger cannot
 // report to this process.
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from '@prometheus-io/client';
@@ -31,6 +38,12 @@ export class MigratorMetrics {
   readonly cutover: Counter<string>;
   readonly cleaned: Counter<string>;
   readonly handlerErrors: Counter<string>;
+  readonly rebalanceTenants: Gauge<string>;
+  readonly rebalanceRows: Counter<string>;
+  readonly rebalanceDuration: Histogram<string>;
+  readonly rebalancePaused: Gauge<string>;
+  readonly guardValue: Gauge<string>;
+  readonly rebalancerLeader: Gauge<string>;
 
   constructor() {
     collectDefaultMetrics({ register: this.registry });
@@ -46,6 +59,12 @@ export class MigratorMetrics {
     this.freeze = new Histogram({ name: 'ep_migration_freeze_seconds', help: 'Write freeze of a cutover: the freezing fence to the directory flip.', buckets: [0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10], registers });
     this.cutover = new Counter({ name: 'ep_migration_cutover_total', help: 'Cutover attempts by result (flipped | freeze_exceeded | final_mismatch).', labelNames: ['result'], registers });
     this.cleaned = new Counter({ name: 'ep_migration_cleanup_rows_deleted_total', help: 'Rows of moved tenants deleted on their old shard after the safety period, by table.', labelNames: ['table'], registers });
+    this.rebalanceTenants = new Gauge({ name: 'ep_rebalance_tenants', help: 'Tenants of an open or just finished rebalance plan by state: queued | moving | moved | aborted.', labelNames: ['plan', 'state'], registers });
+    this.rebalanceRows = new Counter({ name: 'ep_rebalance_rows_moved_total', help: 'Rows moved by rebalance plans (copied + changelog keys applied), counted when a tenant passes its cutover.', registers });
+    this.rebalanceDuration = new Histogram({ name: 'ep_rebalance_duration_seconds', help: 'Rebalance durations: scope plan (started -> DONE) | tenant (released -> directory flip).', labelNames: ['scope'], buckets: [0.5, 1, 2, 5, 10, 30, 60, 120, 300, 900, 1800, 3600, 7200], registers });
+    this.rebalancePaused = new Gauge({ name: 'ep_rebalance_paused', help: '1 while a rebalance plan is PAUSED, by reason (an operator text or guard:<name>).', labelNames: ['plan', 'reason'], registers });
+    this.guardValue = new Gauge({ name: 'ep_rebalance_guard_value', help: 'Last value of each rebalance guard rail (NaN: no data).', labelNames: ['guard'], registers });
+    this.rebalancerLeader = new Gauge({ name: 'ep_rebalancer_leader', help: '1 when this tenant-migrator holds the rebalancer lease.', registers });
     this.handlerErrors = new Counter({ name: 'ep_migration_handler_errors_total', help: 'Handler failures by state (retried after MIGRATION_RETRY_MS).', labelNames: ['state'], registers });
   }
 
