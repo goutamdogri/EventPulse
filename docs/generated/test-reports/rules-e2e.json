@@ -1,11 +1,11 @@
 {
   "suite": "rules-e2e",
-  "generatedAt": "2026-12-04T10:12:27.629Z",
-  "commit": "80a85134",
+  "generatedAt": "2026-12-05T16:33:07.960Z",
+  "commit": "dfc8a362",
   "dirty": true,
-  "sourceHash": "6069522a11b071c7c294008d78854e2b41715968950f815ff91bdc0bb552545b",
+  "sourceHash": "20ce72b7f24ed59877db6f895112fa768304c38abd1b8982f95632ea2f4ce2fd",
   "success": true,
-  "numTotalTests": 21,
+  "numTotalTests": 25,
   "tests": [
     {
       "file": "tests/rules/test/notifier.e2e-spec.ts",
@@ -90,6 +90,26 @@
     {
       "file": "tests/rules/test/rule-engine.e2e-spec.ts",
       "title": "rule engine (S5-F7) [G22.storm] alert storm: action rate 1/min -> the first action pending, the rest suppressed (recorded), one storm summary per minute",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/rule-engine.e2e-spec.ts",
+      "title": "rule engine (S5-F7) [G22.shards] S6-F5: crash between two shards' commits (two tenants on two shards): each shard ends with exactly its golden transitions",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/shard-routing.e2e-spec.ts",
+      "title": "tenant routing through every service (S6-F5 step 5c) placements: one tenant on each shard; its rows only there",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/shard-routing.e2e-spec.ts",
+      "title": "tenant routing through every service (S6-F5 step 5c) ingest-api and query-api: each shard's key authenticates (api_key_index -> shard), a revoked one stops",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/shard-routing.e2e-spec.ts",
+      "title": "tenant routing through every service (S6-F5 step 5c) rule-engine + relay over every shard + notifier: each tenant's golden transitions on its shard, its webhooks delivered",
       "status": "passed"
     },
     {

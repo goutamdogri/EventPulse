@@ -1,0 +1,371 @@
+{
+  "suite": "sharding-int",
+  "generatedAt": "2026-12-05T16:39:32.317Z",
+  "commit": "dfc8a362",
+  "dirty": true,
+  "sourceHash": "20ce72b7f24ed59877db6f895112fa768304c38abd1b8982f95632ea2f4ce2fd",
+  "success": true,
+  "numTotalTests": 72,
+  "tests": [
+    {
+      "file": "tests/sharding/test/migration-core.int-spec.ts",
+      "title": "migration store plan: PLANNED from the current placement; one active migration per tenant; bad targets refused",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/migration-core.int-spec.ts",
+      "title": "migration store transitions: guarded by the lease token, each with its history row; illegal edges refused",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/migration-core.int-spec.ts",
+      "title": "migration store lease takeover: the paused worker's token is dead (transition, progress, heartbeat all refused)",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/migration-core.int-spec.ts",
+      "title": "migration store two workers racing to claim: exactly one gets it",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/migration-core.int-spec.ts",
+      "title": "migration store operator abort fences the worker and leaves ABORTING; resume clears the error and the lease",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/migration-core.int-spec.ts",
+      "title": "change capture on a shard a captured tenant's writes land in the changelog in the same transaction; other tenants write nothing",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/migration-core.int-spec.ts",
+      "title": "change capture on a shard the registry and the shard agree: same primary keys, the capture and fence triggers on each, every tenant_id table classified",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/migration-core.int-spec.ts",
+      "title": "change capture on a shard trigger overhead: not captured (the fast path) vs captured vs no trigger at all (measured, recorded)",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/partitioning.int-spec.ts",
+      "title": "time partitioning (S6-F1) [G27.keys-in-constraints] every growing table is partitioned on every shard (and dlq_meta on core), with a DEFAULT partition and the key in every PK / UNIQUE",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/partitioning.int-spec.ts",
+      "title": "time partitioning (S6-F1) pruning: a query with the partition key reads one partition, without it every partition",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/partitioning.int-spec.ts",
+      "title": "time partitioning (S6-F1) [G27.transition-dedup] dedup unchanged: the same transition twice is one row (rule engine SQL), in its window's partition",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/partitioning.int-spec.ts",
+      "title": "time partitioning (S6-F1) [G27.action-dedup] dedup unchanged: one action is one action_log row however often it is attempted (notifier SQL), whatever the wall time",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/partitioning.int-spec.ts",
+      "title": "time partitioning (S6-F1) [G27.dlq-dedup] dedup unchanged: the same source record dead-lettered twice, a day apart, is one dlq_meta row (sink SQL)",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/partitioning.int-spec.ts",
+      "title": "time partitioning (S6-F1) [G27.default-partition] a period without a partition lands in the DEFAULT partition (writes never fail); sequences continue across the conversion",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/partitioning.int-spec.ts",
+      "title": "time partitioning (S6-F1) the relay's LOCK -> MARK marks the row it locked (created_at matched as exact text: a JS Date drops microseconds)",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/pgbouncer.int-spec.ts",
+      "title": "PgBouncer transaction pooling (S6-F3) a statement_timeout startup parameter is refused loudly (why packages/pg never sends one)",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/pgbouncer.int-spec.ts",
+      "title": "PgBouncer transaction pooling (S6-F3) transactions keep one server connection, commit and roll back normally; SET LOCAL ends with them",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/pgbouncer.int-spec.ts",
+      "title": "PgBouncer transaction pooling (S6-F3) 200 concurrent client transactions share at most pool_size + reserve server connections",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/pgbouncer.int-spec.ts",
+      "title": "PgBouncer transaction pooling (S6-F3) named (protocol-level) prepared statements work with max_prepared_statements > 0, break with 0",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/pgbouncer.int-spec.ts",
+      "title": "PgBouncer transaction pooling (S6-F3) a session SET leaks to the next client of the same server connection; SET LOCAL does not",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/pgbouncer.int-spec.ts",
+      "title": "PgBouncer transaction pooling (S6-F3) a session advisory lock taken through the transaction pool is not owned by the client (why the session pool exists)",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/pgbouncer.int-spec.ts",
+      "title": "PgBouncer transaction pooling (S6-F3) through the session pool the lock belongs to the client, and is released when the client goes away (DISCARD ALL)",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/pgbouncer.int-spec.ts",
+      "title": "PgBouncer transaction pooling (S6-F3) LISTEN on the session pool receives a NOTIFY committed through the transaction pool",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/pgbouncer.int-spec.ts",
+      "title": "PgBouncer transaction pooling (S6-F3) a client idle inside a transaction is disconnected after idle_transaction_timeout (it pinned a server connection)",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/read-routing.int-spec.ts",
+      "title": "ReadRouter against the core replica (S6-F2) [G26.lag-and-min-version] under lag: tolerant reads see the stale row while lag <= the limit, the primary above it; min version forces the primary",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/read-routing.int-spec.ts",
+      "title": "ReadRouter against the core replica (S6-F2) [G26.replica-down] a replica that cannot be reached: probe_down, every tolerant read on the primary",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/redis-ring.int-spec.ts",
+      "title": "limiter ring: placement spreads tenants over the three nodes per the ring; all keys of a tenant on its node",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/redis-ring.int-spec.ts",
+      "title": "limiter ring: placement the lease limiter takes from the same bucket, on the same node",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/redis-ring.int-spec.ts",
+      "title": "limiter ring: adding redis-rl-4 under limited traffic [G31.immediate] immediate: a moved tenant gets at most one extra burst (a full bucket), counted as a state reset",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/redis-ring.int-spec.ts",
+      "title": "limiter ring: adding redis-rl-4 under limited traffic [G31.dual-read] dual-read: the bucket moves with the tenant: no over-admission, old copies deleted",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/redis-ring.int-spec.ts",
+      "title": "limiter ring: adding redis-rl-4 under limited traffic [G31.stale-epoch] dual-read: a process still on the old epoch over-admits only what it serves before it catches up",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/redis-ring.int-spec.ts",
+      "title": "limiter ring: draining a node [G31.drain] drain + mover: the node ends empty, every bucket kept on its new owner, live traffic consistent",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/redis-ring.int-spec.ts",
+      "title": "cache ring entries, version guards and leases spread over the nodes, each entry with its guard",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/redis-ring.int-spec.ts",
+      "title": "cache ring immediate: adding redis-cache-3: origin loads bounded, concurrency under the cap",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/redis-ring.int-spec.ts",
+      "title": "cache ring dual-read: adding redis-cache-3: origin loads bounded, concurrency under the cap",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/redis-ring.int-spec.ts",
+      "title": "cache ring dual-read: removing a node: its keys are read from it during the window, then the node can go",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/redis-ring.int-spec.ts",
+      "title": "cache ring [G31.cache-invalidation] an invalidation in the window deletes on both owners; nothing stale is served or repopulated after it",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/redis-ring.int-spec.ts",
+      "title": "a ring node cut (Toxiproxy) only the tenants of the cut node fall back; the others keep exact Redis decisions",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/redis-ring.int-spec.ts",
+      "title": "membership from the rings file the follower applies a newer epoch, ignores a bad edit, and keeps routing",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/replica.int-spec.ts",
+      "title": "core read replica (S6-F2) streams from the primary through its slot; PgBouncer <db>_ro reaches the standby",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/replica.int-spec.ts",
+      "title": "core read replica (S6-F2) a write committed on the primary appears on the replica",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/replica.int-spec.ts",
+      "title": "core read replica (S6-F2) the replica cannot be written to",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/replica.int-spec.ts",
+      "title": "core read replica (S6-F2) paused replay: the replica falls behind; the app probe, the exporter and the Prometheus lag rule all show it; resume catches up",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/replica.int-spec.ts",
+      "title": "core read replica (S6-F2) the probe refuses a primary behind the replica URL (what it sees right after a failover)",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/routing.int-spec.ts",
+      "title": "placement the ring places 60 new tenants over s1..s3 (each at least 18 %), none on the spare s4",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/routing.int-spec.ts",
+      "title": "every admin endpoint on every shard s1: config, limits, endpoints, rules, API keys, alerts, usage; rows on that shard only",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/routing.int-spec.ts",
+      "title": "every admin endpoint on every shard s2: config, limits, endpoints, rules, API keys, alerts, usage; rows on that shard only",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/routing.int-spec.ts",
+      "title": "every admin endpoint on every shard s3: config, limits, endpoints, rules, API keys, alerts, usage; rows on that shard only",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/routing.int-spec.ts",
+      "title": "every admin endpoint on every shard unknown tenant (no placement): 404",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/routing.int-spec.ts",
+      "title": "the relay over every shard a config change of a tenant on s2 reaches an invalidation consumer; a cut shard does not stop the others",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/routing.int-spec.ts",
+      "title": "scatter-gather one shard slowed: partial = the others within the timeout + X-EP-Partial; all-or-error = 503; the gather ~ the slowest shard",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/salting.int-spec.ts",
+      "title": "the hot list in the directory a manual salting is one directory change: epoch bump, audit row, config.changed kind=hot_list",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/salting.int-spec.ts",
+      "title": "the hot list in the directory the detector (source auto) never overrides nor removes a manual entry; an operator turns auto into manual",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/salting.int-spec.ts",
+      "title": "the hot list in the directory K must be 1, 2, 4, 8, 16 or 32 (refused before anything is written)",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/salting.int-spec.ts",
+      "title": "admin-api PUT / GET / DELETE /v1/admin/tenants/:id/salting and GET /v1/admin/hot-tenants",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/salting.int-spec.ts",
+      "title": "the producer flagged hot (K=8): both nodes converge; events keyed tenant:bucket, uniform over the buckets, spread over partitions",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/salting.int-spec.ts",
+      "title": "the producer a retry of the same event_id lands on the same key and partition",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/salting.int-spec.ts",
+      "title": "the producer unflagged: both nodes converge and the tenant is back on one key, one partition, no salt headers",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/salting.int-spec.ts",
+      "title": "automatic detection one leader; salts a flooding tenant within HOT_DETECT_FOR intervals, keeps it between half and the threshold, unsalts below half",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/schema-parity.int-spec.ts",
+      "title": "shard schema parity (test databases) every shard has applied the same shard migrations",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/schema-parity.int-spec.ts",
+      "title": "shard schema parity (test databases) every tenant table exists on every shard and is identical",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/schema-parity.int-spec.ts",
+      "title": "shard schema parity (test databases) detects a difference (the check is not vacuous)",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/shard-directory.int-spec.ts",
+      "title": "directory changes a placement commits with the epoch bump, an audit row and a config.changed kind=shard_map outbox row",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/shard-directory.int-spec.ts",
+      "title": "directory changes two routers placing the same new tenants at once: one row each, both agree, one bump per tenant",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/shard-directory.int-spec.ts",
+      "title": "directory changes an override is honoured for a new tenant and never moves a placed one",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/shard-directory.int-spec.ts",
+      "title": "directory changes withTenantTx runs on the tenant's shard (through PgBouncer, the service's credentials)",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/shard-directory.int-spec.ts",
+      "title": "map propagation [G32.convergence] every router reaches the new epoch through relay -> config.changed -> onDirectory (measured); a router without the event converges by its poll",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/shard-directory.int-spec.ts",
+      "title": "directory down (Toxiproxy pg-directory) [G32.cached-routing] placed tenants keep routing from cache; new placements fail; the map age grows",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/shard-directory.int-spec.ts",
+      "title": "admin endpoints shards, map, tenant creation and placement",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/shard-directory.int-spec.ts",
+      "title": "admin endpoints pin a placed tenant elsewhere: 202 planned move, nothing moved; unpin",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/shard-directory.int-spec.ts",
+      "title": "admin endpoints register a shard (spare), change its weight, retire it; DSNs with a password refused; audit kept",
+      "status": "passed"
+    },
+    {
+      "file": "tests/sharding/test/shard-directory.int-spec.ts",
+      "title": "admin endpoints [G32.create-503] directory down: tenant creation answers 503 directory_unavailable, nothing is created",
+      "status": "passed"
+    }
+  ]
+}

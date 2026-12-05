@@ -40,7 +40,7 @@ function relations(plan: any): string[] {
 }
 
 describe('time partitioning (S6-F1)', () => {
-  it('every growing table is partitioned on every shard (and dlq_meta on core), with a DEFAULT partition and the key in every PK / UNIQUE', async () => {
+  it('[G27.keys-in-constraints] every growing table is partitioned on every shard (and dlq_meta on core), with a DEFAULT partition and the key in every PK / UNIQUE', async () => {
     const check = async (url: string, table: string, key: string) =>
       withClient(url, async (c) => {
         const rel = await c.query("SELECT relkind, pg_get_partkeydef(oid) AS pk FROM pg_class WHERE oid = to_regclass($1)", [table]);
@@ -68,7 +68,7 @@ describe('time partitioning (S6-F1)', () => {
     });
   });
 
-  it('dedup unchanged: the same transition twice is one row (rule engine SQL), in its window\'s partition', async () => {
+  it('[G27.transition-dedup] dedup unchanged: the same transition twice is one row (rule engine SQL), in its window\'s partition', async () => {
     await withClient(core, async (c) => {
       const ins = `INSERT INTO alert_transitions (rule_id, alert_id, seq, transition, tenant_id, window_start, window_end, value, threshold, reason)
                    VALUES ($1, $2, 1, 'FIRING', 'part-test', $3, $4, 1, 1, null) ON CONFLICT DO NOTHING`;
@@ -84,7 +84,7 @@ describe('time partitioning (S6-F1)', () => {
     });
   });
 
-  it('dedup unchanged: one action is one action_log row however often it is attempted (notifier SQL), whatever the wall time', async () => {
+  it('[G27.action-dedup] dedup unchanged: one action is one action_log row however often it is attempted (notifier SQL), whatever the wall time', async () => {
     await withClient(core, async (c) => {
       // the notifier's beginAttempt: the partition key is the action's window start, not now()
       const begin = `INSERT INTO action_log (idempotency_key, window_start, action_id, endpoint_id, tenant_id, status, attempts, first_attempt_at)
@@ -105,7 +105,7 @@ describe('time partitioning (S6-F1)', () => {
     });
   });
 
-  it('dedup unchanged: the same source record dead-lettered twice, a day apart, is one dlq_meta row (sink SQL)', async () => {
+  it('[G27.dlq-dedup] dedup unchanged: the same source record dead-lettered twice, a day apart, is one dlq_meta row (sink SQL)', async () => {
     const ctx = { sourceTopic: 'part-test.raw', groupId: 'g' };
     const letter = { raw: { partition: 3, offset: '987654', timestamp: String(Date.parse('2026-12-02T08:00:00Z')), key: null, value: Buffer.from('x') }, errorClass: 'PERMANENT_RECORD' as const, errorCode: 'c', errorMessage: 'm', attempts: 0 };
     const published = (failedAt: Date, dlqOffset: string) => [{ letter, origin: originOf(letter as never, ctx, failedAt), failedTopic: 'part-test.raw', dlqTopic: 'part-test.dlq', dlqPartition: 0, dlqOffset, failedAt }];
@@ -122,7 +122,7 @@ describe('time partitioning (S6-F1)', () => {
     });
   });
 
-  it('a period without a partition lands in the DEFAULT partition (writes never fail); sequences continue across the conversion', async () => {
+  it('[G27.default-partition] a period without a partition lands in the DEFAULT partition (writes never fail); sequences continue across the conversion', async () => {
     await withClient(core, async (c) => {
       try {
         await c.query(`INSERT INTO alert_transitions (rule_id, alert_id, seq, transition, tenant_id, window_start, window_end) VALUES ('r_part_far', 'r_part_far:1', 1, 'FIRING', 'part-test', '2031-01-01', '2031-01-01 00:01')`);

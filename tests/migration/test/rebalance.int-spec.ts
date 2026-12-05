@@ -129,7 +129,7 @@ afterAll(async () => {
 }, 120_000);
 
 describe('rebalance plans', () => {
-  it('add-shard s4: exactly the tenants the candidate ring gives to s4 move (~1/4), nobody else; s4 becomes active', async () => {
+  it('[G33.add-shard] add-shard s4: exactly the tenants the candidate ring gives to s4 move (~1/4), nobody else; s4 becomes active', async () => {
     await startMigrator();
     const shards = await lab.dir.shards();
     const candidate = ringOf([...shards.filter((s) => s.state === 'active'), shards.find((s) => s.shardId === 's4')!])!;
@@ -150,7 +150,7 @@ describe('rebalance plans', () => {
     expect(await authoritative()).toEqual([]);
   }, 300_000);
 
-  it('drain-shard s4 survives a SIGKILL of the migrator midway: restarted, it finishes; s4 empty and retired', async () => {
+  it('[G33.interruption] drain-shard s4 survives a SIGKILL of the migrator midway: restarted, it finishes; s4 empty and retired', async () => {
     const onS4 = (await Promise.all(tenants.map(async (t) => ((await lab.placement(t)) === 's4' ? t : null)))).filter((t): t is string => t !== null);
     expect(onS4.length).toBeGreaterThan(1);
     const { plan, outcome } = await plans.create({ kind: 'drain_shard', shardId: 's4', batchSize: 1, maxParallel: 1, tenantPrefix: PREFIX, createdBy: 'it-rebalance' });
@@ -212,7 +212,7 @@ describe('rebalance plans', () => {
       return j.data.result.length ? Number(j.data.result[0].value[1]) : null;
     };
 
-    it('a guard over its bound pauses the plan before its first batch; latency gone and resumed, it releases; aborted, nothing moved', async () => {
+    it('[G33.guard-rail] a guard over its bound pauses the plan before its first batch; latency gone and resumed, it releases; aborted, nothing moved', async () => {
       await stopMigrator();
       await startMigrator({ REBALANCE_GUARDS: JSON.stringify([{ name: 'test_tx_p99_s', query: GUARD, max: 0.2 }]) });
       for (const until = Date.now() + 30_000; ((await promValue(GUARD)) ?? 0) <= 0.2; await sleep(500)) {
@@ -240,7 +240,7 @@ describe('rebalance plans', () => {
       await stopMigrator();
     }, 180_000);
 
-    it('abort midway: every tenant on exactly one authoritative shard (directory and all shards agree); moved ones kept', async () => {
+    it('[G33.abort] abort midway: every tenant on exactly one authoritative shard (directory and all shards agree); moved ones kept', async () => {
       await startMigrator();
       await setShard('s4', 'spare');
       const { plan, outcome } = await plans.create({ kind: 'add_shard', shardId: 's4', batchSize: 1, maxParallel: 1, tenantPrefix: PREFIX, createdBy: 'it-rebalance' });

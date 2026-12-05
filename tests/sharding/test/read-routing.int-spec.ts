@@ -46,7 +46,7 @@ function reads(maxLagMs: number, replicaUrl = REPLICA) {
 const write = async (tag: string) => one<{ v: number }>(PRIMARY, 'UPDATE replication_heartbeat SET writer = $1, ts = clock_timestamp() WHERE id = 1 RETURNING extract(epoch FROM ts)::float8 AS v', [tag]);
 
 describe('ReadRouter against the core replica (S6-F2)', () => {
-  it('under lag: tolerant reads see the stale row while lag <= the limit, the primary above it; min version forces the primary', async () => {
+  it('[G26.lag-and-min-version] under lag: tolerant reads see the stale row while lag <= the limit, the primary above it; min version forces the primary', async () => {
     const lenient = reads(60_000);
     const strict = reads(1_500);
     try {
@@ -93,7 +93,7 @@ describe('ReadRouter against the core replica (S6-F2)', () => {
     }
   });
 
-  it('a replica that cannot be reached: probe_down, every tolerant read on the primary', async () => {
+  it('[G26.replica-down] a replica that cannot be reached: probe_down, every tolerant read on the primary', async () => {
     const broken = reads(60_000, `postgres://${cred}@localhost:6432/no_such_db_ro`);
     try {
       await sleep(500);

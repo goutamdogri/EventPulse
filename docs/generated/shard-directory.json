@@ -1,17 +1,17 @@
 {
-  "measured_at": "2026-12-05T09:14:33.426Z",
+  "measured_at": "2026-12-05T16:39:05.961Z",
   "what": "directory change committed -> every router on the new map epoch (5 rounds, 3 routers with a config.changed consumer; 1 router with only the poll)",
   "path": "directory tx -> outbox -> relay (RELAY_POLL_MS 100, LISTEN) -> Kafka -> ConfigInvalidator.onDirectory -> ShardRouter.onEvent -> loadMap",
   "event_ms": {
-    "min": 25,
-    "median": 35,
-    "max": 39
+    "min": 28,
+    "median": 36,
+    "max": 43
   },
   "poll_only_ms": {
     "poll_ms": 300,
-    "min": 99,
-    "median": 296,
-    "max": 308
+    "min": 103,
+    "median": 299,
+    "max": 315
   },
   "caveat": "one machine (Kafka, Postgres, PgBouncer and the test on one host); relative, not capacity"
 }

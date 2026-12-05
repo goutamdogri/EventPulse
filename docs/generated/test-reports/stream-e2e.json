@@ -1,11 +1,11 @@
 {
   "suite": "stream-e2e",
-  "generatedAt": "2026-12-04T09:41:45.315Z",
-  "commit": "80a85134",
+  "generatedAt": "2026-12-05T15:58:30.741Z",
+  "commit": "dfc8a362",
   "dirty": true,
-  "sourceHash": "6069522a11b071c7c294008d78854e2b41715968950f815ff91bdc0bb552545b",
+  "sourceHash": "20ce72b7f24ed59877db6f895112fa768304c38abd1b8982f95632ea2f4ce2fd",
   "success": true,
-  "numTotalTests": 44,
+  "numTotalTests": 52,
   "tests": [
     {
       "file": "tests/stream/test/backfill.e2e-spec.ts",
@@ -63,6 +63,31 @@
       "status": "passed"
     },
     {
+      "file": "tests/stream/test/golden-salted.e2e-spec.ts",
+      "title": "[G30.golden-salted] golden log with a hot tenant at 80 %, salted over K buckets K = 0 (0 = unsalted, the baseline): Path B equals the reference; Path A and the rule transitions equal the unsalted run",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/golden-salted.e2e-spec.ts",
+      "title": "[G30.golden-salted] golden log with a hot tenant at 80 %, salted over K buckets K = 1 (0 = unsalted, the baseline): Path B equals the reference; Path A and the rule transitions equal the unsalted run",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/golden-salted.e2e-spec.ts",
+      "title": "[G30.golden-salted] golden log with a hot tenant at 80 %, salted over K buckets K = 4 (0 = unsalted, the baseline): Path B equals the reference; Path A and the rule transitions equal the unsalted run",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/golden-salted.e2e-spec.ts",
+      "title": "[G30.golden-salted] golden log with a hot tenant at 80 %, salted over K buckets K = 8 (0 = unsalted, the baseline): Path B equals the reference; Path A and the rule transitions equal the unsalted run",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/golden-salted.e2e-spec.ts",
+      "title": "[G30.golden-salted] golden log with a hot tenant at 80 %, salted over K buckets K = 16 (0 = unsalted, the baseline): Path B equals the reference; Path A and the rule transitions equal the unsalted run",
+      "status": "passed"
+    },
+    {
       "file": "tests/stream/test/golden.e2e-spec.ts",
       "title": "golden log: processor state equals the SQL reference over events_raw [G11.golden] fixtures/golden-1.ndjson: 1m, 1h and 5m sliding, every tenant, exactly",
       "status": "passed"
@@ -105,6 +130,21 @@
     {
       "file": "tests/stream/test/late.e2e-spec.ts",
       "title": "more than one processor in a group WITHOUT checkpoints (no watermark sharing) each instance warns that its watermark ignores the partitions it does not own",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/ordering-salted.e2e-spec.ts",
+      "title": "[G30.ordering] ordering with salting K = 1: per-bucket order kept; across buckets lost when K > 1",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/ordering-salted.e2e-spec.ts",
+      "title": "[G30.ordering] ordering with salting K = 4: per-bucket order kept; across buckets lost when K > 1",
+      "status": "passed"
+    },
+    {
+      "file": "tests/stream/test/ordering-salted.e2e-spec.ts",
+      "title": "[G30.ordering] ordering with salting K = 8: per-bucket order kept; across buckets lost when K > 1",
       "status": "passed"
     },
     {

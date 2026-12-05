@@ -52,10 +52,14 @@ x-pg-small: &pg-small
 # Stage 6 (step 0): one node of a client-side Redis ring (packages/redis-ring, step 5a). Independent instances, no
 # Redis Cluster, no replication: the ring IS the routing. Port N inside and outside (like redis-cache), so the same
 # address works from the host and from the network. Tests use database 15.
+# cpus 1 (was 0.25 in step 0): a tenant's limiter keys all live on ONE node (hash tag), so a flooding tenant puts its
+# whole decision rate on it. At 0.25 the CFS quota throttled that node for most of every 100 ms period: limiter calls
+# missed their 5 ms budget and fell back to the local policy, admitting ~70 requests over the bound per flood (found
+# by the Stage 6 close-out's isolation run, G19 / G25). The same quota as ep-main, which held the limiter in Stage 5.
 x-redis-ring-node: &redis-ring-node
   image: redis:7.4.2-alpine
   cpuset: *postgres-cpus
-  cpus: 0.25
+  cpus: 1
   mem_limit: 192m
   restart: unless-stopped
 

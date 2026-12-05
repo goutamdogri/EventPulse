@@ -1,7 +1,7 @@
 # Architecture decision records
 
 One file per decision: context, options, decision, consequences. Stage 5 (rate limits, config cache, rule engine,
-notifier, webhook security) added 0014 to 0020. The same index, with the
+notifier, webhook security) added 0014 to 0020; Stage 6 (the data layer) 0021 to 0027. The same index, with the
 design docs around it, is in [docs/README.md](../README.md).
 
 | ADR | Decision |
@@ -32,3 +32,4 @@ design docs around it, is in [docs/README.md](../README.md).
 | [0024](0024-shard-directory-and-placement.md) | Shard directory of explicit placements; the ring places only new tenants; overrides are desired placements that never redirect traffic; epoch + audit + outbox per change; directory down = control plane down only |
 | [0025](0025-tenant-migration-and-fencing.md) | Tenant moves by change capture in the source (trigger + changelog queue), SQL checksum verification, a short write freeze at cutover, storage-level fences (EP001 moved / EP002 frozen) that make stale routers fail loudly and correct themselves; safety period before the old copy is deleted |
 | [0026](0026-kafka-hot-partition-mitigation.md) | Hot tenants salted at the producer (`tenant:bucket`, murmur3(event_id) mod K) from a directory hot list (auto + manual); windows merged from per-partition partials; the processor stamps its published watermark so no partial arrives after its window closes |
+| [0027](0027-what-we-did-not-shard-and-why.md) | What Stage 6 did not shard (ClickHouse, Kafka beyond partitions, processor state, the directory) and when each sharded mechanism would be worth it in production |

@@ -152,7 +152,7 @@ describe('limiter ring: adding redis-rl-4 under limited traffic', () => {
     return { r, moved, extra, extraStayed, metrics };
   }
 
-  it('immediate: a moved tenant gets at most one extra burst (a full bucket), counted as a state reset', async () => {
+  it('[G31.immediate] immediate: a moved tenant gets at most one extra burst (a full bucket), counted as a state reset', async () => {
     const { moved, extra, extraStayed, metrics } = await addUnderTraffic('immediate');
     expect(Math.max(...extra)).toBeLessThanOrEqual(SPEC.burst);
     expect(extra.filter((x) => x === SPEC.burst).length).toBe(moved.length); // the reset is real, and bounded
@@ -161,7 +161,7 @@ describe('limiter ring: adding redis-rl-4 under limited traffic', () => {
     expect(text.values.find((v) => v.labels.reason === 'moved_no_state')?.value).toBe(moved.length);
   });
 
-  it('dual-read: the bucket moves with the tenant: no over-admission, old copies deleted', async () => {
+  it('[G31.dual-read] dual-read: the bucket moves with the tenant: no over-admission, old copies deleted', async () => {
     const { moved, extra, extraStayed, metrics } = await addUnderTraffic('dual-read');
     expect(Math.max(...extra)).toBe(0);
     expect(extraStayed.every((x) => x === 0)).toBe(true);
@@ -174,7 +174,7 @@ describe('limiter ring: adding redis-rl-4 under limited traffic', () => {
     }
   });
 
-  it('dual-read: a process still on the old epoch over-admits only what it serves before it catches up', async () => {
+  it('[G31.stale-epoch] dual-read: a process still on the old epoch over-admits only what it serves before it catches up', async () => {
     const a = await ring(LIMITER3, 'dual-read');
     const b = await ring(LIMITER3, 'dual-read'); // a second process, behind by one poll
     const la = new RedisLimiter('token', a);
@@ -199,7 +199,7 @@ describe('limiter ring: adding redis-rl-4 under limited traffic', () => {
 });
 
 describe('limiter ring: draining a node', () => {
-  it('drain + mover: the node ends empty, every bucket kept on its new owner, live traffic consistent', async () => {
+  it('[G31.drain] drain + mover: the node ends empty, every bucket kept on its new owner, live traffic consistent', async () => {
     const r = await ring(LIMITER3, 'drain');
     const lim = new RedisLimiter('token', r);
     const ts = tenants(400, 'dr');
@@ -290,7 +290,7 @@ describe('cache ring', () => {
     expect(on3.length).toBeGreaterThan(50);
   });
 
-  it('an invalidation in the window deletes on both owners; nothing stale is served or repopulated after it', async () => {
+  it('[G31.cache-invalidation] an invalidation in the window deletes on both owners; nothing stale is served or repopulated after it', async () => {
     const version = { v: 1 };
     const r = await ring(CACHE2, 'dual-read');
     const oldEpoch = await ring(CACHE2, 'dual-read'); // a process that has not applied the change yet

@@ -25,7 +25,7 @@ import { dirname, resolve } from 'node:path';
 import pg from 'pg';
 import { ConfigChangedSerde } from '@eventpulse/outbox';
 import { RegistryClient } from '@eventpulse/schema';
-import { RebalanceStore, TENANT_TABLES, newMigrationId, openDirectory } from '@eventpulse/shard-router';
+import { RebalanceStore, ShardRouter, TENANT_TABLES, newMigrationId, openDirectory } from '@eventpulse/shard-router';
 import type { DirectoryStore, Migration, RebalancePlan } from '@eventpulse/shard-router';
 
 const ROOT = resolve(import.meta.dirname, '../../..');
@@ -189,19 +189,13 @@ async function main() {
   await serde.init();
   const dir: DirectoryStore = openDirectory({ url: DIRECTORY, name: 'rebalance-report', max: 3, encode: (e) => serde.encode(e) });
   const plans = new RebalanceStore(dir);
-  const shardPools = new Map<string, pg.Pool>();
-  const shardPool = async (id: string) => {
-    let p = shardPools.get(id);
-    if (!p) {
-      const s = (await dir.shards()).find((x) => x.shardId === id)!;
-      const u = new URL(s.dsnTxn);
-      u.username = encodeURIComponent(user!);
-      u.password = encodeURIComponent(pass!);
-      shardPools.set(id, (p = new pg.Pool({ connectionString: u.toString(), max: 4 })));
-    }
-    return p;
+  // the shards' pools through the shard router (the registry's DSNs, this tool's credentials)
+  const router = new ShardRouter({ directory: dir, service: 'rebalance-report', credentialsFrom: CORE, pollMs: 0, poolMax: 4 });
+  await router.start();
+  const shardPool = async (id: string): Promise<pg.Pool> => {
+    await router.refresh('manual').catch(() => undefined); // a shard registered after the start
+    return router.pool(id, 'txn');
   };
-
   const left = await removeReportTenants(dir, shardPool);
   if (left) log(`removed ${left} tenants left by an interrupted earlier run`);
   // preflight: one plan at a time, the spare really spare
@@ -373,7 +367,7 @@ async function main() {
   for (const p of procs) await stopProc(p);
   if (!KEEP) log(`removed the ${await removeReportTenants(dir, shardPool)} tenants (--keep to keep them)`);
   if ((await dir.shards()).find((s) => s.shardId === SPARE)?.state !== 'spare') await dir.updateShard(SPARE, { state: 'spare' }, 'rebalance-report');
-  for (const p of shardPools.values()) await p.end();
+  await router.stop();
   await dir.o.pool.end();
 }
 

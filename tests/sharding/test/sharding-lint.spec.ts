@@ -37,6 +37,7 @@ const REVIEWED: Record<string, string> = {
   'services/rule-engine/src/sharded-store.ts': 'one RuleStore per shard pool, rows kept on their placement',
   'services/rule-engine/src/store.ts': 'RuleStore on ONE database: a shard pool (ShardedRuleStore) or the single-database mode',
   'tools/shard-migrator/src/cli.ts': 'bootstrap / keys reconcile: each shard pool of the registry',
+  'tools/rebalance-report/src/cli.ts': 'measured rebalance (dev, its own rbm_* tenants): seeds and removes them on their placement shard and reads row sizes there, through ShardRouter.pool',
 };
 
 function walk(dir: string, out: string[] = []): string[] {

@@ -30,6 +30,9 @@ const ALLOWED: Record<string, string> = {
   // Stage 6: the core database is also tenant shard s1, so it carries the shard migration set's history too.
   shard_pgmigrations: 'S6 step 0: node-pg-migrate history of db/shard-migrations (tools/pg-migrate, every shard)',
   replication_heartbeat: 'S6-F2: one row rewritten every second on the primary; replica staleness = now() - ts (packages/pg)',
+  migration_capture: 'S6-F6: tenants whose changes are being captured during a migration (shard migrations, every shard)',
+  migration_changelog: 'S6-F6: keys changed during a migration, replayed by the catch-up then deleted (every shard)',
+  tenant_fence: 'S6-F6: freezing / moved fences of migrated tenants (EP001 / EP002 triggers, every shard)',
 };
 
 describe('S4-F9 storage inventory (Postgres)', () => {

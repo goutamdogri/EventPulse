@@ -30,7 +30,7 @@ afterAll(async () => {
 });
 
 describe('copy', () => {
-  it('a tenant with rows in every tenant table: target identical, row by row; PLANNED -> COPYING -> DUAL_WRITE recorded', async () => {
+  it('[G28.copy] a tenant with rows in every tenant table: target identical, row by row; PLANNED -> COPYING -> DUAL_WRITE recorded', async () => {
     const t = await lab.seedTenant('s2', 1_500);
     const before = await lab.snapshot('s2', t);
     expect(Object.values(before).every((rows) => rows.length > 0)).toBe(true); // every table has rows
@@ -51,7 +51,7 @@ describe('copy', () => {
 });
 
 describe('writes during the migration', () => {
-  it('a writer during COPYING and DUAL_WRITE: after the catch-up, target = source; neighbours keep writing', async () => {
+  it('[G28.writes-during] a writer during COPYING and DUAL_WRITE: after the catch-up, target = source; neighbours keep writing', async () => {
     const t = await lab.seedTenant('s2', 3_000);
     const n2 = await lab.seedTenant('s2', 10, 'nb');
     const n3 = await lab.seedTenant('s3', 10, 'nb');
@@ -101,7 +101,7 @@ describe('crash points', () => {
     ['migrator:after-capture-before-state', '1'],
     ['migrator:mid-copy-batch', '3'],
     ['migrator:mid-catchup', '2'],
-  ])('a crash at %s (hit %s) under writes, then a restart: target = source', async (point, nth) => {
+  ])('[G28.crash-copy] a crash at %s (hit %s) under writes, then a restart: target = source', async (point, nth) => {
     const t = await lab.seedTenant('s2', 1_500);
     const w = lab.writer(t, { pauseMs: 3 });
     const m = await lab.plan(t, 's3');
@@ -124,7 +124,7 @@ describe('crash points', () => {
 });
 
 describe('leases', () => {
-  it('a migrator paused past its lease: another takes over; the paused one cannot transition when it resumes', async () => {
+  it('[G28.lease-takeover] a migrator paused past its lease: another takes over; the paused one cannot transition when it resumes', async () => {
     const t = await lab.seedTenant('s2', 3_000);
     const m = await lab.plan(t, 's3');
     const a = await lab.ready(lab.migrator([m.migrationId], { ...HOLD, MIGRATOR_ID: 'migrator-a', MIGRATION_LEASE_MS: '1500', MIGRATION_BATCH: '100', MIGRATION_ROWS_PER_S: '800' }));
@@ -149,7 +149,7 @@ describe('leases', () => {
 });
 
 describe('abort', () => {
-  it.each(['COPYING', 'DUAL_WRITE'] as const)('abort during %s: target clean, source untouched, capture and changelog cleared', async (state) => {
+  it.each(['COPYING', 'DUAL_WRITE'] as const)('[G28.abort] abort during %s: target clean, source untouched, capture and changelog cleared', async (state) => {
     const t = await lab.seedTenant('s2', 3_000);
     const before = await lab.snapshot('s2', t);
     const m = await lab.plan(t, 's3');

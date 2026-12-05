@@ -1,9 +1,29 @@
-# Sharding strategy (Stage 6, S6-F5)
+# Sharding strategy (Stage 6)
 
-Started in step 5c, finished at the Stage 6 close-out. How tenant data is spread over Postgres shards, how every
-service finds it, and what each failure costs. Companions: [shard directory](shard-directory.md),
-[ADR 0024](adr/0024-shard-directory-and-placement.md), [Redis rings](adr/0023-redis-client-side-sharding.md),
-[Postgres notes](postgres-notes.md).
+The main write-up of Stage 6 (scaling the data layer). What is sharded and why, the shard key, how a tenant is
+mapped to a shard and found again, how the map changes safely (directory and epochs), how a tenant moves (migration
+state machine, fencing), how shards are added and drained (measured), how hot tenants and skew are handled, and what
+was deliberately not sharded ([ADR 0027](adr/0027-what-we-did-not-shard-and-why.md)). Guarantees: G26 to G33 in
+[delivery guarantees](delivery-guarantees.md). Companions: [shard directory](shard-directory.md),
+[ADR 0024](adr/0024-shard-directory-and-placement.md), [hash ring](hashring.md),
+[Redis rings](adr/0023-redis-client-side-sharding.md), [Postgres notes](postgres-notes.md),
+[hot tenants](hot-tenants.md).
+
+> **Realism caveat.** Every Postgres (core, its replica, three shards, a spare, the directory), PgBouncer, every Redis
+> node and every Kafka broker run on ONE machine. The measurements below show behaviour and relative costs (what a
+> move costs the writers, how many tenants move, where time goes), not production capacity: shards share a CPU and a
+> disk, so "a hot shard" here slows its neighbours in a way separate machines would not.
+
+## The layers at a glance
+
+| Layer | What spreads the load | Placement | Moves |
+| --- | --- | --- | --- |
+| Postgres reads (core) | streaming replica, lag-aware routing per read class (step 2b) | - | failover script (`scripts/pg-failover.sh`) |
+| Postgres connections | PgBouncer in transaction mode in front of every database (step 1) | - | - |
+| Postgres growth | time partitions of the growing tables, retention by DETACH + DROP (steps 3a, 3b) | partition key in every PK / UNIQUE | partition-maint |
+| Postgres tenant data | shards by `tenant_id` (step 5c) | directory: placement, overrides, ring for new tenants | tenant-migrator (step 6), rebalance plans (step 9) |
+| Redis | two hash rings (limiter, cache) by the `{tenant}` hash tag (step 5a) | the ring, membership with an epoch in the directory | dual-read / drain strategies |
+| Kafka `events.raw` | partitions by tenant key; hot tenants salted over K buckets (step 7) | the producer's partitioner | a hot-list change (epoch) |
 
 ## What is sharded, and by what
 
@@ -122,7 +142,56 @@ cd services/tenant-migrator && node dist/cli.js abort <id> --reason "..."
 
 Runbook: [tenant migration](runbooks/tenant-migration.md); decision: [ADR 0025](adr/0025-tenant-migration-and-fencing.md).
 
-## Not yet (later steps)
+## Why a directory, not just the ring
 
-Hot-tenant handling (step 8), rebalancing existing tenants to their ring position (step 9). Until then existing
-tenants stay on s1 (`shard-migrator bootstrap`) unless moved one by one, new ones are spread by the ring.
+The hash ring (`packages/hashring`, murmur3 with virtual nodes, implemented in the repo: [hash ring](hashring.md))
+answers "where SHOULD this tenant be"; the directory (`tenant_placement`) answers "where IS it". Only new tenants are
+placed by the ring; an existing tenant moves only through a migration. Adding a shard to the ring therefore never
+silently re-routes a tenant whose rows are still on the old shard: it makes a difference between desired and actual
+placement, and a rebalance plan closes it. Overrides (pins) beat the ring for new placements and for rebalances.
+Every map change bumps one epoch (`shard_map_epoch`), is audited, and is announced through the directory's own
+outbox; routers apply a newer epoch only.
+
+## Rebalancing (step 9)
+
+A rebalance plan is a set of tenant migrations, planned together from one snapshot of the map and executed in
+batches by the rebalancer (one leader among the tenant-migrators), with guard rails checked before each batch:
+
+| Plan | Moves |
+| --- | --- |
+| `add-shard sN` | the tenants the ring WITH sN gives to sN (about weight(sN) / total weight), from wherever they are; pinned tenants stay. sN becomes `active` when the plan is DONE |
+| `drain-shard sN` | every tenant of sN, to its pin or its owner on the ring without sN. sN is `draining` (no new tenants) during the plan and `retired` when empty |
+| `rebalance` | every tenant whose pin or ring position differs from its placement (e.g. the tenants bootstrapped on s1) |
+
+**Measured** ([report](reports/stage-6-rebalance.md), `docs/generated/rebalance.json`; `make rebalance-measure`,
+SHORT run: 30 tenants with Zipf-sized metadata, 100 ingest events/s and 20 admin writes/s, batches of 5, 2 tenants in
+parallel, the migrator SIGKILLed during the drain):
+
+- add-shard moved 4, 6 and 7 of 30 tenants in three runs (the ring expects a quarter; 30 random ids vary), the plan
+  took 6-13 s, a tenant ~2.8 s from release to its directory flip (copy, catch-up, verification, cutover);
+- the cutover's write freeze was 16-89 ms per tenant; admin writes kept their p99 within a few ms of the baseline
+  (max ~65 ms while tenants moved) and no request failed in any phase;
+- the SIGKILL cost the drain the killed holder's migration lease (15 s) before the next tenant moved; the plan
+  finished without any command.
+
+Cost model: per tenant ~ copy (rows / `MIGRATION_ROWS_PER_S` when throttled) + catch-up until stable
+(`CATCHUP_STABLE_MS`) + two verifications + the freeze; a plan ~ tenants / `max_parallel` x that, plus a guard check
+per batch. The old copies are deleted after `MIGRATION_SAFETY_PERIOD_MS`, off the critical path.
+
+## Hot tenants and skew (steps 7, 8)
+
+- **Kafka:** a tenant above a share of one partition's capacity (or set by an operator) is salted: its key becomes
+  `tenant:bucket` over K buckets. Order holds per bucket; the processor's per-partition partials are merged by every
+  reader, and the processor stamps its published watermark so the rule engine never closes a window early (G30,
+  [ADR 0026](adr/0026-kafka-hot-partition-mitigation.md)).
+- **Skew** is measured per Kafka partition, per shard and per ring node as max / average, with alerts
+  (`KafkaPartitionSkewHigh`, `ShardLoadSkewHigh`, `ShardKeyBalancedLoadImbalanced`, `RingNodeSkewHigh`,
+  `RouterEpochSkew`) and the `stage-6/skew.json` dashboard ([skew runbook](runbooks/skew.md)). The ring evens tenant
+  COUNTS: a few heavy tenants still make one shard hot (measured: a tenant with 25 % of the routings put its shard at
+  1.875x; moving it brought the skew to 1.31). The fix is moving or pinning the heavy tenant, not adding shards.
+
+## What was not sharded
+
+The analytics store (ClickHouse, one node), Kafka beyond partitions, the processor's state (per Kafka partition, not
+per tenant), the core's global tables, and the directory itself. [ADR 0027](adr/0027-what-we-did-not-shard-and-why.md)
+gives the reasons and what would make each one worth sharding.

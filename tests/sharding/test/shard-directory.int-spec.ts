@@ -135,7 +135,7 @@ describe('directory changes', () => {
 });
 
 describe('map propagation', () => {
-  it('every router reaches the new epoch through relay -> config.changed -> onDirectory (measured); a router without the event converges by its poll', async () => {
+  it('[G32.convergence] every router reaches the new epoch through relay -> config.changed -> onDirectory (measured); a router without the event converges by its poll', async () => {
     const relay = spawnService('directory-relay', 'outbox-relay', {
       DATABASE_URL: DIRECTORY,
       DATABASE_URL_SESSION: '',
@@ -202,7 +202,7 @@ describe('map propagation', () => {
 });
 
 describe('directory down (Toxiproxy pg-directory)', () => {
-  it('placed tenants keep routing from cache; new placements fail; the map age grows', async () => {
+  it('[G32.cached-routing] placed tenants keep routing from cache; new placements fail; the map age grows', async () => {
     const r = await router({ url: DIRECTORY_VIA_TOXI });
     const t = tenant('cached');
     const { shard } = await r.placeNewTenant(t);
@@ -285,7 +285,7 @@ describe('admin endpoints', () => {
     expect(audit.body.audit[0].operator).toBe('it-admin');
   });
 
-  it('directory down: tenant creation answers 503 directory_unavailable, nothing is created', async () => {
+  it('[G32.create-503] directory down: tenant creation answers 503 directory_unavailable, nothing is created', async () => {
     const viaToxi = spawnService('admin-api', 'admin-api', { ADMIN_API_KEY: ADMIN_KEY, DATABASE_URL: CORE, DIRECTORY_URL: DIRECTORY_VIA_TOXI, CONFIG_TOPIC: topic });
     procs.push(viaToxi);
     await waitHttpReady(viaToxi);

@@ -20,13 +20,16 @@ describe('saltBucket', () => {
     }
   });
 
-  it('is uniform: 64k random event ids over K buckets, every bucket within 5 % of the mean', () => {
+  it('is uniform: 64k random event ids over K buckets, every bucket within 5 standard deviations of the mean', () => {
+    // a fixed bound (the first version had 5 %) fails by chance with 32 buckets: ~2.2 sigma per bucket there. For a
+    // uniform hash a bucket's count is ~binomial(total, 1/k): 5 sigma is never reached by chance, a skew still is
     for (const k of [4, 8, 16, 32]) {
       const n = new Array<number>(k).fill(0);
       const total = 65_536;
       for (let i = 0; i < total; i++) n[saltBucket(randomUUID(), k)]++;
       const mean = total / k;
-      for (const c of n) expect(Math.abs(c - mean) / mean).toBeLessThan(0.05);
+      const sigma = Math.sqrt(total * (1 / k) * (1 - 1 / k));
+      for (const c of n) expect(Math.abs(c - mean)).toBeLessThan(5 * sigma);
     }
   });
 

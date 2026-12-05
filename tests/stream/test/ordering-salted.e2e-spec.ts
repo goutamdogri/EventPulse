@@ -24,7 +24,7 @@ function sequence(tenant: string, n: number): GoldenEvent[] {
 /** Pairs (i < j) in arrival order with seq_i > seq_j, counted as adjacent descents (enough to show order is lost). */
 const descents = (seqs: number[]) => seqs.reduce((n, s, i) => n + (i > 0 && s < seqs[i - 1] ? 1 : 0), 0);
 
-describe('ordering with salting', () => {
+describe('[G30.ordering] ordering with salting', () => {
   it.each([1, 4, 8])('K = %i: per-bucket order kept; across buckets lost when K > 1', async (k) => {
     const topic = await createTopic(8);
     topics.push(topic);

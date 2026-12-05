@@ -126,7 +126,7 @@ afterAll(() => {
   writeFileSync(REPORT, `${JSON.stringify(report, null, 2)}\n`);
 });
 
-describe('[G11.golden-salted] golden log with a hot tenant at 80 %, salted over K buckets', () => {
+describe('[G30.golden-salted] golden log with a hot tenant at 80 %, salted over K buckets', () => {
   it.each([0, 1, 4, 8, 16])('K = %i (0 = unsalted, the baseline): Path B equals the reference; Path A and the rule transitions equal the unsalted run', async (k) => {
     const p = await pipeline({ tag: `salted${k}`, partitions: PARTITIONS });
     try {

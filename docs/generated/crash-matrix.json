@@ -1,7 +1,7 @@
 {
-  "generatedAt": "2026-12-04T09:54:14.158Z",
-  "commit": "80a85134+dirty",
-  "pointsHash": "51c0c51ffad038ba7ee26d2793451f21ed9691f85851d8f195c4449c76dd8b27",
+  "generatedAt": "2026-12-05T16:21:50.568Z",
+  "commit": "dfc8a362+dirty",
+  "pointsHash": "6465a3d1ce8442a31360e5f0d1243a1344ea27779b191a7d9a3390a83994a83a",
   "results": [
     {
       "point": "api:before-produce",
@@ -14,9 +14,9 @@
       "duplicatesProcessed": 0,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 613,
+      "recoveryMs": 815,
       "crashed": true,
-      "notes": "client: 1 network error, 5x 409, 0x replayed 202; sink: 0 copy(ies) stored until the merge, 0 dropped by token"
+      "notes": "client: 1 network error, 4x 409, 0x replayed 202; sink: 0 copy(ies) stored until the merge, 0 dropped by token"
     },
     {
       "point": "api:after-produce-before-complete",
@@ -29,9 +29,9 @@
       "duplicatesProcessed": 0,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 813,
+      "recoveryMs": 613,
       "crashed": true,
-      "notes": "client: 1 network error, 4x 409, 0x replayed 202; sink: 0 copy(ies) stored until the merge, 0 dropped by token"
+      "notes": "client: 1 network error, 5x 409, 0x replayed 202; sink: 0 copy(ies) stored until the merge, 0 dropped by token"
     },
     {
       "point": "api:after-complete-before-response",
@@ -44,7 +44,7 @@
       "duplicatesProcessed": 0,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 611,
+      "recoveryMs": 811,
       "crashed": true,
       "notes": "client: 1 network error, 0x 409, 1x replayed 202; sink: 0 copy(ies) stored until the merge, 0 dropped by token"
     },
@@ -59,7 +59,7 @@
       "duplicatesProcessed": 0,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 10339,
+      "recoveryMs": 10030,
       "crashed": true,
       "notes": "DLQ records 10, dlq_meta rows 5 (one per poison record); events re-inserted: 0 dropped by token, 0 stored until the merge"
     },
@@ -74,7 +74,7 @@
       "duplicatesProcessed": 0,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 10296,
+      "recoveryMs": 10298,
       "crashed": true,
       "notes": "DLQ records 10, dlq_meta rows 5 (one per poison record); events re-inserted: 0 dropped by token, 0 stored until the merge"
     },
@@ -89,7 +89,7 @@
       "duplicatesProcessed": 0,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 1059,
+      "recoveryMs": 1268,
       "crashed": true,
       "notes": "20 dead letters, 7 marked at the crash, 21 records re-injected in total, every dlq_meta row marked once"
     },
@@ -104,7 +104,7 @@
       "duplicatesProcessed": 0,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 893,
+      "recoveryMs": 885,
       "crashed": true,
       "notes": "killed change: version stayed 5, outbox rows 5, 0 published; next PUT got version 6; versions on the topic 1,2,3,4,5,6"
     },
@@ -119,7 +119,7 @@
       "duplicatesProcessed": 0,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 505,
+      "recoveryMs": 514,
       "crashed": true,
       "notes": "consumer applied 200, duplicates 0, final version 200; max attempts 2, ep_outbox_republished_total 50"
     },
@@ -149,7 +149,7 @@
       "duplicatesProcessed": 50,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 254,
+      "recoveryMs": 515,
       "crashed": true,
       "notes": "consumer applied 200, duplicates 50, final version 200; max attempts 2, ep_outbox_republished_total 50"
     },
@@ -164,7 +164,7 @@
       "duplicatesProcessed": 0,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 12590,
+      "recoveryMs": 12609,
       "crashed": true,
       "notes": "re-inserted batches dropped by their dedup token: 0 (0 rows); copies before a merge: 0"
     },
@@ -175,13 +175,13 @@
       "sent": 6000,
       "duplicatesProduced": 0,
       "storedAtCrash": 1500,
-      "committedAtCrash": 1000,
-      "duplicatesProcessed": 500,
+      "committedAtCrash": 1500,
+      "duplicatesProcessed": 0,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 12633,
+      "recoveryMs": 12562,
       "crashed": true,
-      "notes": "re-inserted batches dropped by their dedup token: 1 (500 rows); copies before a merge: 0"
+      "notes": "re-inserted batches dropped by their dedup token: 0 (0 rows); copies before a merge: 0"
     },
     {
       "point": "raw-sink:after-insert-before-commit",
@@ -194,7 +194,7 @@
       "duplicatesProcessed": 1500,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 12397,
+      "recoveryMs": 12587,
       "crashed": true,
       "notes": "re-inserted batches dropped by their dedup token: 3 (1500 rows); copies before a merge: 0"
     },
@@ -205,13 +205,13 @@
       "sent": 6000,
       "duplicatesProduced": 0,
       "storedAtCrash": 3000,
-      "committedAtCrash": 3000,
-      "duplicatesProcessed": 0,
+      "committedAtCrash": 2500,
+      "duplicatesProcessed": 500,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 12599,
+      "recoveryMs": 12551,
       "crashed": true,
-      "notes": "re-inserted batches dropped by their dedup token: 0 (0 rows); copies before a merge: 0"
+      "notes": "re-inserted batches dropped by their dedup token: 1 (500 rows); copies before a merge: 0"
     },
     {
       "point": "agg-sink:after-insert-before-commit",
@@ -219,14 +219,14 @@
       "description": "sink-clickhouse agg role: batch inserted into the Path B tables (acked), Kafka offset not committed",
       "sent": 1500,
       "duplicatesProduced": 0,
-      "storedAtCrash": 800,
+      "storedAtCrash": 1200,
       "committedAtCrash": 600,
-      "duplicatesProcessed": -2300,
+      "duplicatesProcessed": -1800,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 12415,
+      "recoveryMs": 12536,
       "crashed": true,
-      "notes": "4500 records (3 versions x 1500 keys); rows stored before a merge: 2200; FINAL: 1500 keys, all at the highest version"
+      "notes": "4500 records (3 versions x 1500 keys); rows stored before a merge: 2700; FINAL: 1500 keys, all at the highest version"
     },
     {
       "point": "agg-sink:after-commit",
@@ -235,13 +235,13 @@
       "sent": 1500,
       "duplicatesProduced": 0,
       "storedAtCrash": 1200,
-      "committedAtCrash": 1200,
-      "duplicatesProcessed": -2300,
+      "committedAtCrash": 800,
+      "duplicatesProcessed": -2100,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 12342,
+      "recoveryMs": 12417,
       "crashed": true,
-      "notes": "4500 records (3 versions x 1500 keys); rows stored before a merge: 2200; FINAL: 1500 keys, all at the highest version"
+      "notes": "4500 records (3 versions x 1500 keys); rows stored before a merge: 2400; FINAL: 1500 keys, all at the highest version"
     },
     {
       "point": "processor:after-update",
@@ -249,14 +249,14 @@
       "description": "processor: batch merged into memory, nothing emitted, nothing checkpointed",
       "sent": 1800,
       "duplicatesProduced": 8,
-      "storedAtCrash": 1,
-      "committedAtCrash": 0,
-      "duplicatesProcessed": 1801,
+      "storedAtCrash": 2,
+      "committedAtCrash": 100,
+      "duplicatesProcessed": 1701,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 10857,
+      "recoveryMs": 11180,
       "crashed": true,
-      "notes": "restored checkpoint 1 at offset 0; 8 record(s) re-emitted and replaced; side output 1; Path B 1m total 1800 = reference 1801 - 1 late"
+      "notes": "restored checkpoint 2 at offset 100; 8 record(s) re-emitted and replaced; side output 1; Path B 1m total 1800 = reference 1801 - 1 late"
     },
     {
       "point": "processor:before-checkpoint",
@@ -269,7 +269,7 @@
       "duplicatesProcessed": 1401,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 10102,
+      "recoveryMs": 10848,
       "crashed": true,
       "notes": "restored checkpoint 3 at offset 400; 36 record(s) re-emitted and replaced; side output 1; Path B 1m total 1800 = reference 1801 - 1 late"
     },
@@ -280,13 +280,13 @@
       "sent": 1800,
       "duplicatesProduced": 36,
       "storedAtCrash": 3,
-      "committedAtCrash": 300,
-      "duplicatesProcessed": 1501,
+      "committedAtCrash": 400,
+      "duplicatesProcessed": 1401,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 10441,
+      "recoveryMs": 10105,
       "crashed": true,
-      "notes": "restored checkpoint 3 at offset 300; 36 record(s) re-emitted and replaced; side output 1; Path B 1m total 1800 = reference 1801 - 1 late"
+      "notes": "restored checkpoint 3 at offset 400; 36 record(s) re-emitted and replaced; side output 1; Path B 1m total 1800 = reference 1801 - 1 late"
     },
     {
       "point": "processor:after-checkpoint-before-emit",
@@ -299,7 +299,7 @@
       "duplicatesProcessed": 1401,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 10483,
+      "recoveryMs": 10093,
       "crashed": true,
       "notes": "restored checkpoint 3 at offset 400; 0 record(s) re-emitted and replaced; side output 1; Path B 1m total 1800 = reference 1801 - 1 late"
     },
@@ -314,7 +314,7 @@
       "duplicatesProcessed": 1601,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 10131,
+      "recoveryMs": 10096,
       "crashed": true,
       "notes": "restored checkpoint 2 at offset 200; 44 record(s) re-emitted and replaced; side output 1; Path B 1m total 1800 = reference 1801 - 1 late"
     },
@@ -323,15 +323,15 @@
       "component": "processor",
       "description": "processor: late records acked by events.late, the newer state not checkpointed",
       "sent": 1800,
-      "duplicatesProduced": 44,
-      "storedAtCrash": 7,
-      "committedAtCrash": 1160,
-      "duplicatesProcessed": 641,
+      "duplicatesProduced": 28,
+      "storedAtCrash": 8,
+      "committedAtCrash": 1200,
+      "duplicatesProcessed": 601,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 9829,
+      "recoveryMs": 9834,
       "crashed": true,
-      "notes": "restored checkpoint 7 at offset 1160; 44 record(s) re-emitted and replaced; side output 1; Path B 1m total 1800 = reference 1801 - 1 late"
+      "notes": "restored checkpoint 8 at offset 1200; 28 record(s) re-emitted and replaced; side output 1; Path B 1m total 1800 = reference 1801 - 1 late"
     },
     {
       "point": "rule-engine:after-eval-before-tx",
@@ -339,14 +339,14 @@
       "description": "rule-engine: closed windows evaluated in memory (transitions computed), nothing written",
       "sent": 10,
       "duplicatesProduced": 0,
-      "storedAtCrash": 2,
-      "committedAtCrash": 16,
+      "storedAtCrash": 1,
+      "committedAtCrash": 8,
       "duplicatesProcessed": 0,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 31630,
+      "recoveryMs": 31675,
       "crashed": true,
-      "notes": "transitions at crash 2 of 10; restarted engine skipped 0 re-read windows"
+      "notes": "transitions at crash 1 of 10; restarted engine skipped 0 re-read windows"
     },
     {
       "point": "rule-engine:after-tx-before-commit",
@@ -359,9 +359,24 @@
       "duplicatesProcessed": 0,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 31636,
+      "recoveryMs": 31670,
       "crashed": true,
       "notes": "transitions at crash 2 of 10; restarted engine skipped 0 re-read windows"
+    },
+    {
+      "point": "rule-engine:between-shard-commits",
+      "component": "rule-engine",
+      "description": "rule-engine (S6-F5): one shard's transaction of the tick committed (its transitions, states, actions and offsets), the next shard's not yet",
+      "sent": 20,
+      "duplicatesProduced": 0,
+      "storedAtCrash": 3,
+      "committedAtCrash": 3,
+      "duplicatesProcessed": 1,
+      "duplicatesStored": 0,
+      "lost": 0,
+      "recoveryMs": 30189,
+      "crashed": true,
+      "notes": "tenants on s1 and s2; transitions at crash 3 of 20 (the first shard committed, the second not)"
     },
     {
       "point": "rule-engine:after-tx-before-offset",
@@ -370,13 +385,13 @@
       "sent": 10,
       "duplicatesProduced": 0,
       "storedAtCrash": 3,
-      "committedAtCrash": 16,
-      "duplicatesProcessed": 3,
+      "committedAtCrash": 23,
+      "duplicatesProcessed": 0,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 31630,
+      "recoveryMs": 31675,
       "crashed": true,
-      "notes": "transitions at crash 3 of 10; restarted engine skipped 3 re-read windows"
+      "notes": "transitions at crash 3 of 10; restarted engine skipped 0 re-read windows"
     },
     {
       "point": "rule-engine:after-offset",
@@ -389,7 +404,7 @@
       "duplicatesProcessed": 0,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 31639,
+      "recoveryMs": 31692,
       "crashed": true,
       "notes": "transitions at crash 3 of 10; restarted engine skipped 0 re-read windows"
     },
@@ -404,7 +419,7 @@
       "duplicatesProcessed": 1,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 31548,
+      "recoveryMs": 33672,
       "crashed": true,
       "notes": "receiver: 41 deliveries, 40 effective, 1 duplicates dropped by Idempotency-Key"
     },
@@ -414,14 +429,149 @@
       "description": "notifier: action_log marked (delivered / failed / dlq), offset not committed (the message comes again and is skipped as a duplicate)",
       "sent": 40,
       "duplicatesProduced": 0,
+      "storedAtCrash": 3,
+      "committedAtCrash": 3,
+      "duplicatesProcessed": 0,
+      "duplicatesStored": 0,
+      "lost": 0,
+      "recoveryMs": 32864,
+      "crashed": true,
+      "notes": "receiver: 40 deliveries, 40 effective, 0 duplicates dropped by Idempotency-Key"
+    },
+    {
+      "point": "partition-maint:after-detach-before-drop",
+      "component": "partition-maint",
+      "description": "partition-maint: an expired partition detached (committed), not dropped yet: a detached table named like a partition is left; the next pass drops it",
+      "sent": 50,
+      "duplicatesProduced": 0,
+      "storedAtCrash": 8,
+      "committedAtCrash": 1,
+      "duplicatesProcessed": 0,
+      "duplicatesStored": 0,
+      "lost": 0,
+      "recoveryMs": 214,
+      "crashed": true,
+      "notes": "at crash: 8 attached, detached [\"pmc_682d772b_p202601\"], DEFAULT rows 0; after: 50 rows, DEFAULT 0, partitions pmc_682d772b_p202609,pmc_682d772b_p202610,pmc_682d772b_p202611,pmc_682d772b_p202612,pmc_682d772b_p202701"
+    },
+    {
+      "point": "migrator:after-capture-before-state",
+      "component": "migrator",
+      "description": "tenant-migrator: the tenant is in migration_capture on the source (changes are being logged), the migration is still PLANNED: re-entering PLANNED is idempotent",
+      "sent": 885,
+      "duplicatesProduced": 0,
       "storedAtCrash": 0,
       "committedAtCrash": 0,
       "duplicatesProcessed": 0,
       "duplicatesStored": 0,
       "lost": 0,
-      "recoveryMs": 32545,
+      "recoveryMs": 5973,
       "crashed": true,
-      "notes": "receiver: 40 deliveries, 40 effective, 0 duplicates dropped by Idempotency-Key"
+      "notes": "DONE on s3; writer: 885 inserts, 295 updates, 176 deletes, 0 failed (rolled back) during the migration; freeze 110.3310546875 ms; target rows at crash 0"
+    },
+    {
+      "point": "migrator:mid-copy-batch",
+      "component": "migrator",
+      "description": "tenant-migrator (COPYING): a batch of rows upserted on the target, its cursor not saved: the batch is copied again (upserts make it harmless)",
+      "sent": 908,
+      "duplicatesProduced": 0,
+      "storedAtCrash": 3,
+      "committedAtCrash": 3,
+      "duplicatesProcessed": 0,
+      "duplicatesStored": 0,
+      "lost": 0,
+      "recoveryMs": 5970,
+      "crashed": true,
+      "notes": "DONE on s3; writer: 908 inserts, 303 updates, 182 deletes, 0 failed (rolled back) during the migration; freeze 94.658935546875 ms; target rows at crash 3"
+    },
+    {
+      "point": "migrator:mid-catchup",
+      "component": "migrator",
+      "description": "tenant-migrator (DUAL_WRITE): changelog entries applied to the target (current source rows re-read), not deleted from the changelog: applied again on restart (idempotent)",
+      "sent": 968,
+      "duplicatesProduced": 0,
+      "storedAtCrash": 1616,
+      "committedAtCrash": 1616,
+      "duplicatesProcessed": 0,
+      "duplicatesStored": 0,
+      "lost": 0,
+      "recoveryMs": 5521,
+      "crashed": true,
+      "notes": "DONE on s3; writer: 968 inserts, 323 updates, 194 deletes, 0 failed (rolled back) during the migration; freeze 56.68701171875 ms; target rows at crash 1616"
+    },
+    {
+      "point": "migrator:mid-verify",
+      "component": "migrator",
+      "description": "tenant-migrator (VERIFYING): some tables checksummed, the verification not finished: it starts again (read-only)",
+      "sent": 1005,
+      "duplicatesProduced": 0,
+      "storedAtCrash": 1696,
+      "committedAtCrash": 1696,
+      "duplicatesProcessed": 0,
+      "duplicatesStored": 0,
+      "lost": 0,
+      "recoveryMs": 4922,
+      "crashed": true,
+      "notes": "DONE on s3; writer: 1005 inserts, 335 updates, 200 deletes, 0 failed (rolled back) during the migration; freeze 57.51708984375 ms; target rows at crash 1696"
+    },
+    {
+      "point": "migrator:after-freeze-before-drain",
+      "component": "migrator",
+      "description": "tenant-migrator (CUTOVER): the freezing fence is on the source (the tenant's writes get EP002), the changelog not drained: a restart drains and continues, or unfreezes if the freeze grew past CUTOVER_MAX_FREEZE_MS",
+      "sent": 470,
+      "duplicatesProduced": 0,
+      "storedAtCrash": 1688,
+      "committedAtCrash": 1688,
+      "duplicatesProcessed": 0,
+      "duplicatesStored": 0,
+      "lost": 0,
+      "recoveryMs": 5072,
+      "crashed": true,
+      "notes": "DONE on s3; writer: 470 inserts, 157 updates, 93 deletes, 0 failed (rolled back) during the migration; freeze 71.0009765625 ms; target rows at crash 1688"
+    },
+    {
+      "point": "migrator:after-directory-flip-before-moved-fence",
+      "component": "migrator",
+      "description": "tenant-migrator (CUTOVER): the directory says target, the source still has the freezing fence (stale routers get EP002, then their refresh routes them): a restart writes the moved fence and goes on to CLEANUP",
+      "sent": 809,
+      "duplicatesProduced": 0,
+      "storedAtCrash": 1699,
+      "committedAtCrash": 1699,
+      "duplicatesProcessed": 0,
+      "duplicatesStored": 0,
+      "lost": 0,
+      "recoveryMs": 4176,
+      "crashed": true,
+      "notes": "DONE on s3; writer: 809 inserts, 270 updates, 161 deletes, 0 failed (rolled back) during the migration; freeze 57.39501953125 ms; target rows at crash 1699"
+    },
+    {
+      "point": "migrator:mid-cleanup",
+      "component": "migrator",
+      "description": "tenant-migrator (CLEANUP): a batch of the moved tenant's rows deleted on the old shard: the batched delete resumes",
+      "sent": 920,
+      "duplicatesProduced": 0,
+      "storedAtCrash": 1766,
+      "committedAtCrash": 1766,
+      "duplicatesProcessed": 0,
+      "duplicatesStored": 0,
+      "lost": 0,
+      "recoveryMs": 3561,
+      "crashed": true,
+      "notes": "DONE on s3; writer: 920 inserts, 307 updates, 183 deletes, 0 failed (rolled back) during the migration; freeze 49.322021484375 ms; target rows at crash 1766"
+    },
+    {
+      "point": "partition-maint:mid-default-split",
+      "component": "partition-maint",
+      "description": "partition-maint: inside the transaction that moves DEFAULT rows into a new partition (DEFAULT detached, partition created, rows moved), not committed: everything rolls back",
+      "sent": 50,
+      "duplicatesProduced": 0,
+      "storedAtCrash": 8,
+      "committedAtCrash": 0,
+      "duplicatesProcessed": 0,
+      "duplicatesStored": 0,
+      "lost": 0,
+      "recoveryMs": 211,
+      "crashed": true,
+      "notes": "at crash: 8 attached, detached [], DEFAULT rows 20; after: 50 rows, DEFAULT 0, partitions pmc_a1801716_p202609,pmc_a1801716_p202610,pmc_a1801716_p202611,pmc_a1801716_p202612,pmc_a1801716_p202701"
     }
   ]
 }

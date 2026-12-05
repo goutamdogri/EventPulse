@@ -30,7 +30,7 @@ afterEach(async () => {
 });
 
 describe('full move', () => {
-  it('under writes from 3 routers: DONE, zero lost, zero duplicated, source emptied and fenced, freeze recorded', async () => {
+  it('[G28.full-move] under writes from 3 routers: DONE, zero lost, zero duplicated, source emptied and fenced, freeze recorded', async () => {
     const t = await lab.seedTenant('s2', 3_000);
     const seed = await lab.snapshot('s2', t);
     const routers = [lab.router, await lab.newRouter('r2', 300), await lab.newRouter('r3', 300)];
@@ -65,7 +65,7 @@ describe('full move', () => {
 });
 
 describe('fencing', () => {
-  it('a stale router keeps writing after the cutover: fenced (EP001), retried on the target, nothing new on the source; a stale read is redirected', async () => {
+  it('[G29.stale-router] a stale router keeps writing after the cutover: fenced (EP001), retried on the target, nothing new on the source; a stale read is redirected', async () => {
     const t = await lab.seedTenant('s2', 1_000);
     const seed = await lab.snapshot('s2', t);
     const stale = await lab.newRouter('stale-w', 0);
@@ -120,7 +120,7 @@ describe('crash points', () => {
     ['migrator:after-freeze-before-drain', '1'],
     ['migrator:after-directory-flip-before-moved-fence', '1'],
     ['migrator:mid-cleanup', '2'],
-  ])('a crash at %s (hit %s) under writes, then a restart: DONE, nothing lost', async (point, nth) => {
+  ])('[G28.crash-cutover] a crash at %s (hit %s) under writes, then a restart: DONE, nothing lost', async (point, nth) => {
     const t = await lab.seedTenant('s2', 1_500);
     const seed = await lab.snapshot('s2', t);
     const w = lab.writer(t, { pauseMs: 3, seqBase: 7_000_000 });
@@ -146,7 +146,7 @@ describe('crash points', () => {
 });
 
 describe('verification', () => {
-  it('a corrupted target row: found and named, never cut over (ABORTED after the retries), source untouched', async () => {
+  it('[G28.verify-mismatch] a corrupted target row: found and named, never cut over (ABORTED after the retries), source untouched', async () => {
     const t = await lab.seedTenant('s2', 500);
     const before = await lab.snapshot('s2', t);
     const m = await lab.plan(t, 's3');
@@ -172,7 +172,7 @@ describe('verification', () => {
 });
 
 describe('moving back', () => {
-  it('s1 -> s3, then s3 -> s1: both DONE, the old fence on s1 removed, s3 fenced', async () => {
+  it('[G29.move-back] s1 -> s3, then s3 -> s1: both DONE, the old fence on s1 removed, s3 fenced', async () => {
     const t = await lab.seedTenant('s1', 500);
     const seed = await lab.snapshot('s1', t);
     const m1 = await lab.plan(t, 's3');

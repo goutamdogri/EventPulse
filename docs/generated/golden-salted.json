@@ -1,6 +1,6 @@
 {
   "caveat": "Single machine: every Kafka broker, ClickHouse and Postgres instance runs on one host (PRD section 2). Numbers show behaviour, not production capacity.",
-  "generated_at": "2026-12-05T10:35:58.182Z",
+  "generated_at": "2026-12-05T15:50:55.545Z",
   "fixture": {
     "events": 1800,
     "duplicates_resent": 60,
@@ -24,7 +24,7 @@
       "processor_state_entries_before_flush": 2187,
       "processor_state_bytes_estimate_before_flush": 1007546,
       "processor_checkpoint_bytes": 3572,
-      "partitions_with_events": 3,
+      "partitions_with_events": 2,
       "transitions": 214,
       "assembler_outcomes": {
         "added": 2187
@@ -66,18 +66,18 @@
         "path-a-vs-unsalted 5m_s1m": 0
       },
       "duplicates_skipped_by_processor": 60,
-      "aggregate_records": 3577,
+      "aggregate_records": 4191,
       "hot_partials_per_window": {
-        "max": 3,
-        "mean": 2.45
+        "max": 4,
+        "mean": 3.09
       },
-      "processor_state_entries_before_flush": 3577,
-      "processor_state_bytes_estimate_before_flush": 1646224,
-      "processor_checkpoint_bytes": 67108,
-      "partitions_with_events": 4,
+      "processor_state_entries_before_flush": 4191,
+      "processor_state_bytes_estimate_before_flush": 1928840,
+      "processor_checkpoint_bytes": 3572,
+      "partitions_with_events": 5,
       "transitions": 214,
       "assembler_outcomes": {
-        "added": 3577
+        "added": 4191
       }
     },
     "k8": {
@@ -91,18 +91,18 @@
         "path-a-vs-unsalted 5m_s1m": 0
       },
       "duplicates_skipped_by_processor": 60,
-      "aggregate_records": 4576,
+      "aggregate_records": 3585,
       "hot_partials_per_window": {
-        "max": 5,
-        "mean": 3.49
+        "max": 3,
+        "mean": 2.45
       },
-      "processor_state_entries_before_flush": 4576,
-      "processor_state_bytes_estimate_before_flush": 2106316,
-      "processor_checkpoint_bytes": 3572,
-      "partitions_with_events": 5,
+      "processor_state_entries_before_flush": 3585,
+      "processor_state_bytes_estimate_before_flush": 1649946,
+      "processor_checkpoint_bytes": 96447,
+      "partitions_with_events": 4,
       "transitions": 214,
       "assembler_outcomes": {
-        "added": 4576
+        "added": 3585
       }
     },
     "k16": {
@@ -116,18 +116,18 @@
         "path-a-vs-unsalted 5m_s1m": 0
       },
       "duplicates_skipped_by_processor": 60,
-      "aggregate_records": 4570,
+      "aggregate_records": 5319,
       "hot_partials_per_window": {
-        "max": 5,
-        "mean": 3.48
+        "max": 7,
+        "mean": 4.26
       },
-      "processor_state_entries_before_flush": 4570,
-      "processor_state_bytes_estimate_before_flush": 2103716,
+      "processor_state_entries_before_flush": 5319,
+      "processor_state_bytes_estimate_before_flush": 2448892,
       "processor_checkpoint_bytes": 3572,
-      "partitions_with_events": 6,
+      "partitions_with_events": 7,
       "transitions": 214,
       "assembler_outcomes": {
-        "added": 4570
+        "added": 5319
       }
     }
   }

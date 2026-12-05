@@ -1,20 +1,20 @@
 {
   "suite": "migration-int",
-  "generatedAt": "2026-12-05T13:28:29.223Z",
-  "commit": "a256d407",
+  "generatedAt": "2026-12-05T16:41:53.809Z",
+  "commit": "dfc8a362",
   "dirty": true,
-  "sourceHash": "c3c8fb18f15b4fe7217b1df1f32f00cfbc9d6e28ecd90a8fed330e754c82c559",
+  "sourceHash": "20ce72b7f24ed59877db6f895112fa768304c38abd1b8982f95632ea2f4ce2fd",
   "success": true,
   "numTotalTests": 22,
   "tests": [
     {
       "file": "tests/migration/test/cutover.int-spec.ts",
-      "title": "full move under writes from 3 routers: DONE, zero lost, zero duplicated, source emptied and fenced, freeze recorded",
+      "title": "full move [G28.full-move] under writes from 3 routers: DONE, zero lost, zero duplicated, source emptied and fenced, freeze recorded",
       "status": "passed"
     },
     {
       "file": "tests/migration/test/cutover.int-spec.ts",
-      "title": "fencing a stale router keeps writing after the cutover: fenced (EP001), retried on the target, nothing new on the source; a stale read is redirected",
+      "title": "fencing [G29.stale-router] a stale router keeps writing after the cutover: fenced (EP001), retried on the target, nothing new on the source; a stale read is redirected",
       "status": "passed"
     },
     {
@@ -24,42 +24,42 @@
     },
     {
       "file": "tests/migration/test/cutover.int-spec.ts",
-      "title": "crash points a crash at migrator:mid-verify (hit 1) under writes, then a restart: DONE, nothing lost",
+      "title": "crash points [G28.crash-cutover] a crash at migrator:mid-verify (hit 1) under writes, then a restart: DONE, nothing lost",
       "status": "passed"
     },
     {
       "file": "tests/migration/test/cutover.int-spec.ts",
-      "title": "crash points a crash at migrator:after-freeze-before-drain (hit 1) under writes, then a restart: DONE, nothing lost",
+      "title": "crash points [G28.crash-cutover] a crash at migrator:after-freeze-before-drain (hit 1) under writes, then a restart: DONE, nothing lost",
       "status": "passed"
     },
     {
       "file": "tests/migration/test/cutover.int-spec.ts",
-      "title": "crash points a crash at migrator:after-directory-flip-before-moved-fence (hit 1) under writes, then a restart: DONE, nothing lost",
+      "title": "crash points [G28.crash-cutover] a crash at migrator:after-directory-flip-before-moved-fence (hit 1) under writes, then a restart: DONE, nothing lost",
       "status": "passed"
     },
     {
       "file": "tests/migration/test/cutover.int-spec.ts",
-      "title": "crash points a crash at migrator:mid-cleanup (hit 2) under writes, then a restart: DONE, nothing lost",
+      "title": "crash points [G28.crash-cutover] a crash at migrator:mid-cleanup (hit 2) under writes, then a restart: DONE, nothing lost",
       "status": "passed"
     },
     {
       "file": "tests/migration/test/cutover.int-spec.ts",
-      "title": "verification a corrupted target row: found and named, never cut over (ABORTED after the retries), source untouched",
+      "title": "verification [G28.verify-mismatch] a corrupted target row: found and named, never cut over (ABORTED after the retries), source untouched",
       "status": "passed"
     },
     {
       "file": "tests/migration/test/cutover.int-spec.ts",
-      "title": "moving back s1 -> s3, then s3 -> s1: both DONE, the old fence on s1 removed, s3 fenced",
+      "title": "moving back [G29.move-back] s1 -> s3, then s3 -> s1: both DONE, the old fence on s1 removed, s3 fenced",
       "status": "passed"
     },
     {
       "file": "tests/migration/test/migration.int-spec.ts",
-      "title": "copy a tenant with rows in every tenant table: target identical, row by row; PLANNED -> COPYING -> DUAL_WRITE recorded",
+      "title": "copy [G28.copy] a tenant with rows in every tenant table: target identical, row by row; PLANNED -> COPYING -> DUAL_WRITE recorded",
       "status": "passed"
     },
     {
       "file": "tests/migration/test/migration.int-spec.ts",
-      "title": "writes during the migration a writer during COPYING and DUAL_WRITE: after the catch-up, target = source; neighbours keep writing",
+      "title": "writes during the migration [G28.writes-during] a writer during COPYING and DUAL_WRITE: after the catch-up, target = source; neighbours keep writing",
       "status": "passed"
     },
     {
@@ -69,52 +69,52 @@
     },
     {
       "file": "tests/migration/test/migration.int-spec.ts",
-      "title": "crash points a crash at migrator:after-capture-before-state (hit 1) under writes, then a restart: target = source",
+      "title": "crash points [G28.crash-copy] a crash at migrator:after-capture-before-state (hit 1) under writes, then a restart: target = source",
       "status": "passed"
     },
     {
       "file": "tests/migration/test/migration.int-spec.ts",
-      "title": "crash points a crash at migrator:mid-copy-batch (hit 3) under writes, then a restart: target = source",
+      "title": "crash points [G28.crash-copy] a crash at migrator:mid-copy-batch (hit 3) under writes, then a restart: target = source",
       "status": "passed"
     },
     {
       "file": "tests/migration/test/migration.int-spec.ts",
-      "title": "crash points a crash at migrator:mid-catchup (hit 2) under writes, then a restart: target = source",
+      "title": "crash points [G28.crash-copy] a crash at migrator:mid-catchup (hit 2) under writes, then a restart: target = source",
       "status": "passed"
     },
     {
       "file": "tests/migration/test/migration.int-spec.ts",
-      "title": "leases a migrator paused past its lease: another takes over; the paused one cannot transition when it resumes",
+      "title": "leases [G28.lease-takeover] a migrator paused past its lease: another takes over; the paused one cannot transition when it resumes",
       "status": "passed"
     },
     {
       "file": "tests/migration/test/migration.int-spec.ts",
-      "title": "abort abort during COPYING: target clean, source untouched, capture and changelog cleared",
+      "title": "abort [G28.abort] abort during COPYING: target clean, source untouched, capture and changelog cleared",
       "status": "passed"
     },
     {
       "file": "tests/migration/test/migration.int-spec.ts",
-      "title": "abort abort during DUAL_WRITE: target clean, source untouched, capture and changelog cleared",
+      "title": "abort [G28.abort] abort during DUAL_WRITE: target clean, source untouched, capture and changelog cleared",
       "status": "passed"
     },
     {
       "file": "tests/migration/test/rebalance.int-spec.ts",
-      "title": "rebalance plans add-shard s4: exactly the tenants the candidate ring gives to s4 move (~1/4), nobody else; s4 becomes active",
+      "title": "rebalance plans [G33.add-shard] add-shard s4: exactly the tenants the candidate ring gives to s4 move (~1/4), nobody else; s4 becomes active",
       "status": "passed"
     },
     {
       "file": "tests/migration/test/rebalance.int-spec.ts",
-      "title": "rebalance plans drain-shard s4 survives a SIGKILL of the migrator midway: restarted, it finishes; s4 empty and retired",
+      "title": "rebalance plans [G33.interruption] drain-shard s4 survives a SIGKILL of the migrator midway: restarted, it finishes; s4 empty and retired",
       "status": "passed"
     },
     {
       "file": "tests/migration/test/rebalance.int-spec.ts",
-      "title": "rebalance plans guard rail and abort a guard over its bound pauses the plan before its first batch; latency gone and resumed, it releases; aborted, nothing moved",
+      "title": "rebalance plans guard rail and abort [G33.guard-rail] a guard over its bound pauses the plan before its first batch; latency gone and resumed, it releases; aborted, nothing moved",
       "status": "passed"
     },
     {
       "file": "tests/migration/test/rebalance.int-spec.ts",
-      "title": "rebalance plans guard rail and abort abort midway: every tenant on exactly one authoritative shard (directory and all shards agree); moved ones kept",
+      "title": "rebalance plans guard rail and abort [G33.abort] abort midway: every tenant on exactly one authoritative shard (directory and all shards agree); moved ones kept",
       "status": "passed"
     }
   ]
