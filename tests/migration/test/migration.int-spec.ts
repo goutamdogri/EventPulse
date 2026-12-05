@@ -1,4 +1,4 @@
-// Stage 6 (step 6a, S6-F6): moving a tenant between shards online, through services/tenant-migrator, against the test
+// Stage 6 (step 6a, S6-F6; held at DUAL_WRITE with MIGRATION_HOLD_AT): moving a tenant between shards online, through services/tenant-migrator, against the test
 // shards (through PgBouncer) and directory_test.
 //
 //   - copy correctness: every tenant table, row by row, target = source
@@ -12,6 +12,9 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { MigrationLab, p99, sleep } from '../src/harness.js';
+
+// these tests stop at DUAL_WRITE (step 6a's end): the 6b flow (verify, cutover, cleanup) is tests/migration/test/cutover.int-spec.ts
+const HOLD = { MIGRATION_HOLD_AT: 'DUAL_WRITE' };
 
 const REPORT = resolve(import.meta.dirname, '../../../docs/generated/migration.json');
 const report: Record<string, unknown> = {};
@@ -33,7 +36,7 @@ describe('copy', () => {
     expect(Object.values(before).every((rows) => rows.length > 0)).toBe(true); // every table has rows
     const m = await lab.plan(t, 's3');
     const t0 = Date.now();
-    await lab.ready(lab.migrator([m.migrationId]));
+    await lab.ready(lab.migrator([m.migrationId], HOLD));
     const done = await lab.waitCaughtUp(m.migrationId);
     report.copy = { rows: Object.values(before).reduce((n, r) => n + r.length, 0), ms_to_caught_up: Date.now() - t0, rows_copied: done.progress.rows_copied };
     const diff = MigrationLab.diff(before, await lab.snapshot('s3', t));
@@ -58,7 +61,7 @@ describe('writes during the migration', () => {
     const w = lab.writer(t, { pauseMs: 2 });
     const m = await lab.plan(t, 's3');
     // a slow copy (100 rows per batch, 1500 rows/s): the writer has time to change things behind the snapshot
-    await lab.ready(lab.migrator([m.migrationId], { MIGRATION_BATCH: '100', MIGRATION_ROWS_PER_S: '1500' }));
+    await lab.ready(lab.migrator([m.migrationId], { ...HOLD, MIGRATION_BATCH: '100', MIGRATION_ROWS_PER_S: '1500' }));
     await lab.waitState(m.migrationId, 'DUAL_WRITE', 60_000);
     const atDualWrite = { ...w.stats };
     await sleep(2_000); // writes during DUAL_WRITE too
@@ -80,7 +83,7 @@ describe('writes during the migration', () => {
     const t = await lab.seedTenant('s2', 3_000);
     const w = lab.writer(t, { pauseMs: 2 });
     const m = await lab.plan(t, 's3');
-    await lab.ready(lab.migrator([m.migrationId], { MIGRATION_CAPTURE: 'off', MIGRATION_BATCH: '100', MIGRATION_ROWS_PER_S: '1500' }));
+    await lab.ready(lab.migrator([m.migrationId], { ...HOLD, MIGRATION_CAPTURE: 'off', MIGRATION_BATCH: '100', MIGRATION_ROWS_PER_S: '1500' }));
     await lab.waitState(m.migrationId, 'DUAL_WRITE', 60_000);
     await w.stop();
     await lab.waitCaughtUp(m.migrationId, 60_000);
@@ -102,12 +105,12 @@ describe('crash points', () => {
     const t = await lab.seedTenant('s2', 1_500);
     const w = lab.writer(t, { pauseMs: 3 });
     const m = await lab.plan(t, 's3');
-    const crashing = lab.migrator([m.migrationId], { DEBUG_FAULTS: 'true', FAULTS: `${point}@${nth}`, MIGRATION_BATCH: '100', MIGRATION_ROWS_PER_S: '3000' });
+    const crashing = lab.migrator([m.migrationId], { ...HOLD, DEBUG_FAULTS: 'true', FAULTS: `${point}@${nth}`, MIGRATION_BATCH: '100', MIGRATION_ROWS_PER_S: '3000' });
     const exit = await Promise.race([crashing.exited, sleep(60_000).then(() => null)]);
     expect(exit?.signal, crashing.log.join('').slice(-2000)).toBe('SIGKILL');
     expect(crashing.log.join('')).toContain(`CRASH_AT=${point}`);
     await sleep(3_200); // its lease expires
-    await lab.ready(lab.migrator([m.migrationId]));
+    await lab.ready(lab.migrator([m.migrationId], HOLD));
     await lab.waitState(m.migrationId, 'DUAL_WRITE', 60_000);
     await sleep(1_000);
     await w.stop();
@@ -124,11 +127,11 @@ describe('leases', () => {
   it('a migrator paused past its lease: another takes over; the paused one cannot transition when it resumes', async () => {
     const t = await lab.seedTenant('s2', 3_000);
     const m = await lab.plan(t, 's3');
-    const a = await lab.ready(lab.migrator([m.migrationId], { MIGRATOR_ID: 'migrator-a', MIGRATION_LEASE_MS: '1500', MIGRATION_BATCH: '100', MIGRATION_ROWS_PER_S: '800' }));
+    const a = await lab.ready(lab.migrator([m.migrationId], { ...HOLD, MIGRATOR_ID: 'migrator-a', MIGRATION_LEASE_MS: '1500', MIGRATION_BATCH: '100', MIGRATION_ROWS_PER_S: '800' }));
     await lab.waitState(m.migrationId, 'COPYING', 30_000);
     a.proc.kill('SIGSTOP'); // paused mid-copy, holding its lease
     try {
-      const b = await lab.ready(lab.migrator([m.migrationId], { MIGRATOR_ID: 'migrator-b', MIGRATION_LEASE_MS: '1500', MIGRATION_BATCH: '100', MIGRATION_ROWS_PER_S: '800' }));
+      const b = await lab.ready(lab.migrator([m.migrationId], { ...HOLD, MIGRATOR_ID: 'migrator-b', MIGRATION_LEASE_MS: '1500', MIGRATION_BATCH: '100', MIGRATION_ROWS_PER_S: '800' }));
       await lab.waitFor(m.migrationId, (x) => x.leaseOwner === 'migrator-b', 30_000, 'b took over');
       expect(b.alive()).toBe(true);
     } finally {
@@ -150,7 +153,7 @@ describe('abort', () => {
     const t = await lab.seedTenant('s2', 3_000);
     const before = await lab.snapshot('s2', t);
     const m = await lab.plan(t, 's3');
-    await lab.ready(lab.migrator([m.migrationId], { MIGRATION_BATCH: '100', MIGRATION_ROWS_PER_S: state === 'COPYING' ? '500' : '0' }));
+    await lab.ready(lab.migrator([m.migrationId], { ...HOLD, MIGRATION_BATCH: '100', MIGRATION_ROWS_PER_S: state === 'COPYING' ? '500' : '0' }));
     await lab.waitState(m.migrationId, state, 60_000);
     if (state === 'COPYING') await lab.waitFor(m.migrationId, (x) => Object.keys(x.progress.tables ?? {}).length > 0, 30_000, 'some rows copied');
     expect((await lab.store.abort(m.migrationId, 'it-operator', 'test abort')).state).toBe('ABORTING');

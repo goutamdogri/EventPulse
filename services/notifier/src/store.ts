@@ -98,8 +98,27 @@ export class NotifierStore {
     return null;
   }
 
-  private poolFor(tenantId: string): Promise<pg.Pool> {
-    return this.db.poolFor(tenantId);
+  /** Step 6b: one statement on the tenant's shard, retried when the shard fences it (cutover freeze / moved). */
+  private q(tenantId: string, sql: string, params: unknown[]): Promise<pg.QueryResult> {
+    return this.db.retryFenced(tenantId, (pool) => pool.query(sql, params));
+  }
+
+  /** Step 6b: one transaction on the tenant's shard, retried as a whole when the shard fences it. */
+  private tx<T>(tenantId: string, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+    return this.db.retryFenced(tenantId, async (pool) => {
+      const c = await pool.connect();
+      try {
+        await c.query('BEGIN');
+        const out = await fn(c);
+        await c.query('COMMIT');
+        return out;
+      } catch (e) {
+        await c.query('ROLLBACK').catch(() => undefined);
+        throw e;
+      } finally {
+        c.release();
+      }
+    });
   }
 
   /**
@@ -108,7 +127,7 @@ export class NotifierStore {
    */
   async beginAttempt(a: ActionRecord): Promise<number | null> {
     // S6-F1: action_log is partitioned by window_start (the action's window: deterministic), part of the dedup key
-    const r = await (await this.poolFor(a.tenant_id)).query(
+    const r = await this.q(a.tenant_id, 
       `INSERT INTO action_log (idempotency_key, window_start, action_id, endpoint_id, tenant_id, status, attempts, first_attempt_at)
        VALUES ($1, $5, $2, $3, $4, 'delivering', 1, now())
        ON CONFLICT (idempotency_key, window_start) DO UPDATE SET attempts = action_log.attempts + 1, status = 'delivering', updated_at = now()
@@ -120,18 +139,10 @@ export class NotifierStore {
   }
 
   async markDelivered(a: ActionRecord, status: number): Promise<void> {
-    const c = await (await this.poolFor(a.tenant_id)).connect();
-    try {
-      await c.query('BEGIN');
+    await this.tx(a.tenant_id, async (c) => {
       await c.query(`UPDATE action_log SET status = 'delivered', last_status_code = $2, last_error = NULL, delivered_at = now(), updated_at = now() WHERE idempotency_key = $1 AND window_start = $3`, [a.idempotency_key, status, windowStart(a)]);
       await c.query(`UPDATE actions SET status = 'delivered', delivered_at = now() WHERE idempotency_key = $1 AND status = 'pending'`, [a.idempotency_key]);
-      await c.query('COMMIT');
-    } catch (e) {
-      await c.query('ROLLBACK').catch(() => undefined);
-      throw e;
-    } finally {
-      c.release();
-    }
+    });
   }
 
   /** Is this action delivered already? (a duplicate message, or a retry copy whose key was delivered meanwhile) */
@@ -144,7 +155,7 @@ export class NotifierStore {
 
   /** 9c: a transient failure, the action now waits on a retry tier (attempts and the last error kept). */
   async markRetrying(a: ActionRecord, status: number | null, error: string): Promise<void> {
-    await (await this.poolFor(a.tenant_id)).query(`UPDATE action_log SET status = 'retrying', last_status_code = $2, last_error = $3, updated_at = now() WHERE idempotency_key = $1 AND window_start = $4 AND status <> 'delivered'`, [a.idempotency_key, status, error.slice(0, 500), windowStart(a)]);
+    await this.q(a.tenant_id, `UPDATE action_log SET status = 'retrying', last_status_code = $2, last_error = $3, updated_at = now() WHERE idempotency_key = $1 AND window_start = $4 AND status <> 'delivered'`, [a.idempotency_key, status, error.slice(0, 500), windowStart(a)]);
   }
 
   /**
@@ -152,9 +163,7 @@ export class NotifierStore {
    * disabled / deleted / unknown). `status` / `error`: the last attempt's, when there was one.
    */
   async markDlq(a: ActionRecord, reason: string, status: number | null = null): Promise<void> {
-    const c = await (await this.poolFor(a.tenant_id)).connect();
-    try {
-      await c.query('BEGIN');
+    await this.tx(a.tenant_id, async (c) => {
       await c.query(
         `INSERT INTO action_log (idempotency_key, window_start, action_id, endpoint_id, tenant_id, status, attempts, last_error)
          VALUES ($1, $7, $2, $3, $4, 'dlq', 0, $5)
@@ -162,13 +171,7 @@ export class NotifierStore {
         [a.idempotency_key, a.action_id, a.endpoint_id, a.tenant_id, reason.slice(0, 500), status, windowStart(a)],
       );
       await c.query(`UPDATE actions SET status = 'dlq' WHERE idempotency_key = $1 AND status = 'pending'`, [a.idempotency_key]);
-      await c.query('COMMIT');
-    } catch (e) {
-      await c.query('ROLLBACK').catch(() => undefined);
-      throw e;
-    } finally {
-      c.release();
-    }
+    });
   }
 
   /** tenant_limits.action_concurrency (default when the tenant has no row). */
@@ -180,7 +183,7 @@ export class NotifierStore {
 
   /** Mirror one endpoint breaker of this instance (9c: shared view for the other instances and the admin API). */
   async saveBreaker(b: { endpointId: string; tenantId: string; instance: string; state: string; failures: number; cooldownMs: number; halfOpenAt: number | null }): Promise<void> {
-    await (await this.poolFor(b.tenantId)).query(
+    await this.q(b.tenantId, 
       `INSERT INTO endpoint_breaker_state (endpoint_id, instance, tenant_id, state, consecutive_failures, cooldown_ms, half_open_at, changed_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, now())
        ON CONFLICT (endpoint_id, instance) DO UPDATE SET state = EXCLUDED.state, consecutive_failures = EXCLUDED.consecutive_failures,
@@ -249,7 +252,7 @@ export class NotifierStore {
   async promoteSecret(endpointId: string): Promise<boolean> {
     const tenant = await this.endpointTenant(endpointId);
     if (!tenant) return false;
-    const r = await (await this.poolFor(tenant)).query(
+    const r = await this.q(tenant, 
       `UPDATE webhook_endpoints SET secret_enc = secret_next_enc, secret_next_enc = NULL, secret_overlap_until = NULL
         WHERE endpoint_id = $1 AND secret_next_enc IS NOT NULL AND secret_overlap_until <= now()`,
       [endpointId],
@@ -259,7 +262,8 @@ export class NotifierStore {
 
   /** S5-F9: one webhook_security_audit row (stage connect / redirect). */
   async audit(e: AuditEntry): Promise<void> {
-    await writeAudit(e.tenantId ? await this.poolFor(e.tenantId) : this.pool, e);
+    if (e.tenantId) await this.db.retryFenced(e.tenantId, (pool) => writeAudit(pool, e));
+    else await writeAudit(this.pool, e);
   }
 
   /**
@@ -268,15 +272,13 @@ export class NotifierStore {
    * snapshot) through the outbox. Returns false if it was disabled or deleted already.
    */
   async disableEndpoint(endpointId: string): Promise<boolean> {
-    if (!this.configSerde) throw new Error('disableEndpoint needs the config.changed serde');
+    const serde = this.configSerde;
+    if (!serde) throw new Error('disableEndpoint needs the config.changed serde');
     const owner = await this.endpointTenant(endpointId);
     if (!owner) return false;
-    const c = await (await this.poolFor(owner)).connect(); // the tenant's shard: its outbox carries the event
-    try {
-      await c.query('BEGIN');
+    return this.tx(owner, async (c) => { // the tenant's shard: its outbox carries the event
       const t = await c.query('SELECT tenant_id FROM webhook_endpoints WHERE endpoint_id = $1', [endpointId]);
       if (!t.rows[0]) {
-        await c.query('ROLLBACK');
         return false;
       }
       const tenantId = t.rows[0].tenant_id as string;
@@ -287,7 +289,6 @@ export class NotifierStore {
         [endpointId],
       );
       if (u.rowCount === 0) {
-        await c.query('ROLLBACK');
         return false;
       }
       const v = u.rows[0];
@@ -296,7 +297,7 @@ export class NotifierStore {
       const snap = await loadTenantSnapshot(c, tenantId);
       if (!snap) throw new Error(`tenant ${tenantId} vanished`);
       const eventId = randomUUID();
-      const payload = this.configSerde.encode({
+      const payload = serde.encode({
         eventId,
         tenantId,
         version,
@@ -309,15 +310,9 @@ export class NotifierStore {
         entity: { ...v, version: Number(v.version), disabled_reason: 'gone' },
         limits: limitsForEvent(snap.limits),
         endpointIds: snap.endpointIds,
-      });
-      await enqueue(c, { aggregateId: tenantId, topic: this.configTopic, key: tenantId, payload, headers: { [HEADER_EVENT_ID]: eventId, [HEADER_VERSION]: String(version), [HEADER_KIND]: 'endpoint', 'content-type': CONTENT_TYPE_CONFIG_AVRO } });
-      await c.query('COMMIT');
-      return true;
-    } catch (e) {
-      await c.query('ROLLBACK').catch(() => undefined);
-      throw e;
-    } finally {
-      c.release();
-    }
+    });
+    await enqueue(c, { aggregateId: tenantId, topic: this.configTopic, key: tenantId, payload, headers: { [HEADER_EVENT_ID]: eventId, [HEADER_VERSION]: String(version), [HEADER_KIND]: 'endpoint', 'content-type': CONTENT_TYPE_CONFIG_AVRO } });
+    return true;
+    });
   }
 }

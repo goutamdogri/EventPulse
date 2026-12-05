@@ -74,29 +74,33 @@ export class TenantWriteService {
   /** Run fn in one transaction holding the tenant's lock; returns its result and the events it emitted. */
   async run<T>(tenantId: string, fn: (ctx: WriteCtx) => Promise<T>): Promise<{ result: T; events: EmittedEvent[] }> {
     if (!this.serde.serde.ready) throw new ServiceUnavailableException('config.changed schema id not known yet (schema registry unreachable at startup?)');
-    const c = await (await this.db.poolFor(tenantId)).connect(); // NotPlacedError -> 404, directory down -> 503
-    const events: EmittedEvent[] = [];
-    let broken = false;
-    try {
-      await beginTx(c, { statementTimeoutMs: this.cfg.pgStatementTimeoutMs || undefined }); // S6-F3: SET LOCAL, never a session SET
-      const locked = await c.query(LOCK_TENANT_SQL, [tenantId]);
-      if (locked.rowCount === 0) throw new NotFoundException(`unknown tenant ${tenantId}`);
-      const result = await fn({ tx: c, tenantId, emit: async (e) => this.emit(c, tenantId, e, events) });
-      this.faults.hit('admin:after-update-before-commit');
-      this.faults.maybeFail('admin:after-update-before-commit');
-      await c.query('COMMIT');
-      for (const _ of events) this.metrics.enqueued.labels(this.cfg.configTopic).inc();
-      return { result, events };
-    } catch (e) {
+    // step 6b: the tenant's shard may fence the write (a cutover freezing it: EP002, waited out; moved: EP001, the
+    // placement refreshed and the whole transaction run again on the new shard). NotPlacedError -> 404, directory down -> 503
+    return this.db.retryFenced(tenantId, async (pool) => {
+      const c = await pool.connect();
+      const events: EmittedEvent[] = [];
+      let broken = false;
       try {
-        await c.query('ROLLBACK');
-      } catch {
-        broken = true;
+        await beginTx(c, { statementTimeoutMs: this.cfg.pgStatementTimeoutMs || undefined }); // S6-F3: SET LOCAL, never a session SET
+        const locked = await c.query(LOCK_TENANT_SQL, [tenantId]);
+        if (locked.rowCount === 0) throw new NotFoundException(`unknown tenant ${tenantId}`);
+        const result = await fn({ tx: c, tenantId, emit: async (e) => this.emit(c, tenantId, e, events) });
+        this.faults.hit('admin:after-update-before-commit');
+        this.faults.maybeFail('admin:after-update-before-commit');
+        await c.query('COMMIT');
+        for (const _ of events) this.metrics.enqueued.labels(this.cfg.configTopic).inc();
+        return { result, events };
+      } catch (e) {
+        try {
+          await c.query('ROLLBACK');
+        } catch {
+          broken = true;
+        }
+        throw e;
+      } finally {
+        c.release(broken);
       }
-      throw e;
-    } finally {
-      c.release(broken);
-    }
+    });
   }
 
   private async emit(tx: PoolClient, tenantId: string, e: ChangeEvent, events: EmittedEvent[]): Promise<EmittedEvent> {

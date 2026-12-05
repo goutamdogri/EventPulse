@@ -15,4 +15,11 @@ describe('tenant-migrator config', () => {
     expect(() => loadConfig({})).toThrow(/DATABASE_URL/);
     expect(() => loadConfig({ DATABASE_URL: 'postgres://u@h:5432/x' })).toThrow(/DIRECTORY_URL/);
   });
+  it('step 6b: cutover knobs; fencing off and the DUAL_WRITE hold for experiments / operators; bad values refused', () => {
+    expect(loadConfig(base)).toMatchObject({ fencing: true, holdAt: null, maxFreezeMs: 2_000, safetyPeriodMs: 3_600_000, verifyMaxRetries: 3, verifyDiffBatch: 5_000 });
+    const c = loadConfig({ ...base, MIGRATION_FENCING: 'off', MIGRATION_HOLD_AT: 'dual_write', CUTOVER_MAX_FREEZE_MS: '500', MIGRATION_SAFETY_PERIOD_MS: '0', VERIFY_MAX_RETRIES: '1' });
+    expect(c).toMatchObject({ fencing: false, holdAt: 'DUAL_WRITE', maxFreezeMs: 500, safetyPeriodMs: 0, verifyMaxRetries: 1 });
+    expect(() => loadConfig({ ...base, MIGRATION_FENCING: 'yes' })).toThrow(/MIGRATION_FENCING/);
+    expect(() => loadConfig({ ...base, MIGRATION_HOLD_AT: 'COPYING' })).toThrow(/MIGRATION_HOLD_AT/);
+  });
 });

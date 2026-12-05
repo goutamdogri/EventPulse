@@ -4,7 +4,7 @@
 //   2. SQL on a tenant table only in the REVIEWED files below, each running it on the tenant's shard (TenantDb, a shard
 //      pool, the shard router's scatter); a new file with tenant SQL fails here until it is reviewed and added
 //   3. structural guards on the reviewed files: the admin services take TENANT_DB (never the core pool / READ_ROUTER),
-//      the notifier store reaches tenant tables only through poolFor / db, the rule engine builds its sharded store
+//      the notifier store reaches tenant tables only through db (retryFenced / read), the rule engine builds its sharded store
 //      whenever a directory is configured
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
@@ -18,7 +18,7 @@ const TENANT_SQL = new RegExp(`\\b(FROM|INTO|UPDATE|JOIN)\\s+(${TENANT_TABLES.jo
 
 /** file -> how its tenant SQL reaches the tenant's shard */
 const REVIEWED: Record<string, string> = {
-  'packages/ssrf-guard/src/audit.ts': 'writeAudit(pool): callers pass the tenant shard pool (notifier store poolFor, admin endpoints db.poolFor)',
+  'packages/ssrf-guard/src/audit.ts': 'writeAudit(pool): callers pass the tenant shard pool (notifier store and admin endpoints: db.retryFenced)',
   'packages/tenant-auth/src/index.ts': 'API_KEY_SQL runs through apiKeyReads: api_key_index (directory) -> the tenant shard',
   'packages/tenant-config/src/snapshot.ts': 'SNAPSHOT_SQL through tenantScopedReads (the shard of $1) or on the caller\'s shard transaction',
   'services/admin-api/src/alerts/alerts.service.ts': 'TENANT_DB read(tenantId, ...)',
@@ -82,7 +82,7 @@ describe('S6-F5 lint: tenant SQL goes through the shard router', () => {
       expect({ f, core: /PG_POOL|READ_ROUTER/.test(s) }).toEqual({ f, core: false });
       if (!f.includes('tenant-write')) expect({ f, tenantDb: /TENANT_DB|TenantWriteService/.test(s) }).toEqual({ f, tenantDb: true });
     }
-    expect(read('services/admin-api/src/common/tenant-write.service.ts')).toMatch(/this\.db\.poolFor\(tenantId\)/);
+    expect(read('services/admin-api/src/common/tenant-write.service.ts')).toMatch(/this\.db\.retryFenced\(tenantId, /); // step 6b: the tenant's shard pool, fenced writes retried
   });
 
   it('notifier store: tenant tables only through poolFor / db (the core pool keeps dlq_meta)', () => {

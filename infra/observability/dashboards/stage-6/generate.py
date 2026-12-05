@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Stage 6 dashboards, one per step that adds metrics (step 1: pgbouncer, step 2a/2b: replica, step 3b: partitions,
-step 5a: ring, step 5b/5c: shards).
+step 5a: ring, step 5b/5c: shards, step 6a/6b: migration).
 
 Same rendering as stage-5/generate.py (Grafana 13, schemaVersion 39, datasource uid "prometheus"), reused from there so
 both stages look alike; tags say stage-6. Imported by hand like the other stage JSONs:
@@ -192,6 +192,43 @@ SHARDS = dashboard("ep-stage6-shards", "EventPulse Stage 6 - Shard directory and
     ]),
 ])
 
-for name, d in [("pgbouncer", PGBOUNCER), ("replica", REPLICA), ("partitions", PARTITIONS), ("ring", RING), ("shards", SHARDS)]:
+MIG = '{job="eventpulse-tenant-migrator"}'
+
+MIGRATION = dashboard("ep-stage6-migration", "EventPulse Stage 6 - Tenant migration (S6-F6)",
+    "services/tenant-migrator: migrations by state, the copy, the changelog catch-up, verification, the cutover's "
+    "write freeze, the cleanup, and the fences every service's router hits. docs/runbooks/tenant-migration.md, ADR 0025.", [
+    ("State and copy", [
+        {"title": "Migrations by state", "desc": "ep_migration_state: 1 for the state each migration worked on by this migrator is in.",
+         "targets": [q(f"sum by (state) (ep_migration_state{MIG})", "{{state}}")]},
+        {"title": "Rows copied (per s) by table", "unit": "ops", "desc": "COPYING: keyset batches upserted on the target (MIGRATION_ROWS_PER_S caps it).",
+         "targets": [q(f"sum by (table) (rate(ep_migration_rows_copied_total{MIG}[1m]))", "{{table}}")]},
+        {"title": "Changelog lag (rows)", "desc": "DUAL_WRITE: captured changes not applied to the target yet. Verification starts once it stays at CATCHUP_MAX_ROWS for CATCHUP_STABLE_MS.",
+         "targets": [q(f"max by (migration) (ep_migration_changelog_lag_rows{MIG})", "{{migration}}")]},
+        {"title": "Changelog keys applied (per s)", "unit": "ops",
+         "targets": [q(f"sum(rate(ep_migration_changelog_applied_total{MIG}[1m]))", "applied")]},
+    ]),
+    ("Verification and cutover (6b)", [
+        {"title": "Verifications (per 15 min)", "desc": "phase pre (VERIFYING, writes going on) | final (in the freeze); result match | in_flight (differences explained by pending changes) | mismatch (alert MigrationVerificationMismatch).",
+         "targets": [q(f"sum by (phase, result) (increase(ep_migration_verify_total{MIG}[15m]))", "{{phase}} {{result}}")]},
+        {"title": "Cutover freeze p50 / p99 (s)", "unit": "s", "desc": "The tenant's writes wait (EP002 retries in every router) from the freezing fence to the directory flip. CUTOVER_MAX_FREEZE_MS bounds it.",
+         "targets": [q(f"histogram_quantile(0.5, sum by (le) (rate(ep_migration_freeze_seconds_bucket{MIG}[1h])))", "p50"), q(f"histogram_quantile(0.99, sum by (le) (rate(ep_migration_freeze_seconds_bucket{MIG}[1h])))", "p99")]},
+        {"title": "Cutovers (per 30 min)", "desc": "flipped | freeze_exceeded | final_mismatch (the last two back off to DUAL_WRITE).",
+         "targets": [q(f"sum by (result) (increase(ep_migration_cutover_total{MIG}[30m]))", "{{result}}")]},
+        {"title": "Phase duration p99 (s)", "unit": "s",
+         "targets": [q(p99("ep_migration_duration_seconds", "phase", "1h"), "{{phase}}")]},
+    ]),
+    ("Fences and cleanup", [
+        {"title": "Fenced writes by service and reason (per 5 min)", "desc": "moved = a stale map hit the old shard (refreshed, retried on the target), frozen = a write waited out a freeze, moved_read = a stale read redirected. Alert FencedWritesAfterCutover.",
+         "targets": [q("sum by (job, reason) (increase(ep_fenced_writes_total[5m]))", "{{job}} {{reason}}")]},
+        {"title": "Fenced by shard (per 5 min)",
+         "targets": [q("sum by (shard, reason) (increase(ep_fenced_writes_total[5m]))", "{{shard}} {{reason}}")]},
+        {"title": "Old-shard rows deleted by cleanup (per 5 min)", "desc": "CLEANUP after MIGRATION_SAFETY_PERIOD_MS: the source copy, children first.",
+         "targets": [q(f"sum by (table) (increase(ep_migration_cleanup_rows_deleted_total{MIG}[5m]))", "{{table}}")]},
+        {"title": "Lease losses and handler errors (per 15 min)", "desc": "A lease loss = another worker or an operator abort took over; handler errors are retried after MIGRATION_RETRY_MS.",
+         "targets": [q(f"sum(increase(ep_migration_lease_lost_total{MIG}[15m]))", "lease lost"), q(f"sum by (state) (increase(ep_migration_handler_errors_total{MIG}[15m]))", "error {{state}}")]},
+    ]),
+])
+
+for name, d in [("pgbouncer", PGBOUNCER), ("replica", REPLICA), ("partitions", PARTITIONS), ("ring", RING), ("shards", SHARDS), ("migration", MIGRATION)]:
     (HERE / f"{name}.json").write_text(json.dumps(d, indent=2) + "\n")
     print(f"wrote {name}.json: {sum(1 for p in d['panels'] if p['type'] != 'row')} panels")

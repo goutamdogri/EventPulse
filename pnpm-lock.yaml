@@ -1323,9 +1323,15 @@ importers:
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
+      '@eventpulse/outbox':
+        specifier: workspace:*
+        version: link:../../packages/outbox
       '@eventpulse/pg':
         specifier: workspace:*
         version: link:../../packages/pg
+      '@eventpulse/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
       '@eventpulse/shard-router':
         specifier: workspace:*
         version: link:../../packages/shard-router

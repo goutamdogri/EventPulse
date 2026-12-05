@@ -1,6 +1,6 @@
 export { DirectoryStore, KeyIndex, NOOP, openDirectory } from './directory.js';
 export type { ChangeResult, DirectoryStoreOptions, KeyIndexRow, RingRow } from './directory.js';
-export { FENCED_SQLSTATE, ShardRouter } from './router.js';
+export { FENCED_SQLSTATE, FROZEN_SQLSTATE, ShardRouter, fenceCode } from './router.js';
 export type { PoolKindForShard, ShardRouterOptions } from './router.js';
 export { ShardRouterMetrics, shardRouterMetricsFor } from './metrics.js';
 export { DirectoryConflictError, DirectoryUnavailableError, NotPlacedError, SHARD_STATES, UnknownShardError, isUnavailable } from './types.js';

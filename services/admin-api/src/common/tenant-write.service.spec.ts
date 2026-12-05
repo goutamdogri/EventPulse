@@ -26,7 +26,7 @@ function fake(opts: { tenant?: boolean } = {}) {
   };
   const pool = { connect: async () => client };
   // S6-F5: the service reaches the tenant's shard through the TenantDb
-  const db = { poolFor: async () => pool };
+  const db = { poolFor: async () => pool, retryFenced: (_t: string, fn: (p: unknown, s: string) => Promise<unknown>) => fn(pool, 's1') };
   const cfg = { configTopic: 'config.changed', outboxNotify: false } as never;
   const serde = { serde: { ready: true, encode: () => Buffer.from('x') } } as never;
   return { log, client, pool, db, cfg, serde };

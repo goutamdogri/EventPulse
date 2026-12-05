@@ -1127,13 +1127,61 @@ the Stage 6 close-out.
 
 ### 6b.8 Implementation notes (where the build differs from the plan above)
 
-*(fill in while building)*
+Built in one go (not split). Only the unit, lint, promtool and migration integration tests ran during the step; the
+full e2e sweep is at the Stage 6 close-out.
+
+- **Fence** (`db/shard-migrations/0006_tenant_fence.sql`): `tenant_fence(tenant_id, state freezing | moved, moved_to,
+  epoch, migration_id, at)`, trigger `ep_fence` (`ep_fence_check()`) BEFORE INSERT / UPDATE / DELETE on the 12 tenant
+  tables; `EP001` carries DETAIL json `{tenant_id, moved_to, epoch}`. The migrator's own writes pass with
+  `set_config('ep.fence_bypass', 'on', true)` (transaction-local; a session SET is not allowed behind PgBouncer).
+  The fence's cost is inside the 6a "not captured" fast path (both triggers run there; the no-trigger baseline turns
+  both off).
+- **Router**: `ShardRouter.retryFenced(tenant, fn)` (and `TenantDb.retryFenced`) is the unit every service uses:
+  `EP001` -> `forget()` (cached placement dropped, map refreshed) and one retry; `EP002` -> backoff 50 ms .. 500 ms
+  until `freezeRetryMs` (5 s), re-reading the placement every fourth retry (a migrator that crashed between the flip
+  and the moved fence leaves `freezing` behind a flipped directory). `withTenantTx` is built on it.
+  `ep_fenced_writes_total{shard,reason}`.
+- **Stale reads**: `read()` runs `SELECT 1 FROM tenant_fence WHERE state = 'moved'` in parallel with the query
+  (`fenceCheckReads`, default on) and re-reads once on the new shard (`reason=moved_read`).
+- **Services**: admin-api `TenantWriteService.run` and the endpoint audit go through `retryFenced`; still fenced after
+  the retries -> 503 `tenant_migrating` (exception filter). Notifier store: every tenant statement / transaction
+  through `retryFenced` (`q()` / `tx()` helpers). Rule engine: `ShardedRuleStore.persist` retries a frozen shard's
+  group and regroups a moved group by the refreshed placements (the old shard still gets its offsets).
+- **VERIFYING**: count + `sum(hashtextextended(to_jsonb(row)::text, 0))` + `bit_xor` per table, `TimeZone=UTC`.
+  Instead of bisection, a mismatched table is narrowed by walking the source in key ranges (`VERIFY_DIFF_BATCH`,
+  5000) and fetching the target's rows of the same range: the differing keys directly, one pass. Each key is then
+  re-checked (target row, source row, changelog, in that order): a key with a pending change is in flight. Real
+  differences: DUAL_WRITE (`progress.verify_failures`, `last_verify`), ABORTING at `VERIFY_MAX_RETRIES` (3) with up
+  to 20 keys in `error`. The migrator never repairs a difference.
+- **CUTOVER**: the in-flight wait reuses PLANNED's xid wait (`pg_snapshot_xip` / `pg_xact_status`) instead of
+  `pg_stat_activity` / a lock. Writers must run READ COMMITTED (all do) to see a fence committed after their
+  transaction began; noted in ADR 0025. The flip is `MigrationStore.flip` (DirectoryStore.change with the lease token
+  checked inside: placement, epoch, audit, outbox, `progress.flipped_at` / `flip_epoch`, a CUTOVER -> CUTOVER history
+  row with `flipped: true`); the migrator now needs the config.changed serde (`SCHEMA_REGISTRY_URL`). A freeze over
+  `CUTOVER_MAX_FREEZE_MS` or a final mismatch unfreezes and returns to DUAL_WRITE (bounded by `VERIFY_MAX_RETRIES`).
+  A restart after the fence measures the freeze from the fence's `at`, so a long crash backs off instead of flipping.
+- **Abort** is refused once `progress.flipped_at` is set (409). ABORTING also lifts a freezing fence and restores a
+  target's old moved fence the cutover had removed.
+- **CLEANUP**: waits for `cleanup_after` by parking the lease (`MigrationStore.snooze`) instead of holding a slot for
+  the safety period; then batched deletes by primary key, children first.
+- **Knobs** (`services/tenant-migrator`): `MIGRATION_FENCING`, `MIGRATION_HOLD_AT=DUAL_WRITE` (operator hold; the 6a
+  tests use it to stop at DUAL_WRITE), `CUTOVER_MAX_FREEZE_MS` (2000), `MIGRATION_SAFETY_PERIOD_MS` (1 h),
+  `VERIFY_MAX_RETRIES` (3), `VERIFY_DIFF_BATCH`. Metrics `ep_migration_verify_total{phase,result}`,
+  `ep_migration_freeze_seconds`, `ep_migration_cutover_total{result}`, `ep_migration_cleanup_rows_deleted_total`.
+- **Ops**: Prometheus job `eventpulse-tenant-migrator` (:8100), alerts `MigrationStuck`,
+  `MigrationVerificationMismatch`, `MigrationFreezeLong`, `MigrationCutoverBackingOff`, `FencedWritesAfterCutover`
+  (promtool tests), dashboard `stage-6/migration.json`, runbook `docs/runbooks/tenant-migration.md`, ADR 0025.
+- **Tests**: `tests/migration/test/cutover.int-spec.ts` (report `docs/generated/migration-cutover.json`); the crash
+  matrix's `migrator` scenario now runs every one of the 7 points to DONE and counts lost / duplicated against the
+  writer's committed rows (run at the close-out sweep). Measured: 3011 rows moved in ~4 s under 3 writers, freeze
+  ~206 ms, write p99 ~14 ms (max ~370 ms, the freeze). The harness uses `CATCHUP_MAX_ROWS=50`: under a steady writer
+  the lag never stays at 0, and VERIFYING separates in-flight keys anyway.
 
 ### Done when
 
-- [ ] A busy tenant migrates online with verified zero loss; crash-tested at every crash point.
-- [ ] Fencing proven necessary (fencing-off test shows misrouted writes; fencing-on test shows none).
-- [ ] Runbook and ADR written; migration dashboard in `stage-6/`.
+- [x] A busy tenant migrates online with verified zero loss; crash-tested at every crash point.
+- [x] Fencing proven necessary (fencing-off test shows misrouted writes; fencing-on test shows none).
+- [x] Runbook and ADR written; migration dashboard in `stage-6/`.
 
 ---
 

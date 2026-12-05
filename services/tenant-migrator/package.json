@@ -5,7 +5,9 @@
   "description": "Stage 6 (S6-F6, step 6a): moves one tenant between Postgres shards online with an explicit state machine: change capture on the source, a snapshot copy, changelog catch-up (dual write), abort; leases with fencing tokens, crash points, CLI and HTTP (:8100).",
   "license": "UNLICENSED",
   "type": "module",
-  "bin": { "tenant-migrator": "dist/cli.js" },
+  "bin": {
+    "tenant-migrator": "dist/cli.js"
+  },
   "scripts": {
     "build": "pnpm --filter @eventpulse/pg --filter @eventpulse/fault-injector --filter @eventpulse/kafka-config --filter @eventpulse/hashring --filter @eventpulse/outbox --filter @eventpulse/shard-router build && tsc -p tsconfig.json",
     "start:prod": "node --env-file=.env dist/main.js",
@@ -16,7 +18,9 @@
   "dependencies": {
     "@eventpulse/fault-injector": "workspace:*",
     "@eventpulse/kafka-config": "workspace:*",
+    "@eventpulse/outbox": "workspace:*",
     "@eventpulse/pg": "workspace:*",
+    "@eventpulse/schema": "workspace:*",
     "@eventpulse/shard-router": "workspace:*",
     "@prometheus-io/client": "^0.16.1",
     "pg": "^8.23.1"

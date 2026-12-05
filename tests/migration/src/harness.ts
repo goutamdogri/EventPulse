@@ -1,4 +1,4 @@
-// Tenant migration harness (Stage 6, S6-F6): a tenant with rows in every tenant table on a source shard, a writer
+// Tenant migration harness (Stage 6, steps 6a-6b, S6-F6): a tenant with rows in every tenant table on a source shard, a writer
 // loop through the shard router (inserts, updates, deletes), row-by-row snapshots of source and target, and
 // tenant-migrator processes on the test databases. Used by tests/migration and the crash matrix.
 import { randomUUID } from 'node:crypto';
@@ -29,7 +29,10 @@ export interface WriterStats {
   lastError?: string;
   /** latency of each write transaction (ms) */
   latencies: number[];
-  /** what was written while the migration was in a given phase (set by the test) */
+  /** step 6b: the writer's alert_transitions seqs that are committed and not deleted (what must exist at the end) */
+  live: Set<number>;
+  /** step 6b: committed write transactions per shard */
+  byShard: Record<string, number>;
 }
 
 export class MigrationLab {
@@ -39,6 +42,7 @@ export class MigrationLab {
   private readonly tenants: string[] = [];
   private readonly procs: NodeProcess[] = [];
   private readonly migrations: string[] = [];
+  private readonly routers: ShardRouter[] = [];
 
   private constructor() {
     this.dir = openDirectory({ url: directoryUrl(), name: 'it-migration-lab', max: 4 });
@@ -90,34 +94,44 @@ export class MigrationLab {
    * A writer through the router (the tenant's current placement): inserts alert transitions, updates the config,
    * deletes some of its own earlier rows. Runs until stop(); every committed write is counted.
    */
-  writer(tenantId: string, o: { pauseMs?: number } = {}): { stats: WriterStats; stop: () => Promise<void> } {
-    const stats: WriterStats = { inserts: 0, updates: 0, deletes: 0, errors: 0, lastError: undefined, latencies: [] };
+  writer(tenantId: string, o: { pauseMs?: number; router?: ShardRouter; seqBase?: number } = {}): { stats: WriterStats; stop: () => Promise<void> } {
+    const stats: WriterStats = { inserts: 0, updates: 0, deletes: 0, errors: 0, lastError: undefined, latencies: [], live: new Set(), byShard: {} };
+    const router = o.router ?? this.router;
     let running = true;
-    let seq = 1_000_000;
-    const mine: number[] = [];
+    let seq = o.seqBase ?? 1_000_000;
     const loop = (async () => {
       while (running) {
         const t0 = performance.now();
         try {
-          await this.router.withTenantTx(tenantId, async (c) => {
-            seq++;
+          // the counters move only after COMMIT (a fenced attempt is rolled back and run again, with a new seq)
+          const done = await router.withTenantTx(tenantId, async (c, shard) => {
+            const mySeq = ++seq;
+            let updated = false;
+            let victim: number | null = null;
             await c.query(
               `INSERT INTO alert_transitions (rule_id, alert_id, seq, transition, tenant_id, window_start, window_end, value, threshold, reason)
                SELECT rule_id, 'w', $2::int, 'FIRING', $1, timestamptz '2026-12-02 00:00:00+00', timestamptz '2026-12-02 00:01:00+00', $2::int, 1, 'writer' FROM rules WHERE tenant_id = $1 LIMIT 1`,
-              [tenantId, seq],
+              [tenantId, mySeq],
             );
-            stats.inserts++;
-            mine.push(seq);
-            if (seq % 3 === 0) {
-              await c.query("UPDATE tenant_config SET version = version + 1, config = jsonb_set(config, '{retention_days}', to_jsonb($2::int)) WHERE tenant_id = $1", [tenantId, seq % 365 || 1]);
-              stats.updates++;
+            if (mySeq % 3 === 0) {
+              await c.query("UPDATE tenant_config SET version = version + 1, config = jsonb_set(config, '{retention_days}', to_jsonb($2::int)) WHERE tenant_id = $1", [tenantId, mySeq % 365 || 1]);
+              updated = true;
             }
-            if (seq % 5 === 0 && mine.length > 3) {
-              const victim = mine.splice(Math.floor(mine.length / 2), 1)[0];
+            if (mySeq % 5 === 0 && stats.live.size > 3) {
+              const live = [...stats.live];
+              victim = live[Math.floor(live.length / 2)];
               await c.query("DELETE FROM alert_transitions WHERE tenant_id = $1 AND alert_id = 'w' AND seq = $2", [tenantId, victim]);
-              stats.deletes++;
             }
+            return { mySeq, updated, victim, shard: shard.shardId };
           });
+          stats.inserts++;
+          stats.live.add(done.mySeq);
+          if (done.updated) stats.updates++;
+          if (done.victim !== null) {
+            stats.deletes++;
+            stats.live.delete(done.victim);
+          }
+          stats.byShard[done.shard] = (stats.byShard[done.shard] ?? 0) + 1;
           stats.latencies.push(performance.now() - t0);
         } catch (e) {
           stats.errors++;
@@ -133,6 +147,50 @@ export class MigrationLab {
         await loop;
       },
     };
+  }
+
+  /** Step 6b: another router on the directory (pollMs 0 = it never refreshes on its own: a stale router). */
+  async newRouter(name: string, pollMs = 0): Promise<ShardRouter> {
+    const r = new ShardRouter({ directory: this.dir, service: `it-migration-${name}`, credentialsFrom: coreUrl(), pollMs, poolMax: 4 });
+    await r.start();
+    this.routers.push(r);
+    return r;
+  }
+
+  /** The writer's seqs (alert_id 'w') of the tenant on a shard. */
+  async writerSeqs(shard: string, tenantId: string): Promise<number[]> {
+    const r = await this.pool(shard).query("SELECT seq FROM alert_transitions WHERE tenant_id = $1 AND alert_id = 'w' ORDER BY seq", [tenantId]);
+    return r.rows.map((x) => Number(x.seq));
+  }
+
+  async fence(shard: string, tenantId: string): Promise<{ state: string; moved_to: string | null; migration_id: string } | null> {
+    return (await this.pool(shard).query('SELECT state, moved_to, migration_id FROM tenant_fence WHERE tenant_id = $1', [tenantId])).rows[0] ?? null;
+  }
+
+  async placement(tenantId: string): Promise<string | null> {
+    return (await this.dir.q('SELECT shard_id FROM tenant_placement WHERE tenant_id = $1', [tenantId]))[0]?.shard_id ?? null;
+  }
+
+  /**
+   * Step 6b, after a completed move: the tenant's rows on `target` = the seed rows (tenant_config aside: the writers
+   * update it) plus exactly the writers' live seqs; nothing of the tenant left on `source`.
+   */
+  async checkMoved(tenantId: string, seed: Record<string, string[]>, target: string, writers: WriterStats[]): Promise<{ lost: number; duplicated: number; extra: number; seedMissing: number }> {
+    const expected = new Set<number>();
+    for (const w of writers) for (const x of w.live) expected.add(x);
+    const got = await this.writerSeqs(target, tenantId);
+    const gotSet = new Set(got);
+    const lost = [...expected].filter((x) => !gotSet.has(x)).length;
+    const extra = got.filter((x) => !expected.has(x)).length;
+    const duplicated = got.length - gotSet.size;
+    const now = await this.snapshot(target, tenantId);
+    let seedMissing = 0;
+    for (const [t, rows] of Object.entries(seed)) {
+      if (t === 'tenant_config') continue;
+      const have = new Set(now[t]);
+      seedMissing += rows.filter((r) => !have.has(r)).length;
+    }
+    return { lost, duplicated, extra, seedMissing };
   }
 
   /** Every row of the tenant on a shard, table by table, in primary key order, as canonical json text. */
@@ -182,8 +240,11 @@ export class MigrationLab {
       MIGRATION_LEASE_MS: '3000',
       MIGRATION_RETRY_MS: '500',
       CATCHUP_STABLE_MS: '500',
-      CATCHUP_MAX_ROWS: '0',
+      CATCHUP_MAX_ROWS: '50', // under a steady writer the lag never stays at 0; VERIFYING tells in-flight keys apart
       MIGRATION_BATCH: '200',
+      MIGRATION_SAFETY_PERIOD_MS: '500',
+      CUTOVER_MAX_FREEZE_MS: '3000',
+      VERIFY_MAX_RETRIES: '3',
       LOG_ENABLED: 'true',
       ...env,
     });
@@ -212,6 +273,10 @@ export class MigrationLab {
     return this.waitFor(id, (m) => m.state === state, timeoutMs, state);
   }
 
+  waitDone(id: string, timeoutMs = 120_000) {
+    return this.waitFor(id, (m) => m.state === 'DONE' || m.state === 'ABORTED', timeoutMs, 'DONE');
+  }
+
   /** DUAL_WRITE and in sync (lag 0 for CATCHUP_STABLE_MS), seen after `since` (ISO time). */
   waitCaughtUp(id: string, timeoutMs?: number, since?: string) {
     return this.waitFor(id, (m) => m.state === 'DUAL_WRITE' && !!m.progress.in_sync_at && (!since || m.progress.in_sync_at > since) && Number(m.progress.lag) === 0, timeoutMs, 'caught up');
@@ -237,7 +302,9 @@ export class MigrationLab {
       for (const t of [...TENANT_TABLES].reverse()) await p.query(`DELETE FROM ${t.table} WHERE tenant_id = ANY($1)`, [this.tenants]).catch(() => undefined);
       await p.query('DELETE FROM migration_capture WHERE tenant_id = ANY($1)', [this.tenants]).catch(() => undefined);
       await p.query('DELETE FROM migration_changelog WHERE tenant_id = ANY($1)', [this.tenants]).catch(() => undefined);
+      await p.query('DELETE FROM tenant_fence WHERE tenant_id = ANY($1)', [this.tenants]).catch(() => undefined);
     }
+    for (const r of this.routers) await r.stop().catch(() => undefined);
     await this.dir.q('DELETE FROM tenant_placement WHERE tenant_id = ANY($1)', [this.tenants]).catch(() => undefined);
     await this.router.stop();
     await this.dir.o.pool.end();

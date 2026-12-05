@@ -64,6 +64,12 @@ scrape_configs:
     static_configs:
       - targets: ["host.docker.internal:8110"]
 
+  # Stage 6 (S6-F6, steps 6a-6b): tenant-migrator (ep_migration_*, ep_shard_*)
+  - job_name: eventpulse-tenant-migrator
+    scrape_interval: 5s
+    static_configs:
+      - targets: ["host.docker.internal:8100"]
+
   - job_name: eventpulse-rule-engine
     scrape_interval: 5s
     static_configs:

@@ -78,7 +78,7 @@ golden transitions.
 | relay of one shard stuck | that shard's events wait; the others flow (`ep_outbox_oldest_unpublished_age_seconds{db}`) |
 | directory event lost | the poll converges within `SHARD_MAP_POLL_MS` |
 
-## Moving a tenant (step 6a; 6b adds verification, cutover and cleanup)
+## Moving a tenant
 
 `services/tenant-migrator` (:8100) runs migrations recorded in the directory (`tenant_migrations`, every state change
 with timestamp, operator and lease token in `migration_transitions`):
@@ -93,22 +93,36 @@ cd services/tenant-migrator && node dist/cli.js abort <id> --reason "..."
 | --- | --- | --- |
 | PLANNED | target checked empty; capture ON (`migration_capture`, trigger `ep_capture_change` on every tenant table logs each change's key in the writing transaction); wait for write transactions already running | source authoritative |
 | COPYING | one `REPEATABLE READ` snapshot; tables in FK order, keyset batches upserted on the target; cursor saved per batch; `MIGRATION_ROWS_PER_S` protects neighbours | source authoritative |
-| DUAL_WRITE | the changelog is replayed: per key the CURRENT source row is re-read and upserted (or deleted) on the target, then the changelog rows are deleted; `in_sync_at` while caught up | source authoritative, target in sync |
-| ABORTING -> ABORTED | capture off, changelog cleared, the tenant's target rows deleted | source untouched |
+| DUAL_WRITE | the changelog is replayed: per key the CURRENT source row is re-read and upserted (or deleted) on the target, then the changelog rows are deleted; caught up -> VERIFYING (`MIGRATION_HOLD_AT=DUAL_WRITE` holds it here) | source authoritative, target in sync |
+| VERIFYING | count + `sum` + `bit_xor` of a hash of every row (jsonb text) per table, in SQL on both sides; a mismatch is narrowed to keys, a key whose change is still in the changelog is in flight; real differences -> DUAL_WRITE, ABORTING after `VERIFY_MAX_RETRIES` | source authoritative |
+| CUTOVER | freezing fence on the source (writes: `EP002`, retried), running writers waited for, changelog drained, exact verification, an old fence on the target removed, directory flip (token-guarded, epoch + `config.changed kind=shard_map`), moved fence (`EP001`), capture off; over `CUTOVER_MAX_FREEZE_MS` or a final mismatch: unfreeze, DUAL_WRITE | frozen <= 2 s, then target authoritative |
+| CLEANUP -> DONE | after `MIGRATION_SAFETY_PERIOD_MS` (1 h) the source copy deleted in batches; the moved fence stays | target |
+| ABORTING -> ABORTED | capture off, changelog cleared, a freeze lifted, the tenant's target rows deleted (refused after the flip: move it back instead) | source untouched |
 
 - **Leases with fencing tokens:** a worker claims a migration (`lease_token + 1`); every directory write it makes is
   guarded by its token, so a worker that was paused past its lease cannot advance anything after another took over.
   An operator abort is a takeover too.
-- **Crash points** `migrator:after-capture-before-state`, `migrator:mid-copy-batch`, `migrator:mid-catchup`: every step
-  is idempotent (capture upsert, upserted batches, re-read rows), so a restart finishes with the same result (crash
-  matrix and `tests/migration`).
+- **Crash points** `migrator:after-capture-before-state`, `migrator:mid-copy-batch`, `migrator:mid-catchup`,
+  `migrator:mid-verify`, `migrator:after-freeze-before-drain`, `migrator:after-directory-flip-before-moved-fence`,
+  `migrator:mid-cleanup`: every step is idempotent (capture upsert, upserted batches, re-read rows, fences checked
+  before written, the flip a no-op once done), so a restart reaches DONE (crash matrix and `tests/migration`).
+- **Fences** (`tenant_fence` on every shard, trigger `ep_fence` on every tenant table): `EP001` moved -> the router
+  drops the cached placement, refreshes the map, retries once on the new shard; `EP002` frozen -> waits and retries
+  for `FREEZE_RETRY_MS` (5 s; every fourth retry re-reads the placement), then admin-api answers 503
+  `tenant_migrating`. `TenantDb.read` checks the fence in parallel with the query and re-reads a moved tenant on its
+  new shard. The rule engine regroups a fenced shard's writes by the refreshed placements. The migrator's own writes
+  pass with a transaction-local `ep.fence_bypass`. Writers must run READ COMMITTED (they all do).
+- **Why the fence is needed:** with `MIGRATION_FENCING=off` (experiment knob) a router with a stale map writes to the
+  old shard after the cutover (`docs/generated/migration-cutover.json`); with it, every such write is fenced and lands
+  on the target.
 - **Why capture is needed:** with `MIGRATION_CAPTURE=off` (experiment knob) the writes made during the copy are lost on
   the target (measured: 405 rows of 534 in `docs/generated/migration.json`).
 - Capture cost: ~8 us/row for every tenant that is not being moved (the trigger's fast path), ~47 us/row for the one
   that is (`docs/generated/migration-capture.json`).
 
+Runbook: [tenant migration](runbooks/tenant-migration.md); decision: [ADR 0025](adr/0025-tenant-migration-and-fencing.md).
+
 ## Not yet (later steps)
 
-Moving a tenant (step 6: fencing with SQLSTATE `EP001`, which `withTenantTx` already retries once), hot-tenant
-handling (step 8), rebalancing existing tenants to their ring position (step 9). Until then existing tenants stay on
-s1 (`shard-migrator bootstrap`), new ones are spread by the ring.
+Hot-tenant handling (step 8), rebalancing existing tenants to their ring position (step 9). Until then existing
+tenants stay on s1 (`shard-migrator bootstrap`) unless moved one by one, new ones are spread by the ring.

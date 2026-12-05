@@ -54,6 +54,10 @@ export const CRASH_POINTS = [
   { name: 'migrator:after-capture-before-state', component: 'migrator', description: 'tenant-migrator: the tenant is in migration_capture on the source (changes are being logged), the migration is still PLANNED: re-entering PLANNED is idempotent' },
   { name: 'migrator:mid-copy-batch', component: 'migrator', description: 'tenant-migrator (COPYING): a batch of rows upserted on the target, its cursor not saved: the batch is copied again (upserts make it harmless)' },
   { name: 'migrator:mid-catchup', component: 'migrator', description: 'tenant-migrator (DUAL_WRITE): changelog entries applied to the target (current source rows re-read), not deleted from the changelog: applied again on restart (idempotent)' },
+  { name: 'migrator:mid-verify', component: 'migrator', description: 'tenant-migrator (VERIFYING): some tables checksummed, the verification not finished: it starts again (read-only)' },
+  { name: 'migrator:after-freeze-before-drain', component: 'migrator', description: 'tenant-migrator (CUTOVER): the freezing fence is on the source (the tenant\'s writes get EP002), the changelog not drained: a restart drains and continues, or unfreezes if the freeze grew past CUTOVER_MAX_FREEZE_MS' },
+  { name: 'migrator:after-directory-flip-before-moved-fence', component: 'migrator', description: 'tenant-migrator (CUTOVER): the directory says target, the source still has the freezing fence (stale routers get EP002, then their refresh routes them): a restart writes the moved fence and goes on to CLEANUP' },
+  { name: 'migrator:mid-cleanup', component: 'migrator', description: 'tenant-migrator (CLEANUP): a batch of the moved tenant\'s rows deleted on the old shard: the batched delete resumes' },
   { name: 'partition-maint:mid-default-split', component: 'partition-maint', description: 'partition-maint: inside the transaction that moves DEFAULT rows into a new partition (DEFAULT detached, partition created, rows moved), not committed: everything rolls back' },
 ] as const satisfies readonly CrashPointInfo[];
 

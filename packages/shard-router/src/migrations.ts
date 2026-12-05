@@ -20,6 +20,7 @@
 // picks it up at once.
 import { randomBytes } from 'node:crypto';
 import type { PoolClient } from 'pg';
+import { NOOP } from './directory.js';
 import type { DirectoryStore } from './directory.js';
 import { DirectoryConflictError, NotPlacedError, UnknownShardError } from './types.js';
 
@@ -133,7 +134,7 @@ const toMigration = (r: any): Migration => ({
 });
 
 export class MigrationStore {
-  constructor(private readonly dir: DirectoryStore) {}
+  constructor(readonly dir: DirectoryStore) {}
 
   private async tx<T>(fn: (c: PoolClient) => Promise<T>): Promise<T> {
     const c = await this.dir.o.pool.connect();
@@ -260,6 +261,15 @@ export class MigrationStore {
     if (!r[0]) throw new LeaseLostError(id, token, (await this.get(id)).leaseToken);
   }
 
+  /**
+   * Step 6b: give the lease back until `until` (a CLEANUP waiting for its safety period): no claim picks it before
+   * then. Not an error. Guarded by the token.
+   */
+  async snooze(id: string, token: number, until: Date): Promise<void> {
+    const r = await this.dir.q(`UPDATE tenant_migrations SET lease_owner = NULL, lease_until = $3 WHERE migration_id = $1 AND lease_token = $2 RETURNING lease_token`, [id, token, until]);
+    if (!r[0]) throw new LeaseLostError(id, token, (await this.get(id)).leaseToken);
+  }
+
   /** Persist progress (cursors, counts), guarded by the token. Shallow merge into progress. */
   async saveProgress(id: string, token: number, patch: Record<string, unknown>): Promise<Migration> {
     const r = await this.dir.q(
@@ -302,11 +312,13 @@ export class MigrationStore {
    */
   async abort(id: string, operator: string, reason: string): Promise<Migration> {
     return this.tx(async (c) => {
-      const cur = await c.query(`SELECT state FROM tenant_migrations WHERE migration_id = $1 FOR UPDATE`, [id]);
+      const cur = await c.query(`SELECT state, progress FROM tenant_migrations WHERE migration_id = $1 FOR UPDATE`, [id]);
       if (cur.rowCount === 0) throw new UnknownMigrationError(id);
       const from = cur.rows[0].state as MigrationState;
       if (from === 'ABORTING') return this.get(id);
       if (!canTransition(from, 'ABORTING')) throw new IllegalTransitionError(id, from, 'ABORTING');
+      // after the directory flip the tenant lives on the target: going back is a reverse migration, not an abort
+      if (from === 'CUTOVER' && cur.rows[0].progress?.flipped_at) throw new IllegalTransitionError(id, from, 'ABORTING');
       const r = await c.query(
         `UPDATE tenant_migrations SET state = 'ABORTING', lease_token = lease_token + 1, lease_owner = NULL, lease_until = NULL, error = $2, updated_at = now()
           WHERE migration_id = $1 RETURNING ${COLS}`,
@@ -316,6 +328,37 @@ export class MigrationStore {
       await this.record(c, id, from, 'ABORTING', operator, m.leaseToken, { reason, takeover: true });
       return m;
     });
+  }
+
+  /**
+   * The cutover's directory flip (step 6b), ONE directory transaction (DirectoryStore.change): the tenant's placement
+   * source -> target, the map epoch + 1, the audit row, config.changed kind=shard_map in the directory outbox, the
+   * migration's progress (flipped_at, flip_epoch) and a history row; guarded by the lease token (a worker that lost
+   * its lease cannot flip). Idempotent: a placement already on the target returns the epoch recorded then.
+   */
+  async flip(id: string, token: number, operator: string): Promise<{ epoch: number; already: boolean }> {
+    const m = await this.get(id);
+    if (m.progress.flipped_at) return { epoch: Number(m.progress.flip_epoch), already: true };
+    const r = await this.dir.change(
+      operator,
+      'move_tenant',
+      { tenant_id: m.tenantId, from: m.sourceShard, to: m.targetShard, migration_id: id },
+      async (tx, epoch) => {
+        const cur = await tx.query('SELECT lease_token, state FROM tenant_migrations WHERE migration_id = $1 FOR UPDATE', [id]);
+        const current = Number(cur.rows[0].lease_token);
+        if (current !== token) throw new LeaseLostError(id, token, current);
+        if (cur.rows[0].state !== 'CUTOVER') throw new IllegalTransitionError(id, cur.rows[0].state, 'CUTOVER');
+        const p = await tx.query('SELECT shard_id FROM tenant_placement WHERE tenant_id = $1 FOR UPDATE', [m.tenantId]);
+        if (p.rows[0]?.shard_id === m.targetShard) return NOOP;
+        if (p.rows[0]?.shard_id !== m.sourceShard) throw new DirectoryConflictError(`tenant ${m.tenantId} is on ${p.rows[0]?.shard_id}, not on ${m.sourceShard}`);
+        await tx.query("UPDATE tenant_placement SET shard_id = $2, epoch = $3, status = 'active', updated_at = now() WHERE tenant_id = $1", [m.tenantId, m.targetShard, epoch]);
+        await tx.query("UPDATE tenant_migrations SET progress = progress || jsonb_build_object('flipped_at', now(), 'flip_epoch', $2::bigint), updated_at = now() WHERE migration_id = $1", [id, epoch]);
+        await this.record(tx, id, 'CUTOVER', 'CUTOVER', operator, token, { flipped: true, epoch, from: m.sourceShard, to: m.targetShard });
+        return epoch;
+      },
+    );
+    if (r.epoch !== null) return { epoch: r.epoch, already: false };
+    return { epoch: Number((await this.get(id)).progress.flip_epoch ?? 0), already: true };
   }
 
   /** Operator resume: clear the error and the lease (a worker claims it at once); the state is kept. */

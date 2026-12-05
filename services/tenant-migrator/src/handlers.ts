@@ -12,8 +12,12 @@
 //   DUAL_WRITE  the catch-up: the tenant's changelog rows, oldest first; for each key the CURRENT source row is re-read:
 //               present -> upsert on the target, absent -> delete there [crash: migrator:mid-catchup]; then those
 //               changelog rows are deleted. Caught up (lag <= CATCHUP_MAX_ROWS for CATCHUP_STABLE_MS) is recorded in
-//               progress.caught_up_at; the catch-up keeps the target in sync until step 6b's verification takes over
-//   ABORTING    capture off, the tenant's changelog cleared, the tenant's rows deleted on the target; -> ABORTED
+//               progress.caught_up_at; caught up -> VERIFYING (step 6b; cutover.ts), unless MIGRATION_HOLD_AT=DUAL_WRITE
+//   ABORTING    capture off, the tenant's changelog cleared, the tenant's rows deleted on the target, a freezing
+//               fence of this migration removed from the source (step 6b); -> ABORTED
+//
+// Step 6b: every write of the migrator on the target passes the tenant fence (withBypass): a tenant moving back to a
+// shard it left carries that shard's old moved fence until the cutover removes it.
 //
 // The changelog is consumed as a queue (delete what was applied) instead of a seq cursor: a transaction that took a
 // lower seq can commit AFTER one with a higher seq, and a cursor moved past the higher one would skip it forever.
@@ -24,7 +28,7 @@ import { TENANT_TABLES, tenantTable } from '@eventpulse/shard-router';
 import type { Migration, MigrationStore } from '@eventpulse/shard-router';
 import type { MigratorConfig } from './config.js';
 import type { MigratorMetrics } from './metrics.js';
-import { bumpSequences, countTenant, currentRow, deleteKey, deleteTenant, pkOf, readBatch, upsertRows } from './rows.js';
+import { bumpSequences, countTenant, currentRow, deleteKey, deleteTenant, pkOf, readBatch, upsertRows, withBypass } from './rows.js';
 
 export class Stopped extends Error {
   constructor(why: string) {
@@ -78,7 +82,7 @@ export async function planned(ctx: Ctx): Promise<Migration> {
  * visible to them. Wait until every transaction that had an xid then has ended (read-only transactions have none:
  * another migration's long copy snapshot does not block this).
  */
-async function waitInFlight(ctx: Ctx): Promise<void> {
+export async function waitInFlight(ctx: Ctx): Promise<void> {
   const r = await ctx.source.query('SELECT array(SELECT x::text FROM pg_snapshot_xip(pg_current_snapshot()) x) AS xids');
   const xids: string[] = r.rows[0].xids;
   const deadline = Date.now() + ctx.cfg.inflightWaitMs;
@@ -115,7 +119,7 @@ export async function copying(ctx: Ctx): Promise<Migration> {
         const b0 = performance.now();
         const rows = await readBatch(c, t, m.tenantId, p.cursor, ctx.cfg.batch);
         if (rows.length > 0) {
-          await upsertRows(ctx.target, t, rows);
+          await withBypass(ctx.target, (tc) => upsertRows(tc, t, rows));
           ctx.faults.hit('migrator:mid-copy-batch', { rows: rows.length });
           p.cursor = pkOf(t, rows[rows.length - 1]);
           p.rows += rows.length;
@@ -171,18 +175,10 @@ export async function catchUpOnce(ctx: Ctx): Promise<{ applied: number; lag: num
     if (cur) ups.push({ t, row: cur });
     else dels.push({ t, pk });
   }
-  const c = await target.connect();
-  try {
-    await c.query('BEGIN');
+  await withBypass(target, async (c) => {
     for (const u of ups) await upsertRows(c, u.t, [u.row]); // parents first
     for (const d of dels.reverse()) await deleteKey(c, d.t, d.pk); // children first
-    await c.query('COMMIT');
-  } catch (e) {
-    await c.query('ROLLBACK').catch(() => undefined);
-    throw e;
-  } finally {
-    c.release();
-  }
+  });
   ctx.faults.hit('migrator:mid-catchup', { rows: keys.length });
   await source.query('DELETE FROM migration_changelog WHERE seq = ANY($1::bigint[])', [r.rows.map((x) => x.seq)]);
   ctx.metrics.applied.inc(keys.length);
@@ -190,8 +186,8 @@ export async function catchUpOnce(ctx: Ctx): Promise<{ applied: number; lag: num
   return { applied: keys.length, lag };
 }
 
-/** The catch-up loop: runs until the lease is lost or the process stops (step 6b continues to VERIFYING). */
-export async function dualWrite(ctx: Ctx): Promise<void> {
+/** The catch-up loop: caught up -> VERIFYING; with MIGRATION_HOLD_AT=DUAL_WRITE until the lease is lost / the process stops. */
+export async function dualWrite(ctx: Ctx): Promise<Migration> {
   const { m } = ctx;
   let stableSince: number | null = null;
   let caughtUp = !!m.progress.caught_up_at;
@@ -214,6 +210,10 @@ export async function dualWrite(ctx: Ctx): Promise<void> {
       if (ready && !caughtUp) ctx.log(`[migrator] ${m.migrationId}: ${m.tenantId} caught up on ${m.targetShard} (lag ${r.lag})`);
       caughtUp ||= ready;
       lastSave = now;
+      if (ready && ctx.cfg.holdAt !== 'DUAL_WRITE') {
+        ctx.check();
+        return ctx.store.transition(m.migrationId, ctx.token, 'VERIFYING', ctx.operator, { progress: { verify_started_at: at }, detail: { applied, lag: r.lag } });
+      }
     }
     if (r.applied === 0) await sleep(100);
   }
@@ -225,17 +225,12 @@ export async function aborting(ctx: Ctx): Promise<Migration> {
   const { m, source, target } = ctx;
   await source.query('DELETE FROM migration_capture WHERE tenant_id = $1 AND migration_id = $2', [m.tenantId, m.migrationId]);
   await source.query('DELETE FROM migration_changelog WHERE tenant_id = $1', [m.tenantId]);
-  const c = await target.connect();
-  let deleted: Record<string, number>;
-  try {
-    await c.query('BEGIN');
-    deleted = await deleteTenant(c, m.tenantId);
-    await c.query('COMMIT');
-  } catch (e) {
-    await c.query('ROLLBACK').catch(() => undefined);
-    throw e;
-  } finally {
-    c.release();
+  // step 6b: an abort during the cutover (before the flip) unfreezes the tenant
+  await source.query("DELETE FROM tenant_fence WHERE tenant_id = $1 AND state = 'freezing' AND migration_id = $2", [m.tenantId, m.migrationId]);
+  const deleted = await withBypass(target, (c) => deleteTenant(c, m.tenantId));
+  if (m.progress.old_target_fence_removed) {
+    // the cutover had removed the target's old moved fence: put it back (the tenant stays on the source)
+    await target.query("INSERT INTO tenant_fence (tenant_id, state, moved_to, epoch, migration_id) VALUES ($1, 'moved', $2, 0, $3) ON CONFLICT (tenant_id) DO NOTHING", [m.tenantId, m.sourceShard, m.migrationId]);
   }
   ctx.check();
   const next = await ctx.store.transition(m.migrationId, ctx.token, 'ABORTED', ctx.operator, { detail: { target_rows_deleted: deleted } });

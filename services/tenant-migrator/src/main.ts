@@ -14,6 +14,8 @@ import { timingSafeEqual } from 'node:crypto';
 import { FaultConfigError, FaultInjector } from '@eventpulse/fault-injector';
 import { DirectoryConflictError, IllegalTransitionError, MIGRATION_STATES, MigrationStore, NotPlacedError, ShardRouter, UnknownMigrationError, UnknownShardError, openDirectory } from '@eventpulse/shard-router';
 import type { MigrationState } from '@eventpulse/shard-router';
+import { ConfigChangedSerde, TOPIC_CONFIG_CHANGED } from '@eventpulse/outbox';
+import { RegistryClient } from '@eventpulse/schema';
 import { loadConfig } from './config.js';
 import { MigratorMetrics } from './metrics.js';
 import { Worker } from './worker.js';
@@ -24,7 +26,21 @@ const log = (s: string) => {
 };
 const faults = new FaultInjector(cfg.faults);
 const metrics = new MigratorMetrics();
-const directory = openDirectory({ url: cfg.directoryUrl, name: 'tenant-migrator', max: 4, queryTimeoutMs: 10_000 });
+// step 6b: the cutover's directory flip announces config.changed kind=shard_map (the writer schema id is needed:
+// fetched in the background; a flip before it is known fails and is retried)
+const serde = new ConfigChangedSerde(new RegistryClient({ url: cfg.schemaRegistryUrl, timeoutMs: 3_000 }));
+const directory = openDirectory({ url: cfg.directoryUrl, name: 'tenant-migrator', max: 4, queryTimeoutMs: 10_000, topic: TOPIC_CONFIG_CHANGED, encode: (e) => serde.encode(e) });
+void (async () => {
+  for (;;) {
+    try {
+      await serde.init();
+      return;
+    } catch (e) {
+      log(`[migrator] schema registry: ${(e as Error).message}; retrying (cutovers wait for it)`);
+      await new Promise((r) => setTimeout(r, 2_000));
+    }
+  }
+})();
 const store = new MigrationStore(directory);
 const router = new ShardRouter({ directory, service: 'tenant-migrator', credentialsFrom: cfg.databaseUrl, pollMs: 5_000, registry: metrics.registry, poolMax: 2 * cfg.concurrency + 2, log });
 const worker = new Worker(cfg, store, router, faults, metrics, log);
@@ -71,7 +87,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return res.end(await metrics.registry.metrics());
   }
   if (req.method === 'GET' && path === '/debug/stats') {
-    return json(res, 200, { migrator: cfg.migratorId, slots: cfg.concurrency, running: Object.fromEntries(worker.running), only: cfg.only, config: { lease_ms: cfg.leaseMs, batch: cfg.batch, rows_per_s: cfg.rowsPerS, catchup_max_rows: cfg.catchupMaxRows, catchup_stable_ms: cfg.catchupStableMs, capture: cfg.capture }, faults: faults.describe() });
+    return json(res, 200, { migrator: cfg.migratorId, slots: cfg.concurrency, running: Object.fromEntries(worker.running), only: cfg.only, config: { lease_ms: cfg.leaseMs, batch: cfg.batch, rows_per_s: cfg.rowsPerS, catchup_max_rows: cfg.catchupMaxRows, catchup_stable_ms: cfg.catchupStableMs, capture: cfg.capture, fencing: cfg.fencing, hold_at: cfg.holdAt, max_freeze_ms: cfg.maxFreezeMs, safety_period_ms: cfg.safetyPeriodMs, verify_max_retries: cfg.verifyMaxRetries, schema_ready: serde.ready }, faults: faults.describe() });
   }
   if (path === '/debug/faults') {
     if (!faults.enabled) return json(res, 404, { message: 'fault injection is disabled' });

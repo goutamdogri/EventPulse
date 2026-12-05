@@ -290,3 +290,64 @@ tests:
               summary: "cross-tenant admin reads missed a shard (partial)"
               description: "A scatter-gather (GET /v1/admin/tenants or /v1/admin/alerts) did not get every shard's answer within its timeout: partial answers (mode partial) or 503 (all-or-error). A shard is down or slow (ep_scatter_shard_duration_seconds{result!=\"ok\"})."
               runbook_url: docs/sharding-strategy.md#scatter-gather-rules
+  # step 6b: tenant migrations
+  - interval: 1m
+    input_series:
+      - series: 'ep_migration_state{migration="m_1", tenant="t1", state="COPYING", job="eventpulse-tenant-migrator", instance="m"}'
+        values: '1x40'
+      - series: 'ep_migration_state{migration="m_2", tenant="t2", state="CLEANUP", job="eventpulse-tenant-migrator", instance="m"}'
+        values: '1x40'
+      - series: 'ep_migration_verify_total{phase="pre", result="mismatch", job="eventpulse-tenant-migrator", instance="m"}'
+        values: '0 0 0 1 1 1'
+      - series: 'ep_migration_cutover_total{result="freeze_exceeded", job="eventpulse-tenant-migrator", instance="m"}'
+        values: '0 0 1 1 2 2'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: MigrationStuck
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: MigrationStuck
+        exp_alerts:
+          - exp_labels: {severity: warning, migration: m_1, tenant: t1, state: COPYING}
+            exp_annotations:
+              summary: "migration m_1 (t1) has been COPYING for 30 minutes"
+              description: "A handler keeps failing (error in GET /migrations/:id, ep_migration_handler_errors_total) or the copy is throttled hard (MIGRATION_ROWS_PER_S). DUAL_WRITE and CLEANUP may legitimately last longer (held, safety period)."
+              runbook_url: docs/runbooks/tenant-migration.md#stuck
+      - eval_time: 2m
+        alertname: MigrationVerificationMismatch
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: MigrationVerificationMismatch
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "a tenant migration found rows that differ between source and target"
+              description: "Not explained by pending changes: the migration went back to DUAL_WRITE and aborts after VERIFY_MAX_RETRIES. The differing keys are in the migration's error / last_verify."
+              runbook_url: docs/runbooks/tenant-migration.md#mismatch
+      - eval_time: 3m
+        alertname: MigrationCutoverBackingOff
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: MigrationCutoverBackingOff
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "2 cutovers backed off in 30 minutes"
+              description: "The freeze exceeded CUTOVER_MAX_FREEZE_MS or the final verification differed: the migration returns to DUAL_WRITE and aborts after VERIFY_MAX_RETRIES."
+              runbook_url: docs/runbooks/tenant-migration.md#freeze
+  - interval: 1m
+    input_series:
+      - series: 'ep_fenced_writes_total{reason="moved", shard="s2", job="admin-api", instance="a"}'
+        values: '0+5x30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: FencedWritesAfterCutover
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: FencedWritesAfterCutover
+        exp_alerts:
+          - exp_labels: {severity: warning, job: admin-api, shard: s2}
+            exp_annotations:
+              summary: "admin-api keeps hitting the moved fence on s2"
+              description: "Its shard map does not learn the move (event and poll both failing?): every write pays a failed attempt and a refresh. Compare ep_shard_map_epoch across services."
+              runbook_url: docs/runbooks/tenant-migration.md#fenced

@@ -136,7 +136,7 @@ export class EndpointsService {
       const e: AuditEntry = { tenantId, endpointId, stage: 'register', url, resolvedIps: ips, reason, message };
       this.metrics.ssrfBlocked.labels('register', reason).inc();
       logBlock('admin-api', e);
-      await writeAudit(await this.db.poolFor(tenantId), e).catch((err) => console.error('[webhook_security_audit]', (err as Error).message));
+      await this.db.retryFenced(tenantId, (pool) => writeAudit(pool, e)).catch((err) => console.error('[webhook_security_audit]', (err as Error).message));
       throw new BadRequestException({ error: 'blocked_destination', reason, message: `url: ${message}` });
     };
     const u = validateUrl(url, this.cfg.ssrf);

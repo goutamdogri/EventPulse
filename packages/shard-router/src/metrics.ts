@@ -8,6 +8,8 @@
 //   ep_shard_route_errors_total{reason}                 not_placed | unknown_shard | directory_unavailable
 //   ep_scatter_shard_duration_seconds{shard,result}     one shard's part of a scatter (ok | error | timeout)
 //   ep_scatter_gather_duration_seconds{mode}            a whole scatter-gather (~ the slowest shard, capped by the timeout)
+//   ep_fenced_writes_total{shard,reason}               step 6b: moved (EP001, map refreshed, retried once) | frozen
+//                                                       (EP002, retried) | moved_read (a stale read redirected)
 //   ep_scatter_partial_total{mode}                      gathers that missed at least one shard (partial / 503)
 import { Counter, Gauge, Histogram } from '@prometheus-io/client';
 import type { Registry } from '@prometheus-io/client';
@@ -21,6 +23,7 @@ export class ShardRouterMetrics {
   readonly scatterShard: Histogram<string>;
   readonly scatterGather: Histogram<string>;
   readonly scatterPartial: Counter<string>;
+  readonly fenced: Counter<string>;
   /** service -> seconds since confirmation, read at scrape time */
   readonly ages = new Map<string, () => number>();
 
@@ -43,6 +46,7 @@ export class ShardRouterMetrics {
     this.scatterShard = new Histogram({ name: 'ep_scatter_shard_duration_seconds', help: 'One shard\'s part of a scatter-gather, by result (ok | error | timeout).', labelNames: ['shard', 'result'], buckets, registers });
     this.scatterGather = new Histogram({ name: 'ep_scatter_gather_duration_seconds', help: 'A whole scatter-gather (the slowest shard, capped by the per-shard timeout).', labelNames: ['mode'], buckets, registers });
     this.scatterPartial = new Counter({ name: 'ep_scatter_partial_total', help: 'Scatter-gathers that missed at least one shard: partial answers (mode partial) or 503 (all-or-error).', labelNames: ['mode'], registers });
+    this.fenced = new Counter({ name: 'ep_fenced_writes_total', help: 'Writes (and reads) a shard fenced for a tenant: moved (EP001: map refreshed, retried once on the new shard), frozen (EP002: retried), moved_read (a stale read redirected).', labelNames: ['shard', 'reason'], registers });
     this.errors = new Counter({ name: 'ep_shard_route_errors_total', help: 'Routings that failed: not_placed | unknown_shard | directory_unavailable.', labelNames: ['reason'], registers });
   }
 }

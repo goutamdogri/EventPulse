@@ -30,6 +30,13 @@ export interface TenantDb {
   /** Every shard that holds data (active and draining), with its pool. */
   shardPools(): ShardPool[];
   poolOf(shardId: string): Pool;
+  /**
+   * Step 6b: `fn` on the tenant's shard pool, retried when the shard fences the write (EP002 frozen: wait and retry;
+   * EP001 moved: refresh the placement, retry once on the new shard). fn must be a whole unit (its own transaction).
+   */
+  retryFenced<T>(tenantId: string, fn: (pool: Pool, shardId: string) => Promise<T>): Promise<T>;
+  /** Step 6b: drop the cached placement of a tenant a shard reported moved (EP001) and refresh the map. */
+  forget(tenantId: string): Promise<void>;
   /** The query on every shard (cross-tenant admin reads only). */
   scatter<R = Record<string, any>>(sql: string, params: unknown[], o?: { perShardTimeoutMs?: number; mode?: ScatterMode }): Promise<ScatterResult<R>>;
 }
@@ -75,6 +82,10 @@ export class SingleTenantDb implements TenantDb {
   withTx<T>(_tenantId: string, fn: (c: PoolClient, shardId: string) => Promise<T>, opts?: TxOptions): Promise<T> {
     return tx(this.pool, (c) => fn(c, this.shardId), opts);
   }
+  retryFenced<T>(_tenantId: string, fn: (pool: Pool, shardId: string) => Promise<T>): Promise<T> {
+    return fn(this.pool, this.shardId); // one database: nothing moves
+  }
+  async forget(): Promise<void> {}
   shardPools(): ShardPool[] {
     return [{ shardId: this.shardId, pool: this.pool }];
   }
@@ -102,6 +113,12 @@ export class ShardedTenantDb implements TenantDb {
   }
   withTx<T>(tenantId: string, fn: (c: PoolClient, shardId: string) => Promise<T>, opts?: TxOptions): Promise<T> {
     return this.router.withTenantTx(tenantId, (c, s) => fn(c, s.shardId), opts);
+  }
+  retryFenced<T>(tenantId: string, fn: (pool: Pool, shardId: string) => Promise<T>): Promise<T> {
+    return this.router.retryFenced(tenantId, (pool, s) => fn(pool, s.shardId));
+  }
+  forget(tenantId: string): Promise<void> {
+    return this.router.forget(tenantId);
   }
   shardPools(): ShardPool[] {
     return this.router

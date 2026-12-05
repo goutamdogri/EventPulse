@@ -42,6 +42,10 @@ export interface ShardRouterOptions {
   queryTimeoutMs?: number;
   /** Replica reads on shards that have a dsn_replica (step 2b routing); absent = reads on the shard's primary. */
   readRouting?: Omit<ReadRoutingConfig, 'replicaUrl'>;
+  /** FREEZE_RETRY_MS: how long a write of a frozen tenant (EP002) is retried before it fails (default 5000). */
+  freezeRetryMs?: number;
+  /** Check tenant_fence on every read (a stale router must not read a moved tenant's leftover rows; default true). */
+  fenceCheckReads?: boolean;
   log?: (line: string) => void;
   clock?: () => number;
 }
@@ -80,6 +84,13 @@ export class ScatterError extends Error {
 
 /** The error a shard raises when a tenant was fenced by a migration (step 6): refresh the map and retry once. */
 export const FENCED_SQLSTATE = 'EP001';
+/** Step 6b: the tenant is frozen for a cutover (retryable: wait and retry, then it is on the new shard). */
+export const FROZEN_SQLSTATE = 'EP002';
+
+export const fenceCode = (e: unknown): 'moved' | 'frozen' | null => {
+  const c = (e as { code?: string })?.code;
+  return c === FENCED_SQLSTATE ? 'moved' : c === FROZEN_SQLSTATE ? 'frozen' : null;
+};
 
 interface MapState {
   epoch: number;
@@ -157,7 +168,7 @@ export class ShardRouter {
   }
 
   /** Reload the whole map; concurrent callers share one load. A map older than the one held is not taken. */
-  refresh(trigger: 'start' | 'event' | 'poll' | 'manual'): Promise<void> {
+  refresh(trigger: 'start' | 'event' | 'poll' | 'manual' | 'fenced'): Promise<void> {
     if (this.refreshing) return this.refreshing;
     this.refreshing = (async () => {
       try {
@@ -327,11 +338,49 @@ export class ShardRouter {
     return p;
   }
 
-  /** A transaction on the tenant's shard. A fenced tenant (SQLSTATE EP001, a migration moved it): refresh, retry once. */
-  async withTenantTx<T>(tenantId: string, fn: (c: PoolClient, shard: ShardInfo) => Promise<T>, opts: TxOptions = {}): Promise<T> {
+  /**
+   * Step 6b fences: `fn` runs on the tenant's shard pool; a write the shard rejects as
+   *   EP002 frozen  (a cutover's freeze) is retried with a growing pause until FREEZE_RETRY_MS, then thrown (every
+   *                 fourth retry re-reads the placement: the directory may have flipped already);
+   *   EP001 moved   (a stale map) refreshes the tenant's placement (one directory read) and retries once on the new
+   *                 shard: the router fails loudly on the old shard and corrects itself.
+   * fn must be a whole unit (its own transaction): it runs again on a retry.
+   */
+  async retryFenced<T>(tenantId: string, fn: (pool: Pool, shard: ShardInfo) => Promise<T>): Promise<T> {
+    const deadline = this.clock() + (this.o.freezeRetryMs ?? 5_000);
+    let moved = 0;
     for (let attempt = 0; ; attempt++) {
       const shard = await this.resolve(tenantId);
-      const c = await this.pool(shard.shardId, 'txn').connect();
+      try {
+        return await fn(this.pool(shard.shardId, 'txn'), shard);
+      } catch (e) {
+        const f = fenceCode(e);
+        if (!f) throw e;
+        this.m?.fenced.labels(shard.shardId, f).inc();
+        if (f === 'moved') {
+          if (moved++ > 0) throw e;
+          await this.forget(tenantId);
+          continue;
+        }
+        if (this.clock() >= deadline) throw e;
+        await new Promise((r) => setTimeout(r, Math.min(50 * 2 ** Math.min(attempt, 4), 500)));
+        // the freeze may be over by a flip whose moved fence is not written yet (a migrator crashed between the two):
+        // now and then re-read the placement, so the write follows the directory instead of waiting on the old shard
+        if (attempt % 4 === 3) await this.forget(tenantId);
+      }
+    }
+  }
+
+  /** Drop the cached placement of a tenant and reload the map (a fence said it moved). */
+  async forget(tenantId: string): Promise<void> {
+    this.state?.placements.delete(tenantId);
+    await this.refresh('fenced').catch(() => undefined);
+  }
+
+  /** A transaction on the tenant's shard; fenced writes are retried (retryFenced). */
+  async withTenantTx<T>(tenantId: string, fn: (c: PoolClient, shard: ShardInfo) => Promise<T>, opts: TxOptions = {}): Promise<T> {
+    return this.retryFenced(tenantId, async (pool, shard) => {
+      const c = await pool.connect();
       let broken = false;
       try {
         await beginTx(c, opts);
@@ -344,16 +393,11 @@ export class ShardRouter {
         } catch {
           broken = true;
         }
-        if ((e as { code?: string }).code === FENCED_SQLSTATE && attempt === 0) {
-          this.state?.placements.delete(tenantId);
-          await this.refresh('manual').catch(() => undefined);
-          continue;
-        }
         throw e;
       } finally {
         c.release(broken);
       }
-    }
+    });
   }
 
   /** The step 2b reads of a shard (its replica when it has one and readRouting is configured), created once. */
@@ -382,9 +426,26 @@ export class ShardRouter {
 
   /** A read on the tenant's shard with step 2b's routing (replica when the shard has one and it is fresh). */
   async read<R = Record<string, any>>(tenantId: string, sql: string, params: unknown[], opts: ReadOpts<R>): Promise<RoutedResult<R>> {
-    const shard = await this.resolve(tenantId);
-    this.m?.routes.labels(shard.shardId, 'read').inc();
-    return this.readsOf(shard).router.read<R>(sql, params, opts);
+    for (let attempt = 0; ; attempt++) {
+      const shard = await this.resolve(tenantId);
+      this.m?.routes.labels(shard.shardId, 'read').inc();
+      const [r, moved] = await Promise.all([this.readsOf(shard).router.read<R>(sql, params, opts), this.movedAway(shard.shardId, tenantId)]);
+      // step 6b: a moved tenant's leftover rows (before the cleanup) must not be read by a stale router
+      if (!moved || attempt > 0) return r;
+      this.m?.fenced.labels(shard.shardId, 'moved_read').inc();
+      await this.forget(tenantId);
+    }
+  }
+
+  /** The shard has fenced the tenant as moved (one primary-key lookup on tenant_fence; off with fenceCheckReads). */
+  private async movedAway(shardId: string, tenantId: string): Promise<boolean> {
+    if (this.o.fenceCheckReads === false) return false;
+    try {
+      const r = await this.pool(shardId, 'txn').query("SELECT 1 FROM tenant_fence WHERE tenant_id = $1 AND state = 'moved'", [tenantId]);
+      return (r.rowCount ?? 0) > 0;
+    } catch {
+      return false; // a shard without the fence table (not migrated yet) or a hiccup: the read stands
+    }
   }
 
   /**

@@ -173,3 +173,56 @@ describe('ShardRouter: placing new tenants', () => {
     expect(d.map.placements.filter((p) => p.tenantId === 'race')).toHaveLength(1);
   });
 });
+
+describe('ShardRouter: fences (step 6b)', () => {
+  const fenced = (code: string) => Object.assign(new Error(code === 'EP001' ? 'tenant_moved' : 'tenant_frozen'), { code });
+
+  it('EP001 moved: the placement is re-read, the unit runs again once on the new shard', async () => {
+    const d = new FakeDirectory();
+    d.place('t', 's2');
+    const { r } = await mk(d);
+    expect(r.shardFor('t').shardId).toBe('s2');
+    d.map.placements = [{ tenantId: 't', shardId: 's3', epoch: 11, status: 'active' }]; // the migrator flipped it
+    d.map.epoch = 11;
+    const seen: string[] = [];
+    const out = await r.retryFenced('t', async (_p, s) => {
+      seen.push(s.shardId);
+      if (s.shardId === 's2') throw fenced('EP001');
+      return 'ok';
+    });
+    expect(out).toBe('ok');
+    expect(seen).toEqual(['s2', 's3']);
+    await r.stop();
+  });
+
+  it('EP001 twice: thrown (the map does not know where the tenant is)', async () => {
+    const d = new FakeDirectory();
+    d.place('t', 's2');
+    const { r } = await mk(d);
+    let n = 0;
+    await expect(r.retryFenced('t', async () => {
+      n++;
+      throw fenced('EP001');
+    })).rejects.toMatchObject({ code: 'EP001' });
+    expect(n).toBe(2);
+    await r.stop();
+  });
+
+  it('EP002 frozen: waited out and retried; past FREEZE_RETRY_MS thrown', async () => {
+    const d = new FakeDirectory();
+    d.place('t', 's2');
+    const clock = { t: 1_000_000 };
+    const { r } = await mk(d, clock);
+    let n = 0;
+    expect(await r.retryFenced('t', async () => (++n < 3 ? Promise.reject(fenced('EP002')) : 'written'))).toBe('written');
+    expect(n).toBe(3);
+    await expect(r.retryFenced('t', async () => {
+      clock.t += 6_000; // the freeze outlasts the retry budget (5 s default)
+      throw fenced('EP002');
+    })).rejects.toMatchObject({ code: 'EP002' });
+    await expect(r.retryFenced('t', async () => {
+      throw Object.assign(new Error('boom'), { code: '23505' });
+    })).rejects.toMatchObject({ code: '23505' }); // not a fence: not retried
+    await r.stop();
+  });
+});

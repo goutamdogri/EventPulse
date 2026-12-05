@@ -175,3 +175,48 @@ groups:
           summary: "cross-tenant admin reads missed a shard ({{ $labels.mode }})"
           description: "A scatter-gather (GET /v1/admin/tenants or /v1/admin/alerts) did not get every shard's answer within its timeout: partial answers (mode partial) or 503 (all-or-error). A shard is down or slow (ep_scatter_shard_duration_seconds{result!=\"ok\"})."
           runbook_url: docs/sharding-strategy.md#scatter-gather-rules
+
+  # Step 6b (S6-F6): tenant migrations (services/tenant-migrator, job eventpulse-tenant-migrator) and the fences the
+  # routers of every service hit (ep_fenced_writes_total).
+  - name: stage-6-migration
+    rules:
+      - alert: MigrationStuck
+        expr: max by (migration, tenant, state) (ep_migration_state{state=~"PLANNED|COPYING|VERIFYING|CUTOVER|ABORTING"}) == 1
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "migration {{ $labels.migration }} ({{ $labels.tenant }}) has been {{ $labels.state }} for 30 minutes"
+          description: "A handler keeps failing (error in GET /migrations/:id, ep_migration_handler_errors_total) or the copy is throttled hard (MIGRATION_ROWS_PER_S). DUAL_WRITE and CLEANUP may legitimately last longer (held, safety period)."
+          runbook_url: docs/runbooks/tenant-migration.md#stuck
+      - alert: MigrationVerificationMismatch
+        expr: sum(increase(ep_migration_verify_total{result="mismatch"}[15m])) > 0
+        for: 0m
+        labels: {severity: warning}
+        annotations:
+          summary: "a tenant migration found rows that differ between source and target"
+          description: "Not explained by pending changes: the migration went back to DUAL_WRITE and aborts after VERIFY_MAX_RETRIES. The differing keys are in the migration's error / last_verify."
+          runbook_url: docs/runbooks/tenant-migration.md#mismatch
+      - alert: MigrationFreezeLong
+        expr: histogram_quantile(0.99, sum by (le) (rate(ep_migration_freeze_seconds_bucket[1h]))) > 1
+        for: 0m
+        labels: {severity: info}
+        annotations:
+          summary: "cutover write freezes reach {{ $value | humanize }}s (p99, last hour)"
+          description: "Tenant writes wait (EP002 retries) for this long during a cutover. Large changelog at freeze time, slow shards, or a long in-flight transaction. Over CUTOVER_MAX_FREEZE_MS the cutover backs off."
+          runbook_url: docs/runbooks/tenant-migration.md#freeze
+      - alert: MigrationCutoverBackingOff
+        expr: sum(increase(ep_migration_cutover_total{result=~"freeze_exceeded|final_mismatch"}[30m])) >= 2
+        for: 0m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value }} cutovers backed off in 30 minutes"
+          description: "The freeze exceeded CUTOVER_MAX_FREEZE_MS or the final verification differed: the migration returns to DUAL_WRITE and aborts after VERIFY_MAX_RETRIES."
+          runbook_url: docs/runbooks/tenant-migration.md#freeze
+      - alert: FencedWritesAfterCutover
+        expr: sum by (job, shard) (increase(ep_fenced_writes_total{reason="moved"}[10m])) > 20
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.job }} keeps hitting the moved fence on {{ $labels.shard }}"
+          description: "Its shard map does not learn the move (event and poll both failing?): every write pays a failed attempt and a refresh. Compare ep_shard_map_epoch across services."
+          runbook_url: docs/runbooks/tenant-migration.md#fenced

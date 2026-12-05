@@ -158,7 +158,7 @@ describe('change capture on a shard', () => {
     await shard.query('DELETE FROM alert_transitions WHERE tenant_id = ANY($1)', [[t, other]]);
   });
 
-  it('the registry and the shard agree: same primary keys, the capture trigger on each, every tenant_id table classified', async () => {
+  it('the registry and the shard agree: same primary keys, the capture and fence triggers on each, every tenant_id table classified', async () => {
     const pks = (await shard.query(`SELECT c.relname AS t, array_agg(a.attname::text ORDER BY array_position(k.conkey, a.attnum)) AS cols
         FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(k.conkey)
        WHERE k.contype = 'p' AND NOT c.relispartition AND c.relnamespace = 'public'::regnamespace GROUP BY c.relname`)).rows;
@@ -166,6 +166,9 @@ describe('change capture on a shard', () => {
     for (const t of TENANT_TABLES) expect({ table: t.table, pk: pkOf.get(t.table) }).toEqual({ table: t.table, pk: [...t.pk] });
     const triggers = new Set((await shard.query("SELECT DISTINCT c.relname AS t FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid WHERE g.tgname = 'ep_capture' AND NOT c.relispartition")).rows.map((r) => r.t));
     expect([...triggers].sort()).toEqual(TENANT_TABLES.map((t) => t.table).sort());
+    // step 6b: the fence trigger on every tenant table too (0006)
+    const fences = new Set((await shard.query("SELECT DISTINCT c.relname AS t FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid WHERE g.tgname = 'ep_fence' AND NOT c.relispartition")).rows.map((r) => r.t));
+    expect([...fences].sort()).toEqual(TENANT_TABLES.map((t) => t.table).sort());
     const withTenant = (await shard.query("SELECT DISTINCT c.relname AS t FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE a.attname = 'tenant_id' AND c.relkind IN ('r', 'p') AND NOT c.relispartition AND c.relnamespace = 'public'::regnamespace")).rows.map((r) => r.t as string);
     const classified = new Set([...TENANT_TABLES.map((t) => t.table), ...Object.keys(NOT_MIGRATED)]);
     expect(withTenant.filter((t) => !classified.has(t) && !t.endsWith('_legacy'))).toEqual([]);

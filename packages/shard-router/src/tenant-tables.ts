@@ -35,6 +35,7 @@ export const NOT_MIGRATED: Readonly<Record<string, string>> = {
   rule_engine_offsets: 'the rule engine\'s offsets of that shard (no tenant column)',
   migration_changelog: 'the migrator\'s own capture of this shard',
   migration_capture: 'the migrator\'s own capture of this shard',
+  tenant_fence: 'the fence of this shard (step 6b): written by the migrator, it outlives the tenant\'s rows here',
 };
 
 /** Every table holding tenant rows on a shard (the migrated ones and the outbox): the sharding lint's list. */

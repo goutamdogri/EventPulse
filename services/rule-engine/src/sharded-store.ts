@@ -22,7 +22,7 @@
 // progress is not evaluated twice).
 import type { AlertState } from '@eventpulse/rules';
 import type { TenantDb } from '@eventpulse/shard-router';
-import { NotPlacedError } from '@eventpulse/shard-router';
+import { NotPlacedError, fenceCode } from '@eventpulse/shard-router';
 import type { PlannedAction } from './actions.js';
 import type { StateWrite, TenantTransition } from './evaluator.js';
 import { RuleStore } from './store.js';
@@ -39,6 +39,9 @@ export class ShardedRuleStore implements EngineStore {
     private readonly onBadRule: (id: string, why: string) => void = () => undefined,
     /** crash point rule-engine:between-shard-commits (after one shard committed, before the next) */
     private readonly betweenCommits: () => void = () => undefined,
+    /** step 6b: how long a group fenced by a cutover freeze is retried before the tick fails (and is retried) */
+    private readonly freezeRetryMs = 5_000,
+    private readonly onFenced: (shardId: string, reason: 'moved' | 'frozen') => void = () => undefined,
   ) {}
 
   private store(shardId: string): RuleStore {
@@ -104,12 +107,44 @@ export class ShardedRuleStore implements EngineStore {
     for (const s of by.keys()) if (!shards.includes(s)) shards.push(s);
     const order = [...by.keys()].sort().concat(shards.filter((s) => !by.has(s)).sort());
     let committed = 0;
-    for (const s of order) {
-      const g = by.get(s) ?? { t: [], w: [], a: [] };
+    // step 6b: a shard can fence a group (a tenant of it is being cut over: EP002 frozen -> wait and retry the group;
+    // or was moved: EP001 -> refresh those tenants' placement and write the group again on their shards)
+    const queue = order.map((s) => ({ s, g: by.get(s) ?? { t: [], w: [], a: [] } }));
+    const deadline = Date.now() + this.freezeRetryMs;
+    let attempt = 0;
+    while (queue.length > 0) {
+      const { s, g } = queue.shift()!;
       const hasOffsets = !!offsets && offsets.size > 0;
       if (g.t.length === 0 && g.w.length === 0 && !hasOffsets) continue;
       if (committed > 0 && (g.t.length > 0 || g.w.length > 0)) this.betweenCommits();
-      const r = await this.store(s).persist(g.t, g.w, g.a, out, beforeCommit, offsets);
+      let r: PersistResult;
+      try {
+        r = await this.store(s).persist(g.t, g.w, g.a, out, beforeCommit, offsets);
+      } catch (e) {
+        const code = fenceCode(e);
+        if (code === null || Date.now() > deadline) throw e;
+        this.onFenced(s, code);
+        if (code === 'frozen') {
+          await new Promise((res) => setTimeout(res, Math.min(50 * 2 ** attempt++, 500)));
+          queue.unshift({ s, g });
+          continue;
+        }
+        const tenants = new Set([...g.t.map((x) => x.tenant_id), ...g.w.map((x) => x.tenant_id), ...g.a.map((x) => x.record.tenant_id)]);
+        for (const t of tenants) await this.db.forget(t);
+        const regrouped = new Map<string, { t: TenantTransition[]; w: StateWrite[]; a: PlannedAction[] }>();
+        const into = async (tenantId: string) => {
+          const ns = (await this.shardOf(tenantId)) ?? s;
+          let x = regrouped.get(ns);
+          if (!x) regrouped.set(ns, (x = { t: [], w: [], a: [] }));
+          return x;
+        };
+        for (const t of g.t) (await into(t.tenant_id)).t.push(t);
+        for (const w of g.w) (await into(w.tenant_id)).w.push(w);
+        for (const a of g.a) (await into(a.record.tenant_id)).a.push(a);
+        if (!regrouped.has(s)) regrouped.set(s, { t: [], w: [], a: [] }); // s still gets its offsets
+        for (const [ns, x] of regrouped) queue.unshift({ s: ns, g: x });
+        continue;
+      }
       committed++;
       result.transitions.push(...r.transitions);
       result.actions.pending.push(...r.actions.pending);

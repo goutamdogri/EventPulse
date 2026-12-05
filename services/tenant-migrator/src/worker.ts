@@ -1,4 +1,4 @@
-// The migration worker (Stage 6, step 6a, S6-F6): MIGRATOR_CONCURRENCY slots, each claiming one migration at a time
+// The migration worker (Stage 6, steps 6a-6b, S6-F6): MIGRATOR_CONCURRENCY slots, each claiming one migration at a time
 // with a lease, heartbeating it (every third of the lease), running its state handlers, releasing it.
 //
 // A lost lease (the heartbeat or any guarded write finds a newer token: another worker took over after a pause, or an
@@ -8,6 +8,7 @@ import type { FaultInjector } from '@eventpulse/fault-injector';
 import { LeaseLostError } from '@eventpulse/shard-router';
 import type { Migration, MigrationStore, ShardRouter } from '@eventpulse/shard-router';
 import type { MigratorConfig } from './config.js';
+import { cleanup, cutover, verifying } from './cutover.js';
 import { Stopped, aborting, copying, dualWrite, planned } from './handlers.js';
 import type { Ctx } from './handlers.js';
 import type { MigratorMetrics } from './metrics.js';
@@ -67,7 +68,7 @@ export class Worker {
     return this.router.pool(shardId, 'txn');
   }
 
-  /** One claimed migration, until it is final, waits on step 6b, the lease is lost or the process stops. */
+  /** One claimed migration, until it is final, waits for its cleanup, the lease is lost or the process stops. */
   async run(claimed: Migration): Promise<void> {
     let lost = false;
     const token = claimed.leaseToken;
@@ -103,14 +104,21 @@ export class Worker {
         this.metrics.setState(id, m.tenantId, m.state);
         if (m.state === 'PLANNED') ctx.m = await planned(ctx);
         else if (m.state === 'COPYING') ctx.m = await copying(ctx);
-        else if (m.state === 'DUAL_WRITE') await dualWrite(ctx); // runs until stopped
-        else if (m.state === 'ABORTING') ctx.m = await aborting(ctx);
-        else if (m.state === 'DONE' || m.state === 'ABORTED') {
-          release = false;
-          return;
-        } else {
-          // VERIFYING / CUTOVER / CLEANUP: step 6b; give it back for a while
-          await this.store.fail(id, token, `state ${m.state} is not handled by this migrator version (step 6b)`, this.cfg.retryMs);
+        else if (m.state === 'DUAL_WRITE') ctx.m = await dualWrite(ctx); // with MIGRATION_HOLD_AT=DUAL_WRITE: until stopped
+        else if (m.state === 'VERIFYING') ctx.m = await verifying(ctx);
+        else if (m.state === 'CUTOVER') ctx.m = await cutover(ctx);
+        else if (m.state === 'CLEANUP') {
+          const next = await cleanup(ctx);
+          if (!next) {
+            this.log(`[migrator] ${id}: cleanup of ${m.sourceShard} after ${m.cleanupAfter?.toISOString()} (lease given back until then)`);
+            release = false; // snoozed: the lease stays parked until cleanup_after
+            return;
+          }
+          ctx.m = next;
+        } else if (m.state === 'ABORTING') ctx.m = await aborting(ctx);
+        else {
+          // DONE / ABORTED
+          this.metrics.setState(id, m.tenantId, m.state);
           release = false;
           return;
         }

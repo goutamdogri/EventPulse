@@ -1,11 +1,16 @@
-// tenant-migrator metrics (Stage 6, step 6a, S6-F6).
+// tenant-migrator metrics (Stage 6, steps 6a-6b, S6-F6).
 //
 //   ep_migration_state{migration,tenant,state}      1 for the state each active migration is in (this worker's)
 //   ep_migration_rows_copied_total{table}            rows upserted on targets by the copy
 //   ep_migration_rows_per_second                    copy rate of the last batch
 //   ep_migration_changelog_applied_total             changelog keys applied by the catch-up
 //   ep_migration_changelog_lag_rows{migration}       changelog rows of the tenant not applied yet
-//   ep_migration_duration_seconds{phase}             planned (capture + in-flight wait), copying, abort
+//   ep_migration_duration_seconds{phase}             planned (capture + in-flight wait), copying, verifying, cutover, cleanup, abort
+//   ep_migration_verify_total{phase,result}          step 6b: phase pre (VERIFYING) | final (in the freeze); result
+//                                                    match | in_flight (differences that were pending changes) | mismatch
+//   ep_migration_freeze_seconds                      step 6b: a cutover's write freeze (fence -> directory flip)
+//   ep_migration_cutover_total{result}               flipped | freeze_exceeded | final_mismatch
+//   ep_migration_cleanup_rows_deleted_total{table}   step 6b: the source's rows deleted after the safety period
 //   ep_migration_lease_lost_total                    a worker found its lease taken over (it stopped)
 //   ep_migration_handler_errors_total{state}         a handler failed (retried after MIGRATION_RETRY_MS)
 // The capture trigger's own overhead is measured offline (docs/generated/migration-capture.json): a trigger cannot
@@ -21,6 +26,10 @@ export class MigratorMetrics {
   readonly lag: Gauge<string>;
   readonly duration: Histogram<string>;
   readonly leaseLost: Counter<string>;
+  readonly verify: Counter<string>;
+  readonly freeze: Histogram<string>;
+  readonly cutover: Counter<string>;
+  readonly cleaned: Counter<string>;
   readonly handlerErrors: Counter<string>;
 
   constructor() {
@@ -33,6 +42,10 @@ export class MigratorMetrics {
     this.lag = new Gauge({ name: 'ep_migration_changelog_lag_rows', help: 'Changelog rows of the tenant not applied yet.', labelNames: ['migration'], registers });
     this.duration = new Histogram({ name: 'ep_migration_duration_seconds', help: 'Duration of a migration phase.', labelNames: ['phase'], buckets: [0.1, 0.5, 1, 2, 5, 10, 30, 60, 300, 1800, 3600], registers });
     this.leaseLost = new Counter({ name: 'ep_migration_lease_lost_total', help: 'A worker found its lease taken over (another worker or an operator) and stopped.', registers });
+    this.verify = new Counter({ name: 'ep_migration_verify_total', help: 'Verifications by phase (pre | final) and result (match | in_flight | mismatch).', labelNames: ['phase', 'result'], registers });
+    this.freeze = new Histogram({ name: 'ep_migration_freeze_seconds', help: 'Write freeze of a cutover: the freezing fence to the directory flip.', buckets: [0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10], registers });
+    this.cutover = new Counter({ name: 'ep_migration_cutover_total', help: 'Cutover attempts by result (flipped | freeze_exceeded | final_mismatch).', labelNames: ['result'], registers });
+    this.cleaned = new Counter({ name: 'ep_migration_cleanup_rows_deleted_total', help: 'Rows of moved tenants deleted on their old shard after the safety period, by table.', labelNames: ['table'], registers });
     this.handlerErrors = new Counter({ name: 'ep_migration_handler_errors_total', help: 'Handler failures by state (retried after MIGRATION_RETRY_MS).', labelNames: ['state'], registers });
   }
 
