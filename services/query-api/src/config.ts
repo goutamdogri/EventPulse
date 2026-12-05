@@ -22,6 +22,8 @@
 //   CFG_INVALIDATION / CONFIG_TOPIC / CFG_INVAL_MAX_GAP_MS   on / config.changed / 30000
 //   KAFKA_BROKERS / SCHEMA_REGISTRY_URL                      the config.changed consumer
 
+import { ringsConfigFromEnv } from '@eventpulse/redis-ring';
+import type { RingsEnvConfig } from '@eventpulse/redis-ring';
 import { readRoutingFromEnv } from '@eventpulse/pg';
 import type { ReadRoutingConfig } from '@eventpulse/pg';
 import { Global, Module } from '@nestjs/common';
@@ -44,6 +46,8 @@ export interface AppConfig {
   port: number;
   logEnabled: boolean;
   auth: { source: AuthSource; apiKeys: Map<string, string>; databaseUrl?: string; cacheTtlMs: number; /** S6-F2 */ readRouting: ReadRoutingConfig };
+  /** S6-F5: the key cache's L2 on the cache ring (REDIS_RINGS, packages/redis-ring). */
+  rings: RingsEnvConfig;
   cache: { shared: CacheEnvConfig; keys: ApiKeyCacheConfig; invalidator: InvalidatorEnvConfig; pgPoolMax: number; kafka: KafkaClientConfig; schemaRegistry: { url: string; timeoutMs: number } };
   clickhouse: ChConfig;
   query: { maxExecutionS: number; maxResultRows: number };
@@ -68,6 +72,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     port: envInt(env, 'PORT', 8050, 0),
     logEnabled: env.LOG_ENABLED === 'true',
     auth: { source, apiKeys, databaseUrl: env.DATABASE_URL || undefined, cacheTtlMs: envInt(env, 'AUTH_CACHE_TTL_MS', 30_000, 0), readRouting: readRoutingFromEnv(env) },
+    rings: ringsConfigFromEnv(env),
     cache: {
       shared: cacheConfigFromEnv(env),
       keys: apiKeyCacheConfigFromEnv(env),

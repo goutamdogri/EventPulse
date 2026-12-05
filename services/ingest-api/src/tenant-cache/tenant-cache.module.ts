@@ -36,6 +36,7 @@ export function createTenantCaches(cfg: AppConfig, registry: Registry, redisMetr
     schemaRegistry: { url: cfg.schema.registryUrl, timeoutMs: cfg.schema.registryTimeoutMs },
     registry,
     redisMetrics,
+    rings: cfg.rings, // S6-F5: L2 on the cache ring
     log: (l) => log.log(l),
   });
 }

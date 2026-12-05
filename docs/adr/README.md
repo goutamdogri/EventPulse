@@ -28,3 +28,4 @@ design docs around it, is in [docs/README.md](../README.md).
 | [0020](0020-webhook-security.md) | Webhook SSRF checks at registration, connect (pinned lookup) and every redirect; HMAC-signed payloads, rotating secrets |
 | [0021](0021-pgbouncer-transaction-mode.md) | PgBouncer in transaction mode for all request traffic; a `<db>_session` pool only for leader locks and LISTEN; no startup parameters, `SET LOCAL` only |
 | [0022](0022-partitioning-keys-and-dedup.md) | Time partitioning of the growing tables; where a unique key dedups, the partition key is a deterministic time from the record (window_start, the source record timestamp), never now() |
+| [0023](0023-redis-client-side-sharding.md) | Limiter buckets and cache L2 on two client-side hash rings (no Redis Cluster); reshard strategies immediate / dual-read (default) / drain; invalidation on every owner of the window; breaker per node |

@@ -703,13 +703,40 @@ routingKeyOf(redisKey) // content of {...} if present, else the whole key
 
 ### 5a.7 Implementation notes (where the build differs from the plan above)
 
-*(fill in while building)*
+- **`RedisRouter` in `packages/redis`** (not only in redis-ring): `SingleRedis` (Stage 5, one client) and `RingRedis`
+  implement it, so `packages/ratelimit` and `packages/cache` take either without depending on the ring package.
+  `routingKeyOf`: the `{tag}`, else the key minus `ver:` / `lock:` (the cache keys keep their Stage 5 names: no tag
+  needed, an entry, its guard and its lease still route together). `scriptOn` defines a script per node on first use.
+- **Membership source:** `.run/redis-rings.json` (gitignored, created from the tracked seed
+  `infra/compose/redis/rings.json`), polled every `RING_POLL_MS`; `shard-migrator ring` (new `tools/shard-migrator`,
+  `make ring` / `ring-show` / `ring-reset`) writes epoch + 1 atomically. The directory table, the outbox and the
+  `config.changed kind=ring` push come with step 5b; the poll stays as the safety net.
+- **Migrate-in is take + restore, not one Lua script** (a script cannot reach two servers): `MULTI DUMP PTTL DEL` on the
+  old owner (atomic there), `RESTORE` without `REPLACE` on the new one (its state wins on `BUSYKEY`). Generic for every
+  algorithm; for fixed / sliding windows the window keys around the client clock are moved. No refill math is needed:
+  the scripts refill lazily from the stored timestamp. Failure between the two = a full bucket (`migrate_error`).
+- **Clients connect up front** (`eager`, and `applyMembershipWhenReady` connects a new node before the swap): the hot
+  profile has no offline queue, so a lazily created client failed its first requests (found by the integration test).
+- **Breaker per ring node** in `ResilientLimiter` (`partitionOf`): needed for "only tenants on that node are affected";
+  the gauge shows the worst node, `breakerStates()` each.
+- **Drain:** the mover runs in the CLI (`ring drain --move --remove`), not in every service; services report
+  `ep_ring_drain_keys_remaining` from their poll. `drain` as a `RING_STRATEGY` behaves like `dual-read` for live traffic.
+- **Measured bounds** (`tests/sharding/test/redis-ring.int-spec.ts`, 300 tenants, burst 10, add `redis-rl-4`):
+  `immediate` = exactly one burst per moved tenant; `dual-read` = 0 extra with 12 concurrent first touches per moved
+  tenant; across processes: at most `min(burst, requests served by processes still on the old epoch)` per moved tenant.
+  Cache (400 keys, add `redis-cache-3`): `immediate` = one origin load per moved key, never above the origin cap;
+  `dual-read` = 0 origin loads. Recorded in ADR 0023 for the close-out guarantees.
+- `limiter-failure.e2e-spec.ts` (ingest-api) runs with `REDIS_RINGS=off`: it tests the Stage 5 single ep-main limiter
+  through Toxiproxy and a Sentinel failover; the ring's per-node failure is the ring integration test. Test services
+  use `REDIS_RING_DB=15`.
+- Alerts `RedisRingNodeDown`, `RingMembershipSkew`, `RingMembershipConflict`, `LimiterStateMoveFailing` (promtool
+  tested); dashboard `ring.json`.
 
 ### Done when
 
-- [ ] Limiter and cache keys routed by the ring in every service; Stage 5 suites green on the sharded setup.
-- [ ] All three reshard strategies implemented and tested; state reset/migration metrics exposed.
-- [ ] Runbook and ADR written.
+- [x] Limiter and cache keys routed by the ring in every service; Stage 5 suites green on the sharded setup.
+- [x] All three reshard strategies implemented and tested; state reset/migration metrics exposed.
+- [x] Runbook and ADR written.
 
 ---
 

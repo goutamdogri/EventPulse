@@ -15,6 +15,8 @@ import type { FaultConfig } from '@eventpulse/fault-injector';
 import { IDEMPOTENCY_POLICIES } from '@eventpulse/idempotency';
 import type { IdempotencyPolicy } from '@eventpulse/idempotency';
 import { redisConfigFromEnv } from '@eventpulse/redis';
+import { ringsConfigFromEnv } from '@eventpulse/redis-ring';
+import type { RingsEnvConfig } from '@eventpulse/redis-ring';
 import type { RedisConfig } from '@eventpulse/redis';
 import { cacheConfigFromEnv } from '@eventpulse/cache';
 import type { CacheEnvConfig } from '@eventpulse/cache';
@@ -178,6 +180,11 @@ export interface AppConfig {
   /** events.raw unless overridden (KAFKA_TOPIC); e2e tests write to a throw-away topic, never to events.raw. */
   topic: string;
   idempotency: IdempotencyConfig;
+  /**
+   * S6-F5 (step 5a): limiter buckets on the "limiter" ring (redis-rl-*), the cache L2 on the "cache" ring
+   * (redis-cache-*); REDIS_RINGS=off = the Stage 5 single nodes. Idempotency keys and usage counters stay on ep-main.
+   */
+  rings: RingsEnvConfig;
   schema: SchemaConfig;
   /** Debug-only crash points api:* (packages/fault-injector), need DEBUG_FAULTS=true. */
   faults: FaultConfig;
@@ -263,6 +270,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     bodyLimit: env.BODY_LIMIT || '64kb',
     bodyLimitBytes: parseBytes(env.BODY_LIMIT || '64kb'),
     rateLimit: rateLimitConfig(env),
+    rings: ringsConfigFromEnv(env),
     isolation: { maxInflight: envInt(env, 'INGEST_MAX_INFLIGHT', 4_096, 0), tenantBulkhead: envBool(env, 'TENANT_BULKHEAD', true) },
     logEnabled: env.LOG_ENABLED === 'true',
     retryAfterS: envInt(env, 'RETRY_AFTER_S', 1, 0),

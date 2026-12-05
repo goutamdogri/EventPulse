@@ -17,6 +17,7 @@ import { FaultConfigError, FaultInjector, describeCrash } from '@eventpulse/faul
 import { ConfigChangedSerde } from '@eventpulse/outbox';
 import { closeRedis, createRedis } from '@eventpulse/redis';
 import { LimiterMetrics, ResilientLimiter, createLimiter } from '@eventpulse/ratelimit';
+import { openRing } from '@eventpulse/redis-ring';
 import { RecordSerde, RegistryClient, SUBJECT_ACTIONS_PENDING, SUBJECT_AGGREGATES_OUT, latestSchema } from '@eventpulse/schema';
 import { ActionLimiter } from './action-limiter.js';
 import type { ActionRecord } from './actions.js';
@@ -43,11 +44,25 @@ redis?.on('error', () => undefined);
 // S5-F8: actions.pending-value (the writer id is looked up at start; `make schemas` registers it) and the per-tenant
 // action rate limiter: its own hot Redis client with the limiter's timeout budget, policy OPEN (ADR 0016).
 const actionSerde = new RecordSerde<ActionRecord>(registry, { subject: SUBJECT_ACTIONS_PENDING, schema: latestSchema(SUBJECT_ACTIONS_PENDING).parsed });
-const limiterRedis = cfg.actionRateLimit ? createRedis({ ...cfg.redis, commandTimeoutMs: cfg.actionLimiter.timeoutMs }, { profile: 'hot', name: 'rule-engine-actions' }) : null;
+// S6-F5 (step 5a): with REDIS_RINGS=on the buckets (rl:tb:{act:<tenant>}) live on the limiter ring, one breaker per node.
+const limiterRedisCfg = { ...cfg.redis, commandTimeoutMs: cfg.actionLimiter.timeoutMs };
+const limiterRing = cfg.actionRateLimit && cfg.rings.enabled
+  ? openRing({ ringId: 'limiter', config: cfg.rings, base: limiterRedisCfg, profile: 'hot', clientName: 'rule-engine-actions', registry: metrics.registry, log })
+  : null;
+const limiterRedis = cfg.actionRateLimit && !limiterRing ? createRedis(limiterRedisCfg, { profile: 'hot', name: 'rule-engine-actions' }) : null;
 limiterRedis?.on('error', () => undefined);
 const limiterMetrics = new LimiterMetrics(metrics.registry);
-const actionLimiter = limiterRedis
-  ? new ActionLimiter(new ResilientLimiter(createLimiter('token', { backend: 'redis', redis: limiterRedis, metrics: limiterMetrics }), { ...cfg.actionLimiter, name: 'actions', metrics: limiterMetrics }), pool)
+const limiterBackend = limiterRing?.ring ?? limiterRedis;
+const actionLimiter = limiterBackend
+  ? new ActionLimiter(
+      new ResilientLimiter(createLimiter('token', { backend: 'redis', redis: limiterBackend, metrics: limiterMetrics }), {
+        ...cfg.actionLimiter,
+        name: 'actions',
+        metrics: limiterMetrics,
+        partitionOf: limiterRing ? (k) => limiterRing.ring.nodeFor(k) : undefined,
+      }),
+      pool,
+    )
   : null;
 const engine = new RuleEngine(cfg, {
   store,
@@ -147,6 +162,8 @@ async function shutdown(signal: string) {
   await lock.release();
   if (redis) await closeRedis(redis).catch(() => undefined);
   if (limiterRedis) await closeRedis(limiterRedis).catch(() => undefined);
+  limiterRing?.stop();
+  await limiterRing?.ring.close();
   await pool.end().catch(() => undefined);
   process.exit(0);
 }

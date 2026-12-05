@@ -181,3 +181,63 @@ tests:
               summary: "partition-maint is not running"
               description: "Nothing creates partitions ahead or drops expired ones; the outbox keeps growing (its row-level retention is off since step 3b)."
               runbook_url: docs/runbooks/partition-maint.md#job-down
+  # step 5a: Redis rings
+  - interval: 1m
+    input_series:
+      - series: 'redis_up{job="redis-ring", instance="redis://redis-rl-2:6402"}'
+        values: '1 1 0 0 0 0 0'
+      - series: 'ep_ring_epoch{ring="limiter", job="ingest-api", instance="a"}'
+        values: '1 2 2 2 2 2 2 2 2 2'
+      - series: 'ep_ring_epoch{ring="limiter", job="ingest-api", instance="b"}'
+        values: '1 1 1 1 1 1 1 1 1 1'
+      - series: 'ep_ring_epoch{ring="cache", job="ingest-api", instance="a"}'
+        values: '3 3 3 3 3 3 3 3 3 3'
+      - series: 'ep_ring_membership_changes_total{ring="cache", result="conflict", job="ingest-api", instance="a"}'
+        values: '0 0 0 1 1 1 1 1 1 1'
+      - series: 'ep_limiter_state_reset_total{ring="limiter", reason="migrate_error", job="ingest-api", instance="a"}'
+        values: '0 0 0 20 40 40 40 40 40 40'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: RedisRingNodeDown
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: RedisRingNodeDown
+        exp_alerts:
+          - exp_labels: {severity: warning, job: redis-ring, instance: "redis://redis-rl-2:6402"}
+            exp_annotations:
+              summary: "Redis ring node redis://redis-rl-2:6402 is down"
+              description: "Only the tenants (limiter) or keys (cache) this node owns are affected: their limiter decisions follow LIMITER_FAILURE_POLICY on that node's breaker, their cache reads go to the origin."
+              runbook_url: docs/runbooks/redis-add-node.md#node-down
+      - eval_time: 4m
+        alertname: RingMembershipSkew
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: RingMembershipSkew
+        exp_alerts:
+          - exp_labels: {severity: warning, ring: limiter}
+            exp_annotations:
+              summary: "ring limiter: processes route with different membership epochs"
+              description: "A process has not applied the latest membership for 5 minutes (RING_POLL_MS is seconds): it writes moved keys to their old owner. Check its log for 'membership file not applied'."
+              runbook_url: docs/runbooks/redis-add-node.md#skew
+      - eval_time: 2m
+        alertname: RingMembershipConflict
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: RingMembershipConflict
+        exp_alerts:
+          - exp_labels: {severity: warning, ring: cache}
+            exp_annotations:
+              summary: "ring cache: a membership changed without an epoch bump"
+              description: "Same epoch, different fingerprint: the processes ignore it and keep routing with what they have. Make every change with shard-migrator ring (epoch + 1)."
+              runbook_url: docs/runbooks/redis-add-node.md#conflict
+      - eval_time: 2m
+        alertname: LimiterStateMoveFailing
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: LimiterStateMoveFailing
+        exp_alerts:
+          - exp_labels: {severity: info, ring: limiter}
+            exp_annotations:
+              summary: "ring limiter: 40 moved tenants could not take their limiter state along"
+              description: "Each one starts with a full bucket on its new owner (at most one extra burst). The previous or the new owner is failing during a reshard."
+              runbook_url: docs/runbooks/redis-add-node.md#state-move-failing

@@ -2,7 +2,8 @@
 // so ingest-api, query-api (and later the notifier) wire it the same way:
 //
 //   Postgres pool (DATABASE_URL)   origin of both caches
-//   redis-cache client (hot)       L2 (CACHE_L2=redis), shared by both caches
+//   redis-cache client (hot)       L2 (CACHE_L2=redis), shared by both caches; Stage 6 (step 5a): the CACHE RING
+//                                  (redis-cache-1..2, REDIS_RINGS=on, the default) instead of the single redis-cache
 //   cfg:{tenant}                   TenantConfig (packages/tenant-config)       when the service asks for it
 //   key:{sha256}                   API key -> tenant (packages/tenant-auth)     when AUTH_SOURCE=postgres
 //   KeyResolver                    the cache, then API_KEYS as a fallback (or API_KEYS only with AUTH_SOURCE=env)
@@ -14,12 +15,14 @@ import { createPool, createReplicaReads } from '@eventpulse/pg';
 import type { ReadRoutingConfig, ReplicaReads } from '@eventpulse/pg';
 import pg from 'pg';
 import type { Registry } from '@prometheus-io/client';
-import { CacheMetrics, redisL2 } from '@eventpulse/cache';
+import { CacheMetrics, routedL2 } from '@eventpulse/cache';
 import type { CacheAside, CacheEnvConfig, CacheStats } from '@eventpulse/cache';
 import type { KafkaClientConfig } from '@eventpulse/kafka-config';
 import { ConfigChangedSerde } from '@eventpulse/outbox';
 import { closeRedis, createRedis } from '@eventpulse/redis';
 import type { Redis, RedisMetrics } from '@eventpulse/redis';
+import { openRing } from '@eventpulse/redis-ring';
+import type { RingFollower, RingsEnvConfig } from '@eventpulse/redis-ring';
 import { RegistryClient } from '@eventpulse/schema';
 import { createApiKeyCache, resolverFor } from '@eventpulse/tenant-auth';
 import type { ApiKeyCacheConfig, AuthSource, KeyResolver } from '@eventpulse/tenant-auth';
@@ -47,6 +50,8 @@ export interface TenantCachesOptions {
   schemaRegistry: { url: string; timeoutMs: number };
   registry: Registry;
   redisMetrics?: RedisMetrics;
+  /** S6-F5: the Redis rings (ringsConfigFromEnv); enabled -> L2 on the "cache" ring. Absent or off: single redis-cache. */
+  rings?: RingsEnvConfig;
   log?: (line: string) => void;
 }
 
@@ -62,6 +67,8 @@ export class TenantCaches {
   /** S6-F2: the cache origin's reads (replica when fresh, primary otherwise). */
   readonly reads?: ReplicaReads;
   readonly redis?: Redis;
+  /** S6-F5: the cache ring (instead of `redis`) when REDIS_RINGS=on. */
+  readonly ring?: RingFollower;
   readonly cfgCache?: CacheAside<TenantConfig>;
   readonly keyCache?: CacheAside<string>;
   readonly resolver: KeyResolver;
@@ -77,10 +84,15 @@ export class TenantCaches {
     }
     const metrics = new CacheMetrics(o.registry);
     if (this.pool && o.shared.l2 === 'redis') {
-      this.redis = createRedis(o.shared.redis, { profile: 'hot', name: 'cache', metrics: o.redisMetrics });
-      this.redis.on('error', () => undefined);
+      if (o.rings?.enabled) {
+        this.ring = openRing({ ringId: 'cache', config: o.rings, base: o.shared.redis, profile: 'hot', clientName: 'cache', registry: o.registry, redisMetrics: o.redisMetrics, log: o.log });
+      } else {
+        this.redis = createRedis(o.shared.redis, { profile: 'hot', name: 'cache', metrics: o.redisMetrics });
+        this.redis.on('error', () => undefined);
+      }
     }
-    const deps = { l2: this.redis ? redisL2(this.redis) : undefined, metrics };
+    const l2Target = this.ring?.ring ?? this.redis;
+    const deps = { l2: l2Target ? routedL2(l2Target, { metrics }) : undefined, metrics };
     if (this.pool) {
       this.reads = createReplicaReads({
         service: `${o.service}-cache`,
@@ -133,6 +145,8 @@ export class TenantCaches {
     this.cfgCache?.close();
     this.keyCache?.close();
     if (this.redis) await closeRedis(this.redis).catch(() => undefined);
+    this.ring?.stop();
+    await this.ring?.ring.close();
     await this.reads?.stop();
     await this.pool?.end().catch(() => undefined);
   }
@@ -152,10 +166,11 @@ export class TenantCaches {
     return cache.peek(k);
   }
 
-  stats(): { caches: CacheStats[]; l2: string; invalidator: ReturnType<ConfigInvalidator['status']> | null; invalidatorStartError?: string; lostInvalidationBoundMs?: number; replica: unknown } {
+  stats(): { caches: CacheStats[]; l2: string; ring?: unknown; invalidator: ReturnType<ConfigInvalidator['status']> | null; invalidatorStartError?: string; lostInvalidationBoundMs?: number; replica: unknown } {
     return {
       caches: [this.cfgCache, this.keyCache].filter((c): c is CacheAside<any> => !!c).map((c) => c.stats()),
-      l2: this.redis ? this.redis.status : 'off',
+      l2: this.ring ? `ring ${this.ring.ring.status()}` : this.redis ? this.redis.status : 'off',
+      ring: this.ring ? { ...this.ring.ring.describe(), follower: this.ring.status() } : undefined,
       invalidator: this.invalidator?.status() ?? null,
       invalidatorStartError: this.startError,
       lostInvalidationBoundMs: this.o.cfg ? lostInvalidationBoundMs(this.o.cfg) : undefined,

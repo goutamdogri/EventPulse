@@ -111,3 +111,39 @@ groups:
           summary: "{{ $labels.db }}/{{ $labels.table }}: expired partitions kept ({{ $labels.reason }})"
           description: "outbox: rows the relay has not published (relay down or stuck); dlq_meta: dead letters waiting for replay. Dropped anyway at the hard limit (dlq_meta 365 days)."
           runbook_url: docs/runbooks/partition-maint.md#retention-blocked
+
+  # Step 5a (S6-F5): the Redis rings (limiter: redis-rl-*, cache: redis-cache-*). docs/runbooks/redis-add-node.md
+  - name: stage-6-redis-ring
+    rules:
+      - alert: RedisRingNodeDown
+        expr: redis_up{job="redis-ring"} == 0
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "Redis ring node {{ $labels.instance }} is down"
+          description: "Only the tenants (limiter) or keys (cache) this node owns are affected: their limiter decisions follow LIMITER_FAILURE_POLICY on that node's breaker, their cache reads go to the origin."
+          runbook_url: docs/runbooks/redis-add-node.md#node-down
+      - alert: RingMembershipSkew
+        expr: max by (ring) (ep_ring_epoch) - min by (ring) (ep_ring_epoch) > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "ring {{ $labels.ring }}: processes route with different membership epochs"
+          description: "A process has not applied the latest membership for 5 minutes (RING_POLL_MS is seconds): it writes moved keys to their old owner. Check its log for 'membership file not applied'."
+          runbook_url: docs/runbooks/redis-add-node.md#skew
+      - alert: RingMembershipConflict
+        expr: sum by (ring) (increase(ep_ring_membership_changes_total{result="conflict"}[10m])) > 0
+        for: 0m
+        labels: {severity: warning}
+        annotations:
+          summary: "ring {{ $labels.ring }}: a membership changed without an epoch bump"
+          description: "Same epoch, different fingerprint: the processes ignore it and keep routing with what they have. Make every change with shard-migrator ring (epoch + 1)."
+          runbook_url: docs/runbooks/redis-add-node.md#conflict
+      - alert: LimiterStateMoveFailing
+        expr: sum by (ring) (increase(ep_limiter_state_reset_total{reason="migrate_error"}[10m])) > 10
+        for: 0m
+        labels: {severity: info}
+        annotations:
+          summary: "ring {{ $labels.ring }}: {{ $value }} moved tenants could not take their limiter state along"
+          description: "Each one starts with a full bucket on its new owner (at most one extra burst). The previous or the new owner is failing during a reshard."
+          runbook_url: docs/runbooks/redis-add-node.md#state-move-failing

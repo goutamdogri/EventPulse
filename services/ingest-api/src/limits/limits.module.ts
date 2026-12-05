@@ -4,11 +4,17 @@
 // S5-F4 (step 6): the limiter is wrapped in ResilientLimiter (timeout budget LIMITER_TIMEOUT_MS as the client's
 // commandTimeout, breaker, LIMITER_FAILURE_POLICY = local by default, ADR 0016). The usage counters use their own
 // background client, so their pipelines are not held to the 5 ms budget.
+// S6-F5 (step 5a): with REDIS_RINGS=on (default) the buckets live on the "limiter" ring (redis-rl-1..3, routed by the
+// {tenant} tag, membership followed from the rings file) and the breaker is per ring node: a dead node sends only its
+// tenants to the failure policy. Usage counters stay on ep-main (durable daily counters, not limiter state).
 import { Global, Inject, Injectable, Logger, Module } from '@nestjs/common';
 import type { OnApplicationShutdown } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { Gauge, Registry } from '@prometheus-io/client';
-import { RedisMetrics, closeRedis, createRedis } from '@eventpulse/redis';
+import { RedisMetrics, SingleRedis, closeRedis, createRedis } from '@eventpulse/redis';
+import type { RedisRouter } from '@eventpulse/redis';
+import { openRing } from '@eventpulse/redis-ring';
+import type { RingFollower } from '@eventpulse/redis-ring';
 import { LeaseLimiter, LimiterMetrics, RedisLeaseSource, ResilientLimiter, UsageRecorder, createLimiter } from '@eventpulse/ratelimit';
 import type { RateLimiter } from '@eventpulse/ratelimit';
 import type { TenantCaches } from '@eventpulse/config-invalidator';
@@ -38,7 +44,14 @@ export const TENANT_BULKHEAD = Symbol('TENANT_BULKHEAD');
  * 503, so it reports not ready (the LB drains it). Under open / local the node still serves: always ready.
  */
 export interface LimiterReadiness {
-  check(): { ok: boolean; policy: string; redis: string; breaker: string };
+  check(): { ok: boolean; policy: string; redis: string; breaker: string; breakers?: Record<string, string> };
+}
+
+/** Where the buckets live: one ep-main client (Stage 5) or the limiter ring (Stage 6). */
+export interface LimiterBackend {
+  router: RedisRouter;
+  ring?: RingFollower;
+  close(): Promise<void>;
 }
 
 /** For the body parser (bootstrap.ts): a 413 found while streaming counts like the 413 by header. */
@@ -46,25 +59,27 @@ export interface LimitsHooks {
   streamTooLarge(req: LimitedRequest): void;
 }
 
-export function createRateLimiter(cfg: AppConfig, redis: Redis, metrics: LimiterMetrics): ResilientLimiter {
+export function createRateLimiter(cfg: AppConfig, backend: LimiterBackend, metrics: LimiterMetrics): ResilientLimiter {
   const r = cfg.rateLimit;
+  const redis = backend.router;
   const inner: RateLimiter =
     r.lease.mode === 'lease'
       ? new LeaseLimiter({ source: new RedisLeaseSource(redis), size: r.lease.size, ttlMs: r.lease.ttlMs, metrics })
       : createLimiter(r.algorithm, { backend: 'redis', redis, metrics });
-  return new ResilientLimiter(inner, { ...r.failure, name: 'ingest', metrics });
+  const ring = backend.ring?.ring;
+  return new ResilientLimiter(inner, { ...r.failure, name: 'ingest', metrics, partitionOf: ring ? (k) => ring.nodeFor(k) : undefined });
 }
 
 @Injectable()
 class LimiterLifecycle implements OnApplicationShutdown {
   constructor(
-    @Inject(LIMITER_REDIS) private readonly redis: Redis,
+    @Inject(LIMITER_REDIS) private readonly limiter: LimiterBackend,
     @Inject(USAGE_REDIS) private readonly usageRedis: Redis,
     @Inject(USAGE_RECORDER) private readonly usage: UsageRecorder | null,
   ) {}
   async onApplicationShutdown() {
     await this.usage?.stop(); // last flush before the client closes
-    await Promise.all([closeRedis(this.redis), closeRedis(this.usageRedis)]);
+    await Promise.all([this.limiter.close(), closeRedis(this.usageRedis)]);
   }
 }
 
@@ -73,11 +88,16 @@ class LimiterLifecycle implements OnApplicationShutdown {
   providers: [
     {
       provide: LIMITER_REDIS,
-      inject: [CONFIG, RedisMetrics, LimiterMetrics],
-      useFactory: (cfg: AppConfig, m: RedisMetrics, lm: LimiterMetrics) => {
+      inject: [CONFIG, RedisMetrics, LimiterMetrics, Registry],
+      useFactory: (cfg: AppConfig, m: RedisMetrics, lm: LimiterMetrics, registry: Registry): LimiterBackend => {
         const log = new Logger('Limiter');
         // The timeout budget: LIMITER_TIMEOUT_MS as this client's commandTimeout (hot profile: no retries, no queue).
         const redisCfg = { ...cfg.idempotency.redis, commandTimeoutMs: cfg.rateLimit.failure.timeoutMs };
+        if (cfg.rings.enabled) {
+          // S6-F5: one hot client per ring node, connected at start (a disabled limiter connects on first use: never)
+          const ring = openRing({ ringId: 'limiter', config: cfg.rings, base: redisCfg, profile: 'hot', clientName: 'limiter', registry, redisMetrics: m, log: (l) => log.log(l), eager: cfg.rateLimit.enabled });
+          return { router: ring.ring, ring, close: async () => (ring.stop(), ring.ring.close()) };
+        }
         const c = createRedis(redisCfg, {
           profile: 'hot',
           name: 'limiter',
@@ -90,7 +110,7 @@ class LimiterLifecycle implements OnApplicationShutdown {
           },
         });
         c.on('error', () => undefined);
-        return c;
+        return { router: new SingleRedis(c), close: () => closeRedis(c) };
       },
     },
     {
@@ -191,12 +211,14 @@ class LimiterLifecycle implements OnApplicationShutdown {
     {
       provide: LIMITER_READINESS,
       inject: [CONFIG, LIMITER_REDIS, RATE_LIMITER],
-      useFactory: (cfg: AppConfig, redis: Redis, lim: ResilientLimiter): LimiterReadiness => ({
+      useFactory: (cfg: AppConfig, backend: LimiterBackend, lim: ResilientLimiter): LimiterReadiness => ({
         check: () => {
-          const breaker = lim.breaker.state();
+          const breaker = lim.breakerState();
           const policy = cfg.rateLimit.enabled ? lim.policy : 'disabled';
-          const ok = policy !== 'closed' || (redis.status === 'ready' && breaker !== 'open');
-          return { ok, policy, redis: redis.status, breaker };
+          const status = backend.router.status();
+          // a ring with one node down is still ready: only that node's tenants are affected (per-node breakers)
+          const ok = policy !== 'closed' || (backend.ring ? !/^degraded/.test(status) || breaker !== 'open' : status === 'ready' && breaker !== 'open');
+          return { ok, policy, redis: status, breaker, breakers: backend.ring ? lim.breakerStates() : undefined };
         },
       }),
     },

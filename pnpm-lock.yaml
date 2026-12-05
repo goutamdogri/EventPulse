@@ -252,6 +252,9 @@ importers:
       '@eventpulse/redis':
         specifier: workspace:*
         version: link:../redis
+      '@eventpulse/redis-ring':
+        specifier: workspace:*
+        version: link:../redis-ring
       '@eventpulse/schema':
         specifier: workspace:*
         version: link:../schema
@@ -423,6 +426,31 @@ importers:
 
   packages/redis:
     dependencies:
+      '@prometheus-io/client':
+        specifier: ^0.16.1
+        version: 0.16.1
+      ioredis:
+        specifier: ^6.1.0
+        version: 6.1.0(supports-color@7.2.0)
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  packages/redis-ring:
+    dependencies:
+      '@eventpulse/hashring':
+        specifier: workspace:*
+        version: link:../hashring
+      '@eventpulse/redis':
+        specifier: workspace:*
+        version: link:../redis
       '@prometheus-io/client':
         specifier: ^0.16.1
         version: 0.16.1
@@ -749,6 +777,9 @@ importers:
       '@eventpulse/redis':
         specifier: workspace:*
         version: link:../../packages/redis
+      '@eventpulse/redis-ring':
+        specifier: workspace:*
+        version: link:../../packages/redis-ring
       '@eventpulse/retry':
         specifier: workspace:*
         version: link:../../packages/retry
@@ -1048,6 +1079,9 @@ importers:
       '@eventpulse/pg':
         specifier: workspace:*
         version: link:../../packages/pg
+      '@eventpulse/redis-ring':
+        specifier: workspace:*
+        version: link:../../packages/redis-ring
       '@eventpulse/tenant-auth':
         specifier: workspace:*
         version: link:../../packages/tenant-auth
@@ -1124,6 +1158,9 @@ importers:
       '@eventpulse/redis':
         specifier: workspace:*
         version: link:../../packages/redis
+      '@eventpulse/redis-ring':
+        specifier: workspace:*
+        version: link:../../packages/redis-ring
       '@eventpulse/retry':
         specifier: workspace:*
         version: link:../../packages/retry
@@ -1341,6 +1378,12 @@ importers:
 
   tests/sharding:
     dependencies:
+      '@eventpulse/cache':
+        specifier: workspace:*
+        version: link:../../packages/cache
+      '@eventpulse/hashring':
+        specifier: workspace:*
+        version: link:../../packages/hashring
       '@eventpulse/outbox':
         specifier: workspace:*
         version: link:../../packages/outbox
@@ -1350,6 +1393,15 @@ importers:
       '@eventpulse/pg-migrate':
         specifier: workspace:*
         version: link:../../tools/pg-migrate
+      '@eventpulse/ratelimit':
+        specifier: workspace:*
+        version: link:../../packages/ratelimit
+      '@eventpulse/redis':
+        specifier: workspace:*
+        version: link:../../packages/redis
+      '@eventpulse/redis-ring':
+        specifier: workspace:*
+        version: link:../../packages/redis-ring
       '@eventpulse/sink-common':
         specifier: workspace:*
         version: link:../../packages/sink-common
@@ -1650,6 +1702,28 @@ importers:
       vitest:
         specifier: ^4.1.12
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  tools/shard-migrator:
+    dependencies:
+      '@eventpulse/hashring':
+        specifier: workspace:*
+        version: link:../../packages/hashring
+      '@eventpulse/redis':
+        specifier: workspace:*
+        version: link:../../packages/redis
+      '@eventpulse/redis-ring':
+        specifier: workspace:*
+        version: link:../../packages/redis-ring
+      ioredis:
+        specifier: ^6.1.0
+        version: 6.1.0(supports-color@7.2.0)
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
 
   tools/w1-bench:
     dependencies:

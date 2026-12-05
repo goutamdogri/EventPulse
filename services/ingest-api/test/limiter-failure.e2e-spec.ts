@@ -45,6 +45,9 @@ function record(name: string, value: Record<string, unknown>) {
 }
 
 const BASE_ENV = {
+  // Stage 6: this suite is about the single "ep-main" limiter (Toxiproxy "redis", Sentinel failover). The ring's
+  // per-node failure is tests/sharding/test/redis-ring.int-spec.ts ("a ring node cut").
+  REDIS_RINGS: 'off',
   RATE_LIMIT_ENABLED: 'true',
   IDEM_ENABLED: 'false',
   USAGE_COUNTERS: 'false',

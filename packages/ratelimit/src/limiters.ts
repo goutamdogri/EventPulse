@@ -1,8 +1,11 @@
 // RedisLimiter (one EVALSHA per consume, atomic, Redis TIME) and MemoryLimiter (the in-process twin). Same interface,
 // same integer math, same decisions for the same inputs and time (the oracle test proves it).
+// Stage 6 (step 5a): the Redis side is a RedisRouter. A plain client (SingleRedis) is the Stage 5 setup; a RingRedis
+// sends each tenant to its ring node by the {tenant} hash tag, defines the scripts there on first use, and moves a
+// moved tenant's keys from the previous owner before its first write (prepareWrite, strategy dual-read / drain).
 import type { Redis } from 'ioredis';
-import { defineScripts } from '@eventpulse/redis';
-import type { ScriptFn } from '@eventpulse/redis';
+import { asRouter, scriptOn } from '@eventpulse/redis';
+import type { RedisRouter, ScriptDef } from '@eventpulse/redis';
 import { scriptDef } from './lua.js';
 import { MemoryFixedWindow, MemorySlidingLog, MemorySlidingWindow, MemoryTokenBucket } from './memory/algorithms.js';
 import type { Raw } from './memory/algorithms.js';
@@ -36,17 +39,33 @@ export interface RedisLimiterOptions {
   testClock?: Clock;
 }
 
+/**
+ * Every key a tenant's state may be in right now, for the move to a new ring owner. The window algorithms append the
+ * window index (from Redis TIME) to the prefix; the client's clock picks the neighbours, one window either side
+ * covers any sane clock skew.
+ */
+export function stateKeys(algorithm: Algorithm, prefix: string, spec: LimitSpec, nowMs = Date.now()): string[] {
+  if (algorithm === 'token') return [prefix];
+  if (algorithm === 'sliding-log') return [prefix, `${prefix}:seq`];
+  const { windowMs } = windowParams(spec);
+  const idx = Math.floor(nowMs / windowMs);
+  return [idx - 2, idx - 1, idx, idx + 1].map((i) => `${prefix}:${i}`);
+}
+
 export class RedisLimiter implements RateLimiter {
-  private readonly script: ScriptFn;
+  private readonly router: RedisRouter;
+  private readonly scriptName: string;
+  private readonly def: ScriptDef;
 
   constructor(
     readonly algorithm: Algorithm,
-    private readonly redis: Redis,
+    redis: Redis | RedisRouter,
     private readonly o: RedisLimiterOptions = {},
   ) {
     const variant = o.testClock ? 'test' : 'prod';
-    const name = `rl_${algorithm.replace('-', '_')}${variant === 'test' ? '_test' : ''}`;
-    this.script = defineScripts(redis, { [name]: scriptDef(algorithm, variant) })[name];
+    this.scriptName = `rl_${algorithm.replace('-', '_')}${variant === 'test' ? '_test' : ''}`;
+    this.def = scriptDef(algorithm, variant);
+    this.router = asRouter(redis);
   }
 
   consume(key: string, spec: LimitSpec, cost = 1): Promise<Decision> {
@@ -70,7 +89,10 @@ export class RedisLimiter implements RateLimiter {
     const t0 = performance.now();
     let raw: number[];
     try {
-      raw = (await this.script(keys, args)) as number[];
+      // the routing key is the tenant: the {tag} of every key above
+      const moving = this.router.prepareWrite(key, () => stateKeys(this.algorithm, prefix, spec, nowMs));
+      if (moving) await moving;
+      raw = (await scriptOn(this.router.clientFor(key), this.scriptName, this.def)(keys, args)) as number[];
     } catch (e) {
       m?.redisCalls.labels(this.algorithm, 'error').inc();
       throw e;

@@ -29,6 +29,7 @@ export function createTenantCaches(cfg: AppConfig, m: QueryMetrics): TenantCache
     kafka: cfg.cache.kafka,
     schemaRegistry: cfg.cache.schemaRegistry,
     registry: m.registry,
+    rings: cfg.rings, // S6-F5
     log: (l) => log.log(l),
   });
 }

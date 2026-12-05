@@ -14,6 +14,7 @@ export class CacheMetrics {
   readonly staleServed: Counter<string>;
   readonly refreshAhead: Counter<string>;
   readonly l2Errors: Counter<string>;
+  readonly reshardFallback: Counter<string>;
   readonly originQueueDepth: Gauge<string>;
   readonly originInflight: Gauge<string>;
   readonly l1Entries: Gauge<string>;
@@ -57,6 +58,12 @@ export class CacheMetrics {
     this.staleServed = new Counter({ name: 'ep_cache_stale_served_total', help: 'Expired entries served because the origin failed or was overloaded (stale-while-error).', labelNames: ['cache'], registers });
     this.refreshAhead = new Counter({ name: 'ep_cache_refresh_ahead_total', help: 'Background refreshes started before expiry (XFetch), by outcome.', labelNames: ['cache', 'outcome'], registers });
     this.l2Errors = new Counter({ name: 'ep_cache_l2_errors_total', help: 'Failed L2 operations by kind (timeout | conn | readonly | noscript | other); each is treated as a miss / skipped write.', labelNames: ['cache', 'op', 'kind'], registers });
+    this.reshardFallback = new Counter({
+      name: 'ep_cache_l2_reshard_fallback_total',
+      help: 'Stage 6: an L2 miss on the new ring owner during a reshard (dual-read / drain), read on the previous owner: hit (adopted), miss (not there), stale (older than the version floor: not served), error (previous owner failed).',
+      labelNames: ['result'],
+      registers,
+    });
     this.originQueueDepth = new Gauge({ name: 'ep_cache_origin_queue_depth', help: 'Loads waiting for an origin slot.', labelNames: ['cache'], registers });
     this.originInflight = new Gauge({ name: 'ep_cache_origin_inflight', help: 'Origin loads running (bounded by originConcurrency).', labelNames: ['cache'], registers });
     this.l1Entries = new Gauge({ name: 'ep_cache_l1_entries', help: 'Entries in L1 (fresh and stale).', labelNames: ['cache'], registers });

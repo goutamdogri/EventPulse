@@ -31,6 +31,8 @@ import { loadFaultConfig } from '@eventpulse/fault-injector';
 import type { FaultConfig } from '@eventpulse/fault-injector';
 import { TOPIC_CONFIG_CHANGED } from '@eventpulse/outbox';
 import { redisConfigFromEnv } from '@eventpulse/redis';
+import { ringsConfigFromEnv } from '@eventpulse/redis-ring';
+import type { RingsEnvConfig } from '@eventpulse/redis-ring';
 import { pgUrlsFromEnv } from '@eventpulse/pg';
 import type { RedisConfig } from '@eventpulse/redis';
 
@@ -60,6 +62,8 @@ export interface EngineConfig {
   actionsTopic: string;
   actionRateLimit: boolean;
   actionLimiter: ResilientConfig;
+  /** S6-F5: the action limiter's buckets on the limiter ring (REDIS_RINGS); rule state stays on ep-main. */
+  rings: RingsEnvConfig;
   kafka: KafkaClientConfig;
   logEnabled: boolean;
   faults: FaultConfig;
@@ -92,6 +96,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     actionsTopic: env.RULE_ACTIONS_TOPIC || TOPIC_ACTIONS_PENDING,
     actionRateLimit: envBool(env, 'ACTION_RATE_LIMIT_ENABLED', true),
     actionLimiter: resilientConfigFromEnv(env, 'open'),
+    rings: ringsConfigFromEnv(env),
     kafka: { ...loadKafkaClientConfig(env, 'rule-engine'), logLevel: (env.KAFKA_LOG_LEVEL as KafkaClientConfig['logLevel']) || 'error' },
     logEnabled: env.LOG_ENABLED === 'true',
     faults: loadFaultConfig(env),

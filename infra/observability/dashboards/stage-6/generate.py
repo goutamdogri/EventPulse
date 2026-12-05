@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Stage 6 dashboards, one per step that adds metrics (step 1: pgbouncer, step 2a/2b: replica, step 3b: partitions).
+"""Stage 6 dashboards, one per step that adds metrics (step 1: pgbouncer, step 2a/2b: replica, step 3b: partitions,
+step 5a: ring).
 
 Same rendering as stage-5/generate.py (Grafana 13, schemaVersion 39, datasource uid "prometheus"), reused from there so
 both stages look alike; tags say stage-6. Imported by hand like the other stage JSONs:
@@ -118,6 +119,39 @@ PARTITIONS = dashboard("ep-stage6-partitions", "EventPulse Stage 6 - Time partit
     ]),
 ])
 
-for name, d in [("pgbouncer", PGBOUNCER), ("replica", REPLICA), ("partitions", PARTITIONS)]:
+RING = dashboard("ep-stage6-ring", "EventPulse Stage 6 - Redis rings (S6-F5)",
+    "packages/redis-ring: limiter buckets (ring limiter, redis-rl-*) and cache L2 (ring cache, redis-cache-*) placed by the "
+    "hash ring. Spread, membership epochs per process, reshard windows and what moved. docs/runbooks/redis-add-node.md, ADR 0023. S5, S6.", [
+    ("Spread and membership", [
+        {"title": "Keys routed per node (ops/s)", "desc": "ep_ring_lookups_total: requests sent to each node. Even spread = the ring is balanced for this traffic (hot tenants show up here).",
+         "targets": [q("sum by (ring, node) (rate(ep_ring_lookups_total[1m]))", "{{ring}} {{node}}")]},
+        {"title": "Membership epoch per process", "desc": "Every process should show the same epoch per ring within RING_POLL_MS of a change; a lagging process is membership skew.",
+         "targets": [q("ep_ring_epoch", "{{ring}} {{instance}} {{job}}")]},
+        {"title": "Reshard window open", "desc": "1 while a process keeps the previous ring (RING_DUAL_READ_WINDOW_MS after a change).",
+         "targets": [q("max by (ring) (ep_ring_reshard_window_active)", "{{ring}}")]},
+        {"title": "Membership offers (per 5 min)", "desc": "applied / same / stale / conflict (same epoch, other fingerprint: a membership edited without an epoch bump) / invalid.",
+         "targets": [q("sum by (ring, result) (increase(ep_ring_membership_changes_total[5m]))", "{{ring}} {{result}}")]},
+        {"title": "Keys per node (redis-exporter)", "desc": "DBSIZE of every ring node (job redis-ring).",
+         "targets": [q('sum by (instance) (redis_db_keys{job="redis-ring"})', "{{instance}}")]},
+        {"title": "Memory per node (redis-exporter)", "unit": "bytes",
+         "targets": [q('redis_memory_used_bytes{job="redis-ring"}', "{{instance}}")]},
+    ]),
+    ("State that moves", [
+        {"title": "Limiter state moved on first touch (per min)", "desc": "dual-read / drain: migrated (state carried over), present (new owner already had it), absent (nothing to move), error.",
+         "targets": [q("sum by (ring, result) (increase(ep_limiter_state_migrated_total[1m]))", "{{ring}} {{result}}")]},
+        {"title": "Limiter state resets (per min)", "desc": "A moved tenant starting with a full bucket: moved_no_state (strategy immediate) or migrate_error. Each one is at most one extra burst.",
+         "targets": [q("sum by (ring, reason) (increase(ep_limiter_state_reset_total[1m]))", "{{ring}} {{reason}}")]},
+        {"title": "Cache L2 reshard fallback (per min)", "desc": "A miss on the new owner read on the previous owner: hit (adopted), miss, stale (older than the version floor, not served), error.",
+         "targets": [q("sum by (result) (increase(ep_cache_l2_reshard_fallback_total[1m]))", "{{result}}")]},
+        {"title": "Reshard traffic per node (ops/s)", "desc": "migrate_take / migrate_restore (limiter first touch).",
+         "targets": [q("sum by (ring, node, op) (rate(ep_redis_shard_ops_total[1m]))", "{{ring}} {{node}} {{op}}")]},
+        {"title": "Keys left on draining nodes", "desc": "ep_ring_drain_keys_remaining: the node can be removed at 0 (shard-migrator ring drain --move --remove does it).",
+         "targets": [q("max by (ring, node) (ep_ring_drain_keys_remaining)", "{{ring}} {{node}}")]},
+        {"title": "Limiter breaker (worst node)", "desc": "0 closed, 1 half-open, 2 open. Per node in /debug and /readyz (breakers).",
+         "targets": [q("max by (limiter) (ep_ratelimit_breaker_state)", "{{limiter}}")]},
+    ]),
+])
+
+for name, d in [("pgbouncer", PGBOUNCER), ("replica", REPLICA), ("partitions", PARTITIONS), ("ring", RING)]:
     (HERE / f"{name}.json").write_text(json.dumps(d, indent=2) + "\n")
     print(f"wrote {name}.json: {sum(1 for p in d['panels'] if p['type'] != 'row')} panels")

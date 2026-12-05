@@ -6,7 +6,7 @@
   "license": "UNLICENSED",
   "type": "module",
   "scripts": {
-    "build": "pnpm --filter @eventpulse/pg --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/outbox --filter @eventpulse/redis --filter @eventpulse/rules --filter @eventpulse/windowing --filter @eventpulse/ratelimit --filter @eventpulse/tenant-config build && tsc -p tsconfig.json",
+    "build": "pnpm --filter @eventpulse/pg --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/outbox --filter @eventpulse/redis --filter @eventpulse/hashring --filter @eventpulse/redis-ring --filter @eventpulse/rules --filter @eventpulse/windowing --filter @eventpulse/ratelimit --filter @eventpulse/tenant-config build && tsc -p tsconfig.json",
     "start:prod": "node --env-file=.env dist/main.js",
     "pretest": "pnpm --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/outbox --filter @eventpulse/redis --filter @eventpulse/rules --filter @eventpulse/windowing --filter @eventpulse/ratelimit --filter @eventpulse/tenant-config build",
     "test": "vitest run",
@@ -19,6 +19,7 @@
     "@eventpulse/pg": "workspace:*",
     "@eventpulse/ratelimit": "workspace:*",
     "@eventpulse/redis": "workspace:*",
+    "@eventpulse/redis-ring": "workspace:*",
     "@eventpulse/retry": "workspace:*",
     "@eventpulse/rules": "workspace:*",
     "@eventpulse/schema": "workspace:*",

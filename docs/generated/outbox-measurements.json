@@ -53,44 +53,44 @@
   "cache_invalidation_limits": {
     "changes": 8,
     "lag_ms": [
-      67,
-      25,
-      25,
+      110,
+      46,
+      87,
+      88,
+      89,
       24,
-      24,
-      23,
-      24,
-      23
+      66,
+      24
     ],
-    "p50_ms": 24,
-    "max_ms": 67,
+    "p50_ms": 66,
+    "max_ms": 110,
     "target_ms": 2000,
     "invalidator": {
       "flush_ready-start": 1,
       "flush_ready": 1,
       "limits_applied": 8
     },
-    "measured_at": "2026-12-04T10:03:44.267Z"
+    "measured_at": "2026-12-05T00:47:19.651Z"
   },
   "cache_invalidation_api_key_revoke": {
     "revokes": 3,
     "lag_ms": [
-      27,
-      26,
-      48
+      4,
+      68,
+      24
     ],
-    "max_ms": 48,
+    "max_ms": 68,
     "target_ms": 2000,
-    "measured_at": "2026-12-04T10:03:48.299Z"
+    "measured_at": "2026-12-05T00:47:23.858Z"
   },
   "cache_invalidation_lost": {
     "ttl_ms": 3000,
     "jitter": 0.2,
     "bound_ms": 3600,
-    "stale_served_until_ms": 2407,
-    "fresh_after_ms": 2430,
-    "poll_ms": 2423,
-    "measured_at": "2026-12-04T10:03:51.561Z"
+    "stale_served_until_ms": 3071,
+    "fresh_after_ms": 3093,
+    "poll_ms": 3079,
+    "measured_at": "2026-12-05T00:47:27.567Z"
   },
   "cache_invalidation_hit_ratio": {
     "requests": 500,
@@ -98,22 +98,22 @@
     "origin_loads": 0,
     "same_unknown_key_200x_origin_loads": 1,
     "distinct_unknown_keys_200_origin_loads": 200,
-    "measured_at": "2026-12-04T10:03:52.755Z"
+    "measured_at": "2026-12-05T00:47:28.821Z"
   },
   "rate_limit_ingest_burst": {
-    "burst_ms": 103,
+    "burst_ms": 79,
     "first_accepted": 20,
-    "after_1s_ms": 23,
+    "after_1s_ms": 31,
     "second_accepted": 10,
     "rate": 10,
     "burst": 20,
-    "measured_at": "2026-12-04T10:04:02.876Z"
+    "measured_at": "2026-12-05T00:47:39.212Z"
   },
   "rate_limit_limits_change": {
-    "raise_lag_ms": 41,
+    "raise_lag_ms": 66,
     "lower_lag_ms": 57,
     "target_ms": 2000,
-    "measured_at": "2026-12-04T10:04:05.156Z"
+    "measured_at": "2026-12-05T00:47:41.527Z"
   },
   "rate_limit_multi_node_direct": {
     "nodes": 3,
@@ -121,18 +121,18 @@
     "burst": 100,
     "offered_per_s": 500,
     "sent": 10000,
-    "accepted": 2100,
-    "denied": 7900,
+    "accepted": 2099,
+    "denied": 7901,
     "other": {},
     "perNode": [
-      697,
+      727,
       689,
-      714
+      683
     ],
-    "seconds": 19.998159592999997,
-    "scheduleLagMs": 1.883021000001463,
-    "sustained_per_s": 100.01,
-    "measured_at": "2026-12-04T10:15:34.453Z"
+    "seconds": 19.998871274000003,
+    "scheduleLagMs": 0.19986599999901955,
+    "sustained_per_s": 99.96,
+    "measured_at": "2026-12-05T00:52:06.178Z"
   },
   "rate_limit_multi_node_lease": {
     "nodes": 3,
@@ -141,21 +141,21 @@
     "lease_size": 10,
     "offered_per_s": 500,
     "sent": 10000,
-    "accepted": 2097,
-    "denied": 7903,
+    "accepted": 2098,
+    "denied": 7902,
     "other": {},
     "perNode": [
       700,
-      695,
-      702
+      701,
+      697
     ],
-    "seconds": 19.998753106000002,
-    "scheduleLagMs": 0.0947470000028261,
+    "seconds": 19.998900994000003,
+    "scheduleLagMs": 0.15169199999945704,
     "ideal": 2100,
     "bound": 2130,
-    "lease_calls": 807,
-    "admitted_per_lease_call": 2.6,
-    "measured_at": "2026-12-04T10:16:00.971Z"
+    "lease_calls": 810,
+    "admitted_per_lease_call": 2.59,
+    "measured_at": "2026-12-05T00:52:32.690Z"
   },
   "rate_limit_usage": {
     "totals": {
@@ -163,6 +163,6 @@
       "denied": 124,
       "payload": 1
     },
-    "measured_at": "2026-12-04T10:04:06.753Z"
+    "measured_at": "2026-12-05T00:47:43.120Z"
   }
 }

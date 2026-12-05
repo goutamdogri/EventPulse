@@ -1,0 +1,32 @@
+{
+  "name": "@eventpulse/redis-ring",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 6 (S6-F5, step 5a): client-side Redis sharding with the hash ring. RingRedis routes a key to its node by the routing key, swaps memberships atomically, keeps the previous ring for a reshard window (dual-read), moves limiter state on first touch, and drains a node with a background mover.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "pnpm --filter @eventpulse/redis --filter @eventpulse/hashring build && tsc -p tsconfig.json",
+    "test": "vitest run",
+    "test:integration": "vitest run --config ./vitest.config.integration.ts"
+  },
+  "dependencies": {
+    "@eventpulse/hashring": "workspace:*",
+    "@eventpulse/redis": "workspace:*",
+    "@prometheus-io/client": "^0.16.1",
+    "ioredis": "^6.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

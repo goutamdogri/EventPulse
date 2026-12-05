@@ -50,7 +50,8 @@ export function spawnService(name: string, dir: string, env: Record<string, stri
   const log: string[] = [];
   const proc = spawn(process.execPath, ['dist/main.js'], {
     cwd: resolve(import.meta.dirname, '../../../services', dir),
-    env: { ...process.env, LOG_ENABLED: 'true', KAFKA_LOG_LEVEL: 'error', PORT: String(port), ...env },
+    // REDIS_RING_DB: S6-F5 limiter buckets and cache L2 on the Redis rings, test database 15 (never the dev one)
+    env: { ...process.env, LOG_ENABLED: 'true', KAFKA_LOG_LEVEL: 'error', REDIS_RING_DB: process.env.REDIS_RING_DB ?? '15', PORT: String(port), ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   proc.stdout!.on('data', (d) => log.push(String(d)));

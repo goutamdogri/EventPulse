@@ -26,3 +26,6 @@ process.env.SCHEMA_REGISTRY_URL ??= 'http://localhost:8081';
 // Stage 5 (S5-F1): suites that are not about rate limiting run without the limiter, so that their floods of one
 // tenant test what they mean to (503, idempotency, shutdown) rather than 429s. test/rate-limit.e2e-spec.ts turns it on.
 process.env.RATE_LIMIT_ENABLED ??= 'false';
+
+// Stage 6 (S6-F5): limiter buckets and the cache L2 on the Redis rings (redis-rl-*, redis-cache-*), test database 15.
+process.env.REDIS_RING_DB ??= '15';
