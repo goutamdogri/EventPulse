@@ -1,0 +1,1145 @@
+# Stage 7 Server Build Plan: Infrastructure and Operations
+
+*Source: `PRDs/EventPulse Stage 7 Infrastructure and Operations.md`. Scope: build everything Stage 7 asks for so that all eleven requirements, S7-F1 to S7-F11, are delivered: production-grade images with real health endpoints and graceful shutdown, full observability (metrics, traces through Kafka, structured logs, dashboards), Helm charts that deploy the whole system to local k3d with one command, SLOs with multi-window burn-rate alerts and a runbook per page, Envoy in front of the APIs, HPA and KEDA autoscaling, a CI/CD pipeline with smoke test and automatic rollback, a Terraform cloud environment with budget alarms, tags and a leak check, a zero-failure rolling deploy under load, a chaos experiment framework and the postmortem process. The break-it experiments I1 to I14 are out of scope: this plan builds the tools, knobs and metrics they need (Appendix B) but does not run them.*
+
+*Local first, cloud ready: everything is built and verified on a laptop (k3d, about 14 GB of RAM). Every cloud part is written in full (Terraform, cloud Helm values, the cloud deploy job), verified locally as far as possible (`terraform validate`, `terraform test` with mocked providers, `helm template` with the cloud values), and the tests that can only run in the cloud are listed in Appendix A, not dropped.*
+
+---
+
+## 0. How to use this plan
+
+- There are **eleven requirements and twenty build steps** (plus Step 0 for foundations and a close-out step). Each requirement is owned by exactly one step or one group of sub-steps (`1a`/`1b`, `2a`/`2b`/`2c`, `3a`/`3b`, `4a`/`4b`, `6a`/`6b`/`6c`, `7a`/`7b`, `8a`/`8b`). The owning step(s) deliver the requirement *completely*: code, manifests, config, metrics, tests and docs. A later step may *reuse* or *extend* earlier work; it says so in an "Extends" line.
+- Steps are **ordered by dependency and by PRD section 6**, not by requirement number: productionize, observability first, Helm and k3d, SLOs, Envoy, autoscaling, CI/CD, Terraform, rolling deploy, chaos framework, postmortem.
+- Every step ends with a **"Done when"** checklist. Don't start the next step until every box is ticked.
+- Every step gets an **"Implementation notes"** section, filled in while building: where the build differs from the plan, and why.
+- Commit at the end of each step only after the user says so (project rule), same style as before (for example `S7 step 2b: OpenTelemetry traces across Kafka`).
+- Run each step's own unit, integration and e2e suites per step. Run `make test-all` and `make guarantees` **once, in the close-out step**.
+- **One codebase, environment differences only in Helm values and Terraform**, never in application code or chart templates. `values-local.yaml`, `values-ci.yaml`, `values-cloud.yaml`, `values-demo.yaml`.
+- **Compose keeps working.** The Stage 0-6 suites (`make test-all`, `make up`) keep running against compose. Kubernetes is the new deployment target, not a replacement for the developer loop. A change that breaks compose is a regression.
+- **Realism caveat:** a k3d cluster on one laptop shares one CPU, one disk and one kernel. Every generated report this stage writes has a `caveat` field saying so, and says which numbers must be measured again in the cloud (Appendix A).
+
+| Step | Requirement | One-line summary |
+| --- | --- | --- |
+| 0 | (foundations) | Tool versions, repo layout, ports, RAM budget, Makefile section, ADR/guarantee numbering |
+| 1a | S7-F1 | Small non-root images for every service and tool, one shared multi-stage Dockerfile, size budget, vulnerability scan, compose stack running the images |
+| 1b | S7-F1 | Config only from the environment (validated, fail fast), shallow `/healthz` and real `/readyz` everywhere, readiness flips on SIGTERM, graceful shutdown for the API and every consumer, heap sized to the memory limit |
+| 2a | S7-F8 | Structured JSON logs (`packages/logger`), standard RED metrics on every HTTP service, consumer metrics, a cardinality guard |
+| 2b | S7-F8 | OpenTelemetry tracing (`packages/telemetry`), context through Kafka headers and the outbox, OTel Collector with tail sampling, Tempo, end-to-end trace test |
+| 2c | S7-F8 | Dashboards: service RED, resource USE, Kafka and consumers, pipeline overview, exemplars and log-trace links; Loki for logs |
+| 3a | S7-F2 | Cluster bootstrap and data plane: k3d cluster script, operators (Strimzi, KEDA, kube-prometheus-stack), `ep-data` chart (Kafka, Postgres fleet, PgBouncer, Redis, ClickHouse, Schema Registry), stateful ADR |
+| 3b | S7-F2 | Application charts: `ep-service` library chart, one chart per service, migration and bootstrap Jobs, secrets, per-environment values, helmfile, one-command `make k8s-up` / `k8s-down`, smoke test |
+| 4a | S7-F9 | SLIs and SLOs: `slo.yaml`, the SLI metrics (freshness, delivery, latency buckets), the canary that checks "no acknowledged event lost", recording rules and generated multi-window burn-rate alerts, `promtool` tests |
+| 4b | S7-F9 | Alert routing and quality: Alertmanager routes (page / ticket), the watchdog, a runbook for every page, cause-based alerts demoted, `docs/slo.md` with the error budget policy |
+| 5 | S7-F6 | Envoy in front of ingest, query and admin APIs: keepalive, timeouts, connection limits, active health checks, outlier detection, safe retries only, HTTP/2, buffer limits, Envoy metrics |
+| 6a | S7-F4 | HPA for the stateless APIs on CPU with tuned behavior; metrics-server; HPA tests |
+| 6b | S7-F4 | KEDA on Kafka lag for sink roles, processor and notifier; sink roles split into separate Deployments; max replicas bounded by partitions (enforced at render time); autoscaling tests |
+| 6c | S7-F4 | Rule engine made partition-parallel (tenant-partitioned `aggregates.out`, per-partition ownership with fencing) so KEDA can scale it; tests that two engines never double-fire |
+| 7a | S7-F7 | CI: lint, unit and integration tests, chart and manifest checks, Terraform checks, schema check, image build, vulnerability scan, SBOM, push to the registry |
+| 7b | S7-F7 | CD: deploy to a dev environment (ephemeral k3d in the runner; cloud-test on demand), smoke test, SLO bake check, automatic rollback, rollback drill |
+| 8a | S7-F3 | Terraform: remote state bootstrap (bucket with locking), modules network, cluster (k3s), nodes (spot), storage, tags; environment `cloud-test` and `demo` |
+| 8b | S7-F3 | Cost controls and lifecycle: budget alarms at $10 / $25 / $50, hard cap action, one-command create and destroy, pre-destroy cleanup of cluster-created resources, tag-based leak check, local verification with `terraform test` |
+| 9 | S7-F5 | Rolling deployment under load with zero failed requests and no lost acknowledged events: `tools/rollout-audit`, PDBs, surge settings, consumer rollout behavior, fixed until clean |
+| 10 | S7-F10 | Chaos framework: experiments as code (`chaos/`), steady-state checks, abort conditions, fault injectors, MTTD / MTTR recording, chaos report generator; framework self-tests (no experiments run) |
+| 11 | S7-F11 | Incident tooling and the postmortem: blameless template, timeline exporter, error-budget calculator, action item tracking; one postmortem for a failure caused during this build |
+| 12 | (close-out) | Guarantees G34+, ADRs, runbooks, architecture and deployment diagrams, ops notes, Appendix A list, `make test-all`, `make guarantees`, tag `stage-7-complete` |
+
+### Target repo layout after Stage 7
+
+```
+deploy/
+  docker/Dockerfile.node                 # one multi-stage Dockerfile for every Node service and tool (1a)
+  docker/Dockerfile.envoy                # pinned Envoy with our config baked in (5)
+  compose/docker-compose.apps.yml        # the services as containers, against the existing compose data plane (1a)
+  k3d/cluster.yaml                       # k3d cluster config: nodes, registry, port mappings (3a)
+  helm/
+    ep-service/                          # library chart: Deployment, Service, probes, PDB, HPA, ScaledObject,
+                                         #   ServiceMonitor, ConfigMap, NetworkPolicy, heap sizing (3b)
+    ingest-api/ query-api/ admin-api/ outbox-relay/ sink-clickhouse/ processor/ rule-engine/ notifier/
+    partition-maint/ tenant-migrator/ webhook-sim/ canary/ envoy/   # thin per-service charts (3b, 4a, 5)
+    ep-jobs/                             # migrations, schema registration, directory seed, shard bootstrap (3b)
+    ep-data/                             # Kafka (Strimzi CRs), Postgres fleet, PgBouncer, Redis, ClickHouse, registry (3a)
+    ep-observability/                    # values for kube-prometheus-stack, OTel Collector, Tempo, Loki; PrometheusRules,
+                                         #   dashboards as ConfigMaps (2c, 3a, 4a, 4b)
+    values-local.yaml values-ci.yaml values-cloud.yaml values-demo.yaml   # per environment (3b)
+  helmfile.yaml.gotmpl                   # every release, ordered, per environment (3b)
+  terraform/
+    bootstrap/                           # state bucket + lock (8a)
+    modules/{network,cluster,nodes,storage,budget,tags}/   (8a, 8b)
+    envs/{cloud-test,demo}/              (8a, 8b)
+    tests/                               # terraform test files with mock providers (8b)
+deploy/observability/
+  slo.yaml                               # the SLO source of truth (4a)
+  rules/                                 # generated + hand-written rules, one source for compose and k8s (4a, 4b)
+  tests/                                 # promtool unit tests (4a, 4b)
+  dashboards/stage-7/                    # dashboard JSON (2c)
+  otel/collector.yaml                    # OTel Collector config (2b)
+  alertmanager/                          # routes and receivers (4b)
+packages/logger/                         # structured JSON logging (2a)
+packages/telemetry/                      # OTel SDK setup, Kafka and outbox propagation helpers (2b)
+packages/lifecycle/                      # health state, shutdown orchestration, server drain (1b)
+tools/slo-gen/                           # slo.yaml -> recording rules + burn-rate alerts + docs table (4a)
+tools/canary/                            # continuous "no acknowledged event lost" prober (4a)
+tools/rollout-audit/                     # rolling deploy under load + pipeline audit -> report (9)
+tools/incident/                          # timeline exporter, error-budget calculator (11)
+chaos/                                   # experiments as code, injectors, abort checks, runner, report (10)
+.github/workflows/{ci.yml,deploy.yml,cloud-env.yml}   (7a, 7b, 8b)
+scripts/k8s/{up.sh,down.sh,secrets.sh,images.sh,smoke.sh}   (3a, 3b)
+scripts/cloud/{create.sh,destroy.sh,leak-check.sh}           (8b)
+docs/slo.md  docs/runbooks/*.md  docs/postmortems/  docs/chaos-report.md  docs/adr/0028..*.md
+docs/design/deployment.md  docs/design/observability.md
+notebook/ops-notes.md
+```
+
+Notes:
+
+- The PRD writes `deploy/observability/` for dashboards, rules and OTel config. Today these live in `infra/compose/prometheus/` and `infra/observability/dashboards/`. Stage 7 rules and dashboards go in `deploy/observability/`, and **both** compose Prometheus and the k8s PrometheusRule CRs are built from that one source (no copy that drifts). Older stage rule files move there in step 4a (compose mounts the new path).
+- Next free numbers: ADR `0028`, guarantee `G34`.
+- New ports (check they are free in step 0): Envoy `:8080` (HTTP) and `:9901` (admin, local only), OTel Collector `:4317/:4318`, Tempo `:3200`, Loki `:3100`, Alertmanager `:9093`, canary `:8120`, the k3d registry `:5005`, the k3d ingress mapping `:18080`.
+
+### Cross-cutting decisions made up front (each recorded in the step that owns it)
+
+| Decision | Choice | Why | Owner |
+| --- | --- | --- | --- |
+| Base image | Build on `node:24-bookworm-slim` with pnpm, run on `gcr.io/distroless/nodejs24-debian12:nonroot` (uid 65532). One Dockerfile with `ARG SERVICE`, using `pnpm deploy --prod` to get only the service's production dependencies | `@confluentinc/kafka-javascript` ships glibc binaries (musl/alpine is a fight); distroless has no shell or package manager, small attack surface, non-root by default | 1a |
+| `preStop` without a shell | Kubernetes native `lifecycle.preStop.sleep` (needs Kubernetes >= 1.30; k3s version pinned accordingly), not `exec: sleep` | Distroless has no `sleep` binary; the PRD's `exec sleep 8` would fail silently and drop requests | 1b, 3b |
+| Health semantics | `/healthz` = event loop alive, no I/O, ever. `/readyz` = "send me traffic / count me as available": false during startup, false as soon as SIGTERM arrives, false when a dependency this instance cannot work without is down (Kafka for ingest, the group join for consumers) | A dependency-checking liveness probe turns a database blip into a restart storm (PRD pitfall) | 1b |
+| Config | Only environment variables. `--env-file-if-exists` stays for local runs; containers never need a file. Every service validates its config at startup and exits with a list of every bad variable | 12-factor; ConfigMaps and Secrets map 1:1 to env | 1b |
+| Metric names | New standard on every HTTP service: `http_server_requests_total{service,route,method,code}`, `http_server_request_duration_seconds{service,route,method}` (buckets include 0.05). Old names stay until the close-out so Stage 0-6 dashboards keep working, then are removed in one commit with their dashboards updated | The PRD's burn-rate example and the SLOs need one name for every service | 2a |
+| Cardinality | No `tenant_id`, `event_id`, `endpoint`, `api_key` or raw URL label on any metric scraped by default. Per-tenant views already built in Stage 5/6 move behind a top-N gauge or an opt-in `METRICS_TENANT_LABELS=true` | PRD pitfall; a tenant label on a hot metric explodes Prometheus memory | 2a |
+| Tracing | OpenTelemetry Node SDK; `traceparent` / `tracestate` in Kafka record headers and in outbox rows; per-message consume span parented to the producer's context; one batch insert span with span links to every message it carries. Head sampling at the edge (`OTEL_TRACES_SAMPLER_ARG`: 100% in local values, 1% in cloud values), tail sampling in the Collector keeps errors, slow traces and forced traces (`x-ep-trace: 1`) | A batch has many parents; links are the OTel way to model it. The forced flag makes the "one trace end to end" test deterministic | 2b |
+| Tracing backend | Tempo (single binary, local storage) behind the OTel Collector | Small footprint, native Grafana trace-to-logs/metrics links | 2b |
+| Logs | JSON lines via `pino` in `packages/logger`, with `service`, `version`, `trace_id`, `span_id`, `request_id`, `tenant_id` (log fields are fine, labels are not). No per-request logs on the hot path; errors and sampled slow requests only. Loki + promtail-equivalent (Grafana Alloy) collects pod logs | PRD: structured, correlated, not per request | 2a, 2c |
+| Where stateful systems run | In the cluster, in the `ep-data` namespace: Kafka through **Strimzi** (KRaft, 3 brokers), Postgres fleet and PgBouncer as plain **StatefulSets** reusing the Stage 6 init scripts and fenced failover, Redis (Sentinel group, rings) as StatefulSets, ClickHouse as a single-replica StatefulSet. Each system also has an `external: true` mode in values that points to compose or a VM instead | Chaos needs pods to delete; Strimzi is the standard; a Postgres operator would replace the Stage 6 failover we built and want to keep. The external mode is the escape hatch if 14 GB of RAM does not fit | 3a |
+| Local topology | `values-local.yaml` = reduced Stage 6 topology: core Postgres + replica, shards s2, s3 (s4 spare off), directory, 3 Kafka brokers at small heap, limiter ring 2 nodes, cache ring 2 nodes, one Sentinel group (1 primary, 1 replica, 3 sentinels), one ClickHouse. RAM budget in step 0 | Fit the laptop without changing any template | 0, 3a |
+| One command | `make k8s-up` = `scripts/k8s/up.sh`: create the k3d cluster (if missing), install operators, build and push images, `helmfile -e local apply`, wait, smoke test. `make k8s-down` deletes the cluster | PRD S7-F2 | 3b |
+| Load balancer | **Envoy** (standalone Deployment with our own static bootstrap + STRICT_DNS on headless Services), not NGINX Ingress | The community ingress-nginx controller was retired (maintenance ended March 2026); Envoy's knobs (outlier detection, retry predicates, per-try timeouts, circuit breakers) are exactly what the PRD wants tuned, and the same config file runs in compose and k8s | 5 |
+| Ingest retries at the proxy | Retry only `connect-failure`, `refused-stream`, `reset-before-request`; and only when the request carries `Idempotency-Key` (route match on header presence). Never retry on 5xx or timeout | A retry after the upstream may have produced to Kafka is only safe with the key; the idempotency layer then answers the duplicate | 5 |
+| Autoscaling signals | APIs: HPA on CPU (ingest is CPU bound in Node). Consumers: KEDA Kafka lag; `maxReplicaCount` computed from `kafka.partitions` in values, render fails if a scaler exceeds it. Singletons (outbox-relay, partition-maint, tenant-migrator) never scale: 2 replicas (active + standby) | PRD S7-F4; maximum useful consumers = partitions | 6a, 6b |
+| Rule engine scaling | `aggregates.out` gets an explicit partition = `murmur2(tenant) mod P` (key unchanged); the engine drops the global advisory-lock leader and becomes a normal group member that owns whole partitions; ownership fenced by a per-partition generation in `rule_engine_offsets` | Today one leader holds every partition, so KEDA could only ever add standbys. All of a tenant's windows land in one partition, so one owner sees every partial for an alert | 6c |
+| Image tags | Immutable `sha-<git sha>`; deploys reference the digest. `latest` is never deployed | Rollback means "previous digest", reproducible | 7a |
+| Registry | Local: the k3d registry (`k3d-ep-registry.localhost:5005`). CI and cloud: GHCR | Free; no cloud spend | 3a, 7a |
+| Dev environment for CD | An ephemeral k3d cluster inside the GitHub runner (`values-ci.yaml`, smaller still), created and destroyed per run. `cloud-test` deploy is a manual `workflow_dispatch` | A real deploy, smoke test and rollback in every pipeline run at zero cost | 7b |
+| Cloud | **AWS** by default (EC2 spot, S3 state with native lock file, AWS Budgets with actions). Recorded in an ADR; the modules keep the provider-specific parts inside `modules/*` so another cloud means new modules, not new envs | Spot + budgets + tagging API cover every PRD cost control; change the ADR before step 8a if you prefer another provider | 8a |
+| Cluster in the cloud | k3s on EC2 (1 on-demand small server node, spot agent nodes in an Auto Scaling group with capacity-rebalance), not EKS | The PRD notes self-managed k3s on spot is usually cheaper than a managed control plane; same distribution as local k3d | 8a |
+| Schema and DB changes during rollouts | Expand / contract: a release may only add (columns, tables, optional Avro fields); removal ships one release later. Migrations run as a Helm `pre-upgrade` hook Job before new pods start | Old and new pods run side by side during a rolling update | 3b, 9 |
+
+---
+
+## Step 0: Foundations
+
+**Purpose:** the PRD prerequisites table. No requirement is delivered here; every later step depends on it.
+
+### 0.1 Tools (pinned in `mise.toml`, checked by `make tools-check`)
+
+| Tool | Use | Pin |
+| --- | --- | --- |
+| Docker + buildx | images | existing |
+| k3d | local cluster | latest stable, k3s image with Kubernetes >= 1.30 (needed for `preStop.sleep`) |
+| kubectl, helm (v3), helmfile, helm-diff, helm-unittest plugin | deploy | pinned |
+| kubeconform (+ CRD schemas for Strimzi, KEDA, Prometheus Operator) | manifest schema validation | pinned |
+| chart-testing (`ct`) | chart lint in CI | pinned |
+| terraform (>= 1.10, for S3 native locking and `terraform test` mocks), tflint, trivy (image + config scan), syft (SBOM) | IaC, scanning | pinned |
+| promtool (inside the Prometheus image, already used) | rule checks | existing |
+| k6 | load | existing |
+
+`make tools-check` prints every tool, its version, and fails on a missing or too-old one.
+
+### 0.2 RAM budget for local k3d (`docs/design/deployment.md`, first table)
+
+Measure, don't guess: bring up the compose stack, record each container's working set (`docker stats`), and write the target requests/limits for k3d. Target total for `values-local.yaml` **≤ 10 GB** of limits (leaves ~4 GB for the OS, browser and editor). Initial estimate to refine:
+
+| Group | Estimate |
+| --- | --- |
+| k3s server + agent overhead | 0.8 GB |
+| Kafka (3 brokers, 384 MB heap each) + Strimzi operator + Schema Registry | 2.3 GB |
+| Postgres (core, replica, s2, s3, directory) + PgBouncer | 1.8 GB |
+| Redis (Sentinel group, 2 limiter, 2 cache) | 0.6 GB |
+| ClickHouse | 1.5 GB |
+| Apps (ingest ×2, others ×1, Envoy) | 1.6 GB |
+| Observability (Prometheus, Grafana, Alertmanager, operator, kube-state-metrics, OTel Collector, Tempo, Loki, Alloy) | 1.6 GB |
+
+If the measured total does not fit, the first fallback is `ep-data` `external: true` for ClickHouse and the Postgres shards (they stay in compose; the cluster reaches them via the k3d host gateway). Record which mode was used in every generated report.
+
+### 0.3 Repo, Makefile, numbering
+
+- Create the directories of the target layout (empty `README.md` in each where useful).
+- Makefile section `# --- Stage 7 ---`: `tools-check`, `images`, `k8s-up`, `k8s-down`, `k8s-status`, plus per-step targets added later.
+- Confirm free host ports listed above; record them in `infra/README.md`.
+- `docs/adr/README.md`: reserve 0028+ (the steps list which ones).
+
+### 0.4 Done when
+
+- [ ] `make tools-check` passes on the laptop.
+- [ ] RAM budget measured and written; local topology decided.
+- [ ] Ports confirmed free; directories exist; Makefile section in place.
+
+### 0.5 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 1a: Images for every service (S7-F1, part 1)
+
+**Owns:** S7-F1 "every service is containerized with a small non-root image". Image layer of the Test plan ("size, non-root user, vulnerability scan").
+
+### 1a.1 What to build
+
+- **`deploy/docker/Dockerfile.node`**, multi-stage, `ARG SERVICE` (a workspace path such as `services/ingest-api` or `tools/canary`):
+  1. `deps`: `node:24-bookworm-slim`, corepack-enabled pnpm, `pnpm fetch` on the lock file only (cache layer that survives source changes).
+  2. `build`: copy the workspace, `pnpm install --offline --frozen-lockfile`, `pnpm --filter <pkg>... build` (the service and its workspace deps), then `pnpm --filter <pkg> deploy --prod /out` (a self-contained folder with only production deps; native `@confluentinc/kafka-javascript` binaries included).
+  3. `runtime`: `gcr.io/distroless/nodejs24-debian12:nonroot`, `COPY --from=build /out /app`, `WORKDIR /app`, `USER 65532:65532`, `ENTRYPOINT ["/nodejs/bin/node", "dist/main.js"]` (per-service entry from a build arg), `ENV NODE_ENV=production`.
+  - OCI labels: `org.opencontainers.image.revision`, `.version`, `.source`, `.created`; the app reads `SERVICE_VERSION` from an env set by the chart (= image tag).
+  - No `.env` copied into the image, no dev dependencies, no source maps unless `SOURCEMAPS=1`.
+- **`.dockerignore`**: `node_modules`, `dist`, `.run`, `loadtests/results`, `docs/generated`, `.git`, every `.env*`, `tmp`.
+- **Services and tools that get an image:** ingest-api, query-api, admin-api, outbox-relay, sink-clickhouse, processor, rule-engine, notifier, partition-maint, tenant-migrator, tools/webhook-sim, tools/pg-migrate, tools/ch-migrate, tools/schema-check (registration job), tools/audit, plus the new tools/canary (4a) and tools/rollout-audit (9) when they exist. The Nest services build with `nest build` inside the same pattern.
+- **`scripts/k8s/images.sh`** (`make images`): builds all images with buildx and a shared cache, tags `sha-<git sha>` (+ `-dirty` when the tree is dirty), optionally pushes (`PUSH=1`, `REGISTRY=...`). Prints a table: image, size, user, build time.
+- **Image budget** (`deploy/docker/budget.json`): max compressed size per image (start: 180 MB for services with librdkafka, 120 MB for the rest; tighten once measured). `make images-check` fails when an image exceeds its budget, runs as root (`docker inspect` `.Config.User`), or has a writable path it needs (the runtime must work with `readOnlyRootFilesystem: true` + an `emptyDir` at `/tmp`).
+- **Vulnerability scan:** `make images-scan` runs `trivy image --severity CRITICAL --exit-code 1 --ignore-unfixed` on every image; accepted exceptions live in `.trivyignore` with a reason and an expiry date each.
+- **`deploy/compose/docker-compose.apps.yml`**: the services as containers, on the existing compose network, against the existing data plane (env from each service's `.env` converted to container hostnames). `make apps-up-containers` runs it. This proves the images work before Kubernetes and gives a container-based dev path. The `make up` process-based path stays the default for the test suites.
+
+### 1a.2 Tests
+
+- `make images` builds every image from a clean cache and from a warm cache (warm rebuild after a one-line source change must not reinstall dependencies; record both times).
+- `make images-check`: every image within budget, non-root, starts with a read-only root filesystem (run each with `--read-only --tmpfs /tmp` and `--help`/config-error mode: it must exit with the config validation message, not a permission error).
+- `make images-scan`: no CRITICAL findings without a dated exception.
+- Compose with containers: `make apps-up-containers`, then the existing `make audit RATE=200 DURATION=30s` reconciles; `docker compose ... ps` shows all healthy.
+
+### 1a.3 Done when
+
+- [ ] Every service and job tool has an image built from the one Dockerfile.
+- [ ] Size budget, non-root and read-only root filesystem checks pass for all images.
+- [ ] Trivy: no critical findings (or dated exceptions).
+- [ ] The full pipeline runs as containers in compose and the audit reconciles.
+
+### 1a.4 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 1b: Config, health endpoints and graceful shutdown (S7-F1, part 2)
+
+**Owns:** the rest of S7-F1: "separate liveness and readiness endpoints, configuration through environment, and graceful shutdown"; the Graceful shutdown row of the Test plan; the heap sizing rule of PRD section 5.
+
+### 1b.1 `packages/lifecycle` (new, shared)
+
+One small package so ten services behave the same:
+
+- `HealthState`: `starting | ready | draining | stopped` plus named readiness checks (`register('kafka', fn, {critical: true})`). `/healthz` returns 200 while the event loop runs (no checks, no awaits on I/O). `/readyz` returns 200 only in `ready` with every critical check passing; body lists each check, so `kubectl describe` and humans see why.
+- `Shutdown` orchestrator: ordered, time-boxed phases with names and per-phase timeouts, logs and a metric per phase (`ep_shutdown_phase_seconds{phase}`), a global deadline below `terminationGracePeriodSeconds` (`SHUTDOWN_DEADLINE_MS`), hard exit with a non-zero code if the deadline passes. Handles SIGTERM and SIGINT once (a second signal = immediate exit).
+- `drainHttpServer(server)`: `server.close()` (stop accepting), `Connection: close` on responses while draining so keep-alive clients reconnect elsewhere, `closeIdleConnections()`, then `closeAllConnections()` at the phase deadline. `keepAliveTimeout` > Envoy's upstream idle timeout (step 5) and `headersTimeout` > `keepAliveTimeout`.
+- Startup hook: `/readyz` stays false until the service's own "started" checks pass (consumer joined its group and got an assignment or confirmed none is due; producer connected; schemas fetched).
+
+### 1b.2 Per service
+
+| Service | Readiness (critical) | Shutdown sequence |
+| --- | --- | --- |
+| ingest-api (Nest) | Kafka producer connected; limiter Redis only under `LIMITER_FAILURE_POLICY=closed` (Stage 5 rule kept); NOT Postgres, NOT the registry after start | SIGTERM → readiness false → wait `SHUTDOWN_READINESS_DELAY_MS` (only when not on k8s; on k8s the `preStop.sleep` does this) → stop accepting → flush the micro-batcher and wait for broker acks (`SHUTDOWN_DRAIN_TIMEOUT_MS`, existing) → requests still queued get 503 `shutting_down` (existing) → producer disconnect → exit 0 |
+| query-api, admin-api (Nest) | ClickHouse / Postgres reachable via a cached check (refresh every 2 s, never in the request path) | readiness false → drain HTTP → close pools → exit |
+| sink-clickhouse (each role) | joined group, ClickHouse answers (existing rule kept) | stop fetching → flush every buffered batch → commit → leave group → exit (existing, moved onto `Shutdown`) |
+| processor | joined group, checkpoints readable | stop fetching → finish batch → final checkpoint on revoke → leave group |
+| rule-engine, notifier | joined group (6c changes the engine's model; this step covers today's model) | stop fetching → finish in-flight evaluations / deliveries (notifier: bounded by its delivery timeout) → commit → leave |
+| outbox-relay, partition-maint, tenant-migrator | Postgres reachable; leader or standby both ready | stop the loop → finish the in-flight batch → release the advisory lock → exit |
+| webhook-sim | listening | drain HTTP |
+
+- Nest services: `enableShutdownHooks()` stays; the readiness flip must happen **before** Nest's shutdown hooks start (register a SIGTERM listener first that sets `draining`, then lets Nest continue). Verify the order with a test.
+- **Config through environment:** each `config.ts` already reads env; add a uniform `loadConfig()` result that collects *all* errors and exits 78 (`EX_CONFIG`) listing them. Remove any read of files other than mounted secrets (`*_FILE` variables supported for secrets: `DATABASE_PASSWORD_FILE` etc., so k8s Secrets can be mounted as files). `start:prod` uses `--env-file-if-exists=.env` so containers need no file. Document every variable per service in its README (generated table from the config schema so docs cannot drift).
+- **Heap:** every service reads `NODE_OPTIONS=--max-old-space-size=<n>` from its environment; the chart (3b) sets `n = 75%` of the memory limit. A startup log line prints heap limit vs cgroup memory limit and warns when heap > 85% of the limit.
+- **Kafka consumer settings for clean leaves:** `partition.assignment.strategy=cooperative-sticky` where the library supports it in our mode, `session.timeout.ms` and `max.poll.interval.ms` reviewed per service, explicit `consumer.disconnect()` after the final commit. Record the values in each service README.
+
+### 1b.3 Tests
+
+- **Unit (`packages/lifecycle`):** state transitions; `/healthz` never awaits a check (inject a hanging check: `/healthz` still answers in < 10 ms); phase timeouts; deadline exit code; second signal.
+- **Per service integration** (`tests/lifecycle/`, new suite, runs against compose):
+  - Liveness independence: cut Postgres / Kafka / Redis via Toxiproxy → `/healthz` stays 200 on every service; `/readyz` goes false only for the services whose critical check depends on it.
+  - **SIGTERM under load (Test plan row):** k6 at a constant rate against one ingest-api, send SIGTERM mid-run: every request either 202 (and later found in ClickHouse by the audit) or 503 `shutting_down`; zero connection resets; batcher flushed (log + `ep_shutdown_phase_seconds{phase="flush"}`); exit code 0 within the deadline.
+  - For each consumer: produce a steady stream, SIGTERM one instance of two: the survivor gets the partitions after one rebalance, the stopped one logs "left group", committed offsets = processed offsets (no reprocessing beyond the last uncommitted batch), audit reconciles, duplicate counter unchanged or within the documented bound.
+  - Config: start every image with an empty environment → exit 78 with the full list of missing variables.
+- Graceful shutdown is re-tested in Kubernetes in step 9 (endpoint propagation is a cluster concern).
+
+### 1b.4 Done when
+
+- [ ] Every service has a shallow `/healthz` and a real `/readyz`, both documented.
+- [ ] Readiness flips to false as the first action of shutdown on every service.
+- [ ] SIGTERM-under-load test passes for ingest-api and every consumer; audit reconciles.
+- [ ] Every service starts from environment only and fails fast with a full config error list.
+- [ ] Heap limit is derived from memory limit and logged at startup.
+- [ ] `notebook/ops-notes.md`: why a liveness probe must not check the database (PRD reading task).
+
+### 1b.5 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 2a: Structured logs and standard metrics (S7-F8, part 1)
+
+**Owns:** "Prometheus metrics ... and structured logs for every service" of S7-F8; label cardinality control.
+
+### 2a.1 `packages/logger`
+
+- pino, JSON to stdout, one line per event. Base fields: `ts`, `level`, `service`, `version`, `pod` (from `HOSTNAME`), `msg`. Context fields added automatically from AsyncLocalStorage: `trace_id`, `span_id` (from 2b), `request_id`, `tenant_id`.
+- Levels from `LOG_LEVEL` (replaces the boolean `LOG_ENABLED`; `LOG_ENABLED=true` maps to `info` for compatibility). Redaction list (`authorization`, `x-api-key`, `*.secret`, `password`, webhook bodies).
+- Hot-path policy: no log per request or per message at `info`. Errors always; slow requests above `LOG_SLOW_MS` sampled by `LOG_SAMPLE_RATE`; per-batch summaries for consumers at `debug`.
+- Replace every `console.log/error` and the `log = (s) => ...` helpers in services, and the Nest logger via a pino-backed `LoggerService`. A lint rule (oxlint `no-console` in `services/**/src`, excluding CLIs) keeps it that way.
+- Pretty output only with `LOG_PRETTY=1` (local terminal).
+
+### 2a.2 Standard metrics
+
+- **HTTP RED (every HTTP service, including the health/debug ports of consumers):** `http_server_requests_total{service,route,method,code}`, `http_server_request_duration_seconds{service,route,method}` with buckets `0.001 … 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5` (0.05 must be a bucket: the latency SLO is "under 50 ms"), `http_server_requests_in_flight{service}`. `route` is the route template (`/v1/events`), never the raw path. Health and metrics routes are excluded from the request counters (separate `route="/healthz"` series would distort RED).
+- **Consumers (every Kafka consumer):** `ep_consumer_records_total{service,topic,outcome}`, `ep_consumer_batch_duration_seconds{service,topic}`, `ep_consumer_lag{service,topic,partition}` (from the client's own view; the exporter's view stays for KEDA), `ep_consumer_rebalances_total{service,reason}`, `ep_consumer_assigned_partitions{service}`.
+- **Producers:** `ep_producer_records_total{service,topic,outcome}`, `ep_producer_ack_duration_seconds{service,topic}`.
+- **Process:** default Node metrics (`collectDefaultMetrics` already), plus `ep_build_info{service,version,revision}` = 1 (dashboards and deploy annotations join on it).
+- Labels `service` and `version` come from env (`SERVICE_NAME`, `SERVICE_VERSION`); in k8s, `namespace`/`pod` labels come from the ServiceMonitor, not from the app.
+- Keep the Stage 0-6 metric names in parallel until the close-out step (decision table).
+
+### 2a.3 Cardinality guard
+
+- `tools/metrics-lint` (or a test in `tests/observability/`): scrape every service's `/metrics` after a short mixed load with 50 tenants; fail if any metric has a forbidden label (`tenant_id`, `tenant`, `event_id`, `api_key`, `endpoint`, `url`, `path`) unless it is on the allow-list with a cap (top-N gauges, max 20 series), and fail if a service exposes more than `SERIES_BUDGET` series (default 2 000).
+- Existing Stage 5/6 per-tenant metrics (isolation latency, per-endpoint notifier histograms, skew per tenant): move behind `METRICS_TENANT_LABELS` (default off in cloud values, on in local values where the Stage 5/6 suites need them) or convert to top-N gauges. Record each one in `docs/design/observability.md`.
+- A Prometheus self-metric panel and alert (ticket) on `prometheus_tsdb_head_series` growth.
+
+### 2a.4 Tests
+
+- Unit: logger redaction, context fields from AsyncLocalStorage, level mapping; metrics route templating (a request to `/v1/events/abc` counts under the template).
+- `tests/observability/metrics.int-spec.ts`: every service exposes `ep_build_info`, the RED metrics with the right labels, and passes the cardinality guard.
+- Log check: run the e2e suites with `LOG_LEVEL=info` and count log lines per request (must be ≈ 0 at steady state); every line parses as JSON with the base fields.
+
+### 2a.5 Done when
+
+- [ ] Every service logs JSON with the base fields; no `console.*` left in service code.
+- [ ] Every HTTP service exposes the standard RED metrics; every consumer and producer its standard metrics.
+- [ ] Cardinality guard passes; per-tenant labels are opt-in or top-N.
+
+### 2a.6 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 2b: Traces across Kafka (S7-F8, part 2)
+
+**Owns:** "OpenTelemetry traces across Kafka" and the Test plan row "Trace completeness: one tagged event → a single trace spans ingest, Kafka, sink, and processor".
+
+### 2b.1 `packages/telemetry`
+
+- `initTelemetry({ service })`, loaded first (`--import` of a small preload file, so instrumentation patches modules before they load). OTLP gRPC exporter to `OTEL_EXPORTER_OTLP_ENDPOINT`; resource attributes `service.name`, `service.version`, `deployment.environment`, `k8s.pod.name` (from env).
+- Auto-instrumentation: `http`, `express`/Nest, `pg`, `ioredis` (or the Redis client in use), `undici` (notifier's webhook calls). ClickHouse HTTP calls get spans through the `http`/`undici` instrumentation; add attributes `db.system=clickhouse`, table, rows.
+- Sampler: `parentbased_traceidratio` with `OTEL_TRACES_SAMPLER_ARG`; requests with `x-ep-trace: 1` are always sampled (custom sampler wrapping the ratio one). The flag travels as W3C `tracestate` entry `ep=force` so downstream services honor it too.
+- **Kafka propagation helpers** (the confluent client has no auto-instrumentation):
+  - `injectToHeaders(ctx, headers)` on produce: `traceparent`, `tracestate`. Producer span `events.raw publish` (kind PRODUCER) per record in sampled traces; the micro-batcher creates one `kafka.produce batch` span with links to each request's span.
+  - `extractFromHeaders(headers)` on consume: per-message span `events.raw process` (kind CONSUMER) whose **parent** is the producer context (so one event's trace continues), and per-batch spans (`clickhouse.insert`, `checkpoint.commit`) with **links** to the messages they carry.
+  - Processor → `aggregates.out`: the emitted aggregate record carries the context of the *last* contributing event that was force-sampled (if any), plus a link list capped at 10. Document the choice: an aggregate has many parents.
+  - **Outbox:** `outbox` rows get a `trace_context` column (shard migration; nullable, expand-only); writers fill it from the active context; the relay sets it as Kafka headers. So admin change → relay → `config.changed` → invalidation, and alert transition → relay → `actions.pending` → notifier → webhook are each one trace.
+- Every log line carries `trace_id`/`span_id` (2a hook); metrics histograms carry **exemplars** with `trace_id` for sampled requests (Prometheus exemplar storage enabled).
+
+### 2b.2 Collector and backend
+
+- `deploy/observability/otel/collector.yaml`: OTLP receiver; `memory_limiter`; `k8sattributes` (in k8s only, via values); `tail_sampling` policies: keep `status_code=ERROR`, keep latency > 500 ms, keep `ep.force=true`, keep 5% of the rest; `batch`; exporter OTLP to Tempo. Collector self-metrics scraped.
+- Compose: add `otel-collector` and `tempo` to `docker-compose.monitoring.yml` (memory-limited) and the Tempo datasource to Grafana provisioning (trace → logs via `trace_id`, trace → metrics). k8s: same config through the `ep-observability` values (3a).
+
+### 2b.3 Tests
+
+- Unit: header inject/extract round trip; forced sampling survives a hop; consumer span parent = producer context; batch span has links.
+- **`tests/observability/trace-e2e.int-spec.ts`** (compose): send one event with `x-ep-trace: 1` and a unique `event_id`; poll Tempo's API by `event_id` attribute; assert a single trace containing at least: `POST /v1/events` (ingest) → `events.raw publish` → `events.raw process` (sink-clickhouse) with a link from `clickhouse.insert` → `events.raw process` (processor) → `aggregates.out publish` → `aggregates.out process` (sink agg). Then a rule that fires on it: the `actions.pending` → notifier → webhook chain in one trace via the outbox. Report: span list and timings to `docs/generated/trace-e2e.json`.
+- Overhead check: ingest p99 at a fixed rate with tracing off vs head sampling 1% vs 100% (record the numbers; tracing at 1% must cost < 5% p99).
+
+### 2b.4 Done when
+
+- [ ] One tagged event produces one trace from ingest through Kafka to both sinks and the processor; outbox paths carry context.
+- [ ] Logs and exemplars link to traces in Grafana.
+- [ ] Collector tail sampling configured; overhead measured.
+
+### 2b.5 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 2c: Dashboards and logs backend (S7-F8, part 3)
+
+**Owns:** "Grafana dashboards" of S7-F8 and the exit criterion "dashboards, traces, and logs cover the whole path".
+
+### 2c.1 Logs backend
+
+- Loki (single binary, filesystem storage, retention 3 days locally) and Grafana Alloy collecting container logs (compose: Docker logs; k8s: pod logs), parsing JSON, promoting only low-cardinality labels (`service`, `namespace`, `level`); `trace_id`, `tenant_id` stay as fields (queried with `| json`).
+- Grafana datasources wired both ways: Loki → Tempo (derived field `trace_id`), Tempo → Loki (trace to logs).
+
+### 2c.2 Dashboards (`deploy/observability/dashboards/stage-7/`, JSON generated by a script like Stage 6's `generate.py` so panels stay consistent)
+
+| Dashboard | Contents |
+| --- | --- |
+| Pipeline overview | ingest rate / errors / p50-p99, Kafka produce rate, lag per group, sink and processor throughput, freshness, notification delivery latency, SLO status tiles (from 4a), deploy annotations (from 7b) |
+| Service RED (templated by `service`) | rate, error ratio by code, latency heatmap with exemplars, in-flight, version breakdown (`ep_build_info`) |
+| Consumers (templated by group) | lag per partition, records/s, batch duration, rebalances, assigned partitions, replicas (KEDA, from 6b) |
+| Resources USE (k8s) | CPU usage vs request vs limit, **CPU throttling** (`container_cpu_cfs_throttled_periods_total / container_cpu_cfs_periods_total`), memory working set vs limit, OOM kills, restarts, node pressure, PVC usage and trend |
+| Data plane | Kafka brokers (under-replicated, ISR shrinks, disk), Postgres (connections, replication lag, PgBouncer waits), Redis, ClickHouse parts and inserts — reuse Stage 4-6 panels where they exist |
+| Envoy (filled in step 5) | downstream / upstream RPS, upstream 5xx, retries, outlier ejections, health check failures, connection pool overflow |
+| Autoscaling (filled in step 6) | desired vs current replicas, HPA metric vs target, KEDA lag vs threshold, scale events |
+| SLO (filled in step 4a) | SLI per SLO, error budget remaining, burn rates per window |
+
+- Every dashboard provisioned from files in compose and as ConfigMaps (sidecar-loaded) in k8s; a test renders each JSON and fails on a panel whose query returns "no data" against a running stack after 2 minutes of load (`tests/observability/dashboards.int-spec.ts`, uses the Grafana API).
+
+### 2c.3 Done when
+
+- [ ] Logs of every service searchable in Loki, linked to traces.
+- [ ] The dashboards above exist (Envoy, autoscaling and SLO panels are skeletons until their steps), and the no-data test passes.
+- [ ] `docs/design/observability.md`: what is measured where, naming, cardinality rules, sampling, retention.
+
+### 2c.4 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 3a: Cluster bootstrap and the data plane on Kubernetes (S7-F2, part 1)
+
+**Owns:** the Kubernetes and stateful-systems parts of S7-F2; the ADR on where stateful systems run (PRD prerequisites table).
+
+### 3a.1 Cluster
+
+- `deploy/k3d/cluster.yaml`: 1 server + 2 agents (so anti-affinity, drains and topology spread mean something), local registry `k3d-ep-registry.localhost:5005`, port mapping host `:18080` → Envoy NodePort, host `:3000` → Grafana, k3s flags: disable Traefik and the built-in ServiceLB (Envoy is our edge), keep metrics-server (k3s bundles it). Nodes labeled `topology.kubernetes.io/zone=z1|z2|z3` to exercise topology spread.
+- Namespaces: `ep-app`, `ep-data`, `ep-observability`, `ep-system` (operators). Each gets a `LimitRange` (default requests so nothing is BestEffort) and a `ResourceQuota` sized from the RAM budget.
+
+### 3a.2 Operators and platform charts (pinned versions, installed by helmfile)
+
+- **Strimzi** (Kafka operator), **KEDA**, **kube-prometheus-stack** (Prometheus Operator, Prometheus, Alertmanager, Grafana, kube-state-metrics, node-exporter), **OpenTelemetry Collector** (Helm chart, our config from 2b), **Tempo**, **Loki**, **Alloy**.
+- Values in `deploy/helm/ep-observability/` with local sizing (Prometheus retention 2 days, 1 replica) and cloud sizing.
+
+### 3a.3 `ep-data` chart
+
+| System | How | Notes |
+| --- | --- | --- |
+| Kafka | Strimzi `Kafka` + `KafkaNodePool` (3 combined controller/broker nodes, KRaft), JBOD PVCs; `KafkaTopic` CRs for **every** topic in `packages/kafka-config` with partitions and RF from values (replaces `kafka-init`); kafka-exporter (Strimzi's) for lag | `min.insync.replicas=2`, rack awareness from node zone labels |
+| Schema Registry | Deployment, 1 replica | Points at the Strimzi bootstrap service |
+| Postgres fleet | StatefulSets: `pg-core` (primary + streaming replica, the Stage 6 replication init scripts and `pg_hba`), `pg-shard-2`, `pg-shard-3`, (`pg-shard-4` behind a flag), `pg-directory`; postgres-exporter | Failover keeps the Stage 6 fenced procedure, ported to `kubectl exec` (`scripts/k8s/pg-failover.sh`) |
+| PgBouncer | Deployment ×2, config from the Stage 6 `pgbouncer.ini` template, pgbouncer-exporter | Services connect only through it (S6-F3 rule kept) |
+| Redis | StatefulSet `redis-main` (primary + replica) + 3 Sentinels (Sentinel group `ep-main`), StatefulSets for limiter and cache ring nodes; redis_exporter | Rings seeded from the directory as in Stage 6 |
+| ClickHouse | StatefulSet, 1 replica, users and settings from `clickhouse/` config | `external` mode supported |
+
+- Every system: `external: { enabled: false, host: ..., port: ... }`; when enabled, the chart renders an `ExternalName` (or Service + EndpointSlice for an IP) with the same in-cluster name, so application values never change.
+- StorageClass: local-path (k3s) locally; cloud values use the EBS CSI class from Terraform (8a) with tags.
+- PodDisruptionBudgets for each stateful system (Kafka handled by Strimzi; Postgres primary `maxUnavailable: 0` is **not** used, it would block every drain; use `minAvailable` on the replica set level and document the drain procedure in the runbook).
+
+### 3a.4 ADR
+
+- `docs/adr/0028-stateful-systems-on-kubernetes.md`: choices per system (operator vs StatefulSet vs external), storage and failure modes of each, what Kubernetes does and does not do for them (a StatefulSet does not fail over Postgres), the RAM measurement, the external fallback.
+
+### 3a.5 Tests
+
+- `make k8s-cluster-up` creates the cluster from nothing in < 3 minutes; second run is a no-op.
+- Data plane health: all StatefulSets ready; `kafka-topics --describe` from a debug pod shows every topic with the configured partitions and RF 3; Postgres replica streaming (lag metric present); Sentinel reports a primary; ClickHouse answers.
+- Delete one Kafka broker pod and the Postgres replica pod: both come back with their data (PVC reattached).
+- `helm template` of `ep-data` with local and cloud values passes kubeconform (with CRD schemas) and `helm unittest`.
+
+### 3a.6 Done when
+
+- [ ] Cluster, namespaces, quotas and operators up with one command.
+- [ ] Every data system runs in the cluster (or external, by values) and is monitored.
+- [ ] ADR 0028 written; RAM measured against the budget.
+
+### 3a.7 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 3b: Application charts and one-command deploy (S7-F2, part 2)
+
+**Owns:** the rest of S7-F2: "Helm charts with per-environment values; a single command deploys the whole system to local k3d"; the Manifest and Smoke rows of the Test plan.
+
+### 3b.1 `ep-service` library chart
+
+Templates every service uses, all driven by values:
+
+- **Deployment** with: `strategy.rollingUpdate { maxSurge: 1, maxUnavailable: 0 }` (default); `terminationGracePeriodSeconds` (default 40); `securityContext` (runAsNonRoot, uid 65532, readOnlyRootFilesystem, drop ALL caps, seccomp RuntimeDefault); `emptyDir` at `/tmp`; probes from values with the PRD's defaults (readiness `/readyz` period 2 s; liveness `/healthz` period 10 s failure 3; startup `/healthz` failure 30 period 2); `lifecycle.preStop.sleep.seconds` (default 8); topology spread (zone and hostname, `whenUnsatisfiable: ScheduleAnyway` locally, `DoNotSchedule` in cloud values) and pod anti-affinity (preferred); `NODE_OPTIONS=--max-old-space-size` computed from the memory limit (75%) in the template; resources (requests always; memory limit always; **CPU limit off by default**, a value turns it on — the choice is recorded in ADR 0029 below); env from a ConfigMap + `envFrom` Secret refs + `*_FILE` mounted secrets; `SERVICE_NAME`, `SERVICE_VERSION` (image tag), `OTEL_*` env, `HOSTNAME` from the pod name.
+- **Guardrails in templates** (`fail` at render time): `terminationGracePeriodSeconds` must exceed `preStop.sleep + SHUTDOWN_DEADLINE_MS`; a liveness probe path other than `/healthz` is rejected; memory limit required; `maxReplicas` ≤ partitions for consumers (6b).
+- **Service** (ClusterIP + headless for Envoy STRICT_DNS), **PodDisruptionBudget** (`maxUnavailable: 1`, never `0`), **ServiceMonitor**, **ConfigMap**, **NetworkPolicy** (default deny in `ep-app`, allow from Envoy to APIs, from apps to `ep-data`, from Prometheus to metrics ports), **HPA** and **ScaledObject** stubs (filled in 6a/6b), **PrometheusRule** passthrough.
+- `values.schema.json` for the library and every service chart, so a typo in values fails `helm lint`.
+
+### 3b.2 Per-service charts
+
+- `deploy/helm/<service>/` depend on `ep-service` and contain only values defaults and anything special: sink-clickhouse (one Deployment per role, prepared here, used in 6b), outbox-relay / partition-maint / tenant-migrator (2 replicas, no autoscaling, session-pool DB URLs), webhook-sim (local and CI only), canary (4a).
+- `ep-jobs` chart: Helm hook Jobs (`pre-install,pre-upgrade`, weights in order): Postgres migrations (core, shards, directory), ClickHouse migrations, schema registration (`tools/schema-check register`), directory seed and shard bootstrap (Stage 6 commands), tenant seed (local/CI only). Jobs are idempotent (they already are in compose), have `backoffLimit`, `activeDeadlineSeconds`, and fail the release on failure.
+
+### 3b.3 Secrets
+
+- Charts reference Secrets by name only; nothing secret in the repo or in values files.
+- Local / CI: `scripts/k8s/secrets.sh` generates random passwords and keys once per cluster (DB users, ClickHouse users, webhook signing keys, seeded API keys) and creates the Secrets; prints where to read them, never the values.
+- Cloud: values point at Secrets created from AWS SSM Parameter Store by the cluster bootstrap (8a) — same names, so charts do not change.
+
+### 3b.4 Values per environment and helmfile
+
+- `values-local.yaml` (reduced topology, 1-2 replicas, small resources, `METRICS_TENANT_LABELS=true`, webhook-sim on), `values-ci.yaml` (even smaller, 1 replica, no Tempo/Loki), `values-cloud.yaml` (3 API replicas, PDBs strict, topology spread `DoNotSchedule`, cloud StorageClass, spot tolerations for stateless pods only, on-demand node affinity for Kafka/Postgres), `values-demo.yaml` (tiny, always on).
+- `deploy/helmfile.yaml.gotmpl`: environments `local`, `ci`, `cloud-test`, `demo`; releases in order with `needs`: operators → `ep-observability` → `ep-data` → `ep-jobs` → apps → Envoy (step 5). `helmfile -e local diff` shows changes before apply.
+
+### 3b.5 One command
+
+- `make k8s-up` → `scripts/k8s/up.sh`: tools check → cluster (3a) → `make images PUSH=1 REGISTRY=k3d-ep-registry.localhost:5005` → secrets → `helmfile -e local apply` → wait for rollout of every release → `scripts/k8s/smoke.sh`. Prints the URLs (Envoy, Grafana) and the total time. Idempotent: running it again upgrades in place.
+- `make k8s-down` deletes the cluster (volumes go with it); `make k8s-status` prints releases, pods not ready, and lag.
+
+### 3b.6 Smoke test (`scripts/k8s/smoke.sh`, reused by CD in 7b)
+
+- Through the edge (Envoy from step 5; before step 5, port-forward to ingest-api): create a test tenant via admin-api, post one tagged event, poll query-api until the event is visible in the raw lookup and in the 1-minute aggregate; assert within the freshness SLO (5 s, per PRD). Also: `/readyz` of every Deployment, every consumer group has members, no pod restarted during the smoke. Exit code and a JSON summary.
+
+### 3b.7 Tests
+
+- `helm lint` and `helm unittest` for every chart (guardrail failures tested: bad grace period, liveness on `/readyz`, missing memory limit).
+- `helm template` for every environment → kubeconform with CRD schemas → zero errors; `trivy config` on the rendered manifests (no critical misconfigurations: root user, privileged, missing limits).
+- `make k8s-up` from nothing: everything ready, smoke passes; run it twice (idempotent); `make k8s-down` leaves no k3d cluster or registry container.
+- Existing suites still pass against compose (no regression from the config and logging changes).
+
+### 3b.8 Done when
+
+- [ ] One command deploys the whole system to k3d and the smoke test passes.
+- [ ] Per-environment values exist for local, CI, cloud-test and demo; templates are identical across them.
+- [ ] Charts lint, unit-test and validate clean; no secret in the repo.
+- [ ] ADR 0029 (CPU limits and requests policy) and ADR 0030 (probe policy) written.
+
+### 3b.9 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 4a: SLIs, SLOs and burn-rate alerts (S7-F9, part 1)
+
+**Owns:** "SLOs with multi-window burn-rate alerts" of S7-F9; the Alert rules row of the Test plan; the Invariant row of the SLO table ("zero acknowledged events lost, tested continuously").
+
+### 4a.1 `deploy/observability/slo.yaml` (source of truth)
+
+| SLO | SLI (good / valid) | Target | Window |
+| --- | --- | --- | --- |
+| `ingest-availability` | valid `POST /v1/events` answered 202 / all valid requests (valid = not 4xx; 429 and 413 are the tenant's fault and excluded; 503 counts as bad) | 99.9% | 30 d |
+| `ingest-latency` | 202 responses with duration ≤ 50 ms / all 202 | 99% | 30 d |
+| `freshness` | freshness probes with ingest-to-queryable ≤ 5 s / all probes | 99% | 30 d |
+| `notification-delivery` | actions whose first webhook attempt started ≤ 60 s after the transition to firing / all actions | 99% | 30 d |
+
+- Each entry: name, description, SLI as PromQL good/total expressions on the standard metrics, target, window, the alert policy (page/ticket windows), runbook path, owner.
+
+### 4a.2 SLI metrics that must exist
+
+- Ingest: `http_server_requests_total{service="ingest-api",route="/v1/events"}` and the duration histogram with a 0.05 bucket (2a).
+- Freshness: the query-api prober already measures ingest-to-queryable; expose it as a histogram `ep_freshness_seconds{path}` with buckets including 5, plus `ep_freshness_probes_total{outcome}` (a probe that never becomes visible within 60 s counts as bad, not as missing).
+- Notification: new notifier histogram `ep_notifier_first_attempt_delay_seconds` (transition `created_at` → first attempt start), buckets including 60, no endpoint label.
+- **Canary (`tools/canary`, Deployment, 1 replica, `:8120`):** every 5 s sends one event with `x-ep-trace: 1` through Envoy for a dedicated canary tenant, remembers acknowledged ids, and checks after a grace period (default 60 s) that each one is in ClickHouse. Metrics: `ep_canary_sent_total`, `ep_canary_acked_total`, `ep_canary_verified_total`, `ep_canary_lost_total`, `ep_canary_visibility_seconds`. Alert `AcknowledgedEventLost` (page) on any `increase(ep_canary_lost_total[10m]) > 0`. It is the continuous form of the audit; it never deletes data and its tenant is excluded from tenant dashboards.
+
+### 4a.3 `tools/slo-gen`
+
+- Reads `slo.yaml`, writes `deploy/observability/rules/slo.generated.yml`: recording rules `slo:sli_error:ratio_rate<window>` for 5m, 30m, 1h, 2h, 6h, 1d, 3d; burn-rate alerts per SLO following the PRD's pairs:
+  - **page:** 14.4× over 1 h AND 14.4× over 5 m; 6× over 6 h AND 6× over 30 m;
+  - **ticket:** 1× over 3 d AND 1× over 6 h;
+  - each with `labels: {severity, slo}` and `annotations: {summary, runbook_url, dashboard_url}`.
+- Also writes the SLO table for `docs/slo.md` and error-budget recording rules (`slo:error_budget_remaining:ratio`).
+- Deterministic output; `make slo-gen` regenerates; CI fails when the committed file differs from the generated one.
+- Low-traffic guard: alerts require a minimum request rate in the long window (documented), so one failed request at night does not page.
+
+### 4a.4 One rules source for compose and k8s
+
+- Move `infra/compose/prometheus/rules/*.yml` and the tests to `deploy/observability/rules/` and `deploy/observability/tests/`; compose mounts the new path; the `ep-observability` chart wraps each file in a `PrometheusRule` (a helper template reads the files; no copy).
+- Label alignment: rules use `service`/`job` labels that exist in **both** environments (ServiceMonitor relabeling sets `job` = service name to match compose).
+
+### 4a.5 Tests
+
+- `promtool test rules` (`deploy/observability/tests/slo.test.yml`) with synthetic series for every SLO: steady 0.05% errors → no alert; 2% errors for 10 m → fast-burn page fires after the 5 m confirmation and resolves after errors stop; 0.7% for 7 h → slow-burn page; 0.15% for 3 d → ticket only; low-traffic case → no page. Canary loss → page. Freshness and delivery SLOs each have a fire and resolve case.
+- `tools/slo-gen` unit tests (golden file).
+- Live check on compose and k3d: the SLO dashboard shows all four SLIs with data; inject 5xx (fault injector on ingest-api) for a few minutes with shortened windows in a test profile (`slo.test-profile.yaml`, windows divided by 60) → the page alert fires in Alertmanager.
+
+### 4a.6 Done when
+
+- [ ] `slo.yaml` covers the four SLOs; every SLI metric exists and has data.
+- [ ] Canary runs and its loss alert is unit tested.
+- [ ] Burn-rate rules generated, `promtool` tests pass, one rule source serves compose and k8s.
+
+### 4a.7 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 4b: Alert routing, runbooks and alert quality (S7-F9, part 2)
+
+**Owns:** "each paging alert has a runbook" of S7-F9; PRD goal 4 "noisy alerts were removed"; Artifact 1 (runbooks) and Artifact 2 (SLO document).
+
+### 4b.1 Alertmanager
+
+- `deploy/observability/alertmanager/config.yml`: route by `severity`: `page` → receiver `pager` (local: webhook-sim path `/_alerts/page` and a desktop-notification script; cloud: email or Slack via a Secret), `ticket` → `tickets` (local: a file sink via webhook-sim; cloud: email). `group_by: [alertname, slo]`, `group_wait 30s`, `repeat_interval 4h` for pages. Inhibition: a firing `ClusterDataPlaneDown`-type page inhibits the symptom pages it causes.
+- **Watchdog (dead man's switch):** an always-firing `Watchdog` alert routed every minute to a heartbeat receiver; a tiny `deadman` checker (its own pod in `ep-app`, outside the monitoring namespace, built from `tools/canary` with `MODE=deadman`) receives the heartbeats and, when they stop for 3 minutes, raises the alarm through a path that does not depend on Prometheus or Alertmanager (locally: a log line at `error` plus a POST to webhook-sim `/_alerts/deadman`; in cloud: an external heartbeat service URL from values). This is the "watch the watchers" piece that I12 will test.
+- Deploy annotations: CD (7b) posts Grafana annotations; dashboards show them.
+
+### 4b.2 Alert inventory and quality
+
+- `docs/alerts.md` (generated from the rule files by a script): every alert, severity, SLO or cause, runbook link.
+- Inventory every Stage 0-6 alert. Rule: **only symptom alerts page** (SLO burn rates, canary loss, data-plane total loss, watchdog). Cause-based alerts (CPU, queue depth, skew, partition count low, replica lag) become `ticket` or dashboard-only; record each change and why in `docs/alerts.md`.
+- A CI check (`tools/slo-gen check-runbooks`): every `severity="page"` alert has `runbook_url` pointing to an existing file in `docs/runbooks/`, and every runbook has the required sections.
+
+### 4b.3 Runbooks (`docs/runbooks/`)
+
+One per paging alert, sections: **Symptoms, Impact, Likely causes, Diagnosis steps (exact commands and dashboard links), Mitigation, Escalation, Verification, Related**. At least:
+
+- `ingest-availability.md`, `ingest-latency.md`, `freshness.md`, `notification-delivery.md`, `acknowledged-event-lost.md`, `watchdog.md`, `kafka-under-replicated.md` (if it pages), `pg-primary-down.md` (links the Stage 6 failover runbook).
+- Existing Stage 3-6 runbooks updated with the Kubernetes commands next to the compose ones.
+
+### 4b.4 `docs/slo.md`
+
+SLIs and why each is measured where it is, targets, windows, the generated alert table, the **error budget policy** (what happens at 50% / 100% budget burned: freeze risky deploys, prioritize reliability work; who decides), how to change a target, known blind spots.
+
+### 4b.5 Tests
+
+- `promtool check config` on Alertmanager config; `amtool config routes test` cases: a page goes to `pager`, a ticket to `tickets`, inhibition works.
+- Runbook check passes in CI.
+- Live: stop Alertmanager → deadman pages within 3 minutes (local notification visible); start it again → resolves.
+
+### 4b.6 Done when
+
+- [ ] Pages and tickets route correctly; the watchdog and deadman work.
+- [ ] Every page has a runbook (CI-enforced); cause-based alerts demoted and documented.
+- [ ] `docs/slo.md` with the error budget policy.
+
+### 4b.7 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 5: Envoy in front of the APIs (S7-F6)
+
+**Owns:** S7-F6 "Nginx or Envoy in front with tuned keepalive, timeouts, and health checks".
+
+### 5.1 Configuration (`deploy/envoy/envoy.yaml`, templated only for hostnames and numbers from values)
+
+- **Listeners:** `:8080` HTTP/1.1 and h2c (HTTP/2 downstream), optional TLS listener for cloud (`:8443`, certificate from a Secret). Admin `:9901` bound to localhost in the pod, scraped through a sidecar-free stats route (`/stats/prometheus` exposed on a separate metrics listener).
+- **Routes:** `/v1/events` → `ingest`, `/v1/query/*` (actual query-api prefixes) → `query`, `/v1/admin/*` → `admin` (admin restricted by an allow-list or a header check in cloud values). Request ID generation (`x-request-id`) propagated; trace context (`traceparent`) passed through and Envoy's own tracing to the OTel Collector (the proxy hop appears in the trace).
+- **Upstream clusters:** STRICT_DNS on each headless Service (only ready pods resolve), `dns_refresh_rate: 1s`, `respect_dns_ttl: true`; HTTP/1.1 upstream with a connection pool: `max_requests_per_connection` high, `common_http_protocol_options.idle_timeout` **lower** than the Node `keepAliveTimeout` (Node 5 s default → set Node 65 s, Envoy 60 s: Envoy always closes first, so it never sends on a socket Node just closed).
+- **Timeouts:** route `timeout` (ingest 2 s, query 10 s, admin 5 s), `per_try_timeout` equal for ingest (no hidden extra tries), downstream `request_headers_timeout`, `stream_idle_timeout`, `connection idle_timeout`, `max_connection_duration` (spreads connections after scale-up).
+- **Connection limits / circuit breakers** per cluster: `max_connections`, `max_pending_requests`, `max_requests`, `max_retries` sized from the load test; overflow → fast 503 with `x-envoy-overloaded`.
+- **Health:** active HTTP health check on `/readyz` (interval 2 s, unhealthy 2, healthy 2, `no_traffic_interval`); outlier detection (`consecutive_5xx: 5`, `consecutive_gateway_failure: 3`, `base_ejection_time: 10s`, `max_ejection_percent: 50`).
+- **Retries (decision table):** ingest route `retry_on: connect-failure,refused-stream,reset-before-request`, `num_retries: 1`, only when `Idempotency-Key` is present (separate route with a header matcher); no retries on query POSTs; GET query routes may also retry `5xx` once with a retry budget (`retry_budget.budget_percent: 20`).
+- **Buffering and limits:** `per_connection_buffer_limit_bytes` and route `max_request_bytes` consistent with the ingest payload cap (413 stays the API's answer for bodies under Envoy's limit; Envoy's 413 only above it — document both).
+- **Overload manager:** max heap and downstream connection limits so Envoy itself degrades predictably.
+- **Access log:** JSON to stdout, only errors and 1% sampled requests (no per-request logs at full volume).
+
+### 5.2 Delivery
+
+- `deploy/helm/envoy/` chart (Deployment ×2, PDB, HPA on CPU, NodePort mapped by k3d to host `:18080`; cloud values: a NodePort behind the cloud LB or hostNetwork on edge nodes — decided in 8a, ADR); compose service `envoy` on `:8080` in front of the process-based APIs (k6 scripts get `BASE_URL` pointing to Envoy by default).
+- `docs/adr/0031-envoy-over-nginx.md` and `docs/design/edge.md` with every number and why.
+
+### 5.3 Tests (`tests/edge/`)
+
+- Config: `envoy --mode validate` in CI.
+- Keepalive: under steady load, upstream `cx_total` stays flat (connections reused); count of `upstream_cx_destroy_remote` ≈ 0 (Node never closes first).
+- Health checks: make one ingest pod not ready (fault injector) → Envoy stops sending within ~4 s, no 5xx at the client; recovers.
+- Outlier detection: one pod returns 500 (fault injector) → ejected; client error rate bounded.
+- Retries: kill an upstream connection before the request is sent (Toxiproxy reset) → request with `Idempotency-Key` succeeds via retry and appears once in ClickHouse; same without the key → client sees the error (no retry).
+- Timeouts: Toxiproxy latency above the route timeout → 504 quickly, in-flight bounded.
+- HTTP/2: k6 with h2c works; same throughput or better.
+- Overhead: p99 direct vs through Envoy at a fixed rate (recorded).
+
+### 5.4 Done when
+
+- [ ] All client traffic (k6, canary, smoke) goes through Envoy in compose and k8s.
+- [ ] Every setting above tuned, documented, and covered by a test.
+- [ ] Envoy dashboard panels have data.
+
+### 5.5 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 6a: HPA for the stateless APIs (S7-F4, part 1)
+
+**Owns:** "HPA for the API" of S7-F4; the Autoscaling test row for the API.
+
+### 6a.1 Build
+
+- HPA (`autoscaling/v2`) for ingest-api (min 2 local / 3 cloud, max from values), query-api and Envoy; admin-api fixed at 2 (low traffic).
+- Target CPU utilization **of requests** (default 60% for ingest; measured, not guessed: find the per-pod CPU at which p99 crosses 50 ms in a load test and set the target below it).
+- `behavior`: scale up fast (`stabilizationWindowSeconds: 0`, up to 100% or 4 pods per 15 s), scale down slow (`stabilizationWindowSeconds: 300`, 1 pod per 60 s).
+- Requests set from measurement (step 1b load tests); CPU limits off unless ADR 0029 says otherwise.
+- New ingest pods: readiness waits for the producer connection (1b), so HPA scale-up never sends traffic to cold pods; Envoy's `max_connection_duration` spreads existing connections over new pods.
+- Autoscaling dashboard panels: desired/current replicas, CPU vs target, scale events (from kube-state-metrics + HPA status).
+
+### 6a.2 Tests (`tests/autoscaling/hpa.int-spec.ts`, k3d)
+
+- Ramp k6 from low to high: replicas increase, time from load step to new pod ready recorded (target: < 90 s locally); error rate stays within SLO during the ramp.
+- Stop load: scale down after the stabilization window, one pod at a time, no flapping (replica count changes monotonically down; no up-down within 10 minutes).
+- During scale-down: zero failed requests (graceful shutdown + Envoy health checks).
+- Note for I11: an IO-bound variant (Toxiproxy latency on Kafka) shows CPU-based HPA does not scale while latency climbs — record the observation in `docs/design/autoscaling.md` as a known limitation (not an experiment run; just the one measurement the design doc needs).
+
+### 6a.3 Done when
+
+- [ ] HPA on ingest, query and Envoy with tuned behavior; requests and targets measured.
+- [ ] Scale-up and scale-down tests pass with zero failed requests.
+
+### 6a.4 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 6b: KEDA on Kafka lag for the consumers (S7-F4, part 2)
+
+**Owns:** "KEDA on Kafka lag for the sink, processor ... and notifier, with maximum replicas bounded by partitions" of S7-F4; the Autoscaling test row ("inject lag; stop injection: scale-up within a target time, scale-down without flapping").
+
+### 6b.1 Build
+
+- **Split sink-clickhouse roles** into three Deployments from one image (`SINK_ROLES=raw`, `agg`, `late`), each its own consumer group (already true) and its own ScaledObject. The PRD's `sink-pg` was retired in Stage 4 (S4-F9); the "sink" of S7-F4 is sink-clickhouse.
+- **ScaledObjects** (`ep-service` template, values per service):
+  - `sink-clickhouse-raw` (group `sink-clickhouse`, topic `events.raw`), `sink-clickhouse-agg` (`aggregates.out`), `sink-clickhouse-late` (`events.late`), `processor` (`events.raw`), `notifier` (`actions.pending`; retry-tier consumers live in the same process and are not scaled separately — document), `rule-engine` after 6c.
+  - `minReplicaCount: 1`, `maxReplicaCount` = partitions of the topic from `values.kafka.topics.<name>.partitions` (template `fail`s if a value exceeds it), `lagThreshold` per service from measured per-pod throughput (lag that one pod clears in ~30 s), `activationLagThreshold`, `cooldownPeriod: 300`, `pollingInterval: 15`, `allowIdleConsumers: false`, `limitToPartitionsWithLag: true` (if supported by the installed KEDA version — verify field names against it, PRD note), HPA `behavior` with a scale-down stabilization of 300 s and 1 pod per minute.
+  - Authentication: `TriggerAuthentication` referencing the Kafka Secret (no auth locally; SASL/TLS in cloud values if enabled).
+- **Rebalance awareness:** each scale event causes a rebalance. Use cooperative-sticky assignment (1b), record `ep_consumer_rebalances_total` on the autoscaling dashboard next to replicas.
+- **Downstream protection:** consumers keep their bounded concurrency to Postgres (via PgBouncer pool limits) and ClickHouse (insert batch size and max parallel inserts per pod); document the maximum total insert concurrency at `maxReplicaCount` and check it against ClickHouse's `max_concurrent_queries` / PgBouncer pool sizes (`docs/design/autoscaling.md`).
+- Processor state: a new replica restores per-partition state from checkpoints (Stage 4); record restore time per partition in the scaling test, as it drives the useful cooldown.
+
+### 6b.2 Tests (`tests/autoscaling/keda.int-spec.ts`, k3d)
+
+- Render test: setting `maxReplicaCount: 12` for a 6-partition topic fails `helm template` with a clear message.
+- **Inject lag:** pause a consumer (scale its Deployment to 0 via KEDA `paused` annotation) while producing, or produce a burst with k6; resume: replicas grow to `ceil(lag / threshold)` capped at partitions; record time from lag above threshold to new pods consuming (target < 60 s plus KEDA polling).
+- **Stop injection:** lag drains, replicas go back to min after cooldown without flapping (no scale-up after scale-down began within 10 minutes).
+- Correctness under scaling: run the audit during a scale-up and scale-down cycle → reconciles, duplicates within the documented bound, processor golden aggregates unchanged (reuse the Stage 4 golden comparison).
+
+### 6b.3 Done when
+
+- [ ] Every consumer listed has a ScaledObject bounded by its partitions (enforced at render).
+- [ ] Lag injection test meets the scale-up target and scale-down has no flapping.
+- [ ] Audit reconciles through scaling; `docs/design/autoscaling.md` documents thresholds, cooldowns, and when autoscaling helps vs hurts.
+
+### 6b.4 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 6c: A rule engine that can scale (S7-F4, part 3)
+
+**Owns:** "KEDA on Kafka lag for ... the rule engine" of S7-F4. Today the engine is a single advisory-lock leader holding every partition of `aggregates.out`, so extra replicas would only be standbys.
+
+### 6c.1 Build
+
+- **Tenant-partitioned `aggregates.out`:** the processor sets the partition explicitly = `murmur2(tenant) mod P` (Kafka's default hash on the tenant string, so tools can compute it); the key stays the window key (sink dedup and version replacement unchanged, since a key still always lands on one partition). Salted hot tenants (S6-F7): their partial aggregates go to the tenant's one partition too — check the volume (aggregates are small) and record it.
+- Migration of a running system: a new version header (`ep-agg-partitioning: tenant`) on records; the engine handles a mixed period (old records still in the topic) by reading from the committed offsets with the old single-owner semantics until all partitions pass a marker offset recorded at deploy time. Simpler alternative if accepted: drain `aggregates.out` (stop processor, let the engine catch up), deploy, resume — document the chosen procedure as a runbook.
+- **Engine becomes a group member:** remove the global leader lock; each instance owns the partitions assigned to it. Per-partition state (open windows, watermark, assembler partials, eval state) is keyed by partition and loaded on assign, dropped on revoke.
+- **Fencing:** `rule_engine_offsets` gets `(partition, owner_id, generation)`; on assign an instance bumps the generation with a CAS; every alert-transition transaction checks the generation (`UPDATE ... WHERE generation = $g`) so a zombie owner after a rebalance cannot write. Alert transitions are already idempotent per (rule, window) (ADR 0018) — keep that as the second line of defense.
+- Cross-partition concerns: a rule references one tenant, so one partition. Global rules (if any exist) are rejected or evaluated per tenant — check and document.
+- Metrics: `ep_rule_engine_assigned_partitions`, `ep_rule_engine_fenced_writes_total`; dashboards updated. Remove `ep_rule_engine_is_leader` (kept until close-out for old dashboards).
+- ScaledObject for `rule-engine` (6b template), `maxReplicaCount` = partitions of `aggregates.out`.
+- ADR `0032-partition-parallel-rule-engine.md`.
+
+### 6c.2 Tests
+
+- Unit: partitioner deterministic and equal to the Kafka default for the tenant string; generation CAS rejects a stale owner.
+- Integration (`tests/rules/`, extended): two and three engines on a 6-partition topic: every alert fires exactly once (`action_log` count = expected); force a rebalance mid-window (kill one engine) → no double fire, no missed fire; a zombie (paused process resumed after its partitions moved) has its writes fenced (`fenced_writes_total > 0`, no duplicate transition).
+- The Stage 5 rules e2e and golden tests pass unchanged with 1 and with 3 engines.
+- KEDA: lag on `aggregates.out` scales the engine; audit and rules golden still pass.
+
+### 6c.3 Done when
+
+- [ ] The engine scales horizontally with per-partition ownership and fencing; no double or missed alerts under rebalances.
+- [ ] Rule engine ScaledObject in place, bounded by partitions; migration runbook written.
+
+### 6c.4 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 7a: Continuous integration (S7-F7, part 1)
+
+**Owns:** "CI/CD with tests, image scan, schema check" of S7-F7; the Image, Manifest and Terraform-plan rows of the Test plan in CI.
+
+### 7a.1 `.github/workflows/ci.yml` (on pull request and push to `main`)
+
+Jobs (parallel where independent, path filters to skip unaffected jobs, pnpm and Docker layer caches):
+
+| Job | Does |
+| --- | --- |
+| `lint` | oxlint, typecheck of every workspace, `no-console` rule, shellcheck on scripts |
+| `unit` | `make test` (existing) |
+| `integration` | the suites that run with compose service containers in the runner: Postgres, Redis, Kafka (single broker for CI), ClickHouse — at least admin-api int, ratelimit int, lifecycle (1b), observability metrics (2a); long suites stay local with stamped reports (existing policy) |
+| `schema-check` | existing (S3-F7) |
+| `rules` | `make slo-gen` diff check, `promtool check rules`, `promtool test rules`, `amtool` route tests, runbook check (4a, 4b) |
+| `charts` | `helm lint`, `helm unittest`, `helm template` for every environment → kubeconform (+ CRDs), `trivy config` on rendered manifests, `envoy --mode validate` |
+| `terraform` | `terraform fmt -check`, `validate` and `tflint` for every env and module, `terraform test` with mock providers (8b), `trivy config` on Terraform; `plan` against the real backend only when cloud credentials are configured as repository secrets (skipped otherwise, with a notice) |
+| `images` | build every image (matrix by service, buildx cache), size budget and non-root check (1a), `trivy image` (fail on CRITICAL), SBOM with syft attached as an artifact; push to GHCR as `sha-<sha>` only on `main` |
+| `guarantees` | existing, extended with Stage 7 claims in the close-out |
+
+- Branch protection documented (required checks); `concurrency` cancels superseded runs.
+- Images pushed with provenance attestation (`docker/build-push-action` `provenance: true`).
+
+### 7a.2 Tests
+
+- A PR that breaks each gate (a lint error, a failing unit test, an incompatible schema, a chart with a liveness probe on `/readyz`, an image with a known critical CVE pinned on purpose in a test branch, a Terraform format error) fails the right job — run each once and record the result in the implementation notes.
+- Cache effectiveness: second run time vs first (recorded).
+
+### 7a.3 Done when
+
+- [ ] Every gate runs in CI and fails on its bad input.
+- [ ] Images are pushed with immutable tags and SBOMs on `main`.
+
+### 7a.4 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 7b: Continuous deployment with smoke test and rollback (S7-F7, part 2)
+
+**Owns:** "deployment to a dev environment, smoke test, and rollback" of S7-F7; the Smoke and Rollback rows of the Test plan.
+
+### 7b.1 `.github/workflows/deploy.yml`
+
+- Trigger: after `ci` succeeds on `main` (`workflow_run`), and `workflow_dispatch` with `environment` (`dev` | `cloud-test`) and `version` inputs.
+- **dev (default, free):** create an ephemeral k3d cluster in the runner with `values-ci.yaml` → deploy the *previous* released version first (the last successful deploy's digest, stored as a GitHub deployment / release tag) → run smoke → upgrade to the new version under a light k6 load through Envoy → smoke again → **SLO bake**: query Prometheus for 3 minutes (fast-burn alert must not fire, canary must not lose, error ratio below threshold, no pod restarts) → on any failure: `helm rollback` (helmfile `--args`) to the previous revision, verify smoke passes again, fail the workflow with a summary. Upload logs, k6 summary and a Grafana-less report (Prometheus query results as JSON) as artifacts.
+- **cloud-test (manual):** the same steps against the cluster created by `cloud-env.yml` (8b), using the kubeconfig from a GitHub environment secret, with required reviewers on the environment.
+- `scripts/k8s/deploy.sh` holds the logic (so the same deploy, bake and rollback run locally: `make k8s-deploy VERSION=sha-...`); the workflow only calls it.
+- Deploy annotations: post to Grafana (`/api/annotations`) when Grafana is reachable; also record the deploy as a Prometheus metric (`ep_deploy_info{version}` via a pushgateway-free approach: a ConfigMap read by the canary, or the release's `ep_build_info` changing).
+- Records: deploy frequency, deploy duration, rollback duration as workflow outputs and in `docs/generated/deploys.json` (appended locally by `make k8s-deploy`).
+
+### 7b.2 Rollback drill (Test plan "deploy a deliberately bad version")
+
+- Test image variants built from the same source with a build arg `BAD_MODE` (never in a production tag): `crashloop` (exits at start), `notready` (readiness never true), `slow` (adds 80 ms to every ingest request), `errors` (5% 500s), `leak` (grows heap).
+- `make rollback-drill MODE=<mode>`: deploy the bad version under load, measure time to detect (probe stops rollout / bake check fails / SLO alert fires) and time to rollback complete; results to `docs/generated/rollback-drill.json`.
+- Expected: `crashloop` and `notready` never take traffic (maxUnavailable 0 + readiness; the rollout stalls and the bake fails); `slow` and `errors` caught by the bake's SLO check; `leak` is the one that escapes a short bake (documented, used later by I7).
+
+### 7b.3 Done when
+
+- [ ] Every successful CI run on `main` deploys to an ephemeral dev cluster, smoke-tests, bakes, and rolls back automatically on failure.
+- [ ] Rollback drill run for every bad mode; rollback time within the target (< 2 minutes locally) and recorded.
+- [ ] `docs/runbooks/rollback.md`: manual rollback for every release, including migrations (expand/contract means rollback never needs a down-migration).
+
+### 7b.4 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 8a: Terraform modules and environments (S7-F3, part 1)
+
+**Owns:** "Terraform creates and destroys the cloud test environment; ... resource tags are part of the code" of S7-F3; the remote state prerequisite.
+
+### 8a.1 State bootstrap (`deploy/terraform/bootstrap/`)
+
+- Creates the S3 state bucket (versioning, encryption, public access block, lifecycle for old versions) with S3 native locking (`use_lockfile = true`, Terraform ≥ 1.10). Applied once by hand with local state, then its own state migrated into the bucket. Documented in `deploy/terraform/README.md`.
+- Every env uses `backend "s3"` with a distinct key (`envs/cloud-test/terraform.tfstate`).
+
+### 8a.2 Modules
+
+| Module | Contents |
+| --- | --- |
+| `tags` | the standard tag map: `project=eventpulse`, `env`, `owner`, `managed_by=terraform`, `session` (a run id for burst envs), `expires_at` (burst envs); passed to the provider's `default_tags` and also output for resources created by the cluster (EBS volumes via the CSI StorageClass) |
+| `network` | VPC, public subnets in 2 AZs (no NAT gateway: cost), internet gateway, security groups (k3s API only from the operator's IP, node-to-node, Envoy NodePort from the internet or the operator's IP by variable) |
+| `cluster` | k3s server: one small on-demand instance, cloud-init installs a pinned k3s version, writes the join token to SSM Parameter Store (SecureString), installs the EBS CSI driver and a tagged StorageClass, exports the kubeconfig to SSM; IAM instance profile with least privilege |
+| `nodes` | spot agent nodes: launch template + Auto Scaling group with mixed instance types, `capacity_rebalance = true`, node labels `capacity=spot`, a small on-demand group for stateful pods (`capacity=on-demand`, tainted), k3s agent via cloud-init; spot interruption handling via the AWS node termination handler (Helm, installed by the cluster bootstrap) so a spot notice drains the node |
+| `storage` | the snapshot bucket for ClickHouse / Postgres backups (optional, off by default), lifecycle 3 days |
+| `budget` | built in 8b |
+
+- Outputs: kubeconfig parameter name, Envoy endpoint, registry login (GHCR needs no cloud resource), the tag map.
+
+### 8a.3 Environments
+
+- `envs/cloud-test/`: burst env, sized for the load and chaos tests (instance types and counts in `terraform.tfvars`), `expires_at` = now + 8 h by default.
+- `envs/demo/`: tiny, always on (one small instance running k3s server + workloads with `values-demo.yaml`), budget-capped.
+- After apply, `scripts/cloud/create.sh` (8b) fetches the kubeconfig from SSM and runs `helmfile -e cloud-test apply` — the same charts as local.
+
+### 8a.4 ADR
+
+- `docs/adr/0033-cloud-and-cluster-choice.md`: AWS, k3s on EC2 spot vs a managed control plane (cost check of current managed-cluster control-plane pricing at decision time, as the PRD asks), no NAT gateway, how the edge is exposed (NodePort + security group, or a single NLB only in cloud-test with a teardown check).
+
+### 8a.5 Local verification
+
+- `terraform fmt`, `validate`, `tflint` (AWS ruleset), `trivy config` on every module and env.
+- `terraform test` (`deploy/terraform/tests/*.tftest.hcl`) with `mock_provider "aws"`: tags present on every taggable resource in the plan, no NAT gateway, spot used for agents, security group never opens the k3s API to `0.0.0.0/0`, `expires_at` set for burst envs.
+- `terraform plan` with real credentials only when available (Appendix A).
+
+### 8a.6 Done when
+
+- [ ] Modules and both envs written, formatted, validated, linted and tested with mocks.
+- [ ] Tagging is enforced by tests; bootstrap and env READMEs written; ADR 0033 written.
+
+### 8a.7 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 8b: Budgets, create and destroy, leak check (S7-F3, part 2)
+
+**Owns:** "budget alarms ... are part of the code; a leak check confirms nothing remains after destroy" of S7-F3; PRD cost controls (alerts at $10 / $25 / $50, a hard cap, teardown after every session); the Terraform row of the Test plan.
+
+### 8b.1 `budget` module
+
+- AWS Budgets: monthly cost budget filtered by the `project=eventpulse` tag (cost allocation tag activation documented as a one-time console step), notifications at **$10, $25, $50** actual and a forecast notification, to an email (variable) and an SNS topic.
+- **Hard cap:** a Budgets action at the cap (variable, default $60) that applies an IAM deny policy for `ec2:RunInstances` / `ec2:StartInstances` to the Terraform role and a Lambda (small, in the module) subscribed to the SNS topic that stops every running instance tagged `project=eventpulse`. Documented limits: AWS budgets lag by hours, so the cap is a backstop; the session discipline is the primary control.
+- The `budget` module lives in its own always-on env state (`envs/account/`) so destroying `cloud-test` never removes the alarms.
+
+### 8b.2 Lifecycle scripts
+
+- `scripts/cloud/create.sh` (`make cloud-up`): checks budget env exists, `terraform apply` for `cloud-test` with a new `session` id, waits for nodes, kubeconfig, `helmfile -e cloud-test apply`, smoke, prints hourly cost estimate (from instance prices table in tfvars or `infracost` if installed) and the auto-destroy deadline.
+- `scripts/cloud/destroy.sh` (`make cloud-down`): **pre-destroy cleanup** of resources Terraform did not create: `helmfile destroy`, delete every PVC and wait until the EBS volumes are gone, delete any Service of type LoadBalancer and wait for the LB to disappear; then `terraform destroy`; then the leak check. Refuses to finish green unless the leak check is clean.
+- `scripts/cloud/leak-check.sh` (`make cloud-leak-check`): Resource Groups Tagging API for `project=eventpulse` and `env=cloud-test` (and `session=<id>`), plus untagged sweeps of the usual leakers (EBS volumes `available`, snapshots, ENIs, Elastic IPs, load balancers, security groups in the deleted VPC, CloudWatch log groups) in the region; exit non-zero with a list on any finding. Writes `docs/generated/cost/leak-check-<session>.json`.
+- **Auto-destroy safety net:** `.github/workflows/cloud-env.yml` with `workflow_dispatch` (create / destroy) and a schedule (hourly) that destroys any `cloud-test` env past its `expires_at` tag and runs the leak check.
+- **Cost report per session** (Artifact 7): `scripts/cloud/cost-report.sh` reads Cost Explorer by `session` tag after the session (data lags a day) → `docs/generated/cost/session-<id>.json` and a line in `docs/reports/stage-7-cost.md` (hourly cost per env, cost per test session, leak check result).
+
+### 8b.3 Tests
+
+- `terraform test` (mocks): budget notifications at exactly 10/25/50, the action exists and targets the right role, the Lambda's IAM policy is limited to tagged instances.
+- Lambda unit test (stops only tagged instances; dry run mode).
+- Scripts: `bats` or shell tests with a fake AWS CLI on `PATH` that returns canned responses: leak check finds a planted volume and fails; destroy refuses to report success when the leak check fails; create refuses when the account budget env is missing.
+- Optional local apply against LocalStack for the network and tags modules (if LocalStack community covers the resources; record what it does not cover).
+
+### 8b.4 Done when
+
+- [ ] Budgets, hard cap and alarms are code, tested with mocks.
+- [ ] One command creates and one command destroys `cloud-test`; destroy always ends in a leak check.
+- [ ] Auto-destroy workflow and cost report written; the real apply/destroy is listed in Appendix A.
+
+### 8b.5 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 9: Rolling deployment under load, proven clean (S7-F5)
+
+**Owns:** S7-F5 "rolling deployment under load with zero failed requests and no lost acknowledged events"; the Rolling deploy row of the Test plan; the exit criteria "zero-failure rolling deploy under load, verified by the pipeline audit" and "graceful shutdown proven for API and consumers" (in the cluster).
+
+### 9.1 `tools/rollout-audit` (`make rollout-audit`)
+
+- Starts the audit (`tools/audit start`), runs k6 at a constant arrival rate through Envoy (`RATE`, default the local SLO load), waits 60 s of steady state, triggers a rollout of one or more components (`helm upgrade` with a new image tag — a real version bump, or `kubectl rollout restart` for a pure restart), waits for the rollout to complete, keeps load 60 s more, stops k6, ends the audit (drain wait + reconciliation).
+- **Pass conditions:** k6 failed requests = 0 (any status other than 202, excluding 429 from rate limits that would happen without a deploy; connection errors count as failures), audit reconciles (every acknowledged event in ClickHouse), duplicates within the documented bound, consumer lag returns to baseline, no SLO page fired.
+- Modes: `--component ingest-api`, `--component consumers` (all KEDA consumers at once), `--component all`, `--component data` (a PgBouncer rollout; a Strimzi rolling restart of brokers, which the operator does one at a time).
+- Output: `docs/generated/rolling-deploy.json` (per run: component, rate, failed requests, error codes, p99 during rollout, rebalance count, duplicates, rollout time, audit verdict) and a section in `docs/reports/stage-7-rolling-deploy.md`.
+
+### 9.2 What usually needs fixing (work through until clean, record each fix)
+
+- Endpoint propagation: `preStop.sleep` long enough for Envoy's DNS refresh + health check to drop the pod (measure: time from pod deletion to Envoy marking it unhealthy; set sleep above it with margin).
+- Readiness off before Nest starts closing (1b order test, now in the cluster).
+- Keep-alive: draining pods answer `Connection: close`; Envoy idle timeout < Node keep-alive (5).
+- New pods ready only when the producer is connected (no 503 burst on new pods).
+- `maxSurge: 1, maxUnavailable: 0` and PDB `maxUnavailable: 1` for the APIs; enough capacity for the surge pod (requests vs quota).
+- Consumers: cooperative rebalancing, final commit before leave, `terminationGracePeriodSeconds` > batch flush time; processor checkpoint on revoke; duplicates measured per rollout.
+- Schema and migrations: the release under test includes a no-op expand migration to prove the hook ordering under load.
+
+### 9.3 Tests
+
+- `make rollout-audit COMPONENT=ingest-api` ×5 consecutive runs, all clean.
+- `COMPONENT=consumers` and `COMPONENT=all` ×3 each, all clean (zero failed requests, audit reconciles).
+- **Graceful shutdown in the cluster:** `kubectl delete pod` (SIGTERM) of an ingest pod and of each consumer under load → same pass conditions (Test plan row; this is the in-cluster proof, not experiment I1's full catalog).
+- **Negative control:** set `preStop.sleep: 0` and readiness flip off via values → the same run produces failed requests (proves the test can fail); revert.
+
+### 9.4 Done when
+
+- [ ] Five consecutive clean API rollouts and three clean all-component rollouts under load, verified by the audit.
+- [ ] Negative control fails as expected.
+- [ ] Every fix recorded in the implementation notes and in `docs/design/deployment.md` ("why zero-downtime needs several cooperating settings").
+
+### 9.5 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 10: Chaos experiment framework (S7-F10)
+
+**Owns:** S7-F10 "a chaos experiment suite with hypotheses, abort conditions, and recorded results" — the **suite** (framework, injectors, recording, report). Running the experiments I1 to I14 is out of scope for this plan; this step makes each one a file to fill in and a command to run.
+
+### 10.1 Experiment format (`chaos/experiments/<id>-<name>.yaml`)
+
+```yaml
+id: I1-api-pod-kill
+title: Kill one ingest-api pod under load
+hypothesis: >
+  Killing any single ingest pod causes no failed acknowledged requests beyond a brief window and no data loss.
+steady_state:            # checked before, during (abort) and after
+  - { name: ingest-availability, promql: 'slo:sli_error:ratio_rate5m{slo="ingest-availability"}', max: 0.001 }
+  - { name: lag-raw, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"})', max: 50000 }
+load:   { k6: loadtests/k6/stage-7/steady.js, rate: 300, duration: 10m }
+blast_radius: { namespace: ep-app, selector: app=ingest-api, max_pods: 1 }
+inject:
+  - { at: 2m, action: pod-kill, selector: app=ingest-api, count: 1 }
+abort:                   # any true -> stop injection, roll back the fault, mark ABORTED
+  - { promql: 'slo:sli_error:ratio_rate1m{slo="ingest-availability"} > 0.05', for: 60s }
+  - { promql: 'increase(ep_canary_lost_total[5m]) > 0' }
+expect: { alerts: [], recover_within: 120s, audit: reconciles }
+record: [error_rate, p99, lag, restarts, alerts_fired]
+```
+
+- JSON Schema for the file; `chaos validate` checks every experiment.
+- One file per experiment I1-I14 as **templates** with the PRD's hypothesis, injection, blast radius and expected alert pre-filled, `status: not-run` (writing them is part of the framework; running them is not).
+
+### 10.2 Runner (`chaos/runner/`, TypeScript CLI, `make chaos EXP=I1-api-pod-kill`)
+
+- Preflight: correct kube context (refuses a context not on an allow-list: `k3d-ep`, the cloud-test context), steady state holds for 2 minutes, no other experiment running (a lock ConfigMap).
+- Starts load and the audit, injects at the given times, polls abort conditions every 5 s, **reverts every fault on abort, on success, on Ctrl-C and on runner crash** (each injector registers its revert first; a `chaos revert-all` command removes leftovers by label `chaos.eventpulse/run=<id>`).
+- Measures **time to detect** (injection → first related alert firing, from the Alertmanager API) and **time to recover** (injection → steady state holds again for 60 s), error budget consumed (from the error-budget recording rules over the run window), whether human action was needed (a flag the operator sets via `chaos note`), audit verdict.
+- Writes `chaos/results/<id>/<run-ts>.json` (raw series snapshots for the run window via Prometheus API, alerts, k8s events, timeline) and appends a row to `docs/chaos-report.md` via the report generator.
+
+### 10.3 Injectors (`chaos/injectors/`), each with apply + revert + a self-test
+
+| Injector | Mechanism | For |
+| --- | --- | --- |
+| `pod-kill` | `kubectl delete pod` (grace or `--force --grace-period=0`) | I1 |
+| `node-drain` / `node-stop` | `kubectl drain`; `docker stop k3d-…-agent-N` locally, EC2 stop / spot interruption simulation (FIS or terminate) in cloud | I2 |
+| `net-delay`, `net-loss`, `net-partition` | `tc netem` from a privileged debug pod in the target pod's network namespace (`kubectl debug --profile=netadmin`), or Chaos Mesh `NetworkChaos` if installed; NetworkPolicy deny for partitions | I3, I4 |
+| `disk-fill` | `fallocate` in the target volume via exec, bounded by size and stop threshold | I5 |
+| `cpu-stress`, `io-throttle` | stress process in a sidecar/ephemeral container; cgroup CPU quota change through a values override | I6, I8 |
+| `deploy-bad` | the `BAD_MODE` images of 7b through the pipeline | I7 |
+| `values-override` | a temporary Helm values change (limits, probes, preStop, scaler settings), reverted by `helm rollback` | I8, I9, I10, I11 |
+| `scale` / `pause-consumer` | replicas or KEDA pause annotation | I11 |
+| `metric-label` / `stop-component` | feature flag that adds a tenant label; scale Prometheus/Alertmanager to 0; misrouted Alertmanager config | I12 |
+| `terraform` | manual drift and interrupted apply helpers (cloud only) | I13 |
+| `alert-style` | toggles a set of cause-based alert rules for comparison | I14 |
+
+- Chaos Mesh is optional (ADR note); the default injectors work with plain `kubectl` so the suite runs on the laptop without another operator.
+
+### 10.4 Report generator (`chaos report`)
+
+- `docs/chaos-report.md`: table per experiment (hypothesis, result: confirmed / refuted / aborted / not-run, MTTD, MTTR, error budget consumed, audit, human action, fixes and their commits), predictions vs results section (the PRD's "three failures you expect to hurt most" — the template and the predictions file `chaos/predictions.md` are created here; the user fills the predictions before running anything).
+
+### 10.5 Tests (framework only, no experiment from the catalog)
+
+- Unit: schema validation, abort evaluation, MTTD/MTTR computation from a recorded timeline, report rendering (golden file).
+- Each injector's self-test against a throw-away `chaos-target` Deployment (a busybox-like Node echo pod in namespace `ep-chaos-test`): apply, observe the effect, revert, observe it gone.
+- Runner self-test experiment `chaos/experiments/self-test.yaml` against `chaos-target`: inject a fault that trips an abort condition → runner aborts, reverts, writes an ABORTED record; a second one that recovers → records MTTD/MTTR.
+- Safety: the runner refuses an unknown kube context and a blast radius outside its namespace.
+
+### 10.6 Done when
+
+- [ ] Experiment format, runner, injectors, recording and report generator built and tested on the self-test target.
+- [ ] Fourteen experiment templates (I1-I14) present and validated; `chaos/predictions.md` template ready.
+- [ ] `docs/runbooks/chaos-game-day.md`: how to run a game day safely.
+
+### 10.7 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 11: Incident tooling and the blameless postmortem (S7-F11)
+
+**Owns:** S7-F11 "at least one blameless postmortem for a failure you caused" and Artifact 4.
+
+### 11.1 Tooling
+
+- `docs/postmortems/TEMPLATE.md` with the PRD's sections: Summary and impact (who/what, how long, error budget burned), Timeline (detection, diagnosis, mitigation, resolution, with timestamps), Root cause and contributing factors, What went well / poorly / where we got lucky, Action items (owner, due date, tracking link, verified-by).
+- `tools/incident timeline --from --to` builds the timeline from real sources: Alertmanager alert history (firing/resolved times), Kubernetes events (pod kills, restarts, rollouts, OOMKilled), Helm release history, deploy annotations, chaos runner records — merged and sorted, as a Markdown table to paste.
+- `tools/incident budget --slo <name> --from --to` computes error budget consumed in the window (from the recording rules) and minutes of equivalent full unavailability.
+- Action items: each one is a GitHub issue created by `tools/incident actions` from the postmortem's table (labels `postmortem`, `action-item`), or a checklist in the file when GitHub is not used; a CI-free check (`make postmortem-check`) fails when a postmortem has an action item without owner, due date, or verification note once its due date passed.
+- `docs/runbooks/incident-response.md`: roles (even when it is one person), comms template, when to declare, when to write a postmortem (any page that burned > 5% of a budget, any acknowledged event lost, any rollback in cloud).
+
+### 11.2 The postmortem (a failure caused during this build)
+
+- Subject: a real failure caused while building this stage, recorded as it happens, for example the first unclean rollout of step 9 (failed requests during a rolling deploy) or a rollback drill of step 7b where the `leak` variant escaped the bake. Not a chaos experiment from the catalog.
+- From the start of step 9, keep `docs/postmortems/working-notes.md` (timestamps, what you saw, what you tried). When the failure happens, write `docs/postmortems/2026-12-<dd>-<slug>.md` from the template using `tools/incident timeline` and `budget`, with real numbers.
+- Action items verified (each one links the commit or test that closes it).
+
+### 11.3 Tests
+
+- `tools/incident` unit tests with recorded Alertmanager / k8s event fixtures (timeline order, budget math against a hand-computed example).
+- `make postmortem-check` passes on the written postmortem and fails on a fixture with a missing owner.
+
+### 11.4 Done when
+
+- [ ] Template, timeline and budget tools, action item tracking work.
+- [ ] One blameless postmortem written with real timeline, budget burned, root cause, contributing factors and verified action items.
+
+### 11.5 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 12: Close-out
+
+**Purpose:** the PRD exit criteria, artifacts and guarantees; nothing new built.
+
+### 12.1 Guarantees (G34+ in `docs/delivery-guarantees.md`, each mapped to a passing test)
+
+Write each only after its test passes. Candidates:
+
+| Claim | Proved by |
+| --- | --- |
+| A rolling deploy of any component under load loses no acknowledged event and fails no request | `rollout-audit` report (step 9) |
+| SIGTERM on any service drains in-flight work: ingest answers or 503s every request, consumers commit what they processed | `tests/lifecycle` (1b) + in-cluster run (9) |
+| Liveness never depends on a dependency | `tests/lifecycle` liveness-independence cases (1b) + chart guardrail unit test (3b) |
+| Consumer replicas never exceed partitions | `helm unittest` render failure (6b) |
+| The rule engine never double-fires across rebalances | `tests/rules` multi-engine cases (6c) |
+| Every paging alert has a runbook; burn-rate alerts fire and resolve as designed | runbook check + `promtool test rules` (4a, 4b) |
+| A bad deploy is rolled back automatically | rollback drill report (7b) |
+| Every cloud resource is tagged and the budget alarms exist | `terraform test` (8a, 8b) |
+
+### 12.2 Docs and artifacts
+
+- `docs/design/deployment.md` (deployment diagram: namespaces, workloads, data plane, edge, observability; local vs cloud) and an updated architecture diagram in `README.md`.
+- ADRs written in their steps: 0028 stateful systems, 0029 CPU limits policy, 0030 probe policy, 0031 Envoy over NGINX, 0032 partition-parallel rule engine, 0033 cloud and cluster; plus 0034 scaler choices (HPA CPU for APIs, KEDA lag for consumers, singletons fixed) if not covered by `docs/design/autoscaling.md`.
+- Runbooks for every page (4b) checked; `docs/slo.md`; `docs/chaos-report.md` (templates, not-run rows); the postmortem (11).
+- Remove the Stage 0-6 metric names kept in parallel (2a) and `ep_rule_engine_is_leader` (6c); update old dashboards in the same commit.
+- `notebook/ops-notes.md` complete (liveness vs readiness, the rolling-update walk-through, KEDA and partitions, burn-rate vs CPU alerts, node death: what recovers alone, the postmortem summary) — the self-test questions.
+- **Appendix A** below copied into `docs/reports/stage-7-deferred-cloud-tests.md` as the checklist for the cloud session.
+
+### 12.3 Verification
+
+- `make test-all` (compose suites, plus the new Stage 7 suites that run locally: lifecycle, observability, edge, autoscaling, rules multi-engine, chaos framework self-tests), `make guarantees`, CI green on the branch, `make k8s-up` from a clean machine state, `make rollout-audit COMPONENT=all` once more.
+- Tag `stage-7-complete` (after the user approves the commit).
+
+### 12.4 Done when
+
+- [ ] Every exit criterion of PRD section 12 that can be met locally is ticked; the rest are in Appendix A with the reason.
+- [ ] Guarantees written from passing tests only; `make guarantees` green.
+
+---
+
+## Requirement coverage
+
+| Requirement | Step(s) | Verified by |
+| --- | --- | --- |
+| S7-F1 images, probes, env config, graceful shutdown | 1a, 1b | image checks + scan, `tests/lifecycle`, SIGTERM under load |
+| S7-F2 Helm, per-env values, one-command k3d | 3a, 3b | `helm lint/unittest`, kubeconform, `make k8s-up` + smoke |
+| S7-F3 Terraform, budgets, tags, destroy, leak check | 8a, 8b | `validate`, `tflint`, `terraform test` (mocks), script tests; real apply/destroy in Appendix A |
+| S7-F4 HPA, KEDA bounded by partitions | 6a, 6b, 6c | HPA and KEDA tests, render guard, multi-engine rules tests |
+| S7-F5 zero-failure rolling deploy | 9 | `rollout-audit` + audit, negative control |
+| S7-F6 Envoy tuned | 5 | `tests/edge` |
+| S7-F7 CI/CD with scan, schema check, smoke, rollback | 7a, 7b | gate-breaking PRs, deploy workflow, rollback drill |
+| S7-F8 metrics, dashboards, traces across Kafka, logs | 2a, 2b, 2c | metrics/cardinality tests, trace e2e, dashboards no-data test |
+| S7-F9 SLOs, burn-rate alerts, runbooks | 4a, 4b | `promtool` tests, routing tests, runbook check, canary |
+| S7-F10 chaos suite | 10 | framework self-tests, 14 validated templates |
+| S7-F11 postmortem | 11 | written postmortem, `postmortem-check` |
+
+---
+
+## Appendix A: Deferred cloud-only tests (run in the later cloud session)
+
+Everything below is built and verified locally as far as possible; these runs need real cloud resources.
+
+| Test | Why it needs the cloud | Built in |
+| --- | --- | --- |
+| `terraform plan` / `apply` / `destroy` of `cloud-test` and `demo` against AWS; no drift on a second plan | real provider | 8a, 8b |
+| Leak check after destroy finds nothing (including CSI volumes and LBs) | real account | 8b |
+| Budget alarm at $10 actually notifies; hard-cap action and Lambda stop tagged instances | real billing | 8b |
+| Auto-destroy workflow destroys an expired env | real env | 8b |
+| Cost per session and per million events (Stage 8 preview) | real bills | 8b |
+| `deploy.yml` to `cloud-test` with smoke, bake and rollback | real cluster | 7b |
+| Rolling deploy under load in the cloud (S7-F5 again: real network, real DNS and LB timings) | timings differ | 9 |
+| HPA scale-up times with real nodes; spot node interruption via the termination handler | real nodes | 6a, 8a |
+| Envoy behind the cloud edge (NodePort / LB), TLS listener | real edge | 5 |
+| Chaos re-runs where cloud behaves differently: I1, I2, I3, I5, I8, I11, I13 (per the stage-order decision) | real nodes, disks, network | 10 |
+
+## Appendix B: Knobs the I1-I14 experiments will need (built in this plan)
+
+| Exp. | Needs | Where |
+| --- | --- | --- |
+| I1 | pod-kill injector, audit, canary, per-component dashboards | 10, 4a, 2c |
+| I2 | 3-node k3d with zone labels, PDBs, anti-affinity, node-drain/stop injectors, Strimzi rack awareness | 3a, 3b, 10 |
+| I3, I4 | tc/NetworkPolicy injectors, Toxiproxy kept for compose, timeouts and breakers visible as metrics | 10, 5, 2a |
+| I5 | PVC usage and trend alert (ticket), disk-fill injector, retention docs | 2c, 4b, 10 |
+| I6 | cpu/io injectors, symptom SLO alerts, dashboards that point to the cause | 10, 4a, 2c |
+| I7 | `BAD_MODE` images, deploy pipeline, bake check | 7b |
+| I8 | CPU limit toggle in values, throttling panels, heap vs limit log line, OOM panel | 3b, 2c, 1b |
+| I9, I10 | probe and preStop values, guardrails that can be disabled with an explicit `unsafe: true` value for experiments only | 3b |
+| I11 | scaler settings in values, rebalance metric, downstream panels | 6b, 2a |
+| I12 | `METRICS_TENANT_LABELS` flag, Prometheus series panel, watchdog + deadman, Alertmanager routing tests | 2a, 4b |
+| I13 | Terraform envs, state locking, budget alarm | 8a, 8b |
+| I14 | `alert-style` toggle with cause-based rules kept in a disabled group | 4b, 10 |
