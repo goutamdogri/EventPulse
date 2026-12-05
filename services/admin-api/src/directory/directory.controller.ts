@@ -9,14 +9,14 @@
 //                                                 directory is down), then its row
 //   GET    /v1/admin/tenants/:tenantId/placement  placement, override, where it should be (target)
 //   PUT    /v1/admin/tenants/:tenantId/override   pin { shard_id, reason }; a placed tenant elsewhere is NOT moved:
-//                                                 202 with the planned move (step 6 runs it)
+//                                                 202 with a PLANNED migration (step 6a; the tenant migrator runs it)
 //   DELETE /v1/admin/tenants/:tenantId/override   unpin
 //
 // Operator (audit): header X-EP-Operator, default "admin-api". Every change bumps the map epoch and publishes
 // config.changed kind=shard_map from the directory's outbox.
 import { BadRequestException, Body, Controller, Delete, Get, Headers, HttpCode, Param, Patch, Post, Put, Query, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
-import { SHARD_STATES } from '@eventpulse/shard-router';
+import { MigrationStore, SHARD_STATES } from '@eventpulse/shard-router';
 import type { ShardState } from '@eventpulse/shard-router';
 import { AdminKeyGuard } from '../common/admin-key.guard.js';
 import { isPlainObject, tenantParam } from '../common/http.js';
@@ -132,8 +132,15 @@ export class DirectoryController {
     const { store } = this.dir.need();
     const r = await this.metrics.track('override', () => viaHttp(() => store.setOverride(t, shardId, reason, operatorOf(op))));
     const placed = (await viaHttp(() => store.tenant(t))).placement;
-    // pinning never moves data: a tenant placed elsewhere keeps being served there until step 6 migrates it
-    const move = placed && placed.shardId !== shardId ? { status: 'planned', from: placed.shardId, to: shardId, note: 'not moved: the tenant migrator (step 6) runs the move' } : null;
+    // pinning never moves data: a tenant placed elsewhere keeps being served there; S6-F6 (step 6a): a PLANNED
+    // migration to the pinned shard is created (or the tenant's active one returned) for the tenant migrator to run
+    let move: Record<string, unknown> | null = null;
+    if (placed && placed.shardId !== shardId) {
+      const migrations = new MigrationStore(store);
+      const active = await viaHttp(() => migrations.active(t));
+      const m = active ?? (await viaHttp(() => migrations.plan({ tenantId: t, targetShard: shardId, createdBy: operatorOf(op) })));
+      move = { status: m.state.toLowerCase(), migration_id: m.migrationId, from: m.sourceShard, to: m.targetShard, existing: !!active };
+    }
     res.status(move ? 202 : 200);
     return this.dir.refreshed({ override: r.result, map_epoch: r.epoch, move });
   }

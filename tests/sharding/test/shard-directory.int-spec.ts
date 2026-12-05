@@ -260,7 +260,10 @@ describe('admin endpoints', () => {
     const other = ['s1', 's2', 's3'].find((s) => s !== created.body.shard_id)!;
     const pin = await call('PUT', `/v1/admin/tenants/${t}/override`, { shard_id: other, reason: 'big tenant' });
     expect(pin.status).toBe(202);
-    expect(pin.body.move).toMatchObject({ status: 'planned', from: created.body.shard_id, to: other });
+    expect(pin.body.move).toMatchObject({ status: 'planned', from: created.body.shard_id, to: other, existing: false });
+    expect(pin.body.move.migration_id).toMatch(/^m_[0-9A-Z]{26}$/); // S6-F6: a PLANNED migration for the migrator
+    // test data: closed again so no migrator worker of another suite picks it up
+    await store().q("UPDATE tenant_migrations SET state = 'ABORTED' WHERE migration_id = $1", [pin.body.move.migration_id]);
     expect((await call('GET', `/v1/admin/tenants/${t}/placement`)).body).toMatchObject({ placement: { shardId: created.body.shard_id }, target_shard: other });
     expect((await call('DELETE', `/v1/admin/tenants/${t}/override`)).body).toMatchObject({ deleted: true });
     expect((await call('PUT', `/v1/admin/tenants/${t}/override`, { shard_id: 's77', reason: 'x' })).status).toBe(404);

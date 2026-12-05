@@ -13,3 +13,7 @@ export { ShardedTenantDb, SingleTenantDb } from './tenant-db.js';
 export type { ShardPool, TenantDb } from './tenant-db.js';
 export { apiKeyReads, tenantScopedReads } from './adapters.js';
 export type { ReadsLike } from './adapters.js';
+export { NOT_MIGRATED, TENANT_SCOPED_TABLE_NAMES, TENANT_TABLES, tenantTable } from './tenant-tables.js';
+export type { TenantTable } from './tenant-tables.js';
+export { FINAL_STATES, IllegalTransitionError, LeaseLostError, MIGRATION_STATES, MigrationStore, TRANSITIONS, UnknownMigrationError, canTransition, newMigrationId } from './migrations.js';
+export type { Migration, MigrationState, MigrationTransition } from './migrations.js';

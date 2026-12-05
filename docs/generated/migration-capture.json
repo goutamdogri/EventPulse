@@ -1,0 +1,23 @@
+{
+  "measured_at": "2026-12-05T04:57:52.724Z",
+  "what": "2000-row INSERT into alert_transitions (partitioned) in one statement, best of 3, rolled back",
+  "no_trigger": {
+    "label": "no_trigger",
+    "rows": 2000,
+    "ms": 8.1,
+    "us_per_row": 4
+  },
+  "not_captured": {
+    "label": "not_captured",
+    "rows": 2000,
+    "ms": 18.2,
+    "us_per_row": 9
+  },
+  "captured": {
+    "label": "captured",
+    "rows": 2000,
+    "ms": 92.2,
+    "us_per_row": 46
+  },
+  "caveat": "one machine, PgBouncer in between; relative, not capacity"
+}

@@ -1017,7 +1017,27 @@ CREATE TABLE migration_transitions (migration_id text, seq int, from_state text,
 
 ### 6a.7 Implementation notes (where the build differs from the plan above)
 
-*(fill in while building)*
+**Split** into 6a-1 (schema + core, done) and 6a-2 (the migrator service: copy, catch-up, abort, CLI / HTTP, crash
+points, the tests of 6a.6). During each part only its unit, lint and integration tests run; the full e2e sweep is at
+the Stage 6 close-out.
+
+6a-1:
+- Directory migration is `0004_tenant_migrations.sql` (0002 / 0003 were taken by step 5b / 5c). Additions:
+  `migration_transitions.lease_token` (which token made the change), FKs to `shards`, `CHECK (source <> target)`, a
+  claimable index.
+- Shard migration `0005_migration_capture.sql`: `migration_capture(tenant_id, migration_id, since)`,
+  `migration_changelog(seq, tenant_id, tbl, pk, op, at)`, trigger `ep_capture_change(table, pk...)` AFTER
+  INSERT / UPDATE / DELETE on the 12 tenant tables; the table name is a trigger argument because a partition's
+  trigger would report the partition's name. Measured (`docs/generated/migration-capture.json`, 2000-row insert):
+  no trigger ~4 us/row, not captured (the fast path every other tenant pays) ~8 us/row, captured ~47 us/row.
+- Registry `packages/shard-router/src/tenant-tables.ts` (FK order, PKs, sequence, partitioned) + `NOT_MIGRATED`
+  (outbox, rule_engine_offsets, the capture tables): used by the schema-parity test and the sharding lint; an
+  integration test checks the PKs, the triggers and that every `tenant_id` table is classified.
+- `MigrationStore` lives in `packages/shard-router/src/migrations.ts` (not in the service) because admin-api uses it:
+  pinning a placed tenant elsewhere now creates a PLANNED migration and returns its id (the 5b note's follow-up).
+  Operator `abort` takes the migration over (lease_token + 1 fences the worker) and leaves ABORTING for a worker;
+  `resume` clears error and lease.
+- The service will be `services/tenant-migrator` (`tools/shard-migrator` already exists as the operator CLI).
 
 ### Done when
 

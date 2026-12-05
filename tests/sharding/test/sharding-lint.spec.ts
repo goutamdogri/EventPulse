@@ -8,9 +8,12 @@
 //      whenever a directory is configured
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
+import { TENANT_SCOPED_TABLE_NAMES } from '@eventpulse/shard-router';
 
 const ROOT = resolve(import.meta.dirname, '../../..');
-const TENANT_TABLES = ['tenants', 'tenant_config', 'tenant_limits', 'api_keys', 'rules', 'webhook_endpoints', 'alerts', 'alert_transitions', 'actions', 'action_log', 'endpoint_breaker_state', 'webhook_security_audit', 'rule_engine_offsets'];
+// S6-F6: the tables come from the registry (packages/shard-router/src/tenant-tables.ts); the outbox is excluded: its
+// writers (enqueue, the relay) take the caller's shard transaction / pool by construction
+const TENANT_TABLES = TENANT_SCOPED_TABLE_NAMES.filter((t) => t !== 'outbox');
 const TENANT_SQL = new RegExp(`\\b(FROM|INTO|UPDATE|JOIN)\\s+(${TENANT_TABLES.join('|')})\\b`);
 
 /** file -> how its tenant SQL reaches the tenant's shard */

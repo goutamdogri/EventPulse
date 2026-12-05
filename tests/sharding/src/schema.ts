@@ -1,16 +1,15 @@
 // Stage 6 (step 0): a comparable description of the tenant tables of one database, for the schema-parity test.
 // Everything is read from the catalogs and normalized to text, so two shards compare with a plain deep-equal.
 
+import { NOT_MIGRATED, TENANT_TABLES as REGISTRY } from '@eventpulse/shard-router';
 import pg from 'pg';
 
 /**
  * The tenant-scoped tables every shard holds (db/shard-migrations/0001_baseline.sql). Step 5b moves this list to
  * packages/shard-router (the one registry the migrator, the verifier and the fencing triggers also use).
  */
-export const TENANT_TABLES = [
-  'tenants', 'tenant_config', 'tenant_limits', 'api_keys', 'rules', 'webhook_endpoints', 'alerts',
-  'alert_transitions', 'actions', 'action_log', 'endpoint_breaker_state', 'webhook_security_audit', 'outbox',
-] as const;
+// S6-F6 (step 6a): the registry of packages/shard-router plus the shard tables that are not tenant data to move
+export const TENANT_TABLES: readonly string[] = [...REGISTRY.map((t) => t.table), ...Object.keys(NOT_MIGRATED)];
 
 export interface TableShape {
   kind: string;                // r (table) or p (partitioned table)
