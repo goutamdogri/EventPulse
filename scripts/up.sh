@@ -27,7 +27,8 @@ if [ "${APPS:-processes}" = containers ]; then
 fi
 
 echo "[1/6] Postgres + ClickHouse + observability"
-docker compose -f infra/compose/docker-compose.yml up -d >/dev/null   # runtime + monitoring + test groups (one project)
+scripts/envoy-config.sh >/dev/null   # Stage 7 step 5: the edge's config, from the template shared with Kubernetes
+docker compose -f infra/compose/docker-compose.yml up -d >/dev/null   # runtime + monitoring + test + edge groups (one project)
 echo "[2/6] Kafka (3 brokers) + topics"
 docker compose -f infra/compose/docker-compose.kafka.yml up -d >/dev/null
 for i in $(seq 1 120); do
@@ -107,7 +108,8 @@ canary_key=$(grep -E '^API_KEYS=' services/ingest-api/.env 2>/dev/null | sed 's/
 if [ -n "$canary_key" ]; then
   echo "[+] canary (:8120)"
   reader_pw=$(grep -E '^CLICKHOUSE_READER_PASSWORD=' infra/compose/.env | cut -d= -f2-)
-  (cd tools/canary && CANARY_API_KEY="$canary_key" CLICKHOUSE_PASSWORD="$reader_pw" exec node src/main.ts) >"$RUN/canary.log" 2>&1 &
+  # through the edge (Envoy :8080), like every client from step 5 on
+  (cd tools/canary && INGEST_URL=http://localhost:8080 CANARY_API_KEY="$canary_key" CLICKHOUSE_PASSWORD="$reader_pw" exec node src/main.ts) >"$RUN/canary.log" 2>&1 &
   echo $! >"$RUN/canary.pid"
 else
   echo "[skip] canary: no <key>:__canary in the API_KEYS of services/ingest-api/.env (see its .env.example)"

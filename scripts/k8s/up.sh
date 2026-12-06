@@ -20,16 +20,20 @@ helm plugin list 2>/dev/null | awk 'NR>1{print $1}' | grep -qx diff || die "helm
 
 step 2/7 "cluster"
 scripts/k8s/cluster-up.sh
-# the data plane images compose already pulled: copy them into the nodes once (much faster than 3 downloads each)
+# Upstream images (data plane, operators, observability): pulled ONCE on the host and copied into every node, instead of
+# each node downloading each one (3x the bytes, one at a time per node: a first install on a slow link otherwise runs
+# past the Deployments' 10-minute progress deadline). The list is what the rendered manifests use (not our own images).
 if [ ! -f ".run/k8s/seeded-$CLUSTER" ]; then
-  mapfile -t seed < <(grep -vE '^\s*(#|$)' deploy/k3d/seed-images.txt | while read -r i; do docker image inspect "$i" >/dev/null 2>&1 && echo "$i"; done)
-  # into every node's containerd directly (k3d image import left some nodes without the images on 2026-12-06)
-  if [ ${#seed[@]} -gt 0 ]; then
-    log "seeding ${#seed[@]} local image(s) into the nodes"
-    for node in $(k3d node list -o json | jq -r --arg c "$CLUSTER" '.[] | select(.runtimeLabels["k3d.cluster"] == $c and (.role == "server" or .role == "agent")) | .name'); do
-      docker save "${seed[@]}" | docker exec -i "$node" ctr -n k8s.io images import - >/dev/null 2>&1 || log "  import into $node failed: it will pull them"
-    done
-  fi
+  # + deploy/k3d/seed-images.txt: images no manifest names in an `image:` field (Strimzi's Kafka image is in its
+  # operator's environment)
+  mapfile -t seed < <({ "${HF[@]}" template 2>/dev/null | grep -oE '^\s*image: *"?[^" ]+' | sed -E 's/^\s*image: *"?//'; \
+    grep -vE '^\s*(#|$)' deploy/k3d/seed-images.txt; } | grep -v "^$REGISTRY_IN_CLUSTER/" | sort -u)
+  log "seeding ${#seed[@]} upstream image(s): pull once on the host, copy into the nodes"
+  for i in "${seed[@]}"; do docker image inspect "$i" >/dev/null 2>&1 || docker pull -q "$i" >/dev/null 2>&1 || log "  pull failed: $i (the nodes will pull it)"; done
+  mapfile -t have < <(for i in "${seed[@]}"; do docker image inspect "$i" >/dev/null 2>&1 && echo "$i"; done)
+  # k3d's default import mode (a helper container writes the archive and imports it on every node). Not a pipe into
+  # `ctr images import -`, and not `-m direct`: both left nodes without the images on 2026-12-06 (silently).
+  k3d image import -c "$CLUSTER" "${have[@]}" >/dev/null 2>&1 || log "  image import failed: the nodes will pull them"
   mkdir -p .run/k8s && touch ".run/k8s/seeded-$CLUSTER"
 fi
 
@@ -57,7 +61,7 @@ cat >&2 <<MSG
   Grafana       http://localhost:13000   (admin; password: kubectl --context $KCTX -n ep-observability get secret ep-grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d)
   Prometheus    http://localhost:19090
   Alertmanager  http://localhost:19093
-  Envoy (edge)  http://localhost:18080   (step 5; until then: kubectl --context $KCTX -n ep-app port-forward svc/ingest-api 8000)
+  Envoy (edge)  http://localhost:18080   (POST /v1/events, GET /v1/events, /v1/aggregates, /v1/freshness, /v1/admin)
   status        make k8s-status          stop: make k8s-down
 MSG
 exit $smoke

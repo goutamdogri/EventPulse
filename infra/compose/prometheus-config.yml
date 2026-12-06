@@ -101,6 +101,12 @@ scrape_configs:
 
   # Stage 7 step 4a / 4b: Alertmanager itself, the canary (acknowledged-event loss, :8120) and the deadman checker of
   # the alerting pipeline (:8121), both started by make up (tools/canary)
+  # Stage 7 step 5: Envoy's stats (the edge: requests, upstream health, retries, ejections)
+  - job_name: envoy
+    scrape_interval: 5s
+    metrics_path: /stats/prometheus
+    static_configs:
+      - targets: ["envoy:9902"]
   - job_name: alertmanager
     scrape_interval: 15s
     static_configs:

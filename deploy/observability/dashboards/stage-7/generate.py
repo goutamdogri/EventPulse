@@ -200,16 +200,22 @@ DATA_PLANE = render("ep-s7-data-plane", "EventPulse / Data plane (Stage 7)",
 ])
 
 ENVOY = render("ep-s7-envoy", "EventPulse / Envoy (Stage 7)",
-    "The edge proxy (step 5): downstream and upstream rates, upstream 5xx, retries, outlier ejections, health checks, pool overflow. Skeleton until step 5.", [
+    "The edge proxy (step 5, docs/design/edge.md): downstream and upstream rates, upstream 5xx, retries, outlier ejections, health checks, pool overflow, and keep-alive reuse.", [
     ("Traffic", [
-        panel("Downstream requests (/s)", [q("sum(rate(envoy_http_downstream_rq_total[1m]))", "rq")], unit="reqps", w=12, expect="step-5"),
-        panel("Upstream requests by cluster (/s)", [q("sum by (envoy_cluster_name) (rate(envoy_cluster_upstream_rq_total[1m]))", "{{envoy_cluster_name}}")], unit="reqps", w=12, expect="step-5"),
+        panel("Downstream requests (/s)", [q('sum by (envoy_response_code_class) (rate(envoy_http_downstream_rq_xx{envoy_http_conn_manager_prefix="edge"}[1m]))', "{{envoy_response_code_class}}xx")], unit="reqps", w=12),
+        panel("Upstream requests by cluster (/s)", [q("sum by (envoy_cluster_name) (rate(envoy_cluster_upstream_rq_total[1m]))", "{{envoy_cluster_name}}")], unit="reqps", w=12),
     ]),
     ("Failures", [
-        panel("Upstream 5xx (/s)", [q('sum by (envoy_cluster_name) (rate(envoy_cluster_upstream_rq_xx{envoy_response_code_class="5"}[1m]))', "{{envoy_cluster_name}}")], unit="reqps", w=6, expect="step-5"),
-        panel("Retries (/s)", [q("sum by (envoy_cluster_name) (rate(envoy_cluster_upstream_rq_retry[1m]))", "{{envoy_cluster_name}}")], w=6, expect="step-5"),
-        panel("Outlier ejections", [q("sum by (envoy_cluster_name) (envoy_cluster_outlier_detection_ejections_active)", "{{envoy_cluster_name}}")], w=6, expect="step-5"),
-        panel("Health check failures / pool overflow", [q("sum by (envoy_cluster_name) (rate(envoy_cluster_health_check_failure[5m]))", "hc {{envoy_cluster_name}}"), q("sum by (envoy_cluster_name) (rate(envoy_cluster_upstream_cx_overflow[5m]))", "overflow {{envoy_cluster_name}}")], w=6, expect="step-5"),
+        panel("Upstream 5xx (/s)", [q('sum by (envoy_cluster_name) (rate(envoy_cluster_upstream_rq_xx{envoy_response_code_class="5"}[1m])) or vector(0)', "{{envoy_cluster_name}}")], unit="reqps", w=6,
+              desc="The series appears with the first 5xx; 0 until then."),
+        panel("Retries (/s)", [q("sum by (envoy_cluster_name) (rate(envoy_cluster_upstream_rq_retry[1m]))", "{{envoy_cluster_name}}")], w=6),
+        panel("Outlier ejections", [q("sum by (envoy_cluster_name) (envoy_cluster_outlier_detection_ejections_active)", "{{envoy_cluster_name}}")], w=6),
+        panel("Health check failures / pool overflow", [q("sum by (envoy_cluster_name) (rate(envoy_cluster_health_check_failure[5m]))", "hc {{envoy_cluster_name}}"), q("sum by (envoy_cluster_name) (rate(envoy_cluster_upstream_cx_overflow[5m]))", "overflow {{envoy_cluster_name}}")], w=6),
+    ]),
+    ("Keep-alive", [
+        panel("Upstream connections opened / closed by the upstream (/s)", [q("sum by (envoy_cluster_name) (rate(envoy_cluster_upstream_cx_total[5m]))", "opened {{envoy_cluster_name}}"), q("sum by (envoy_cluster_name) (rate(envoy_cluster_upstream_cx_destroy_remote[5m]))", "closed by upstream {{envoy_cluster_name}}")], w=12,
+              desc="With keep-alive working both stay near 0 under steady load: connections are reused, and Envoy (60 s idle) always closes before Node (65 s)."),
+        panel("Upstream healthy hosts", [q("sum by (envoy_cluster_name) (envoy_cluster_membership_healthy)", "{{envoy_cluster_name}}")], w=12),
     ]),
 ])
 

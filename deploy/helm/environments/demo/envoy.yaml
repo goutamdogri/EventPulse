@@ -1,0 +1,6 @@
+# demo: no admin API at the edge (kubectl port-forward to admin-api instead); the exposure (NodePort behind the
+# cloud load balancer, or hostNetwork on edge nodes) is decided in step 8a.
+admin:
+  exposed: false
+tracing:
+  samplingPercent: 5

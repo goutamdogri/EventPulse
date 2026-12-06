@@ -6,7 +6,7 @@
 #   helmfile -f deploy/helmfile.yaml.gotmpl -e local template  render everything (scripts/k8s/validate.sh)
 #
 # Order (needs): ep-cluster (namespaces, quotas) -> operators (Strimzi, KEDA) and the Prometheus stack (CRDs) ->
-# observability -> ep-data -> ep-jobs (migrations, seeds: hooks) -> the services. Envoy joins in step 5.
+# observability -> ep-data -> ep-jobs (migrations, seeds: hooks) -> the services -> Envoy (the edge).
 # Values of a release, last wins: the chart's values.yaml, deploy/helm/<chart>/values/ (upstream charts),
 # environments/_shared/<release>.yaml.gotmpl, environments/<env>/<release>.yaml (missing files are fine).
 
@@ -170,6 +170,17 @@ releases:
       - helm/environments/{{ $env }}/apps.yaml
       - helm/environments/{{ $env }}/{{ $app }}.yaml
 {{- end }}
+
+  # S7-F6 (step 5): the edge. The same config template as compose (deploy/envoy/envoy.yaml).
+  - name: envoy
+    disableValidationOnInstall: true
+    namespace: ep-app
+    chart: ./helm/envoy
+    needs: [ep-app/ingest-api, ep-app/query-api, ep-app/admin-api]
+    missingFileHandler: Debug
+    values:
+      - helm/environments/{{ $env }}/envoy.yaml
+      - tracing: { enabled: {{ .Values.observability.tracing }} }
 
   # S7-F9 (steps 4a / 4b): the canary (acknowledged-event loss) and the deadman checker of the alerting pipeline: one
   # chart, two releases (MODE). In ep-app on purpose: the deadman must not fail with the monitoring namespace.

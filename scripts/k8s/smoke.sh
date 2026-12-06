@@ -8,8 +8,9 @@
 #      ClickHouse MV): both within the freshness SLO (FRESHNESS_SLO_S, default 5 s, PRD)
 #   3. every consumer group of the pipeline has members (Kafka, from a broker pod)
 #   4. no pod of ep-app / ep-data restarted during the smoke
-# Until Envoy exists (step 5) "the edge" is a kubectl port-forward to each API Service; EDGE_URL=http://host:port
-# (Envoy, from step 5 / in CD) sends everything through one address instead.
+#   SMOKE_ALERT=1: also the alert path (a rule fires, the notifier delivers to webhook-sim; the delivery SLI has data)
+# "The edge" is Envoy (step 5): EDGE_URL, default http://localhost:18080 (k3d maps it to Envoy's NodePort). EDGE_URL=
+# (empty) falls back to a kubectl port-forward to each API Service, bypassing Envoy (to tell an edge problem apart).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export LOG_TAG=smoke
@@ -41,7 +42,9 @@ done)
 PF_PIDS=()
 cleanup() { for p in "${PF_PIDS[@]}"; do kill "$p" 2>/dev/null || true; done; }
 trap cleanup EXIT
-if [ -n "${EDGE_URL:-}" ]; then
+EDGE_URL=${EDGE_URL-http://localhost:18080}
+if [ -n "$EDGE_URL" ]; then
+  for _ in $(seq 1 30); do curl -s -o /dev/null "$EDGE_URL/v1/freshness" && break; sleep 1; done
   INGEST=$EDGE_URL; QUERY=$EDGE_URL; ADMIN=$EDGE_URL
 else
   pf() { # service local-port remote-port
@@ -83,6 +86,32 @@ done
 slo_ms=$(( SLO_S * 1000 ))
 [ "$raw_ms" -ge 0 ] && [ "$raw_ms" -le "$slo_ms" ] && check raw_visible ok "${raw_ms} ms" || check raw_visible fail "${raw_ms} ms (SLO ${SLO_S} s; -1 = not seen in 30 s)"
 [ "$agg_ms" -ge 0 ] && [ "$agg_ms" -le "$slo_ms" ] && check aggregate_visible ok "${agg_ms} ms" || check aggregate_visible fail "${agg_ms} ms (SLO ${SLO_S} s; -1 = not seen in 30 s)"
+
+# 2b. the alert path (SMOKE_ALERT=1; minutes, not seconds: a 1-minute window must close): an endpoint on webhook-sim,
+# a rule that fires on any event of a type, a few such events through the edge -> rule-engine -> outbox -> notifier
+# -> the webhook; then the notification-delivery SLI's histogram has data (S7-F9)
+if [ "${SMOKE_ALERT:-0}" = 1 ]; then
+  pf_sim() { k -n ep-app port-forward svc/webhook-sim 18090:8090 >/dev/null 2>&1 & PF_PIDS+=($!); }
+  pf_sim; k -n ep-app port-forward deploy/notifier 18070:8070 >/dev/null 2>&1 & PF_PIDS+=($!)
+  ep=$(curl -s -X POST "$ADMIN/v1/admin/tenants/$tenant/endpoints" -H "authorization: Bearer $ADMIN_KEY" -H 'content-type: application/json' \
+    -d '{"url":"http://webhook-sim.ep-app.svc:8090/hook/smoke"}' | jq -r '.endpoint_id // empty')
+  rule=$(curl -s -X POST "$ADMIN/v1/admin/tenants/$tenant/rules" -H "authorization: Bearer $ADMIN_KEY" -H 'content-type: application/json' \
+    -d "{\"name\":\"k8s smoke alert\",\"metric\":\"count\",\"event_type\":\"smoke.alert\",\"window\":\"1m\",\"condition\":{\"op\":\">\",\"value\":0},\"for_windows\":1,\"clear_windows\":1,\"cooldown_s\":0,\"action\":{\"type\":\"webhook\",\"endpoint_id\":\"$ep\"},\"severity\":\"warning\"}" | jq -r '.rule_id // empty')
+  [ -n "$ep" ] && [ -n "$rule" ] && check alert_rule_created ok "$rule -> $ep" || check alert_rule_created fail "endpoint '$ep' rule '$rule'"
+  alert_t0=$(now_s)
+  for _ in 1 2 3 4 5; do
+    curl -s -o /dev/null -X POST "$INGEST/v1/events" -H "authorization: Bearer ${key:-none}" -H 'content-type: application/json' \
+      -d "{\"event_id\":\"$(cat /proc/sys/kernel/random/uuid)\",\"type\":\"smoke.alert\",\"occurred_at\":\"$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)\",\"schema_version\":1,\"payload\":{}}"
+  done
+  delivered=0
+  for _ in $(seq 1 "${ALERT_TIMEOUT_S:-300}"); do
+    [ "$(curl -s 'http://127.0.0.1:18090/_received?path=/hook/smoke' | jq '.deliveries | length' 2>/dev/null)" -ge 1 ] 2>/dev/null && { delivered=1; break; }
+    sleep 1
+  done
+  [ $delivered = 1 ] && check alert_delivered ok "webhook received $(( $(now_s) - alert_t0 )) s after the events" || check alert_delivered fail "no webhook within ${ALERT_TIMEOUT_S:-300} s"
+  n=$(curl -s http://127.0.0.1:18070/metrics | awk '/^ep_notifier_first_attempt_delay_seconds_count/ {print $2}')
+  [ "${n:-0}" != 0 ] && check delivery_sli_data ok "ep_notifier_first_attempt_delay_seconds_count = $n" || check delivery_sli_data fail "the delivery SLI histogram is empty"
+fi
 
 # 3. consumer groups ------------------------------------------------------------------------------------------------
 broker=$(k -n "$DATA_NS" get pods -l strimzi.io/broker-role=true -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)

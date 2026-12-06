@@ -56,7 +56,8 @@ pg-drop-archive: ## DESTRUCTIVE: drop events_stage3_archive (the Stage 1-3 event
 
 # --- Infrastructure ---
 .PHONY: infra-up infra-down runtime-up monitoring-up monitoring-down test-infra-up test-infra-down kafka-up kafka-down toxiproxy
-infra-up: ## All core containers: runtime (Postgres, Redis ep-main + Sentinels, redis-cache, ClickHouse) + monitoring + test tooling (then make toxiproxy)
+infra-up: ## All core containers: runtime (Postgres, Redis ep-main + Sentinels, redis-cache, ClickHouse) + monitoring + test tooling + the edge (Envoy :8080) (then make toxiproxy)
+	scripts/envoy-config.sh >/dev/null
 	$(COMPOSE_CORE) up -d
 infra-down: ## Stop and remove the core containers (data volumes are kept)
 	$(COMPOSE_CORE) down
@@ -380,6 +381,14 @@ slo-check: ## S7-F9 (CI): generated files up to date; every page has a runbook w
 	$(MAKE) prom-rules-test
 alertmanager-test: ## S7-F9: amtool check-config + routes (page -> pager, ticket -> tickets, Watchdog -> deadman, info -> nowhere)
 	scripts/alertmanager-test.sh
+# S7 step 5 (S7-F6): Envoy at the edge
+.PHONY: envoy-config envoy-validate edge-int
+envoy-config: ## S7-F6: render compose's Envoy config (.run/envoy/envoy.yaml) from deploy/envoy/envoy.yaml (the template shared with k8s)
+	scripts/envoy-config.sh
+envoy-validate: ## S7-F6 (CI): render compose's and the Kubernetes Envoy config and run envoy --mode validate on both
+	VALIDATE=1 scripts/envoy-config.sh
+edge-int: ## S7-F6 live (needs make up): keep-alive reuse, health checks, outlier ejection, retries, timeouts, h2c, overhead
+	pnpm --filter @eventpulse/observability-tests exec vitest run --config ./vitest.config.int.ts test/edge.int-spec.ts
 alerting-int: ## S7-F9 live (needs make up): SLIs with data, canary, a burn-rate page end to end (test profile), inhibition, deadman
 	pnpm --filter @eventpulse/observability-tests exec vitest run --config ./vitest.config.int.ts test/alerting.int-spec.ts
 

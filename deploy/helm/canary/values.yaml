@@ -8,8 +8,8 @@ port: 8120
 env:
   MODE: canary
   PORT: '8120'
-  # through Envoy from step 5; ingest-api's Service until then
-  INGEST_URL: http://ingest-api:8000
+  # through the edge, like every client (step 5)
+  INGEST_URL: http://envoy:8080
   CANARY_TENANT: __canary
   CLICKHOUSE_USER: eventpulse_reader
 secretEnv:

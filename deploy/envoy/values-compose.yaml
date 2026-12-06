@@ -1,0 +1,21 @@
+# Envoy in compose (Stage 7 step 5): the same template as Kubernetes (deploy/envoy/envoy.yaml through the envoy chart),
+# with the upstreams on the host (make up runs the services as processes). scripts/envoy-config.sh renders
+# .run/envoy/envoy.yaml from this; infra/compose/docker-compose.edge.yml mounts it.
+upstreams:
+  # :8001-8002 are make api-multi's instances (and the edge tests' second ingest-api); absent ones fail their health
+  # check and get no traffic
+  ingest:
+    endpoints:
+      - { host: host.docker.internal, port: 8000 }
+      - { host: host.docker.internal, port: 8001 }
+      - { host: host.docker.internal, port: 8002 }
+  query: { endpoints: [{ host: host.docker.internal, port: 8050 }] }
+  admin: { endpoints: [{ host: host.docker.internal, port: 8020 }] }
+tracing:
+  collectorHost: otel-collector
+  collectorPort: 4317
+# the edge tests' routes and clusters (tests/edge): never in the Kubernetes values
+testRoutes:
+  enabled: true
+  ingestHost: host.docker.internal
+  ingestPort: 8000

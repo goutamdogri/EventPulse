@@ -1,0 +1,332 @@
+{{- /*
+EventPulse edge (Stage 7 step 5, S7-F6): Envoy in front of ingest-api, query-api and admin-api. ONE config for compose
+and Kubernetes: this file is a template, rendered by the envoy chart (deploy/helm/envoy, `tpl` over this file) with
+only hostnames and numbers from values. Compose gets its copy from the same chart (scripts/envoy-config.sh: helm
+template with deploy/envoy/values-compose.yaml). Every number and why: docs/design/edge.md, ADR 0031.
+*/ -}}
+{{- $v := .Values -}}
+admin:
+  # the admin API never leaves the pod: stats and readiness are exposed through the metrics listener below
+  address:
+    socket_address: { address: 127.0.0.1, port_value: 9901 }
+
+overload_manager:
+  refresh_interval: 0.25s
+  resource_monitors:
+    - name: envoy.resource_monitors.fixed_heap
+      typed_config:
+        "@type": type.googleapis.com/envoy.extensions.resource_monitors.fixed_heap.v3.FixedHeapConfig
+        max_heap_size_bytes: {{ int64 $v.overload.maxHeapBytes }}
+    - name: envoy.resource_monitors.global_downstream_max_connections
+      typed_config:
+        "@type": type.googleapis.com/envoy.extensions.resource_monitors.downstream_connections.v3.DownstreamConnectionsConfig
+        max_active_downstream_connections: {{ int64 $v.overload.maxDownstreamConnections }}
+  actions:
+    # near the heap cap: give memory back first, then refuse new requests (503) rather than be OOM-killed
+    - name: envoy.overload_actions.shrink_heap
+      triggers:
+        - name: envoy.resource_monitors.fixed_heap
+          threshold: { value: 0.90 }
+    - name: envoy.overload_actions.stop_accepting_requests
+      triggers:
+        - name: envoy.resource_monitors.fixed_heap
+          threshold: { value: 0.98 }
+
+static_resources:
+  listeners:
+    - name: edge
+      address:
+        socket_address: { address: 0.0.0.0, port_value: 8080 }
+      # what one downstream connection may buffer: above the largest body Envoy lets through
+      per_connection_buffer_limit_bytes: {{ int64 $v.limits.connectionBufferBytes }}
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: edge
+                # HTTP/1.1 and HTTP/2 cleartext (h2c, prior knowledge) on the same port
+                codec_type: AUTO
+                use_remote_address: true
+                generate_request_id: true
+                preserve_external_request_id: true
+                # a client that sends its headers too slowly, or a stream with no activity, is cut
+                request_headers_timeout: {{ $v.timeouts.requestHeaders }}
+                stream_idle_timeout: {{ $v.timeouts.streamIdle }}
+                common_http_protocol_options:
+                  # an idle downstream connection is closed after this; every connection at most this long, so a
+                  # scale-up spreads (clients reconnect and land on the new pods)
+                  idle_timeout: {{ $v.timeouts.downstreamIdle }}
+                  max_connection_duration: {{ $v.timeouts.maxConnectionDuration }}
+                http2_protocol_options:
+                  max_concurrent_streams: 128
+                {{- if $v.tracing.enabled }}
+                # the proxy hop is a span: traceparent from the client is continued; otherwise Envoy starts the trace
+                tracing:
+                  random_sampling: { value: {{ $v.tracing.samplingPercent }} }
+                  provider:
+                    name: envoy.tracers.opentelemetry
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.config.trace.v3.OpenTelemetryConfig
+                      service_name: envoy
+                      grpc_service:
+                        envoy_grpc: { cluster_name: otel_collector }
+                        timeout: 1s
+                {{- end }}
+                # JSON to stdout: every 5xx and 1% of the rest, never a line per request at full volume
+                access_log:
+                  - name: envoy.access_loggers.stdout
+                    filter:
+                      or_filter:
+                        filters:
+                          - status_code_filter:
+                              comparison: { op: GE, value: { default_value: 500, runtime_key: access_log.min_status } }
+                          - runtime_filter:
+                              runtime_key: access_log.sample
+                              percent_sampled: { numerator: {{ $v.accessLog.samplePercent }}, denominator: HUNDRED }
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+                      log_format:
+                        json_format:
+                          ts: "%START_TIME%"
+                          details: "%RESPONSE_CODE_DETAILS%"
+                          service: envoy
+                          request_id: "%REQ(X-REQUEST-ID)%"
+                          traceparent: "%REQ(TRACEPARENT)%"
+                          method: "%REQ(:METHOD)%"
+                          path: "%REQ(X-ENVOY-ORIGINAL-PATH?:PATH)%"
+                          status: "%RESPONSE_CODE%"
+                          flags: "%RESPONSE_FLAGS%"
+                          upstream: "%UPSTREAM_CLUSTER%"
+                          upstream_host: "%UPSTREAM_HOST%"
+                          duration_ms: "%DURATION%"
+                          upstream_ms: "%RESP(X-ENVOY-UPSTREAM-SERVICE-TIME)%"
+                          bytes_in: "%BYTES_RECEIVED%"
+                route_config:
+                  name: edge
+                  virtual_hosts:
+                    - name: eventpulse
+                      domains: ["*"]
+                      routes:
+                        # ingest WITH an Idempotency-Key: one retry, only when the request cannot have reached
+                        # ingest-api (connect failure, refused stream, reset before the request was sent): replaying
+                        # it is safe, and the key makes even a duplicate harmless
+                        - match:
+                            path: /v1/events
+                            headers:
+                              - { name: ":method", string_match: { exact: POST } }
+                              - { name: idempotency-key, present_match: true }
+                          route:
+                            cluster: ingest
+                            timeout: {{ $v.timeouts.ingest }}
+                            retry_policy:
+                              retry_on: connect-failure,refused-stream,reset-before-request
+                              num_retries: 1
+                              per_try_timeout: {{ $v.timeouts.ingest }}
+                        # ingest without a key: no retry (the client decides, and dedups by event_id)
+                        - match:
+                            path: /v1/events
+                            headers:
+                              - { name: ":method", string_match: { exact: POST } }
+                          route:
+                            cluster: ingest
+                            timeout: {{ $v.timeouts.ingest }}
+                        {{- if $v.testRoutes.enabled }}
+                        # COMPOSE ONLY (values-compose.yaml, testRoutes): the edge tests' routes (tests/edge). The same
+                        # ingest settings in front of a dead endpoint (retries) and Toxiproxy (timeouts).
+                        - match:
+                            path: /_edge-test/retry/v1/events
+                            headers:
+                              - { name: idempotency-key, present_match: true }
+                          route:
+                            cluster: ingest_retry_test
+                            prefix_rewrite: /v1/events
+                            timeout: {{ $v.timeouts.ingest }}
+                            retry_policy:
+                              retry_on: connect-failure,refused-stream,reset-before-request
+                              num_retries: 1
+                              per_try_timeout: {{ $v.timeouts.ingest }}
+                        - match: { path: /_edge-test/retry/v1/events }
+                          route: { cluster: ingest_retry_test, prefix_rewrite: /v1/events, timeout: {{ $v.timeouts.ingest }} }
+                        - match: { path: /_edge-test/slow/v1/events }
+                          route: { cluster: ingest_slow_test, prefix_rewrite: /v1/events, timeout: {{ $v.timeouts.ingest }} }
+                        {{- end }}
+                        # query-api reads: GET may retry once on a 5xx or a failed connection, within the cluster's
+                        # retry budget (20% of active requests): a sick upstream does not get double the load
+                        {{- range $prefix := list "/v1/events" "/v1/aggregates" "/v1/freshness" }}
+                        - match:
+                            prefix: {{ $prefix }}
+                            headers:
+                              - { name: ":method", string_match: { exact: GET } }
+                          route:
+                            cluster: query
+                            timeout: {{ $v.timeouts.query }}
+                            retry_policy:
+                              retry_on: 5xx,connect-failure,reset
+                              num_retries: 1
+                              per_try_timeout: {{ $v.timeouts.queryPerTry }}
+                        {{- end }}
+                        {{- if $v.admin.exposed }}
+                        - match: { prefix: /v1/admin }
+                          route: { cluster: admin, timeout: {{ $v.timeouts.admin }} }
+                        {{- end }}
+                        # nothing else is exposed (/metrics, /debug, /healthz stay inside)
+                        - match: { prefix: / }
+                          direct_response: { status: 404, body: { inline_string: "{\"statusCode\":404,\"error\":\"Not Found\"}" } }
+                http_filters:
+                  # bodies above this are refused here (413); below it the API answers (ingest: BODY_LIMIT, 64 KiB)
+                  - name: envoy.filters.http.buffer
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.buffer.v3.Buffer
+                      max_request_bytes: {{ int64 $v.limits.maxRequestBytes }}
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+
+    # Prometheus (/stats/prometheus) and the probes (/ready) reach the admin API through this listener only
+    - name: metrics
+      address:
+        socket_address: { address: 0.0.0.0, port_value: 9902 }
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: metrics
+                route_config:
+                  virtual_hosts:
+                    - name: metrics
+                      domains: ["*"]
+                      routes:
+                        - match: { path: /stats/prometheus }
+                          route: { cluster: admin_api }
+                        - match: { path: /ready }
+                          route: { cluster: admin_api }
+                        - match: { path: /healthz }
+                          route: { cluster: admin_api, prefix_rewrite: /ready }
+                        {{- if $v.testRoutes.enabled }}
+                        # COMPOSE ONLY: cluster and stats details for the edge tests
+                        - match: { prefix: /clusters }
+                          route: { cluster: admin_api }
+                        - match: { prefix: /stats }
+                          route: { cluster: admin_api }
+                        {{- end }}
+                http_filters:
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+
+  clusters:
+    {{- range $name, $u := $v.upstreams }}
+    - name: {{ $name }}
+      # DNS (strict: every address is a host) on the headless Service: only ready pods resolve; re-resolved every
+      # second (the DNS cluster extension: the Cluster-level dns_* fields are deprecated in Envoy 1.40)
+      cluster_type:
+        name: envoy.cluster.dns
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.clusters.dns.v3.DnsCluster
+          dns_refresh_rate: 1s
+          respect_dns_ttl: true
+          dns_lookup_family: V4_ONLY
+      lb_policy: LEAST_REQUEST
+      # never send to a host known to be unhealthy. Envoy's default (panic below 50% healthy hosts: balance over ALL hosts,
+      # dead ones included) turned one healthy instance of three into two thirds connection-refused 503s in the edge
+      # test. Below the threshold Envoy now answers 503 at once; in Kubernetes DNS lists only ready pods anyway.
+      common_lb_config:
+        healthy_panic_threshold: { value: 0 }
+      connect_timeout: {{ $v.timeouts.connect }}
+      load_assignment:
+        cluster_name: {{ $name }}
+        endpoints:
+          - lb_endpoints:
+              {{- range $u.endpoints }}
+              - endpoint: { address: { socket_address: { address: {{ .host }}, port_value: {{ .port }} } } }
+              {{- end }}
+      typed_extension_protocol_options:
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          common_http_protocol_options:
+            # LOWER than Node's keepAliveTimeout (65 s, packages/lifecycle): Envoy always closes an idle connection
+            # first, so it never sends a request on a socket Node is closing (the classic keep-alive race: a reset
+            # 502 on a perfectly healthy upstream)
+            idle_timeout: {{ $v.upstreamIdleTimeout }}
+            max_requests_per_connection: 10000
+          explicit_http_config:
+            http_protocol_options: {}
+      # bounded: a slow upstream fills these and the edge answers 503 at once (x-envoy-overloaded) instead of queueing
+      circuit_breakers:
+        thresholds:
+          - priority: DEFAULT
+            max_connections: {{ $u.maxConnections | default $v.breakers.maxConnections }}
+            max_pending_requests: {{ $u.maxPending | default $v.breakers.maxPending }}
+            max_requests: {{ $u.maxRequests | default $v.breakers.maxRequests }}
+            max_retries: {{ $v.breakers.maxRetries }}
+            retry_budget:
+              budget_percent: { value: {{ $v.breakers.retryBudgetPercent }} }
+              min_retry_concurrency: 3
+      # active checks on the services' readiness: a pod that is draining or lost a dependency leaves in ~4 s
+      health_checks:
+        - timeout: 1s
+          interval: {{ $v.health.interval }}
+          unhealthy_threshold: {{ $v.health.unhealthyThreshold }}
+          healthy_threshold: {{ $v.health.healthyThreshold }}
+          no_traffic_interval: {{ $v.health.noTrafficInterval }}
+          http_health_check: { path: /readyz }
+      # passive: a host that answers 5xx (or cannot be reached) is ejected for a while; never more than half the hosts
+      outlier_detection:
+        consecutive_5xx: {{ $v.outlier.consecutive5xx }}
+        consecutive_gateway_failure: {{ $v.outlier.consecutiveGatewayFailure }}
+        interval: 2s
+        base_ejection_time: {{ $v.outlier.baseEjectionTime }}
+        max_ejection_percent: {{ $v.outlier.maxEjectionPercent }}
+        # a host can answer /readyz and still fail every request (a gray failure). Envoy's default lets the next good
+        # active health check (2 s) un-eject it, and 5 more failures eject it again: in the edge test that cycled 4 times
+        # in 8 s (95 errors instead of ~5). The ejection now lasts its base_ejection_time (x the times ejected).
+        successful_active_health_check_uneject_host: false
+    {{- end }}
+    {{- if $v.testRoutes.enabled }}
+    # COMPOSE ONLY: the retry test's cluster (ingest-api and a closed port, round robin, no checks: every other first
+    # try is a connect failure) and the timeout test's (ingest-api behind Toxiproxy :18000, latency added by the test)
+    - name: ingest_retry_test
+      type: STRICT_DNS
+      lb_policy: ROUND_ROBIN
+      connect_timeout: 0.5s
+      load_assignment:
+        cluster_name: ingest_retry_test
+        endpoints:
+          - lb_endpoints:
+              - endpoint: { address: { socket_address: { address: {{ $v.testRoutes.ingestHost }}, port_value: {{ $v.testRoutes.ingestPort }} } } }
+              - endpoint: { address: { socket_address: { address: 127.0.0.1, port_value: 1 } } }
+    - name: ingest_slow_test
+      type: STRICT_DNS
+      connect_timeout: 1s
+      load_assignment:
+        cluster_name: ingest_slow_test
+        endpoints:
+          - lb_endpoints:
+              - endpoint: { address: { socket_address: { address: toxiproxy, port_value: 18000 } } }
+    {{- end }}
+    - name: admin_api
+      type: STATIC
+      connect_timeout: 0.25s
+      load_assignment:
+        cluster_name: admin_api
+        endpoints:
+          - lb_endpoints:
+              - endpoint: { address: { socket_address: { address: 127.0.0.1, port_value: 9901 } } }
+    {{- if $v.tracing.enabled }}
+    - name: otel_collector
+      type: STRICT_DNS
+      connect_timeout: 1s
+      typed_extension_protocol_options:
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          explicit_http_config:
+            http2_protocol_options: {}
+      load_assignment:
+        cluster_name: otel_collector
+        endpoints:
+          - lb_endpoints:
+              - endpoint: { address: { socket_address: { address: {{ $v.tracing.collectorHost }}, port_value: {{ $v.tracing.collectorPort }} } } }
+    {{- end }}
+

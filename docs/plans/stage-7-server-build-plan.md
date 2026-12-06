@@ -979,7 +979,7 @@ Templates every service uses, all driven by values:
 
 ### 4a.6 Done when
 
-- [ ] `slo.yaml` covers the four SLOs; every SLI metric exists and has data. *(Three of four with live data on compose; the notification SLI's metric exists and is unit tested, but compose runs no notifier: its live data is checked on the next k3d run.)*
+- [x] `slo.yaml` covers the four SLOs; every SLI metric exists and has data. *(Compose: three of four live; the notification SLI live on k3d in step 5's run: `make k8s-smoke SMOKE_ALERT=1`.)*
 - [x] Canary runs and its loss alert is unit tested.
 - [x] Burn-rate rules generated, `promtool` tests pass, one rule source serves compose and k8s.
 
@@ -1129,13 +1129,65 @@ SLIs and why each is measured where it is, targets, windows, the generated alert
 
 ### 5.4 Done when
 
-- [ ] All client traffic (k6, canary, smoke) goes through Envoy in compose and k8s.
-- [ ] Every setting above tuned, documented, and covered by a test.
-- [ ] Envoy dashboard panels have data.
+- [x] All client traffic (k6, canary, smoke) goes through Envoy in compose and k8s. *(The Stage 0-6 k6 scripts keep their direct default on purpose: edge.md.)*
+- [x] Every setting above tuned, documented, and covered by a test. *(Circuit-breaker overflow and the overload manager: config and validate only; overflow is step 6a's load test.)*
+- [x] Envoy dashboard panels have data.
 
 ### 5.5 Implementation notes
 
-*(fill in while building)*
+The design, every number and the measurements: [docs/design/edge.md](../design/edge.md); the choice:
+[ADR 0031](../adr/0031-envoy-over-nginx.md).
+
+- **One config** `deploy/envoy/envoy.yaml` (a template: hostnames and numbers from values), rendered by the envoy chart
+  for Kubernetes and by `scripts/envoy-config.sh` (the same chart, `deploy/envoy/values-compose.yaml`) for compose;
+  `make envoy-validate` runs `envoy --mode validate` on both. Envoy v1.40.2 distroless. The Cluster-level DNS fields
+  are deprecated in 1.40: the clusters use the `envoy.cluster.dns` extension instead (no deprecation warnings).
+- **Routes**: by method, not only prefix: `POST /v1/events` is ingest, `GET /v1/events…` is query-api. Ingest
+  retries only with an `Idempotency-Key` and only on connect-failure / refused-stream / reset-before-request; query
+  GETs retry once inside a 20% retry budget; `/v1/admin` exposed locally, not in the cloud values; everything else
+  404 at the edge.
+- **Different from the plan / found by the tests**:
+  - `healthy_panic_threshold: 0`. Envoy's default panic mode (below 50% healthy hosts, balance over ALL hosts) made
+    two thirds of the first test run's requests connection-refused 503s (compose lists :8000-8002, one running).
+  - `successful_active_health_check_uneject_host: false`. The default let a gray-failing host (healthy `/readyz`,
+    500 on requests) back in on every health check: 4 ejection cycles and 95 errors in 8 s.
+  - `--concurrency 2` (and a value in the chart): Envoy otherwise starts one worker per HOST CPU.
+  - The admin API stays on localhost; a separate `:9902` listener serves `/stats/prometheus`, `/ready`, `/healthz`
+    (and, in compose only, `/stats` and `/clusters` for the tests).
+  - The 413s are split: ingest's `BODY_LIMIT` (64 KiB) answers below 1 MiB, Envoy's buffer filter above.
+  - The Stage 0-6 k6 scripts keep `BASE_URL` = ingest directly (their recorded results had no proxy); the canary,
+    the smoke test and the edge tests go through Envoy. Recorded in edge.md.
+- **Compose**: `infra/compose/docker-compose.edge.yml` (`:8080`, stats `127.0.0.1:9902`), included in the main
+  project; `make up` and `make infra-up` render the config first; Prometheus scrapes it; the canary sends through it.
+- **Kubernetes**: the envoy chart (Deployment 2, HPA 2-4 on CPU, PDB, NodePort 30080 -> host 18080, metrics Service +
+  ServiceMonitor, NetworkPolicy, config checksum rolls the pods; 4 unit tests); helmfile release after the three APIs;
+  canary `INGEST_URL=http://envoy:8080`; smoke `EDGE_URL` defaults to `localhost:18080`.
+- **Tests** (`make edge-int`, compose, 8 passing, `docs/generated/edge.json`): keep-alive (4 001 requests over 15
+  upstream connections, 0 closed by Node), health (a draining instance out of the pool in 1.0 s, 2 001 x 202),
+  outlier (ejected once, the 500s stopped within 1.3 s), retries (with a key 30 x 202 through 30 retries; without
+  one 15 of 30 refused), timeouts (504 at 2.002 s behind 3 s of Toxiproxy latency), limits (both 413s), h2c (50
+  concurrent streams on one connection, all 202), overhead (p50 +0.5 ms; p99 laptop noise in both modes). The test
+  routes and clusters (a dead endpoint, Toxiproxy) exist only in the compose values.
+- **Not fully explained**: under concurrent load the ejection took 1.3 s where a sequential probe ejects after exactly
+  5 errors; bounded, recorded in edge.md for step 6a's load tests.
+- **Envoy dashboard**: real queries, a keep-alive panel (connections opened / closed by the upstream) and healthy
+  hosts; the 5xx panel `or vector(0)` (the series appears with the first 5xx).
+- **k3d run** (the same images, a cluster from nothing): cluster 19 s, image build 13 min (every service rebuilt);
+  the install was then bound by downloads (about 0.5-2 MB/s Wi-Fi): Deployments of Strimzi, KEDA, Grafana, Alloy
+  passed their 10-minute progress deadline while each node pulled each upstream image itself. Found why: my seeding
+  (`docker save | ctr images import -`, and earlier `k3d image import -m direct`) had silently imported nothing, so
+  every node downloaded everything, one image at a time. `scripts/k8s/up.sh` now takes every image the rendered
+  manifests use (plus `deploy/k3d/seed-images.txt` for Strimzi's Kafka image, named only in its operator's
+  environment), pulls each once on the host and copies them with `k3d image import` (default mode, verified on all
+  three nodes). Once the images were in, the install finished in 9.4 minutes. A clean from-nothing timing on a fast
+  link is still to be taken (step 7a's CI run will give it).
+- **k3d results**: the smoke test passes through Envoy (`localhost:18080`): tenant on a shard, raw lookup 0.5 s,
+  aggregate 0.5 s; `SMOKE_ALERT=1`: rule -> webhook delivered 85 s after the events, the notification SLI histogram
+  has data (the 4a open item); the canary 86 verified, 0 lost, through `envoy:8080`; Envoy 2/2, traffic on all three
+  clusters; all four SLI recording rules have series. The first alert run failed on my rule body (severity `info`;
+  admin-api accepts `warning` / `critical`), fixed in smoke.sh.
+- **Smoke**: `SMOKE_ALERT=1` adds the alert path (endpoint on webhook-sim, a rule, events through the edge, the
+  webhook delivered, the notifier's first-attempt histogram has data): the 4a delivery SLI's live check.
 
 ---
 

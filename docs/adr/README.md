@@ -37,7 +37,8 @@ design docs around it, is in [docs/README.md](../README.md).
 | [0028](0028-stateful-systems-on-kubernetes.md) | Kafka on the Strimzi operator; Postgres, Redis, ClickHouse as StatefulSets with the Stage 6 configs and failover procedure unchanged (names as in compose); external mode per system; no PDB on single-pod systems |
 | [0029](0029-cpu-requests-and-limits.md) | CPU requests always, CPU limits off by default (throttling costs p99); memory request and limit always; V8 heap at 75% of the limit; LimitRange and ResourceQuota per namespace |
 | [0030](0030-probe-policy.md) | Liveness only `/healthz` (never a dependency), readiness `/readyz` from background checks, startup 60 s; preStop sleep 8 s; grace > preStop + shutdown deadline, enforced at render time |
+| [0031](0031-envoy-over-nginx.md) | Envoy at the edge: active health checks on /readyz, outlier detection (no un-eject by health checks), retries only on connect failure with an Idempotency-Key, upstream idle timeout below Node's keep-alive, no panic mode; one config template for compose and k8s |
 
 Reserved for Stage 7 (Infrastructure and Operations, [plan](../plans/stage-7-server-build-plan.md)); each is written in
-the step that owns it: 0031 Envoy over NGINX (5), 0032 partition-parallel rule engine (6c), 0033 cloud and cluster choice (8a),
+the step that owns it: 0032 partition-parallel rule engine (6c), 0033 cloud and cluster choice (8a),
 0034 autoscaling signals (6b, if `docs/design/autoscaling.md` does not cover it).
