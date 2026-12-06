@@ -10,7 +10,8 @@
 #   ENTRY       its entry, relative to SERVICE: dist/main.js for a service (compiled), src/cli.ts for a tool (Node
 #               strips the types; tools have no build step)
 #   SOURCEMAPS  1 keeps the *.map files (default: removed)
-#   VERSION / REVISION / CREATED: OCI labels; VERSION is also SERVICE_VERSION in the image (the chart overrides it)
+#   VERSION / REVISION / CREATED: OCI labels; VERSION and REVISION are also SERVICE_VERSION / SERVICE_REVISION in the
+#               image (ep_build_info and the log's version field; the chart may override them)
 #
 # Stages:
 #   manifests  only the package.json files of the workspace: the install layer below changes only when a manifest
@@ -129,6 +130,7 @@ COPY --from=build /out/app /app
 WORKDIR /app/${SERVICE}
 ENV NODE_ENV=production \
     SERVICE_VERSION=${VERSION} \
+    SERVICE_REVISION=${REVISION} \
     SCHEMAS_DIR=/app/schemas \
     CH_QUERIES_DIR=/app/clickhouse/queries \
     CH_MIGRATIONS_DIR=/app/clickhouse/migrations \

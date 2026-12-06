@@ -122,6 +122,13 @@ export const COMMON: Array<{ name: string; text: string }> = [
   { name: 'SHUTDOWN_DEADLINE_MS', text: 'packages/lifecycle: the whole graceful shutdown must finish within this, else exit 1 (default 25000; below Kubernetes\' terminationGracePeriodSeconds of 30 s).' },
   { name: 'SHUTDOWN_READINESS_DELAY_MS', text: 'packages/lifecycle: after readiness turns false, wait this long before the shutdown phases (default 0; off Kubernetes only: there the pod\'s preStop sleep does it).' },
   { name: 'NODE_OPTIONS', text: 'Node flags; the chart sets --max-old-space-size to 75% of the memory limit. The startup log prints the heap limit against the memory limit and warns above 85%.' },
+  { name: 'LOG_LEVEL', text: 'packages/logger: trace | debug | info | warn | error | fatal | silent. Unset: info, or debug when LOG_ENABLED=true (the Stage 0-6 verbose switch). JSON lines on stdout; nothing per request or per message at info.' },
+  { name: 'LOG_PRETTY', text: 'packages/logger: 1 = human-readable lines (pino-pretty) for a local terminal; never in containers.' },
+  { name: 'LOG_SLOW_MS', text: 'packages/logger: an HTTP request at or above this is logged at warn (default 1000), sampled by LOG_SAMPLE_RATE.' },
+  { name: 'LOG_SAMPLE_RATE', text: 'packages/logger: the share of slow requests logged (default 0.01).' },
+  { name: 'SERVICE_NAME', text: 'packages/metrics + packages/logger: the service label and log field (default: the service\'s own name; a canary sets e.g. ingest-api-canary).' },
+  { name: 'SERVICE_VERSION', text: 'the version label of ep_build_info and the version log field (the image sets it to its tag; default dev). SERVICE_REVISION: the git revision label.' },
+  { name: 'METRICS_TENANT_LABELS', text: 'packages/metrics: on (default, the local setting) keeps the per-tenant / per-endpoint label values of the Stage 5-6 metrics that have them; off (the cloud values) folds them into __all__. Off needs HOT_RATE_SOURCE=redis for the hot-tenant detector. docs/design/observability.md.' },
   { name: '<NAME>_FILE', text: 'any variable can come from a file instead (Kubernetes Secrets mounted as files): X_FILE=/path sets X to the file\'s content. Setting both X and X_FILE is a configuration error.' },
 ];
 

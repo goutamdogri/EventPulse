@@ -7,6 +7,9 @@ import { CONFIG } from './config.js';
 import type { AppConfig } from './config.js';
 import { AllExceptionsFilter } from './common/all-exceptions.filter.js';
 import { QueryMetrics } from './observability/metrics.js';
+import { logger, pinoLogger } from './log.js';
+import { HttpMetrics, expressAppRoute, serviceIdentity } from '@eventpulse/metrics';
+import { slowRequests } from '@eventpulse/logger';
 
 const ROUTES: [RegExp, string][] = [
   [/^\/v1\/aggregates\/top-types\/?$/, 'top_types'],
@@ -25,6 +28,9 @@ export function configureApp(app: NestExpressApplication): AppConfig {
   const cfg = app.get<AppConfig>(CONFIG);
   const m = app.get(QueryMetrics);
   app.disable('x-powered-by');
+  // Stage 7 step 2a: HTTP RED by route template (Express's matched route, else the app's own templates for a request
+  // answered before routing: auth, limits, 413; health and metrics not counted)
+  new HttpMetrics(m.registry, serviceIdentity('query-api').service).instrument(app.getHttpServer(), expressAppRoute(app.getHttpAdapter().getInstance()), { onFinish: slowRequests(pinoLogger) });
   // Health and shutdown (Stage 7 step 1b, packages/lifecycle): /healthz alive, no check; /readyz = ClickHouse answers
   // as query_api (a SELECT 1 in the background every 2 s: proves the user, the password and the network), 503 once a
   // shutdown begins. Shutdown: drain_http (in-flight queries finish) -> close_app (app.close(): pools, prober).
@@ -53,7 +59,7 @@ export function configureApp(app: NestExpressApplication): AppConfig {
     next();
   });
   app.useGlobalFilters(new AllExceptionsFilter());
-  if (cfg.cursorSecretGenerated) console.warn('[query-api] CURSOR_SECRET not set: a random one is used; /v1/events cursors do not survive a restart');
-  if (cfg.probe.enabled) console.log(`[query-api] freshness prober on: every ${cfg.probe.intervalMs} ms via ${cfg.probe.ingestUrl} as __probe`);
+  if (cfg.cursorSecretGenerated) logger.warn('[query-api] CURSOR_SECRET not set: a random one is used; /v1/events cursors do not survive a restart');
+  if (cfg.probe.enabled) logger.info(`[query-api] freshness prober on: every ${cfg.probe.intervalMs} ms via ${cfg.probe.ingestUrl} as __probe`);
   return cfg;
 }

@@ -8,6 +8,7 @@
 //   -> drain_http, time-boxed.
 //   POST|DELETE /debug/faults (DEBUG_FAULTS=true)
 
+import { debugLog, logger, pinoLogger } from './log.js';
 import { createServer } from 'node:http';
 import { Lifecycle, drainHttpServer, hardenHttpServer, loadConfigOrExit, logHeap } from '@eventpulse/lifecycle';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -16,16 +17,20 @@ import { HeartbeatWriter, lagMetricsFor } from '@eventpulse/pg';
 import { loadConfig } from './config.js';
 import { MaintMetrics } from './metrics.js';
 import { Runner } from './runner.js';
+import { routeMatcher, standardMetrics } from '@eventpulse/metrics';
+import { slowRequests } from '@eventpulse/logger';
 
 const cfg = loadConfigOrExit('partition-maint', loadConfig);
 logHeap('partition-maint');
-const log = (s: string) => {
-  if (cfg.logEnabled) console.log(s);
-};
+const log = debugLog;
 const faults = new FaultInjector(cfg.faults);
 const metrics = new MaintMetrics();
 const life = new Lifecycle({ service: 'partition-maint', registry: metrics.registry });
-const runner = new Runner(cfg, metrics, faults, (l) => console.log(l));
+// Stage 7 step 2a: ep_build_info, HTTP RED by route template, and (every Kafka client created from here on) the
+// standard consumer / producer metrics (packages/metrics, packages/kafka-config instrumentKafkaClients)
+const std = standardMetrics(metrics.registry, 'partition-maint');
+const routeOf = routeMatcher(["/debug/stats", "/debug/run", "/debug/faults"]);
+const runner = new Runner(cfg, metrics, faults, (l) => logger.info(l));
 const core = runner.pools.get('core')!;
 const heartbeat = new HeartbeatWriter(core, 'partition-maint', cfg.heartbeatIntervalMs, lagMetricsFor(metrics.registry));
 for (const [id, p] of runner.pools) life.check(`postgres:${id}`, () => p.query('SELECT 1').then(() => true), { refreshMs: 2_000, timeoutMs: 1_500 });
@@ -84,6 +89,7 @@ const server = hardenHttpServer(
     handle(req, res).catch((e) => json(res, 500, { message: (e as Error).message }));
   }),
 );
+std.http.instrument(server, (req) => routeOf((req.url ?? '/').split('?')[0]), { onFinish: slowRequests(pinoLogger) });
 
 life
   .onShutdown('finish_pass', async () => {
@@ -95,7 +101,7 @@ life
   .installSignalHandlers();
 
 server.listen(cfg.port, () => {
-  console.log(`partition-maint listening on :${cfg.port} pid=${process.pid} databases=${cfg.databases.map((d) => d.id).join(',')} every ${cfg.intervalMs} ms${cfg.fixedNow !== null ? ` now=${new Date(cfg.fixedNow).toISOString()} (fixed)` : ''}`);
+  logger.info(`partition-maint listening on :${cfg.port} pid=${process.pid} databases=${cfg.databases.map((d) => d.id).join(',')} every ${cfg.intervalMs} ms${cfg.fixedNow !== null ? ` now=${new Date(cfg.fixedNow).toISOString()} (fixed)` : ''}`);
   heartbeat.start();
   runner.start();
   life.started();

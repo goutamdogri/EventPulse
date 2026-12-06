@@ -13,6 +13,7 @@
 //
 // S6-F5 (step 5c): one PollingRelay per database (sources.ts): the directory and every shard of the map, each with its
 // own leader lock on that database; RELAY_SOURCES=single relays DATABASE_URL only.
+import { debugLog, logger, pinoLogger } from './log.js';
 import { createServer } from 'node:http';
 import { Lifecycle, drainHttpServer, hardenHttpServer, loadConfigOrExit, logHeap } from '@eventpulse/lifecycle';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -25,15 +26,21 @@ import { backoffMs } from '@eventpulse/retry';
 import { loadConfig } from './config.js';
 import { RelayMetrics } from './metrics.js';
 import { RelaySources, specsFromMap } from './sources.js';
+import { routeMatcher, standardMetrics } from '@eventpulse/metrics';
+import { instrumentKafkaClients } from '@eventpulse/kafka-config';
+import { slowRequests } from '@eventpulse/logger';
 
 const cfg = loadConfigOrExit('outbox-relay', loadConfig);
 logHeap('outbox-relay');
-const log = (s: string) => {
-  if (cfg.logEnabled) console.log(s);
-};
+const log = debugLog;
 const faults = new FaultInjector(cfg.faults);
 const metrics = new RelayMetrics();
 const life = new Lifecycle({ service: 'outbox-relay', registry: metrics.registry });
+// Stage 7 step 2a: ep_build_info, HTTP RED by route template, and (every Kafka client created from here on) the
+// standard consumer / producer metrics (packages/metrics, packages/kafka-config instrumentKafkaClients)
+const std = standardMetrics(metrics.registry, 'outbox-relay');
+instrumentKafkaClients(metrics.registry, std.identity.service);
+const routeOf = routeMatcher(["/debug/stats", "/debug/faults"]);
 // S6-F3: request traffic through PgBouncer (transaction pool); the leader lock and LISTEN need a session.
 const pgMetrics = new PgPoolMetrics(metrics.registry);
 // readiness: the process's own database answers (the core one, or the directory in directory mode)
@@ -51,7 +58,7 @@ const producer: RelayProducer = {
   },
 };
 
-const sources = new RelaySources({ producer, options: cfg.relay, faults, metrics, pgMetrics, log: (l) => console.error(l) });
+const sources = new RelaySources({ producer, options: cfg.relay, faults, metrics, pgMetrics, log: (l) => logger.error(l) });
 const directory = cfg.directoryUrl ? openDirectory({ url: cfg.directoryUrl, name: 'outbox-relay', max: 1 }) : null;
 let mapEpoch = -1;
 let mapError: string | null = null;
@@ -71,7 +78,7 @@ async function followMap(): Promise<void> {
     mapError = null;
   } catch (e) {
     const msg = (e as Error).message;
-    if (msg !== mapError) console.error(`[relay] shard map not read (${msg}); relaying ${[...sources.sources.keys()].join(', ') || 'nothing yet'}`);
+    if (msg !== mapError) logger.error(`[relay] shard map not read (${msg}); relaying ${[...sources.sources.keys()].join(', ') || 'nothing yet'}`);
     mapError = msg;
   }
 }
@@ -142,6 +149,7 @@ const server = hardenHttpServer(
     handle(req, res).catch((e) => json(res, 500, { message: (e as Error).message }));
   }),
 );
+std.http.instrument(server, (req) => routeOf((req.url ?? '/').split('?')[0]), { onFinish: slowRequests(pinoLogger) });
 
 async function connectProducer() {
   for (let attempt = 1; !life.draining; attempt++) {
@@ -150,7 +158,7 @@ async function connectProducer() {
       producerConnected = true;
       return;
     } catch (e) {
-      console.error(`[relay] Kafka producer connect failed (attempt ${attempt}): ${(e as Error).message}`);
+      logger.error(`[relay] Kafka producer connect failed (attempt ${attempt}): ${(e as Error).message}`);
       await new Promise((r) => setTimeout(r, backoffMs(attempt, 500, 10_000)));
     }
   }
@@ -172,7 +180,7 @@ life
 
 server.listen(cfg.port, '0.0.0.0', () => {
   life.started(); // leader or standby: both ready (the checks decide)
-  console.log(`outbox-relay listening on :${cfg.port} pid=${process.pid} mode=${cfg.relay.mode} enabled=${cfg.enabled} topics=${cfg.relay.topics.join(',') || '(all)'} sources=${directory ? 'directory + every shard' : 'DATABASE_URL'}`);
+  logger.info(`outbox-relay listening on :${cfg.port} pid=${process.pid} mode=${cfg.relay.mode} enabled=${cfg.enabled} topics=${cfg.relay.topics.join(',') || '(all)'} sources=${directory ? 'directory + every shard' : 'DATABASE_URL'}`);
 });
 void followMap().then(() => pollBacklog());
 if (cfg.enabled) {

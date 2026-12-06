@@ -6,7 +6,7 @@
   "license": "UNLICENSED",
   "type": "module",
   "scripts": {
-    "build": "pnpm --filter @eventpulse/lifecycle --filter @eventpulse/pg --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector build && tsc -p tsconfig.json",
+    "build": "pnpm --filter @eventpulse/logger --filter @eventpulse/metrics --filter @eventpulse/lifecycle --filter @eventpulse/pg --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector build && tsc -p tsconfig.json",
     "start:prod": "node --env-file-if-exists=.env dist/main.js",
     "test": "vitest run",
     "test:integration": "node --env-file-if-exists=../../infra/compose/.env node_modules/vitest/vitest.mjs run --config ./vitest.config.integration.ts",
@@ -16,6 +16,8 @@
     "@eventpulse/fault-injector": "workspace:*",
     "@eventpulse/kafka-config": "workspace:*",
     "@eventpulse/lifecycle": "workspace:*",
+    "@eventpulse/logger": "workspace:*",
+    "@eventpulse/metrics": "workspace:*",
     "@eventpulse/pg": "workspace:*",
     "@prometheus-io/client": "^0.16.1",
     "pg": "^8.23.1"

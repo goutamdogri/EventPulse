@@ -6,7 +6,7 @@
   "license": "UNLICENSED",
   "type": "module",
   "scripts": {
-    "build:deps": "pnpm --filter @eventpulse/lifecycle --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/idempotency --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/sink-common --filter @eventpulse/clickhouse --filter @eventpulse/windowing build",
+    "build:deps": "pnpm --filter @eventpulse/logger --filter @eventpulse/metrics --filter @eventpulse/lifecycle --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/idempotency --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/sink-common --filter @eventpulse/clickhouse --filter @eventpulse/windowing build",
     "build": "pnpm build:deps && tsc -p tsconfig.json",
     "start:prod": "node --env-file-if-exists=.env dist/main.js",
     "pretest": "pnpm build:deps",
@@ -19,6 +19,8 @@
     "@eventpulse/fault-injector": "workspace:*",
     "@eventpulse/kafka-config": "workspace:*",
     "@eventpulse/lifecycle": "workspace:*",
+    "@eventpulse/logger": "workspace:*",
+    "@eventpulse/metrics": "workspace:*",
     "@eventpulse/pg": "workspace:*",
     "@eventpulse/retry": "workspace:*",
     "@eventpulse/schema": "workspace:*",

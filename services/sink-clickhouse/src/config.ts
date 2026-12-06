@@ -67,6 +67,7 @@ import { SUBJECT_AGGREGATES_OUT, SUBJECT_EVENTS_LATE, SUBJECT_EVENTS_RAW } from 
 import { parseAggTables } from './agg/decoder.js';
 import { DEFAULT_VALUE_FIELD, parseValuePath } from '@eventpulse/windowing';
 import { configError } from '@eventpulse/lifecycle';
+import { logger } from './log.js';
 
 export const ROLES = ['raw', 'late', 'agg'] as const;
 export type Role = (typeof ROLES)[number];
@@ -140,7 +141,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   };
   if (batch.maxBufferedRows < batch.maxRows) configError('CH_MAX_BUFFERED_ROWS must be >= CH_BATCH_MAX_ROWS');
   if (batch.retryMaxMs < batch.retryBaseMs) configError('CH_RETRY_MAX_MS must be >= CH_RETRY_BASE_MS');
-  if (!batch.dedupToken) console.warn('[config] DEBUG: CH_DEDUP_TOKEN=false: a retried batch is stored twice until a merge collapses it');
+  if (!batch.dedupToken) logger.warn('[config] DEBUG: CH_DEDUP_TOKEN=false: a retried batch is stored twice until a merge collapses it');
 
   const dlqEnabled = envBool(env, 'SINK_DLQ_ENABLED', true);
   if (dlqEnabled && !env.DATABASE_URL) configError('DATABASE_URL is required (dlq_meta) unless SINK_DLQ_ENABLED=false');

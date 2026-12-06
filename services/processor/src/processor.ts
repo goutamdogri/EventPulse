@@ -56,6 +56,7 @@ import { CHECKPOINT_FORMAT, CheckpointFormatError, decodeCheckpoint, encodeCheck
 import type { CheckpointBody } from './checkpoint/codec.js';
 import { CorruptCheckpointError } from './checkpoint/store.js';
 import type { CheckpointStore } from './checkpoint/store.js';
+import { logger } from './log.js';
 
 type TopicPartition = { topic: string; partition: number };
 type Admin = ReturnType<ReturnType<typeof createKafka>['admin']>;
@@ -585,7 +586,7 @@ export class Processor {
     this.d.metrics.watermarkPartial.set(partial ? 1 : 0);
     if (partial && !this.d.store && !this.partialWarned) {
       this.partialWarned = true;
-      console.warn(
+      logger.warn(
         `[processor] WARNING: this instance owns ${this.lanes.size} of ${offsets.length} partitions of ${this.topic} and CHECKPOINT_ENABLED=false: its watermark ignores the others' event time (watermarks are shared through the checkpoints). Run ONE processor per group without checkpoints.`,
       );
     }
@@ -671,7 +672,7 @@ export class Processor {
   private fail(message: string) {
     if (this.fatal) return;
     this.fatal = message;
-    console.error(`[processor] FATAL: ${message}`);
+    logger.error(`[processor] FATAL: ${message}`);
     this.d.onFatal?.(message);
   }
 
@@ -769,7 +770,7 @@ export class Processor {
     } catch {
       /* revoked */
     }
-    console.error(`[processor] p${lane.partition}: FENCED (${why}): another instance owns it now; state dropped, partition paused`);
+    logger.error(`[processor] p${lane.partition}: FENCED (${why}): another instance owns it now; state dropped, partition paused`);
   }
 
   /** Restore -> caught up: record the recovery time and the records replayed. */
@@ -885,7 +886,7 @@ export class Processor {
     this.tracker.add(p, this.now(), body.clock.maxEventTs);
     const o = (await this.admin!.fetchTopicOffsets(this.topic)).find((x) => x.partition === p);
     if (o && BigInt(row.offset) < BigInt(o.low)) {
-      console.error(`[processor] p${p}: WARNING: checkpoint offset ${row.offset} is below the log start ${o.low} (retention deleted records never processed): those events are missing from the aggregates`);
+      logger.error(`[processor] p${p}: WARNING: checkpoint offset ${row.offset} is below the log start ${o.low} (retention deleted records never processed): those events are missing from the aggregates`);
     }
     lane.recovery = { startedAt, from: BigInt(row.offset), target: o ? BigInt(o.high) : BigInt(row.offset) };
     m.restores.labels('restored').inc();

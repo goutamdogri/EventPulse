@@ -37,6 +37,7 @@ import { DEFAULT_RELAY_OPTIONS, RELAY_MODES } from '@eventpulse/outbox';
 import type { RelayOptions } from '@eventpulse/outbox';
 import { directoryUrlFromEnv, pgUrlsFromEnv } from '@eventpulse/pg';
 import { configError } from '@eventpulse/lifecycle';
+import { logger } from './log.js';
 
 export interface RelayConfig {
   enabled: boolean;
@@ -79,7 +80,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     retentionBatch: envInt(env, 'RELAY_RETENTION_BATCH', d.retentionBatch, 1),
   };
   if (relay.backoffMaxMs < relay.backoffInitialMs) configError('RELAY_BACKOFF_MAX_MS must be >= RELAY_BACKOFF_INITIAL_MS');
-  if (relay.mode === 'multi') console.warn('[config] RELAY_MODE=multi: several relays may publish one tenant\'s changes OUT OF ORDER (experiment C8 only)');
+  if (relay.mode === 'multi') logger.warn('[config] RELAY_MODE=multi: several relays may publish one tenant\'s changes OUT OF ORDER (experiment C8 only)');
   return {
     enabled: envBool(env, 'OUTBOX_RELAY_ENABLED', true),
     databaseUrl,

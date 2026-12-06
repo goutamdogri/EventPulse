@@ -1,5 +1,6 @@
 // ep_notifier_* (S5-F8, step 9b). Endpoint labels bounded: the first ENDPOINT_LABEL_MAX endpoints keep theirs.
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from '@prometheus-io/client';
+import { ALL_TENANTS, tenantLabelsEnabled } from '@eventpulse/metrics';
 
 export class NotifierMetrics {
   readonly registry = new Registry();
@@ -23,6 +24,8 @@ export class NotifierMetrics {
   /** S5-F9 */
   readonly ssrfBlocked: Counter<string>;
   private readonly seen = new Set<string>();
+
+  private readonly endpointLabels = tenantLabelsEnabled();
 
   constructor(readonly endpointLabelMax = 100) {
     const registers = [this.registry];
@@ -48,6 +51,7 @@ export class NotifierMetrics {
   }
 
   endpoint(id: string): string {
+    if (!this.endpointLabels) return ALL_TENANTS; // METRICS_TENANT_LABELS=off: one series for every endpoint
     if (this.seen.has(id)) return id;
     if (this.seen.size < this.endpointLabelMax) {
       this.seen.add(id);

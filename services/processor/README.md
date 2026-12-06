@@ -18,3 +18,6 @@ Source: `src/main.ts` (endpoints in its header comment), `src/config.ts`.
   Kubernetes Secrets). A bad or missing value exits 78 with the full list of problems.
 - Heap: the startup log prints the V8 heap limit against the container memory limit (warning above 85%); the chart
   sets `NODE_OPTIONS=--max-old-space-size` to 75% of the limit.
+- Logs and metrics (Stage 7, S7-F8): JSON lines through packages/logger (`LOG_LEVEL`; `src/log.ts`), the standard metrics
+  `ep_build_info`, `http_server_*` by route template and, for Kafka clients, `ep_consumer_*` / `ep_producer_*`
+  ([docs/design/observability.md](../../docs/design/observability.md)).

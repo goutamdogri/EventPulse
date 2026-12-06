@@ -533,13 +533,75 @@ One small package so ten services behave the same:
 
 ### 2a.5 Done when
 
-- [ ] Every service logs JSON with the base fields; no `console.*` left in service code.
-- [ ] Every HTTP service exposes the standard RED metrics; every consumer and producer its standard metrics.
-- [ ] Cardinality guard passes; per-tenant labels are opt-in or top-N.
+- [x] Every service logs JSON with the base fields; no `console.*` left in service code.
+- [x] Every HTTP service exposes the standard RED metrics; every consumer and producer its standard metrics.
+- [x] Cardinality guard passes; per-tenant labels are opt-in or top-N.
 
 ### 2a.6 Implementation notes
 
-*(fill in while building)*
+The full design and the decision table are in [docs/design/observability.md](../design/observability.md).
+
+- **`packages/logger`** (pino 10, 8 unit tests). It holds:
+  - `createLogger` (base fields `ts`, `level`, `service`, `version`, `pod`, `msg`; context fields from
+    AsyncLocalStorage; redaction);
+  - `textLogger`, for console-style calls: pino alone keeps only the first string argument and drops the rest;
+  - `PinoNestLogger`, `getLogger` (the process logger for shared packages) and `slowRequests` (`LOG_SLOW_MS` and
+    `LOG_SAMPLE_RATE`, wired as the HTTP metrics' `onFinish`).
+- **Each service has `src/log.ts`** (`pinoLogger`, `logger`, `debugLog`), imported first by `main.ts`. Changes:
+  - The 82 `console.*` calls of the 10 services became `logger.*`.
+  - The Stage 0-6 `log = (s) => { if (cfg.logEnabled) console.log(s) }` helpers became `debugLog`.
+  - The Nest loggers became `PinoNestLogger`.
+  - packages/lifecycle (config errors as `config_errors[]`, shutdown phases, the heap line), packages/pg and
+    packages/ssrf-guard log through `getLogger()`.
+  - `tenant-migrator/src/cli.ts` keeps `console`: its output is for people and pipes.
+  - Three unit tests that spied on `console` now spy on the service logger.
+- **Level mapping, different from the plan:** `LOG_ENABLED=true` means `debug`, not `info`. What it turned on was
+  per-batch chatter (the `log(line)` callbacks), and those now log at `debug`, so `info` stays quiet on hot paths.
+  Startup lines, shutdown phases, warnings and errors are unchanged in level.
+- **`packages/metrics`** (6 unit tests) holds:
+  - `ep_build_info` (the image now also sets `SERVICE_REVISION`);
+  - `HttpMetrics`, the `http_server_*` metrics with a 0.05 s bucket; health and metrics routes are not counted;
+  - route templates: `routeMatcher` for node:http services, `expressAppRoute` for Nest. The latter falls back to the
+    app's own route table, so a 401 from the auth middleware counts under `/v1/events`, not "other";
+  - `KafkaClientMetrics` and the `METRICS_TENANT_LABELS` switch.
+- **Kafka metrics with no consumer touched.** `instrumentKafkaClients(registry, service)` in kafka-config makes
+  `createKafka()` wrap every producer's `send` and every consumer's `run` handlers, and poll the assignment every 2 s.
+  All 22 client creation sites are covered (4 unit tests with fake clients). A `group` label was added to the
+  rebalance and assignment metrics: a process can run several groups.
+  - Wiring: a plain service calls it in `main.ts` right after its metrics object. ingest-api calls it in its `Registry`
+    provider, before any provider creates a client. query-api and admin-api call it in their metrics classes.
+- **Per-tenant labels:** six Stage 5-6 metric families honour `METRICS_TENANT_LABELS` (on by default locally; the
+  cloud values in 3b set it off, folding every value into `__all__`). `ep_hot_tenant_buckets` stays top-N (cap 20).
+  With the labels off, the hot-tenant detector must use `HOT_RATE_SOURCE=redis`; recorded for 3b.
+- **Cardinality guard** `tools/metrics-lint` (4 unit tests; `make metrics-lint` / `metrics-lint-cloud`; allow-list
+  with a reason and a local and cloud cap per entry; series budget 2000). Its first run caught query-api's
+  `ep_freshness_seconds{path}`. That `path` is a 3-value enum (raw, mv, processor), not a URL path, so it is
+  allow-listed (cap 3) rather than renamed, which would break the Stage 4 dashboards. The running pipeline passes:
+  ingest-api has 1 196 series, the others 167-395.
+- **Run time:**
+  - alert `PrometheusHeadSeriesGrowth` (ticket: over 50% growth in 1 h above 5 000 series), in
+    `infra/compose/prometheus/rules/stage-7.yml`, with 2 promtool tests;
+  - dashboard "EventPulse / Cardinality (Stage 7)" (head series, growth, top 15 metrics, samples per job), provisioned
+    from `infra/compose/grafana/ui-dashboards/`.
+  - The promtool test caught that `and` returns its left side, so the growth ratio is now the left operand and the
+    alert's value.
+- **`make lint-console`** runs oxlint `no-console` over `services/*/src` (specs and `cli.ts` excepted). It passes, and
+  a probe file proved it fires.
+- **Config docs:** `LOG_LEVEL`, `LOG_PRETTY`, `LOG_SLOW_MS`, `LOG_SAMPLE_RATE`, `SERVICE_NAME`, `SERVICE_VERSION` and
+  `METRICS_TENANT_LABELS` are in every `CONFIG.md`'s "Every service" table. Each service README points to the design.
+- **Tests:** `tests/observability` (`make observability-int`, 5 tests, all passing):
+  - the 7 running pipeline services and a rule-engine + notifier pair: `ep_build_info`, RED with exactly the standard
+    labels and templates only, the 0.05 s bucket, the consumers' and producers' metrics, and the local guard;
+  - an ingest-api with 50 tenants: with labels off, every tenant series is `__all__` (1 075 series, cloud guard
+    passes); with labels on there are 50 values (local passes, cloud fails);
+  - logs: every line is JSON with the base fields, and 1 line in 1000 requests at `LOG_LEVEL=info`.
+
+  Regressions: the lifecycle e2e suite (7 tests) passes on JSON logs.
+- **Not covered:**
+  - Trace fields are wired (`addContextProvider`) but empty until step 2b.
+  - Per-request `request_id` / `tenant_id` context is not set yet: nothing logs per request at `info`, so step 2b sets
+    it together with the trace context.
+  - webhook-sim (a dev tool) still prints its one startup line as plain text.
 
 ---
 

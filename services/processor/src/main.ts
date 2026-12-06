@@ -13,6 +13,7 @@
 // Shutdown (SIGTERM/SIGINT, packages/lifecycle): readiness false, then leave_group (stop fetching, finish the batch;
 // the revoke takes a final checkpoint of every partition, bounded by REVOKE_CHECKPOINT_TIMEOUT_MS) -> close_clients
 // -> drain_http, time-boxed. A fatal error (corrupt checkpoint, refused config change) exits with code 1.
+import { debugLog, logger, pinoLogger } from './log.js';
 import { createServer } from 'node:http';
 import { Lifecycle, drainHttpServer, hardenHttpServer, loadConfigOrExit, logHeap } from '@eventpulse/lifecycle';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -26,17 +27,23 @@ import { ProcessorMetrics } from './metrics.js';
 import { Processor } from './processor.js';
 import { LatePublisher } from './side-output.js';
 import { AggregatePublisher } from './emit.js';
+import { routeMatcher, standardMetrics } from '@eventpulse/metrics';
+import { instrumentKafkaClients } from '@eventpulse/kafka-config';
+import { slowRequests } from '@eventpulse/logger';
 
 const cfg = loadConfigOrExit('processor', loadConfig);
 logHeap('processor');
-const log = (s: string) => {
-  if (cfg.logEnabled) console.log(s);
-};
+const log = debugLog;
 const metrics = new ProcessorMetrics();
 const life = new Lifecycle({ service: 'processor', registry: metrics.registry });
+// Stage 7 step 2a: ep_build_info, HTTP RED by route template, and (every Kafka client created from here on) the
+// standard consumer / producer metrics (packages/metrics, packages/kafka-config instrumentKafkaClients)
+const std = standardMetrics(metrics.registry, 'processor');
+instrumentKafkaClients(metrics.registry, std.identity.service);
+const routeOf = routeMatcher(["/debug/stats", "/debug/state", "/debug/flush"]);
 const shutdown = (reason: string, code = 0) => life.shutdown(reason, code);
 const pool = cfg.databaseUrl ? createPool({ url: cfg.databaseUrl, name: `processor:${cfg.processorId}`, max: 4 }) : undefined; // S6-F3: PgBouncer
-pool?.on('error', (e) => console.error('[pg idle client error]', e.message));
+pool?.on('error', (e) => logger.error('[pg idle client error]', e.message));
 const dlqPublisher = cfg.dlq.enabled ? new DlqPublisher(cfg.kafka, cfg.dlq.topic, { sourceTopic: cfg.consumer.topic, groupId: cfg.consumer.groupId }) : undefined;
 const reader = latestSchema(cfg.schema.subject);
 const serde = new EventSerde(new RegistryClient({ url: cfg.schema.registryUrl, timeoutMs: cfg.schema.registryTimeoutMs }), { subject: cfg.schema.subject, schema: reader.parsed });
@@ -129,13 +136,14 @@ const server = hardenHttpServer(
     handle(req, res).catch((e) => json(res, 500, { message: (e as Error).message }));
   }),
 );
+std.http.instrument(server, (req) => routeOf((req.url ?? '/').split('?')[0]), { onFinish: slowRequests(pinoLogger) });
 life.check('consumer_joined', () => ({ ok: processor.ready, detail: processor.ready ? 'joined, partitions restored' : 'joining the group or restoring checkpoints' }));
 
 life
   .onShutdown('leave_group', async () => {
     if (lagTimer) clearInterval(lagTimer);
-    await processor.stop().catch((e) => console.error(`[processor] stop: ${(e as Error).message}`));
-    console.log(`[processor] left group ${cfg.consumer.groupId} (final checkpoints taken on revoke)`);
+    await processor.stop().catch((e) => logger.error(`[processor] stop: ${(e as Error).message}`));
+    logger.info(`[processor] left group ${cfg.consumer.groupId} (final checkpoints taken on revoke)`);
   }, { timeoutMs: 15_000 })
   .onShutdown('close_clients', async () => {
     await late.stop().catch(() => undefined);
@@ -147,12 +155,12 @@ life
   .installSignalHandlers();
 
 async function main() {
-  if (!cfg.dlq.enabled) console.warn('SINK_DLQ_ENABLED=false: undecodable records are skipped (counted), not dead-lettered');
-  if (!cfg.checkpoint.enabled) console.warn('CHECKPOINT_ENABLED=false: state is in memory only; every assigned partition is rebuilt from PROCESSOR_START');
-  if (cfg.faults.crashes.length > 0) console.warn(`DEBUG FAULTS ARMED: ${cfg.faults.crashes.map(describeCrash).join(', ')}`);
-  if (cfg.debugState) console.warn('DEBUG_STATE=true: GET /debug/state exposes every tenant\'s window state');
+  if (!cfg.dlq.enabled) logger.warn('SINK_DLQ_ENABLED=false: undecodable records are skipped (counted), not dead-lettered');
+  if (!cfg.checkpoint.enabled) logger.warn('CHECKPOINT_ENABLED=false: state is in memory only; every assigned partition is rebuilt from PROCESSOR_START');
+  if (cfg.faults.crashes.length > 0) logger.warn(`DEBUG FAULTS ARMED: ${cfg.faults.crashes.map(describeCrash).join(', ')}`);
+  if (cfg.debugState) logger.warn('DEBUG_STATE=true: GET /debug/state exposes every tenant\'s window state');
   await new Promise<void>((r) => server.listen(cfg.port, '0.0.0.0', r));
-  console.log(`processor listening on :${cfg.port} pid=${process.pid} id=${cfg.processorId} group=${cfg.consumer.groupId} topic=${cfg.consumer.topic}`);
+  logger.info(`processor listening on :${cfg.port} pid=${process.pid} id=${cfg.processorId} group=${cfg.consumer.groupId} topic=${cfg.consumer.topic}`);
   if (dlqPublisher) await dlqPublisher.connect();
   try {
     await late.start();
@@ -169,6 +177,6 @@ async function main() {
 }
 
 main().catch((e) => {
-  console.error(`[processor] startup failed: ${(e as Error).stack}`);
+  logger.error(`[processor] startup failed: ${(e as Error).stack}`);
   process.exit(1);
 });

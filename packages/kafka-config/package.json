@@ -14,13 +14,15 @@
     }
   },
   "scripts": {
-    "build": "pnpm --filter @eventpulse/lifecycle --filter @eventpulse/hashring build && tsc -p tsconfig.json",
+    "build": "pnpm --filter @eventpulse/lifecycle --filter @eventpulse/metrics --filter @eventpulse/hashring build && tsc -p tsconfig.json",
     "test": "vitest run"
   },
   "dependencies": {
     "@confluentinc/kafka-javascript": "1.11.0",
     "@eventpulse/hashring": "workspace:*",
-    "@eventpulse/lifecycle": "workspace:*"
+    "@eventpulse/lifecycle": "workspace:*",
+    "@eventpulse/metrics": "workspace:*",
+    "@prometheus-io/client": "^0.16.1"
   },
   "devDependencies": {
     "@types/node": "^24.19.2",

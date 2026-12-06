@@ -50,6 +50,7 @@ import { leaseConfigFromEnv, limiterConfigFromEnv, resilientConfigFromEnv } from
 import type { Algorithm, LeaseEnvConfig, ResilientConfig } from '@eventpulse/ratelimit';
 import { parseBytes } from './limits/body-limit.js';
 import { configError } from '@eventpulse/lifecycle';
+import { logger } from './log.js';
 
 export const CONFIG = Symbol('CONFIG');
 
@@ -250,7 +251,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     // timeout: it also expires queued messages, which would silently cap the queue at about rate x timeout.
     batcher.maxQueueBytes = 0;
     batcher.sendTimeoutMs = 0;
-    console.warn(
+    logger.warn(
       '[config] WARNING: BATCH_MAX_QUEUE=0 = UNBOUNDED mode: no queue limit (count or bytes), no circuit breaker, ' +
         'no send timeout / queue expiry. Memory is NOT bounded while Kafka is down. Use only for experiment K10.',
     );

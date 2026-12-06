@@ -10,6 +10,9 @@ import { CONFIG } from './config.js';
 import type { AppConfig } from './config.js';
 import { AllExceptionsFilter } from './common/all-exceptions.filter.js';
 import { AdminMetrics } from './observability/metrics.js';
+import { HttpMetrics, expressAppRoute, serviceIdentity } from '@eventpulse/metrics';
+import { pinoLogger } from './log.js';
+import { slowRequests } from '@eventpulse/logger';
 
 const LIFECYCLES = new WeakMap<object, Lifecycle>();
 /** The app's lifecycle (configureApp made it): main.ts installs its signal handlers. */
@@ -18,6 +21,9 @@ export const appLifecycle = (app: NestExpressApplication): Lifecycle => LIFECYCL
 export function configureApp(app: NestExpressApplication): AppConfig {
   const cfg = app.get<AppConfig>(CONFIG);
   app.disable('x-powered-by');
+  // Stage 7 step 2a: HTTP RED by route template (Express's matched route, else the app's own templates for a request
+  // answered before routing: auth, limits, 413; health and metrics not counted)
+  new HttpMetrics(app.get(AdminMetrics).registry, serviceIdentity('admin-api').service).instrument(app.getHttpServer(), expressAppRoute(app.getHttpAdapter().getInstance()), { onFinish: slowRequests(pinoLogger) });
   // Health and shutdown (Stage 7 step 1b, packages/lifecycle): /healthz alive, no check; /readyz = Postgres answers
   // (background SELECT 1 every 2 s) and the config.changed schema id is known (a PUT can succeed); 503 once a shutdown
   // begins. Shutdown: drain_http (in-flight writes finish) -> close_app (app.close(): pools, producer).

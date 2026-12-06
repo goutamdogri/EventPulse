@@ -8,6 +8,7 @@
 //   GET  /metrics        ep_notifier_* + process metrics
 //   GET  /debug/stats    counts, gone counters, config
 //   GET|POST|DELETE /debug/faults   fault injector (only with DEBUG_FAULTS=true)
+import { debugLog, logger, pinoLogger } from './log.js';
 import { createServer } from 'node:http';
 import { Lifecycle, drainHttpServer, hardenHttpServer, loadConfigOrExit, logHeap } from '@eventpulse/lifecycle';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -27,17 +28,23 @@ import { NotifierStore } from './store.js';
 import { ShardRouter, ShardedTenantDb, openDirectory } from '@eventpulse/shard-router';
 import { directoryUrlFromEnv } from '@eventpulse/pg';
 import type { EndpointRow } from './store.js';
+import { routeMatcher, standardMetrics } from '@eventpulse/metrics';
+import { instrumentKafkaClients } from '@eventpulse/kafka-config';
+import { slowRequests } from '@eventpulse/logger';
 
 const cfg = loadConfigOrExit('notifier', loadConfig);
 logHeap('notifier');
-const log = (s: string) => {
-  if (cfg.logEnabled) console.log(s);
-};
+const log = debugLog;
 const faults = new FaultInjector(cfg.faults);
 const metrics = new NotifierMetrics(cfg.endpointLabelMax);
 const life = new Lifecycle({ service: 'notifier', registry: metrics.registry });
+// Stage 7 step 2a: ep_build_info, HTTP RED by route template, and (every Kafka client created from here on) the
+// standard consumer / producer metrics (packages/metrics, packages/kafka-config instrumentKafkaClients)
+const std = standardMetrics(metrics.registry, 'notifier');
+instrumentKafkaClients(metrics.registry, std.identity.service);
+const routeOf = routeMatcher(["/debug/stats", "/debug/faults"]);
 const pool = createPool({ url: cfg.databaseUrl, name: 'notifier', max: 16 }); // S6-F3: PgBouncer, transaction pool
-pool.on('error', (e) => console.error('[pg idle client error]', e.message));
+pool.on('error', (e) => logger.error('[pg idle client error]', e.message));
 const registry = new RegistryClient({ url: cfg.registryUrl, timeoutMs: 3_000 });
 const serde = new RecordSerde<ActionRecord>(registry, { subject: SUBJECT_ACTIONS_PENDING, schema: latestSchema(SUBJECT_ACTIONS_PENDING).parsed });
 const configSerde = new ConfigChangedSerde(registry);
@@ -133,6 +140,7 @@ const server = hardenHttpServer(
     handle(req, res).catch((e) => json(res, 500, { message: (e as Error).message }));
   }),
 );
+std.http.instrument(server, (req) => routeOf((req.url ?? '/').split('?')[0]), { onFinish: slowRequests(pinoLogger) });
 life
   .check('postgres', () => pool.query('SELECT 1').then(() => true), { refreshMs: 2_000, timeoutMs: 1_500 })
   .check('consumer', () => notifier.running)
@@ -151,8 +159,8 @@ life
   .installSignalHandlers();
 
 server.listen(cfg.port, '0.0.0.0', () => {
-  console.log(`notifier listening on :${cfg.port} pid=${process.pid} topic=${cfg.topic} group=${cfg.groupId}`);
-  if (cfg.faults.crashes.length > 0) console.warn(`DEBUG FAULTS ARMED: ${cfg.faults.crashes.map(describeCrash).join(', ')}`);
+  logger.info(`notifier listening on :${cfg.port} pid=${process.pid} topic=${cfg.topic} group=${cfg.groupId}`);
+  if (cfg.faults.crashes.length > 0) logger.warn(`DEBUG FAULTS ARMED: ${cfg.faults.crashes.map(describeCrash).join(', ')}`);
 });
 void (async () => {
   await configSerde.init().catch(() => undefined); // only needed to emit (auto-disable); decode works without it
@@ -163,6 +171,6 @@ void (async () => {
   life.started();
   log('[notifier] consuming');
 })().catch((e) => {
-  console.error(`[notifier] cannot start: ${(e as Error).stack ?? e}`);
+  logger.error(`[notifier] cannot start: ${(e as Error).stack ?? e}`);
   process.exit(1);
 });

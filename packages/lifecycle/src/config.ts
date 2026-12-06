@@ -17,6 +17,7 @@
 // The collector lives on globalThis (one per process), so every package's configError reports into the same list
 // whichever copy of this module it loaded.
 import { readFileSync } from 'node:fs';
+import { getLogger } from '@eventpulse/logger';
 
 export const EX_CONFIG = 78;
 
@@ -89,11 +90,12 @@ export interface LoadOptions {
 export function loadConfigOrExit<T>(service: string, load: (env: Env) => T, o: LoadOptions = {}): T {
   const env = o.env ?? process.env;
   const exit = o.exit ?? ((code: number) => process.exit(code));
-  const error = o.error ?? ((s: string) => console.error(s));
   const fileErrors = applySecretFiles(env);
   const r = collectConfigErrors(() => load(env));
   const errors = [...fileErrors, ...(r.errors ?? [])];
   if (errors.length === 0) return r.value as T;
-  error(`[${service}] configuration error${errors.length > 1 ? 's' : ''} (${errors.length}), exiting ${EX_CONFIG}:\n${errors.map((e) => `  - ${e}`).join('\n')}`);
+  const text = `[${service}] configuration error${errors.length > 1 ? 's' : ''} (${errors.length}), exiting ${EX_CONFIG}:\n${errors.map((e) => `  - ${e}`).join('\n')}`;
+  if (o.error) o.error(text);
+  else getLogger().fatal({ config_errors: errors, exit_code: EX_CONFIG }, text);
   return exit(EX_CONFIG);
 }

@@ -10,6 +10,7 @@ import { classifyError } from '@eventpulse/retry';
 import { fenceCode } from '@eventpulse/shard-router';
 import { httpOf } from '../directory/directory.service.js';
 import type { AdminMetrics, PutResult } from '../observability/metrics.js';
+import { logger } from '../log.js';
 
 function resultOf(status: number): PutResult {
   if (status === 404) return 'not_found';
@@ -42,7 +43,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
       const cls = classifyError(e);
       status = cls === 'TRANSIENT_SYSTEMIC' || cls === 'TRANSIENT_RECORD' ? HttpStatus.SERVICE_UNAVAILABLE : HttpStatus.INTERNAL_SERVER_ERROR;
       body = { statusCode: status, error: status === 503 ? 'unavailable' : 'internal_error', message: (e as Error)?.message ?? String(e) };
-      if (status === 500) console.error('[admin-api] unhandled', e);
+      if (status === 500) logger.error('[admin-api] unhandled', e);
     }
     if (status === 503) res.setHeader('Retry-After', String(this.retryAfterS));
     // ep_admin_config_puts_total is the Stage 3 series of the CONFIG document only; every write kind is in

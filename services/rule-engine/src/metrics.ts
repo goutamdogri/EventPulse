@@ -1,5 +1,6 @@
 // ep_rule_* (S5-F7, step 8b); ep_agg_* (S6-F7, step 7b): the partial / merge view of the assembled windows.
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from '@prometheus-io/client';
+import { ALL_TENANTS, tenantLabelsEnabled } from '@eventpulse/metrics';
 
 export class EngineMetrics {
   readonly registry = new Registry();
@@ -25,7 +26,10 @@ export class EngineMetrics {
   private readonly tenantLabels = new Set<string>();
 
   /** The first 500 tenants keep their label; the rest are __other__. */
+  private readonly tenantLabelsOn = tenantLabelsEnabled();
+
   tenant(t: string): string {
+    if (!this.tenantLabelsOn) return ALL_TENANTS; // METRICS_TENANT_LABELS=off
     if (this.tenantLabels.has(t)) return t;
     if (this.tenantLabels.size < 500) {
       this.tenantLabels.add(t);

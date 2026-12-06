@@ -6,6 +6,7 @@
 // when the heap limit is above 85% of the memory limit (an OOM kill instead of a GC would follow).
 import { readFileSync } from 'node:fs';
 import { getHeapStatistics } from 'node:v8';
+import { getLogger } from '@eventpulse/logger';
 
 export const HEAP_WARN_RATIO = 0.85;
 
@@ -48,9 +49,11 @@ export function heapReport(service: string, o: { heapLimitBytes?: number; memory
   return { heapLimitMb: mb(heap), memoryLimitMb: mem === null ? null : mb(mem), ratio, warn, line };
 }
 
-/** Logs the heap report (console.warn when it warns). */
+/** Logs the heap report (at warn level when it warns). */
 export function logHeap(service: string): HeapReport {
   const r = heapReport(service);
-  (r.warn ? console.warn : console.log)(r.line);
+  const fields = { heap_limit_mb: r.heapLimitMb, memory_limit_mb: r.memoryLimitMb, heap_ratio: r.ratio };
+  if (r.warn) getLogger().warn(fields, r.line);
+  else getLogger().info(fields, r.line);
   return r;
 }

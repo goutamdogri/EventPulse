@@ -24,6 +24,7 @@
 //   Each phase's duration is the gauge ep_shutdown_phase_seconds{phase} and a log line.
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Gauge } from '@prometheus-io/client';
+import { getLogger } from '@eventpulse/logger';
 import type { Registry } from '@prometheus-io/client';
 
 export type LifecycleState = 'starting' | 'ready' | 'draining' | 'stopped';
@@ -113,7 +114,7 @@ export function shutdownEnv(env: Record<string, string | undefined> = process.en
     if (raw === undefined || raw === '') return d;
     const v = Number(raw);
     if (!Number.isInteger(v) || v < 0) {
-      console.warn(`[lifecycle] ${k}="${raw}" is not a non-negative integer: using ${d}`);
+      getLogger().warn(`[lifecycle] ${k}="${raw}" is not a non-negative integer: using ${d}`);
       return d;
     }
     return v;
@@ -138,7 +139,7 @@ export class Lifecycle {
 
   constructor(o: LifecycleOptions) {
     this.service = o.service;
-    this.log = o.log ?? ((s) => console.log(s));
+    this.log = o.log ?? ((s) => getLogger().info(s));
     this.exit = o.exit ?? ((code) => process.exit(code));
     this.now = o.now ?? Date.now;
     const env = shutdownEnv();

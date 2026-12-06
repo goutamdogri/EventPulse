@@ -30,6 +30,7 @@ import type { EngineMetrics } from './metrics.js';
 import { StateConflictError } from './store.js';
 import type { ActionOutbox, EngineStore, PersistResult } from './store.js';
 import { planActions } from './actions.js';
+import { logger } from './log.js';
 
 type TopicPartition = { topic: string; partition: number; offset?: number };
 
@@ -119,7 +120,7 @@ export class RuleEngine {
 
   private fail(e: unknown) {
     this.lastError = (e as Error).message;
-    console.error(`[rule-engine] ${(e as Error).stack ?? e}`);
+    logger.error(`[rule-engine] ${(e as Error).stack ?? e}`);
   }
 
   private async startConsumer(): Promise<void> {

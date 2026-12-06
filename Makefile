@@ -357,6 +357,18 @@ config-docs-check: ## S7-F1: fail when a CONFIG.md is stale or a variable read h
 lifecycle-e2e: ## S7-F1: liveness independence (Toxiproxy cuts), SIGTERM under load (ingest-api), consumer handover on SIGTERM (test databases)
 	pnpm --filter @eventpulse/lifecycle-tests test:e2e
 
+# S7 step 2a (S7-F8): structured logs, standard metrics, cardinality guard
+.PHONY: lint-console metrics-lint metrics-lint-cloud observability-int
+OXLINT := services/ingest-api/node_modules/.bin/oxlint
+lint-console: ## S7-F8: no console.* in service code (CLIs excepted): every line goes through packages/logger
+	$(OXLINT) -A all -D no-console --ignore-pattern '**/*.spec.ts' --ignore-pattern '**/cli.ts' services/*/src
+metrics-lint: ## S7-F8: cardinality guard over the running services (make up): forbidden labels, caps, series budget [ARGS="--budget 2000 url..."]
+	node tools/metrics-lint/src/cli.ts --profile local $(ARGS)
+metrics-lint-cloud: ## S7-F8: the same with the cloud caps (services started with METRICS_TENANT_LABELS=off)
+	node tools/metrics-lint/src/cli.ts --profile cloud $(ARGS)
+observability-int: ## S7-F8: standard metrics on every service, the guard (local, and cloud with 50 tenants), JSON logs, ~0 lines per request (needs make up)
+	pnpm --filter @eventpulse/observability-tests test:int
+
 # --- Schemas (S3-F7: schemas/, tools/schema-check, Schema Registry on :8081) ---
 .PHONY: schemas schema-check schema-check-against schema-fixtures
 schemas: ## Register every schema version in order (idempotent deploy step; services never register at runtime)
@@ -462,7 +474,7 @@ stage5-unit: ## Stage 5 unit tables that prove guarantees (G19 limiter propertie
 	pnpm --filter @eventpulse/ratelimit --filter @eventpulse/ssrf-guard build >/dev/null
 	pnpm --filter @eventpulse/ratelimit test $(call json_report,ratelimit-unit); $(call stamp,ratelimit-unit)
 	pnpm --filter @eventpulse/ssrf-guard test $(call json_report,ssrf-guard-unit); $(call stamp,ssrf-guard-unit)
-test-all: test stream-test stage5-unit test-e2e stream-e2e correctness ## Everything above, in order (Stage 5: + rules-e2e, isolation-e2e SHORT=1; Stage 6: + sharding-int, migration-int, skew-int, prom-rules-test), then guarantees (Stage 7: + lifecycle-e2e, config-docs-check)
+test-all: test stream-test stage5-unit test-e2e stream-e2e correctness ## Everything above, in order (Stage 5: + rules-e2e, isolation-e2e SHORT=1; Stage 6: + sharding-int, migration-int, skew-int, prom-rules-test), then guarantees (Stage 7: + lifecycle-e2e, config-docs-check, lint-console, observability-int, metrics-lint)
 	$(MAKE) rules-e2e
 	$(MAKE) isolation-e2e SHORT=1
 	$(MAKE) sharding-int
@@ -471,6 +483,9 @@ test-all: test stream-test stage5-unit test-e2e stream-e2e correctness ## Everyt
 	$(MAKE) prom-rules-test
 	$(MAKE) lifecycle-e2e
 	$(MAKE) config-docs-check
+	$(MAKE) lint-console
+	$(MAKE) observability-int
+	$(MAKE) metrics-lint
 	$(MAKE) guarantees
 guarantees: ## Every claim of docs/delivery-guarantees.md proved by a passing, current test; crash matrix complete; no Postgres events outside the archive (what CI runs)
 	pnpm --filter @eventpulse/fault-injector build >/dev/null

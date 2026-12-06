@@ -6,6 +6,8 @@ import {
   Registry,
   collectDefaultMetrics,
 } from "@prometheus-io/client";
+import { registerBuildInfo, serviceIdentity } from '@eventpulse/metrics';
+import { instrumentKafkaClients } from '@eventpulse/kafka-config';
 
 export const FRESHNESS_PATHS = ["processor", "mv", "raw"] as const;
 export type FreshnessPath = (typeof FRESHNESS_PATHS)[number];
@@ -23,6 +25,10 @@ export class QueryMetrics {
 
   constructor() {
     collectDefaultMetrics({ register: this.registry });
+    // Stage 7 step 2a: ep_build_info, and the standard Kafka metrics of every client this process creates
+    const id = serviceIdentity('query-api');
+    registerBuildInfo(this.registry, id);
+    instrumentKafkaClients(this.registry, id.service);
     const registers = [this.registry];
     this.requests = new Counter({
       name: "ep_query_api_requests_total",

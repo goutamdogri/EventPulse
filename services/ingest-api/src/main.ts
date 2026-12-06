@@ -1,24 +1,25 @@
+import { logger, pinoLogger } from './log.js';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module.js';
 import { appLifecycle, configureApp } from './bootstrap.js';
 import { loadConfig, preloadConfig } from './config.js';
 import { loadConfigOrExit, logHeap } from '@eventpulse/lifecycle';
+import { PinoNestLogger } from '@eventpulse/logger';
 
 async function main() {
   preloadConfig(loadConfigOrExit('ingest-api', loadConfig));
   logHeap('ingest-api');
-  const logEnabled = process.env.LOG_ENABLED === 'true';
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     bodyParser: false,
-    logger: logEnabled ? ['log', 'warn', 'error'] : ['error'],
+    logger: new PinoNestLogger(pinoLogger), // JSON lines, the level is LOG_LEVEL (packages/logger)
   });
   const cfg = configureApp(app);
   appLifecycle(app).installSignalHandlers();
   await app.listen(cfg.port, '0.0.0.0');
-  console.log(`ingest-api listening on :${cfg.port} pid=${process.pid}`);
+  logger.info(`ingest-api listening on :${cfg.port} pid=${process.pid}`);
 }
 void main().catch((err) => {
-  console.error(err);
+  logger.error(err);
   process.exitCode = 1;
 });

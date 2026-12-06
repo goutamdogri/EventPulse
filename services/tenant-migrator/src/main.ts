@@ -18,6 +18,7 @@
 //   POST /rebalance/plans/:id/(start|pause|resume|abort)   { reason? }
 //   GET  /rebalancer                  leader?, last tick, guard rails and their last values
 // POST needs Authorization: Bearer <MIGRATOR_ADMIN_KEY> when that is set.
+import { debugLog, logger, pinoLogger } from './log.js';
 import { createServer } from 'node:http';
 import { Lifecycle, drainHttpServer, hardenHttpServer, loadConfigOrExit, logHeap } from '@eventpulse/lifecycle';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -34,15 +35,19 @@ import { Rebalancer } from './rebalancer.js';
 import { HotDetectMetrics, HotDetector, PrometheusRateSource, RedisUsageRateSource } from './hot-detector.js';
 import type { RateSource } from './hot-detector.js';
 import { createRedis, redisConfigFromEnv } from '@eventpulse/redis';
+import { routeMatcher, standardMetrics } from '@eventpulse/metrics';
+import { slowRequests } from '@eventpulse/logger';
 
 const cfg = loadConfigOrExit('tenant-migrator', loadConfig);
 logHeap('tenant-migrator');
-const log = (s: string) => {
-  if (cfg.logEnabled) console.log(s);
-};
+const log = debugLog;
 const faults = new FaultInjector(cfg.faults);
 const metrics = new MigratorMetrics();
 const life = new Lifecycle({ service: 'tenant-migrator', registry: metrics.registry });
+// Stage 7 step 2a: ep_build_info, HTTP RED by route template, and (every Kafka client created from here on) the
+// standard consumer / producer metrics (packages/metrics, packages/kafka-config instrumentKafkaClients)
+const std = standardMetrics(metrics.registry, 'tenant-migrator');
+const routeOf = routeMatcher(["/migrations", "/migrations/:id", "/migrations/:id/abort", "/migrations/:id/resume", "/rebalance/plans", "/rebalance/plans/:id", "/rebalance/plans/:id/start", "/rebalance/plans/:id/pause", "/rebalance/plans/:id/resume", "/rebalance/plans/:id/abort", "/rebalancer", "/hot-detector", "/debug/stats", "/debug/faults"]);
 // step 6b: the cutover's directory flip announces config.changed kind=shard_map (the writer schema id is needed:
 // fetched in the background; a flip before it is known fails and is retried)
 const serde = new ConfigChangedSerde(new RegistryClient({ url: cfg.schemaRegistryUrl, timeoutMs: 3_000 }));
@@ -191,6 +196,7 @@ const server = hardenHttpServer(
     handle(req, res).catch((e) => json(res, 500, { message: (e as Error).message }));
   }),
 );
+std.http.instrument(server, (req) => routeOf((req.url ?? '/').split('?')[0]), { onFinish: slowRequests(pinoLogger) });
 
 life
   .onShutdown('stop_workers', async () => {
@@ -208,7 +214,7 @@ life
   .installSignalHandlers();
 
 server.listen(cfg.port, '0.0.0.0', () => {
-  console.log(`tenant-migrator listening on :${cfg.port} pid=${process.pid} id=${cfg.migratorId} slots=${cfg.concurrency} capture=${cfg.capture ? 'on' : 'OFF (experiment)'}${cfg.only.length ? ` only=${cfg.only.join(',')}` : ''}`);
+  logger.info(`tenant-migrator listening on :${cfg.port} pid=${process.pid} id=${cfg.migratorId} slots=${cfg.concurrency} capture=${cfg.capture ? 'on' : 'OFF (experiment)'}${cfg.only.length ? ` only=${cfg.only.join(',')}` : ''}`);
 });
 void router.start().then(() => {
   worker.start();

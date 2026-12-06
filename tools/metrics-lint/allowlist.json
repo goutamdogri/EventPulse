@@ -1,0 +1,113 @@
+{
+  "_doc": "Metrics allowed to carry a forbidden label (tools/metrics-lint). maxValues per profile: local = METRICS_TENANT_LABELS=on (the local values: the Stage 5/6 suites and the hot-tenant detector read these, each already folded into __other__ past its cap); cloud = METRICS_TENANT_LABELS=off (every value folds into __all__) except the top-N gauges, max 20. Each entry says why. docs/design/observability.md has the decision table.",
+  "forbidden": [
+    "tenant",
+    "tenant_id",
+    "event_id",
+    "api_key",
+    "endpoint",
+    "url",
+    "path"
+  ],
+  "seriesBudget": 2000,
+  "allow": [
+    {
+      "metric": "ep_http_request_duration_seconds",
+      "label": "tenant",
+      "local": 501,
+      "cloud": 1,
+      "why": "S5-F3 per-tenant request latency (isolation suite); TENANT_LABEL_MAX 500 + __other__"
+    },
+    {
+      "metric": "ep_ratelimit_requests_total",
+      "label": "tenant",
+      "local": 501,
+      "cloud": 1,
+      "why": "S5-F2 per-tenant limiter decisions; the hot-tenant detector's Prometheus source (cloud: HOT_RATE_SOURCE=redis)"
+    },
+    {
+      "metric": "ep_ratelimit_denied_total",
+      "label": "tenant",
+      "local": 501,
+      "cloud": 1,
+      "why": "S5-F2 per-tenant denials"
+    },
+    {
+      "metric": "ep_ingest_payload_rejected_total",
+      "label": "tenant",
+      "local": 501,
+      "cloud": 1,
+      "why": "S5-F1 per-tenant payload rejections"
+    },
+    {
+      "metric": "ep_ingest_queue_tenant_messages",
+      "label": "tenant",
+      "local": 501,
+      "cloud": 1,
+      "why": "S5-F3 queue share per tenant"
+    },
+    {
+      "metric": "ep_notifier_attempts_total",
+      "label": "endpoint",
+      "local": 101,
+      "cloud": 1,
+      "why": "S5-F8 per-endpoint delivery outcomes; ENDPOINT_LABEL_MAX 100 + __other__"
+    },
+    {
+      "metric": "ep_notifier_delivery_duration_seconds",
+      "label": "endpoint",
+      "local": 101,
+      "cloud": 1,
+      "why": "S5-F8 per-endpoint latency"
+    },
+    {
+      "metric": "ep_notifier_inflight",
+      "label": "endpoint",
+      "local": 101,
+      "cloud": 1,
+      "why": "S5-F8 per-endpoint concurrency"
+    },
+    {
+      "metric": "ep_notifier_breaker_state",
+      "label": "endpoint",
+      "local": 101,
+      "cloud": 1,
+      "why": "S5-F9 per-endpoint circuit breaker"
+    },
+    {
+      "metric": "ep_rule_actions_suppressed_total",
+      "label": "tenant",
+      "local": 501,
+      "cloud": 1,
+      "why": "S5-F7 alert-storm suppression per tenant"
+    },
+    {
+      "metric": "ep_migration_state",
+      "label": "tenant",
+      "local": 50,
+      "cloud": 1,
+      "why": "S6-F6 migrations worked on by this migrator (the migration label identifies them)"
+    },
+    {
+      "metric": "ep_hot_tenant_buckets",
+      "label": "tenant",
+      "local": 20,
+      "cloud": 20,
+      "why": "S6-F7 top-N by design: only the salted (hot) tenants of the hot list"
+    },
+    {
+      "metric": "ep_freshness_seconds",
+      "label": "path",
+      "local": 3,
+      "cloud": 3,
+      "why": "S4-F8 the data path the freshness prober measures (a fixed enum of 3: raw, mv, processor), not a URL path"
+    },
+    {
+      "metric": "ep_freshness_probe_timeouts_total",
+      "label": "path",
+      "local": 3,
+      "cloud": 3,
+      "why": "S4-F8 the data path the freshness prober measures (a fixed enum of 3: raw, mv, processor), not a URL path"
+    }
+  ]
+}

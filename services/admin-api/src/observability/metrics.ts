@@ -1,6 +1,8 @@
 import { HttpException, Injectable } from '@nestjs/common';
 import { Counter, Histogram, Registry, collectDefaultMetrics } from '@prometheus-io/client';
 import { classifyError } from '@eventpulse/retry';
+import { registerBuildInfo, serviceIdentity } from '@eventpulse/metrics';
+import { instrumentKafkaClients } from '@eventpulse/kafka-config';
 
 export const PUT_RESULTS = ['ok', 'invalid', 'not_found', 'precondition_failed', 'unavailable', 'error'] as const;
 export type PutResult = (typeof PUT_RESULTS)[number];
@@ -39,6 +41,10 @@ export class AdminMetrics {
 
   constructor() {
     collectDefaultMetrics({ register: this.registry });
+    // Stage 7 step 2a: ep_build_info, and the standard Kafka metrics of every client this process creates
+    const id = serviceIdentity('admin-api');
+    registerBuildInfo(this.registry, id);
+    instrumentKafkaClients(this.registry, id.service);
     const registers = [this.registry];
     this.puts = new Counter({ name: 'ep_admin_config_puts_total', help: 'PUT /v1/admin/tenants/:id/config by result.', labelNames: ['result'], registers });
     for (const r of PUT_RESULTS) this.puts.labels(r).inc(0);
