@@ -8,12 +8,21 @@
 #   skips it).
 # The Node processes run in the background; pids and logs go to .run/. Stop them with make down (scripts/down.sh).
 # Uses each service's .env (services/<name>/.env).
+# APPS=containers (make apps-up-containers, Stage 7 step 1a): the same data plane, migrations and seeds, then the
+# services as containers (deploy/compose/docker-compose.apps.yml, images from make images) instead of host processes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 RUN=.run; mkdir -p "$RUN"
 
 running() { [ -f "$RUN/$1.pid" ] && kill -0 "$(cat "$RUN/$1.pid")" 2>/dev/null; }
 if running ingest-api || running admin-api || running outbox-relay || running sink-clickhouse || running processor || running query-api || running rule-engine || running notifier || running webhook-sim; then echo "already running (make down to stop)"; exit 1; fi
+APPS_COMPOSE=deploy/compose/docker-compose.apps.yml
+if [ -n "$(docker compose -f "$APPS_COMPOSE" ps -q 2>/dev/null)" ]; then echo "the services run as containers (make apps-down-containers to stop)"; exit 1; fi
+if [ "${APPS:-processes}" = containers ]; then
+  for img in $(jq -r '.images[].name' deploy/docker/images.json); do
+    docker image inspect "eventpulse/$img:${EP_IMAGE_TAG:-local}" >/dev/null 2>&1 || { echo "image eventpulse/$img:${EP_IMAGE_TAG:-local} missing: make images"; exit 1; }
+  done
+fi
 
 echo "[1/6] Postgres + ClickHouse + observability"
 docker compose -f infra/compose/docker-compose.yml up -d >/dev/null   # runtime + monitoring + test groups (one project)
@@ -45,6 +54,14 @@ pnpm --filter @eventpulse/pg-migrate -s migrate:shards >/dev/null
 pnpm --filter @eventpulse/pg-migrate -s migrate:directory >/dev/null
 pnpm --filter @eventpulse/shard-migrator -s build:deps >/dev/null
 node --env-file-if-exists=infra/compose/.env tools/shard-migrator/src/cli.ts bootstrap >/dev/null   # S6-F5 5c: + existing tenants on s1, keys indexed
+if [ "${APPS:-processes}" = containers ]; then
+  echo "[4/4] services as containers ($APPS_COMPOSE, tag ${EP_IMAGE_TAG:-local})"
+  mapfile -t svcs < <(deploy/compose/apps-env.sh)
+  if printf '%s\n' "${svcs[@]}" | grep -qx notifier && [ "${WEBHOOK_SIM:-1}" != 0 ]; then svcs+=(webhook-sim); fi
+  docker compose -f "$APPS_COMPOSE" up -d --wait --wait-timeout 120 "${svcs[@]}"
+  echo "pipeline up (containers: ${svcs[*]}). logs: docker compose -f $APPS_COMPOSE logs <service>   stop: make apps-down-containers"
+  exit 0
+fi
 echo "[4/6] build"
 pnpm --filter @eventpulse/ingest-api build >/dev/null
 pnpm --filter @eventpulse/admin-api --filter @eventpulse/outbox-relay build >/dev/null

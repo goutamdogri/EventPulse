@@ -1,0 +1,20 @@
+{
+  "_doc": "Stage 7 step 1a (S7-F1): every image built from deploy/docker/Dockerfile.node. make images builds them (scripts/k8s/images.sh); make images-check enforces budgetMB (compressed size: gzip of docker save, about what a registry stores), the non-root user and a start with a read-only root filesystem whose output must match smoke.expect (the config validation or usage message: proof the program loaded, its files are readable, nothing needed a writable path). smoke.args are the container arguments of that start.",
+  "images": [
+    { "name": "ingest-api",      "path": "services/ingest-api",      "entry": "dist/main.js", "budgetMB": 100, "smoke": { "args": [], "expect": "DATABASE_URL|is required|must |needs |not set|missing" } },
+    { "name": "query-api",       "path": "services/query-api",       "entry": "dist/main.js", "budgetMB": 100, "smoke": { "args": [], "expect": "DATABASE_URL|is required|must |needs |not set|missing" } },
+    { "name": "admin-api",       "path": "services/admin-api",       "entry": "dist/main.js", "budgetMB": 100, "smoke": { "args": [], "expect": "DATABASE_URL|is required|must |needs |not set|missing" } },
+    { "name": "outbox-relay",    "path": "services/outbox-relay",    "entry": "dist/main.js", "budgetMB": 100, "smoke": { "args": [], "expect": "DATABASE_URL|is required|must |needs |not set|missing" } },
+    { "name": "sink-clickhouse", "path": "services/sink-clickhouse", "entry": "dist/main.js", "budgetMB": 100, "smoke": { "args": [], "expect": "DATABASE_URL|is required|must |needs |not set|missing" } },
+    { "name": "processor",       "path": "services/processor",       "entry": "dist/main.js", "budgetMB": 100, "smoke": { "args": [], "expect": "DATABASE_URL|is required|must |needs |not set|missing" } },
+    { "name": "rule-engine",     "path": "services/rule-engine",     "entry": "dist/main.js", "budgetMB": 100, "smoke": { "args": [], "expect": "DATABASE_URL|is required|must |needs |not set|missing" } },
+    { "name": "notifier",        "path": "services/notifier",        "entry": "dist/main.js", "budgetMB": 100, "smoke": { "args": [], "expect": "DATABASE_URL|is required|must |needs |not set|missing" } },
+    { "name": "partition-maint", "path": "services/partition-maint", "entry": "dist/main.js", "budgetMB": 100, "smoke": { "args": [], "expect": "DATABASE_URL|is required|must |needs |not set|missing" } },
+    { "name": "tenant-migrator", "path": "services/tenant-migrator", "entry": "dist/main.js", "budgetMB": 100, "smoke": { "args": [], "expect": "DATABASE_URL|is required|must |needs |not set|missing" } },
+    { "name": "pg-migrate",      "path": "tools/pg-migrate",         "entry": "src/cli.ts",   "budgetMB": 80, "smoke": { "args": ["core", "status"], "expect": "DATABASE_URL|is required|must |needs |not set|missing" } },
+    { "name": "ch-migrate",      "path": "tools/ch-migrate",         "entry": "src/cli.ts",   "budgetMB": 80, "smoke": { "args": ["--help"], "expect": "usage|Usage|CLICKHOUSE" } },
+    { "name": "schema-check",    "path": "tools/schema-check",       "entry": "src/cli.ts",   "budgetMB": 80, "smoke": { "args": ["--help"], "expect": "usage|Usage" } },
+    { "name": "shard-migrator",  "path": "tools/shard-migrator",     "entry": "src/cli.ts",   "budgetMB": 80, "smoke": { "args": ["--help"], "expect": "usage|Usage" } },
+    { "name": "webhook-sim",     "path": "tools/webhook-sim",        "entry": "src/cli.ts",   "budgetMB": 80, "smoke": { "args": ["--port", "8090"], "expect": "listening|8090" } }
+  ]
+}

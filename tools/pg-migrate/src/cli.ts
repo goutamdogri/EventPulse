@@ -1,6 +1,9 @@
 // Stage 6 (step 0): applies a migration set to every database of that set.
 //
-//   node src/cli.ts <shards|directory> <up|status|down> [--env dev|test] [--target s2]
+//   node src/cli.ts <core|shards|directory> <up|status|down> [--env dev|test] [--target s2]
+//
+//   core      db/migrations on DATABASE_URL_DIRECT (DATABASE_URL_DIRECT_TEST with --env test): the migration job of
+//             the Stage 7 images; on the laptop `make migrate` (package.json scripts) does the same
 //
 //   up       apply pending migrations to every target, in order; stops at the first failure (later targets untouched)
 //   status   applied / pending per target
@@ -24,13 +27,13 @@ const CORE_MARKER = '0018_webhook_security';
 
 function usage(msg?: string): never {
   if (msg) console.error(msg);
-  console.error('usage: node src/cli.ts <shards|directory> <up|status|down> [--env dev|test] [--target id]');
+  console.error('usage: node src/cli.ts <core|shards|directory> <up|status|down> [--env dev|test] [--target id]');
   process.exit(2);
 }
 
 function parseArgs(argv: string[]) {
   const [set, cmd, ...rest] = argv;
-  if (set !== 'shards' && set !== 'directory') usage(`unknown set "${set ?? ''}"`);
+  if (set !== 'core' && set !== 'shards' && set !== 'directory') usage(`unknown set "${set ?? ''}"`);
   if (cmd !== 'up' && cmd !== 'status' && cmd !== 'down') usage(`unknown command "${cmd ?? ''}"`);
   let env: MigrationEnv = 'dev';
   let target: string | undefined;

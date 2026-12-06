@@ -5,10 +5,12 @@
 // gets the replayed 202 is not a second event). Falls back to the 202 count for a Stage 2 k6 summary.
 //
 //   A  sent >= 202s (k6)                                               harness bug          CRITICAL (numbers invalid)
-//   B  202s == delta API acked counter + delta replayed 202s           lost responses/bug   CRITICAL
+//   B  202s == delta API acked counter - other traffic + delta        lost responses/bug   CRITICAL
+//      replayed 202s (other traffic: events of other tenants stored
+//      with received_at during the run, e.g. the freshness prober)
 //   C  delta Kafka end offsets >= accepted                             acked but NOT in log CRITICAL (loss)
-//   D  delta Kafka end offsets - accepted = extra copies in the log    reported (resends past API dedup, failed batches,
-//                                                                      injected records)
+//   D  delta Kafka end offsets - accepted - other traffic = extra      reported (resends past API dedup, failed batches,
+//      copies in the log                                               injected records)
 //   E  distinct events (run, FINAL) == accepted - dlq_run          below: acked but missing from ClickHouse CRITICAL
 //                                                                      (only once drained; before that it is "not final")
 //                                                                      above: 503 but stored (expected), reported
@@ -56,6 +58,9 @@ export function evaluate(start: Snapshot, end: Snapshot, k6: K6Summary | null, f
   const acked = k6?.by_status['202'] ?? null;
   const accepted = k6 ? (k6.unique_202 ?? k6.by_status['202']) : null;
   const idem = idemDelta(start, end);
+  const other = facts.other_traffic ?? null;
+  const otherN = other?.rows ?? 0;
+  const otherText = other && other.rows > 0 ? ` (other traffic: ${Object.entries(other.by_tenant).map(([t, n]) => `${t} ${n}`).join(', ')})` : '';
 
   // A
   if (!k6) add({ id: 'A', title: 'sent >= acknowledged (k6)', status: 'skipped', critical: true, detail: 'no k6 summary for this run' });
@@ -73,8 +78,8 @@ export function evaluate(start: Snapshot, end: Snapshot, k6: K6Summary | null, f
     deltaApiAcked = end.api.acked - start.api.acked;
     // A replayed 202 (same key, already done) produces nothing, so it is not in the acked counter.
     const replayed = idem?.replayed ?? 0;
-    const rhs = replayed ? `${deltaApiAcked} acked + ${replayed} replayed` : `${deltaApiAcked}`;
-    if (deltaApiAcked + replayed === acked) add({ id: 'B', title: '202s == API acked counter (+ replayed)', status: 'ok', critical: true, detail: `${acked} == ${rhs}` });
+    const rhs = `${deltaApiAcked} acked${otherN ? ` - ${otherN} other traffic` : ''}${replayed ? ` + ${replayed} replayed` : ''}${otherText}`;
+    if (deltaApiAcked - otherN + replayed === acked) add({ id: 'B', title: '202s == API acked counter (+ replayed)', status: 'ok', critical: true, detail: `${acked} == ${rhs}` });
     else
       add({
         id: 'B',
@@ -92,7 +97,7 @@ export function evaluate(start: Snapshot, end: Snapshot, k6: K6Summary | null, f
     add({ id: 'C', title: 'Kafka records >= accepted events', status: 'skipped', critical: true, detail: 'no k6 summary' });
   } else if (deltaRaw >= accepted) {
     add({ id: 'C', title: 'Kafka records >= accepted events', status: 'ok', critical: true, detail: `${deltaRaw} >= ${accepted}` });
-    const extra = deltaRaw - accepted;
+    const extra = deltaRaw - accepted - otherN;
     add({
       id: 'D',
       title: 'extra copies in the log',
@@ -100,8 +105,8 @@ export function evaluate(start: Snapshot, end: Snapshot, k6: K6Summary | null, f
       critical: false,
       detail:
         extra > 0
-          ? `${extra} record(s) beyond one per accepted event (resends that passed API dedup, failed/timed-out batches, or records written by other producers such as injected poison); the sink absorbs them (G, J)`
-          : '0',
+          ? `${extra} record(s) beyond one per accepted event and other traffic (resends that passed API dedup, failed/timed-out batches, or records written by other producers such as injected poison); the sink absorbs them (G, J)${otherText}`
+          : `0${otherText}`,
     });
   } else {
     add({ id: 'C', title: 'Kafka records >= accepted events', status: 'fail', critical: true, detail: `ACKNOWLEDGED BUT NOT IN THE LOG: ${accepted - deltaRaw} (accepted ${accepted}, new records ${deltaRaw})` });
@@ -251,7 +256,8 @@ export function evaluate(start: Snapshot, end: Snapshot, k6: K6Summary | null, f
       status_other: k6 ? k6.by_status.other + k6.network_errors : null,
       api_acked_delta: deltaApiAcked,
       kafka_records_delta: deltaRaw,
-      written_not_acked: deltaRaw !== null && accepted !== null ? Math.max(0, deltaRaw - accepted) : null,
+      written_not_acked: deltaRaw !== null && accepted !== null ? Math.max(0, deltaRaw - accepted - otherN) : null,
+      other_traffic: other ? other.rows : null,
       api_new_delta: idem?.new ?? null,
       api_replayed_delta: idem?.replayed ?? null,
       api_in_progress_delta: idem?.in_progress ?? null,

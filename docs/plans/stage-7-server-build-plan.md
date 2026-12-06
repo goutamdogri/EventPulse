@@ -251,14 +251,97 @@ If the measured total does not fit, the first fallback is `ep-data` `external: t
 
 ### 1a.3 Done when
 
-- [ ] Every service and job tool has an image built from the one Dockerfile.
-- [ ] Size budget, non-root and read-only root filesystem checks pass for all images.
-- [ ] Trivy: no critical findings (or dated exceptions).
-- [ ] The full pipeline runs as containers in compose and the audit reconciles.
+- [x] Every service and job tool has an image built from the one Dockerfile.
+- [x] Size budget, non-root and read-only root filesystem checks pass for all images.
+- [x] Trivy: no critical findings (or dated exceptions).
+- [x] The full pipeline runs as containers in compose and the audit reconciles.
 
 ### 1a.4 Implementation notes
 
-*(fill in while building)*
+- **Runtime base: distroless `cc-debian13:nonroot` + the Node 24.21.0 binary** from the official image, not
+  `distroless/nodejs24-debian12`, which ships Node 24.14.0. The containers run the same Node as development
+  (`.nvmrc`, `mise.toml`). No shell, no package manager, user 65532. Both base images are pinned by digest in
+  `deploy/docker/Dockerfile.node`. Node runs as PID 1 without an init; the services' own SIGTERM handlers work
+  (every container exits 0 within 5 s of `docker compose stop`, the consumers leave their groups).
+- **One fixed entrypoint.** The build writes `/app/entrypoint.mjs`, which imports `/app/<SERVICE>/<ENTRY>`, so every image
+  has `ENTRYPOINT ["/nodejs/bin/node", "/app/entrypoint.mjs"]` and the container arguments arrive as
+  `process.argv[2..]`. Services run `dist/main.js`, tools run `src/cli.ts` (type stripping, no build step).
+- **Layout mirrors the repo** (`/app/services/<name>`, `/app/schemas`, `/app/db`, `/app/clickhouse/{migrations,queries}`,
+  `/app/infra/compose/redis/rings.json`), so repo-relative paths keep working. Where a path is computed from a
+  package's own location (inside `node_modules` in the image), the image sets the existing override:
+  `SCHEMAS_DIR`, `CH_QUERIES_DIR`, `CH_MIGRATIONS_DIR`, `REDIS_RINGS_FILE` (the read-only seed: a ring's first
+  membership, then it follows the directory).
+- **Install layer survives source changes.** A `manifests` stage keeps only the `package.json` files, and the offline
+  `pnpm install` depends on nothing else. The pnpm store and metadata are BuildKit cache mounts. `pnpm deploy` checks the lock file
+  against pnpm's supply-chain policy and needs the metadata cache, so deploy runs `--prefer-offline`, not `--offline`.
+- **`.gitignore` files are kept out of the build context.** `pnpm deploy` packs each workspace dependency with the
+  publish rules, and the root and per-package `.gitignore` files list `dist/`: the first image had each package's
+  `main` file only (`ERR_MODULE_NOT_FOUND: dist/errors.js`).
+- **Images: 15.** The 10 services plus the jobs pg-migrate, ch-migrate, schema-check, shard-migrator (the directory
+  bootstrap of `make up`, a job in 3b) and webhook-sim. **`tools/audit` has no image:** it is a host harness (it
+  runs k6, reads `.run/` and `loadtests/results/`); the in-cluster audit is step 9's job. One file,
+  `deploy/docker/images.json`, holds the list, the entry, the size budget and the read-only smoke start of each
+  image, so there is no separate `budget.json`.
+- **pg-migrate:** `node-pg-migrate` and `pg` moved from devDependencies to dependencies (the image is `--prod`), and
+  the CLI gained a `core` set (`db/migrations` on `DATABASE_URL_DIRECT`, table `pgmigrations`, the same history as
+  `make migrate`). All three migration sets can now run as one job image (3b).
+- **`PG_HOST_MAP` (packages/pg `withCredentials`).** The directory stores shard DSNs as the host saw them
+  (`localhost:6432`). A process elsewhere (a compose container, a pod reading a directory seeded from the host)
+  translates host:port (`localhost:6432=pgbouncer:6432`), the same idea as `REDIS_NAT_MAP`. Empty: no change.
+  Unit-tested.
+- **Sizes (compressed, gzip of `docker save`, on cc-debian13):** services 75.4-80.8 MB (librdkafka is ~43 MB of
+  each), tools 58.7-60.8 MB. Budgets tightened from 180/120 to **100 MB / 80 MB**.
+- **Smoke start in `images-check`:** `--read-only`, a `/tmp` tmpfs, `--cap-drop ALL`, `no-new-privileges`,
+  `--network none`. Every service prints its config validation error, and every tool prints its usage line
+  (webhook-sim starts listening). None of them hit a permission error.
+- **Trivy:** no CRITICAL (fixable) vulnerability and no secret in any image; `.trivyignore.yaml` (native
+  `expired_at` per entry) is empty.
+  - The first base, `cc-debian12`, had libssl3 CVE-2026-84782 (HIGH), and its newest digest on 2026-12-06 still had
+    it. Nothing links libssl (node and the librdkafka binding carry their own OpenSSL: `ldd`), but the runtime moved
+    to `cc-debian13`, which scans clean. Binaries built on bookworm (glibc 2.36) run on its newer glibc. Images grew
+    ~1.6 MB.
+  - The HIGH findings left (not the gate) are all tar (CVE-2026-1402xx), from `@confluentinc/kafka-javascript`'s
+    install-time downloader (`@mapbox/node-pre-gyp`), not loaded at runtime. No OS package findings.
+- **Compose with containers:** `deploy/compose/docker-compose.apps.yml` + `deploy/compose/apps-env.sh`.
+  - Each service's `.env` is rewritten to compose names into `.run/containers/<name>.env` (mode 600). An empty value
+    in a `.env` means "the code default", so it is dropped and the container default applies.
+  - `make apps-up-containers` is `make up` with `APPS=containers`: the same data plane, migrations and seeds, then
+    the containers, on the same host ports, so Prometheus and `make audit` work unchanged. Host processes and
+    containers refuse to run together.
+  - webhook-sim shares the notifier's network namespace, so the tenants' `localhost:8090` webhook URLs still resolve.
+  - Like `make up`, only services with a `services/<name>/.env` start: 7 on this laptop. rule-engine, notifier and
+    tenant-migrator have no `.env`, but their images pass the checks.
+- **Audit through the containers:**
+  - `649febac` (query-api running): NOT RECONCILED, B and D off by 6: query-api's freshness-probe events (other
+    traffic). Step 0's host run `01dbe0c4` showed the same. `4ad5e21d` (query-api stopped) reconciled.
+  - J was skipped in every run. Reading the committed range back failed in ClickHouse ("Field value too long").
+- **Two audit fixes (`tools/audit`):**
+  - **J:** the read-back looked event ids up 5000 at a time. A query parameter is one HTTP form field, capped by
+    ClickHouse's `http_max_field_value_size` (128 KiB); 5000 UUIDs were ~195 KiB. Now 1000 per query
+    (`LOOKUP_CHUNK`, ~40 KiB). M ran again too: it needs the run's tenants, which come from the same read-back.
+  - **B/D, other traffic:** the audit counts the events of other tenants that the API received between the two
+    snapshots and that are stored under FINAL (`otherTraffic`: the prober, later the canary), subtracts them in B and
+    D, and names them in the report ("other traffic during the run"). A counting bug or a lost response has no stored
+    row of another tenant behind it, so B still fails. 3 new unit tests (35 in the suite).
+  - **`1ef3e9f0`** (200/s, 30 s, all 7 containers, query-api and its prober running): **RECONCILED**, every check
+    A-M OK.
+    - B: 3199 == 3206 acked - 7 other traffic (`__probe` 7).
+    - J: committed 3206 = first copies stored 3206, missing 0.
+    - M: 9 windows equal.
+    - No findings.
+- **Build times:**
+  - Warm, after a one-line change in `services/processor/src`: 19 s. `pnpm fetch` and `pnpm install` were CACHED; only
+    the copy, the build and the deploy ran.
+  - All 15 images after a runtime-stage-only change: 228 s.
+  - Cold (`NO_CACHE=1`, every layer rebuilt; the pnpm store cache mount kept, so nothing is downloaded again):
+    1371 s, 66-131 s per image (the Nest APIs are the slowest). A full `docker builder prune` was not run: it would
+    also wipe other projects' build cache.
+- **pnpm 12 segfault.** pnpm 12 is a native executable (`@pnpm/exe.linux-x64`). In the first cold build, `pnpm fetch`
+  segfaulted (exit 139, 0.3 s in) on the 6th image after 5 clean runs; 30 `pnpm --version` runs in a row did not
+  reproduce it. The Dockerfile's `pnpm-retry` wrapper reruns a pnpm command, at most 3 times, only when it died from
+  a signal (exit >= 128), and logs each retry; real errors fail at once. The next cold build needed no retry.
+- **New Makefile targets:** `images`, `images-check`, `images-scan`, `apps-up-containers`, `apps-down-containers`,
+  `apps-ps-containers`. Scripts: `scripts/k8s/images.sh`, `images-check.sh`, `images-scan.sh`.
 
 ---
 

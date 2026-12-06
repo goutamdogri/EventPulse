@@ -1,0 +1,43 @@
+# Build context of deploy/docker/Dockerfile.node (Stage 7 step 1a). Keep it small and free of secrets.
+
+# never in an image: secrets and local state
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.*.example
+.run
+tmp
+**/*.tmp
+
+# installed / built on the host: the image installs and builds its own
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+**/coverage
+
+# `pnpm deploy` packs each workspace dependency with the publish rules, which honour .gitignore files (the root one and each package's): "dist/" would
+# leave only each package's main file. Without it every file of the package is packed (dist/, lua/, ...).
+**/.gitignore
+
+# not needed to build any image
+.git
+.github
+.claude
+notebook
+PRDs
+docs
+deploy
+infra/**
+!infra/compose/redis/rings.json
+loadtests
+results
+**/results
+current-project-structure.txt
+mise.toml
+mise.lock
+
+# workspace members that are no image's dependency: only their manifests stay (the frozen lock file lists them)
+labs/**
+!labs/stage-0-foundations/package.json
+tests/**
+!tests/*/package.json

@@ -333,6 +333,21 @@ tools-install: ## S7 step 0: mise (if missing), `mise install --locked`, buildx 
 mem-sample: ## S7 step 0: peak memory of compose containers and make-up services, sampled during DURATION s (default 72); run it next to a load
 	scripts/mem-sample.sh $(or $(DURATION),72) $(or $(INTERVAL),4)
 
+# S7 step 1a (S7-F1): images (deploy/docker/Dockerfile.node, list and budgets in deploy/docker/images.json)
+.PHONY: images images-check images-scan apps-up-containers apps-down-containers apps-ps-containers
+images: ## S7-F1: build every image (tags sha-<git sha>[-dirty] and :local) [IMAGES="ingest-api notifier"] [NO_CACHE=1] [PUSH=1 REGISTRY=...]
+	scripts/k8s/images.sh $(IMAGES)
+images-check: ## S7-F1: every image within its size budget, non-root, starts with a read-only root filesystem [IMAGES=...] [TAG=sha-...]
+	scripts/k8s/images-check.sh $(IMAGES)
+images-scan: ## S7-F1: trivy on every image: no CRITICAL (fixable) vulnerability or baked-in secret without a dated exception (.trivyignore.yaml)
+	scripts/k8s/images-scan.sh $(IMAGES)
+apps-up-containers: ## S7-F1: make up's data plane, migrations and seeds, then the services as containers (deploy/compose/docker-compose.apps.yml)
+	APPS=containers scripts/up.sh
+apps-down-containers: ## S7-F1: stop the service containers (SIGTERM, 30 s grace: the graceful drain)
+	docker compose -f deploy/compose/docker-compose.apps.yml down
+apps-ps-containers: ## S7-F1: the service containers, state and health
+	docker compose -f deploy/compose/docker-compose.apps.yml ps
+
 # --- Schemas (S3-F7: schemas/, tools/schema-check, Schema Registry on :8081) ---
 .PHONY: schemas schema-check schema-check-against schema-fixtures
 schemas: ## Register every schema version in order (idempotent deploy step; services never register at runtime)

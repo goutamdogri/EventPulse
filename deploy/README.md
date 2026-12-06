@@ -11,8 +11,8 @@ Tool versions are pinned in the repo-root `mise.toml` (checksums in `mise.lock`)
 
 | Path | What | Step |
 | --- | --- | --- |
-| `docker/` | `Dockerfile.node` (every Node service and tool), `Dockerfile.envoy`, image size budget | 1a, 5 |
-| `compose/` | `docker-compose.apps.yml`: the services as containers against the compose data plane | 1a |
+| `docker/` | `Dockerfile.node` (every Node service and job tool), `images.json` (the images, entries, size budgets, smoke starts), `Dockerfile.envoy` (5) | 1a, 5 |
+| `compose/` | `docker-compose.apps.yml` + `apps-env.sh`: the services as containers against the compose data plane (`make apps-up-containers`) | 1a |
 | `k3d/` | local cluster config (nodes, registry, port mappings) | 3a |
 | `helm/` | `ep-service` library chart, one chart per service, `ep-jobs`, `ep-data`, `ep-observability`, values per environment | 3a, 3b |
 | `helmfile.yaml.gotmpl` | every release, in order, per environment (`local`, `ci`, `cloud-test`, `demo`) | 3b |

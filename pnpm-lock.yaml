@@ -1836,6 +1836,13 @@ importers:
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
 
   tools/pg-migrate:
+    dependencies:
+      node-pg-migrate:
+        specifier: ^9.0.0
+        version: 9.0.0(@types/pg@8.23.1)(pg@8.23.1)
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
     devDependencies:
       '@types/node':
         specifier: ^24.19.2
@@ -1846,12 +1853,6 @@ importers:
       dotenv:
         specifier: ^18.0.10
         version: 18.0.10
-      node-pg-migrate:
-        specifier: ^9.0.0
-        version: 9.0.0(@types/pg@8.23.1)(pg@8.23.1)
-      pg:
-        specifier: ^8.23.1
-        version: 8.23.1
       typescript:
         specifier: ^6.0.3
         version: 6.0.3

@@ -61,6 +61,9 @@ the same time: the RAM budget, the measured working sets and the new host ports 
 Tempo :3200, Loki :3100, Alertmanager :9093, canary :8120; k3d: registry :5005, API :6550, edge :18080, Grafana
 :13000, Prometheus :19090, Alertmanager :19093) are in [docs/design/deployment.md](../docs/design/deployment.md).
 Tools: `make tools-check`, `make tools-install` (pins in `mise.toml`, checksums in `mise.lock`); memory: `make mem-sample`.
+Images (step 1a): `make images`, `make images-check`, `make images-scan` (deploy/docker/); the services as containers
+on this data plane: `make apps-up-containers` / `make apps-down-containers` (deploy/compose/docker-compose.apps.yml,
+same ports as `make up`; one or the other).
 
 ## CPU governor
 

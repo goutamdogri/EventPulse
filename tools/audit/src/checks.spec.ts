@@ -127,6 +127,33 @@ describe('evaluate (S2-F7 reconciliation, ClickHouse since S4-F9)', () => {
     expect(r.exit_code).toBe(1);
   });
 
+  it('other traffic during the run (freshness prober): B and D subtract it and name it, RECONCILED', () => {
+    const { start, end } = clean();
+    end.api!.acked = 1056; // 1000 of the run + 6 probe events
+    end.raw = parts([603, 603]); // 6 more records in the log
+    end.committed = [{ partition: 0, offset: 603 }, { partition: 1, offset: 603 }];
+    const r = evaluate(start, end, k6(), facts({ other_traffic: { rows: 6, by_tenant: { __probe: 6 } } }));
+    expect(status(r, 'B')).toBe('ok');
+    expect(r.checks.find((c) => c.id === 'B')?.detail).toContain('1006 acked - 6 other traffic (other traffic: __probe 6)');
+    expect(status(r, 'D')).toBe('ok');
+    expect(r.numbers).toMatchObject({ other_traffic: 6, written_not_acked: 0 });
+    expect(formatReport(r, 'x')).toContain('other traffic during the run: 6');
+  });
+
+  it('other traffic does not hide a counting bug: B still fails when the API counted more than k6 + other tenants', () => {
+    const { start, end } = clean();
+    end.api!.acked = 1060; // 10 more than the run, but only 6 stored events of other tenants
+    const r = evaluate(start, end, k6(), facts({ other_traffic: { rows: 6, by_tenant: { __probe: 6 } } }));
+    expect(status(r, 'B')).toBe('fail');
+    expect(r.exit_code).toBe(1);
+  });
+
+  it('other traffic unknown (query failed): B behaves as before', () => {
+    const { start, end } = clean();
+    end.api!.acked = 1056;
+    expect(status(evaluate(start, end, k6(), facts({ other_traffic: null })), 'B')).toBe('fail');
+  });
+
   it('API restarted during the run: B skipped, not failed', () => {
     const { start, end } = clean();
     end.api!.uptime_s = 10;
