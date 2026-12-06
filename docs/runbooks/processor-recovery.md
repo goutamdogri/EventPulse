@@ -82,3 +82,16 @@ make proc-start                   # rebuilds every partition from PROCESSOR_STAR
 ## Settings
 
 `CHECKPOINT_ENABLED` (true), `CHECKPOINT_INTERVAL_MS` (5000), `CHECKPOINT_EVERY_EVENTS` (50000), `REVOKE_CHECKPOINT_TIMEOUT_MS` (5000), `ON_CONFIG_CHANGE` (refuse), `RECOVERY_SLO_MS` (60000), `WATERMARK_SHARE_INTERVAL_MS` (2000), `PROCESSOR_ID` (the checkpoint namespace), `PROCESSOR_START` (where a partition without a checkpoint begins).
+
+## On Kubernetes (Stage 7)
+
+The `make` targets above talk to the compose host ports. Against the k3d cluster (or the cloud, with its context) the
+same checks are:
+
+| Compose | Kubernetes |
+| --- | --- |
+| make proc-stats / processor-checkpoints | `kubectl --context k3d-eventpulse -n ep-app port-forward deploy/processor 8040` then `curl localhost:8040/debug/stats` |
+| make down / proc-start | `kubectl --context k3d-eventpulse -n ep-app scale deploy/processor --replicas=0` / `--replicas=1` |
+| make processor-reset (host tool) | scale the processor to 0 first, then run it on the host against `kubectl --context k3d-eventpulse -n ep-data port-forward svc/pgbouncer 6432` |
+
+Logs of any service: `kubectl --context k3d-eventpulse -n ep-app logs deploy/<service> --tail 200`, or Loki `{service="<service>"}` in Grafana.

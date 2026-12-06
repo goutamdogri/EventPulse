@@ -81,6 +81,9 @@ export class EventsService {
     const ticket = begin.kind === 'new' ? begin.ticket : undefined; // bypass: fail_open / disabled
     this.faults.hit('api:before-produce');
     try {
+      // S7-F9 (step 4a): an injected error here is a 500 (a bad event for the availability SLO): the live alert check
+      // arms it (DEBUG_FAULTS=true, FAULT_ERRORS=api:before-produce=EINJECTEDx*). A no-op when nothing is armed.
+      this.faults.maybeFail('api:before-produce');
       await this.publish(tenantId, e, receivedAt, opts.requestId);
     } catch (err) {
       if (ticket) await this.idem.release(ticket); // the client's retry is then a first attempt

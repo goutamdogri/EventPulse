@@ -78,6 +78,7 @@ releases:
     missingFileHandler: Debug
     values:
       - helm/ep-observability/values/kube-prometheus-stack.yaml
+      - helm/ep-observability/values/kube-prometheus-stack-alertmanager.yaml.gotmpl
       - helm/environments/{{ $env }}/kube-prometheus-stack.yaml
 
   - name: otel-collector
@@ -169,6 +170,31 @@ releases:
       - helm/environments/{{ $env }}/apps.yaml
       - helm/environments/{{ $env }}/{{ $app }}.yaml
 {{- end }}
+
+  # S7-F9 (steps 4a / 4b): the canary (acknowledged-event loss) and the deadman checker of the alerting pipeline: one
+  # chart, two releases (MODE). In ep-app on purpose: the deadman must not fail with the monitoring namespace.
+  - name: canary
+    disableValidationOnInstall: true
+    namespace: ep-app
+    chart: ./helm/canary
+    needs: [ep-app/ep-jobs]
+    missingFileHandler: Debug
+    values:
+      - helm/environments/_shared/apps.yaml.gotmpl
+      - helm/environments/{{ $env }}/apps.yaml
+      - helm/environments/{{ $env }}/canary.yaml
+
+  - name: deadman
+    disableValidationOnInstall: true
+    namespace: ep-app
+    chart: ./helm/canary
+    needs: [ep-app/ep-jobs]
+    missingFileHandler: Debug
+    values:
+      - helm/environments/_shared/apps.yaml.gotmpl
+      - helm/environments/{{ $env }}/apps.yaml
+      - helm/canary/values-deadman.yaml
+      - helm/environments/{{ $env }}/deadman.yaml
 
   - name: webhook-sim
     disableValidationOnInstall: true

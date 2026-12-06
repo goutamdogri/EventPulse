@@ -15,6 +15,7 @@
     { "name": "ch-migrate",      "path": "tools/ch-migrate",         "entry": "src/cli.ts",   "budgetMB": 80, "smoke": { "args": ["--help"], "expect": "usage|Usage|CLICKHOUSE" } },
     { "name": "schema-check",    "path": "tools/schema-check",       "entry": "src/cli.ts",   "budgetMB": 80, "smoke": { "args": ["--help"], "expect": "usage|Usage" } },
     { "name": "shard-migrator",  "path": "tools/shard-migrator",     "entry": "src/cli.ts",   "budgetMB": 80, "smoke": { "args": ["--help"], "expect": "usage|Usage" } },
+    { "name": "canary",          "path": "tools/canary",             "entry": "src/main.ts",  "budgetMB": 80, "smoke": { "args": [], "expect": "configuration errors? \\([0-9]+\\), exiting 78", "exit": 78 } },
     { "name": "webhook-sim",     "path": "tools/webhook-sim",        "entry": "src/cli.ts",   "budgetMB": 80, "smoke": { "args": ["--port", "8090"], "expect": "listening|8090" } }
   ]
 }

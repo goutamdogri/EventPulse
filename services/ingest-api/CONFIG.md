@@ -12,7 +12,7 @@ problems (packages/lifecycle `loadConfigOrExit`), not one error at a time.
 
 | Variable | Secret | Description | Documented in |
 | --- | --- | --- | --- |
-| `API_KEYS` | yes | key:tenant,... (comma separated). Include the freshness prober's reserved tenant: <probe key>:__probe (S4-F8) | services/ingest-api/.env.example |
+| `API_KEYS` | yes | key:tenant,... (comma separated). Include the freshness prober's reserved tenant: <probe key>:__probe (S4-F8) Stage 7 (S7-F9): add a key for the canary's reserved tenant, <key>:__canary, so make up starts the canary | services/ingest-api/.env.example |
 | `AUTH_CACHE_JITTER` |  | TTL jitter fraction (default 0.2) | packages/tenant-auth |
 | `AUTH_CACHE_TTL_MS` |  | API key lookups cached this long (default 30000) | packages/tenant-auth |
 | `AUTH_NEG_TTL_MS` |  | API keys (AUTH_SOURCE=postgres): positive TTL is AUTH_CACHE_TTL_MS (30 s); unknown / revoked keys 5 s; jitter 0.2 | services/ingest-api/.env.example |

@@ -1,0 +1,24 @@
+{
+  "name": "@eventpulse/canary",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 7 steps 4a / 4b (S7-F9): MODE=canary sends one traced event every few seconds and checks every acknowledged one reaches ClickHouse (ep_canary_lost_total pages); MODE=deadman receives the Watchdog heartbeat from Alertmanager and raises the alarm, outside the alerting pipeline, when it stops.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "start": "node src/main.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@eventpulse/lifecycle": "workspace:*",
+    "@eventpulse/logger": "workspace:*",
+    "@eventpulse/metrics": "workspace:*",
+    "@prometheus-io/client": "^0.16.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

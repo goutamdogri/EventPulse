@@ -93,7 +93,7 @@ Profiles:
 - `cloud` (services with `METRICS_TENANT_LABELS=off`) allows one value (`__all__`), and 20 for the top-N gauges.
 
 **Run time.** Alert `PrometheusHeadSeriesGrowth` (ticket) fires when head series grow more than 50% in an hour above
-5 000 series (`infra/compose/prometheus/rules/stage-7.yml`, promtool-tested). Dashboard: "EventPulse / Cardinality
+5 000 series (`deploy/observability/rules/stage-7.yml`, promtool-tested). Dashboard: "EventPulse / Cardinality
 (Stage 7)".
 
 **Per-tenant and per-endpoint labels: the decision table.**
@@ -230,3 +230,23 @@ through Grafana's `/api/ds/query` after load and fails on an empty one.
   `rule-engine.evaluate`. Ids go in attributes (`ep.event_id`, `ep.tenant_id`, `ep.event_type`), which TraceQL can
   search.
 - Log labels: `service`, `level`, `source`, `namespace` only.
+
+## SLOs and alerting (steps 4a, 4b)
+
+The SLOs, their SLIs and the error budget policy: [docs/slo.md](../slo.md). Every alert and why it pages or not:
+[docs/alerts.md](../alerts.md).
+
+- **One rule source**: `deploy/observability/rules/*.yml` (stage-6, stage-7, `slo.generated.yml`), loaded by compose's
+  Prometheus (a read-only mount) and, as PrometheusRules, by the cluster's (the `ep-observability` chart wraps every
+  file). Rules select on `service` and metric names, never on `job` (the job names differ between the two).
+- **Generated**: `deploy/observability/slo.yaml` -> `tools/slo-gen` -> recording rules `slo:sli_total:rate<w>`,
+  `slo:sli_error:ratio_rate<w>` (5m ... 3d, 30d), `slo:error_budget_remaining:ratio`, `slo:objective:ratio`, and the
+  multi-window burn-rate alerts. `make slo-check` (CI) compares with the committed files and checks the runbooks.
+- **Tests**: `make prom-rules-test` (promtool, `deploy/observability/tests/`: every SLO fires and resolves, the slow
+  burn, the ticket, the low-traffic guard, canary loss, data-plane pages), `make alertmanager-test` (amtool: routes),
+  `make alerting-int` (live, compose: a burn-rate page end to end with the test profile, inhibition, the deadman).
+- **New SLI metrics**: `ep_notifier_first_attempt_delay_seconds` (notifier), the canary's `ep_canary_*` and the
+  deadman's `ep_deadman_*` (tools/canary). Freshness uses the existing prober histogram plus its timeout counter.
+- **Routing**: Alertmanager (`deploy/observability/alertmanager/config.yml`, the same file in compose and Kubernetes):
+  page -> pager, ticket -> tickets, info -> nowhere, Watchdog -> deadman every minute; data-plane pages inhibit the SLO
+  pages they cause.

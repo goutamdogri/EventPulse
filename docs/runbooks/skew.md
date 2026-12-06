@@ -4,8 +4,8 @@ Skew = load (or data) piling up on one member of a group that should share it: o
 Postgres shard, one Redis ring node. Every ratio is **max / average** over the group's members: 1 is even, N is
 everything on one of N members.
 
-Rules: `infra/compose/prometheus/rules/stage-6.yml`, group `stage-6-skew` (promtool tests in
-`infra/compose/prometheus/tests/stage-6.test.yml`). Dashboard: `infra/observability/dashboards/stage-6/skew.json`.
+Rules: `deploy/observability/rules/stage-6.yml`, group `stage-6-skew` (promtool tests in
+`deploy/observability/tests/stage-6.test.yml`). Dashboard: `infra/observability/dashboards/stage-6/skew.json`.
 Every rule groups by `env`: only the integration tests' scrape job sets it (`env="test"`), so test processes never mix
 into the dev ratios.
 
@@ -94,3 +94,15 @@ order is per bucket only and its windows are merged from partials. Unsalt when i
 
 `MigrationStuck` and `FencedWritesAfterCutover` (step 6b, the plan's "FencedWritesSustained") are in group
 `stage-6-migration`, runbook [tenant migration](tenant-migration.md).
+
+## On Kubernetes (Stage 7)
+
+The `make` targets above talk to the compose host ports. Against the k3d cluster (or the cloud, with its context) the
+same checks are:
+
+| Compose | Kubernetes |
+| --- | --- |
+| make shards-show / ring-show | the shard-migrator image as a one-off pod (see redis-add-node), or on the host against a port-forward of `svc/pgbouncer` |
+| the skew dashboards | Grafana on :13000 (k3d): the Stage 7 Consumers and Data plane dashboards |
+
+Logs of any service: `kubectl --context k3d-eventpulse -n ep-app logs deploy/<service> --tail 200`, or Loki `{service="<service>"}` in Grafana.

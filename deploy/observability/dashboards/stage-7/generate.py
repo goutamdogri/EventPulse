@@ -123,8 +123,8 @@ PIPELINE = render("ep-s7-pipeline", "EventPulse / Pipeline overview (Stage 7)",
     ("Notifications and SLOs", [
         panel("Notification delivery latency p99", [q(pq(0.99, "ep_notifier_delivery_latency_seconds", ""), "p99")], unit="s", w=12, expect="notifier",
               desc="ep_notifier_delivery_latency_seconds: from the alert transition to the webhook's response."),
-        panel("SLO status", [q("slo:sli_error:ratio_rate5m", "{{slo}}")], unit="percentunit", ptype="stat", w=12, expect="step-4a",
-              desc="Filled by step 4a (deploy/observability/slo.yaml)."),
+        panel("SLO status: errors over 5 m", [q("slo:sli_error:ratio_rate5m", "{{slo}}")], unit="percentunit", ptype="stat", w=12,
+              desc="The SLIs of deploy/observability/slo.yaml (recording rules: rules/slo.generated.yml); the SLO dashboard has budgets and burn rates."),
     ]),
 ])
 
@@ -226,14 +226,22 @@ AUTOSCALING = render("ep-s7-autoscaling", "EventPulse / Autoscaling (Stage 7)",
 ])
 
 SLO = render("ep-s7-slo", "EventPulse / SLOs (Stage 7)",
-    "Each SLO's SLI, error budget remaining and burn rates per window (step 4a: deploy/observability/slo.yaml). Skeleton until step 4a.", [
+    "The SLOs of deploy/observability/slo.yaml (step 4a): SLI, error budget remaining, burn rate per alert window (docs/slo.md), and the invariant (the canary) and the alerting pipeline's heartbeat (the deadman).", [
     ("SLIs and budgets", [
-        panel("SLI (good / valid) per SLO", [q("slo:sli:ratio_rate30d", "{{slo}}")], unit="percentunit", w=12, expect="step-4a"),
-        panel("Error budget remaining", [q("slo:error_budget_remaining:ratio", "{{slo}}")], unit="percentunit", w=12, expect="step-4a"),
+        panel("SLI (good / valid) over 30 d", [q("1 - slo:sli_error:ratio_rate30d", "{{slo}}")], unit="percentunit", w=12),
+        panel("Error budget remaining (30 d)", [q("slo:error_budget_remaining:ratio", "{{slo}}")], unit="percentunit", w=12,
+              desc="1 = untouched, 0 = spent, below 0 = the SLO is missed (error budget policy: docs/slo.md)."),
     ]),
-    ("Burn rates", [
-        panel("Burn rate 1h / 5m (page at 14.4)", [q("slo:burn_rate:1h", "1h {{slo}}"), q("slo:burn_rate:5m", "5m {{slo}}")], w=12, expect="step-4a"),
-        panel("Burn rate 6h / 30m (page at 6), 3d (ticket at 1)", [q("slo:burn_rate:6h", "6h {{slo}}"), q("slo:burn_rate:3d", "3d {{slo}}")], w=12, expect="step-4a"),
+    ("Burn rates (x the budget rate)", [
+        panel("1 h and 5 m: page above 14.4 on both", [q("slo:sli_error:ratio_rate1h / on (slo) (1 - slo:objective:ratio)", "1h {{slo}}"), q("slo:sli_error:ratio_rate5m / on (slo) (1 - slo:objective:ratio)", "5m {{slo}}")], w=12),
+        panel("6 h and 30 m: page above 6; 3 d: ticket above 1", [q("slo:sli_error:ratio_rate6h / on (slo) (1 - slo:objective:ratio)", "6h {{slo}}"), q("slo:sli_error:ratio_rate30m / on (slo) (1 - slo:objective:ratio)", "30m {{slo}}"), q("slo:sli_error:ratio_rate3d / on (slo) (1 - slo:objective:ratio)", "3d {{slo}}")], w=12),
+    ]),
+    ("Invariant and alerting pipeline", [
+        panel("Canary: acknowledged events lost / verified (10 m)", [q("sum(increase(ep_canary_lost_total[10m]))", "lost (pages)"), q("sum(increase(ep_canary_verified_total[10m]))", "verified")], w=8,
+              desc="tools/canary: one traced event every 5 s, each acknowledged one looked up in ClickHouse (AcknowledgedEventLost)."),
+        panel("Canary: acknowledged -> visible in ClickHouse p99", [q(pq(0.99, "ep_canary_visibility_seconds", ""), "p99")], unit="s", w=8),
+        panel("Deadman: seconds since the last Watchdog heartbeat", [q("max(ep_deadman_last_heartbeat_age_seconds)", "age")], unit="s", w=8,
+              desc="Alarms above 180 s (docs/runbooks/watchdog.md): the alerting pipeline itself is down."),
     ]),
 ])
 

@@ -100,4 +100,19 @@ if [ "${WEBHOOK_SIM:-1}" != 0 ] && [ "${NODE_ENV:-}" != production ]; then
   echo $! >"$RUN/webhook-sim.pid"
   for i in $(seq 1 30); do curl -sf localhost:8090/_health >/dev/null && break; [ "$i" = 30 ] && echo "webhook-sim not up after 30 s, see $RUN/webhook-sim.log"; sleep 1; done
 fi
+# S7-F9 (steps 4a / 4b): the canary (one traced event every 5 s for the reserved tenant __canary, each acknowledged one
+# checked in ClickHouse: AcknowledgedEventLost) when ingest-api knows a "<key>:__canary" API key, and the deadman checker
+# of the alerting pipeline (Alertmanager's Watchdog -> :8121; silence -> webhook-sim /alerts/deadman). tools/canary.
+canary_key=$(grep -E '^API_KEYS=' services/ingest-api/.env 2>/dev/null | sed 's/^API_KEYS=//; s/["'"'"']//g' | tr ',' '\n' | awk -F: '$2 == "__canary" { print $1; exit }')
+if [ -n "$canary_key" ]; then
+  echo "[+] canary (:8120)"
+  reader_pw=$(grep -E '^CLICKHOUSE_READER_PASSWORD=' infra/compose/.env | cut -d= -f2-)
+  (cd tools/canary && CANARY_API_KEY="$canary_key" CLICKHOUSE_PASSWORD="$reader_pw" exec node src/main.ts) >"$RUN/canary.log" 2>&1 &
+  echo $! >"$RUN/canary.pid"
+else
+  echo "[skip] canary: no <key>:__canary in the API_KEYS of services/ingest-api/.env (see its .env.example)"
+fi
+echo "[+] deadman (:8121)"
+(cd tools/canary && MODE=deadman DEADMAN_ALERT_URL=http://localhost:8090/alerts/deadman exec node src/main.ts) >"$RUN/deadman.log" 2>&1 &
+echo $! >"$RUN/deadman.pid"
 echo "pipeline up. logs: $RUN/*.log   lag: scripts/lag.sh   audit: make audit   stop: make down"

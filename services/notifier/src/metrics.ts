@@ -8,6 +8,7 @@ export class NotifierMetrics {
   readonly attempts: Counter<string>;
   readonly duration: Histogram<string>;
   readonly latency: Histogram<string>;
+  readonly firstAttemptDelay: Histogram<string>;
   readonly duplicates: Counter<string>;
   readonly inflight: Gauge<string>;
   readonly results: Counter<string>;
@@ -33,6 +34,9 @@ export class NotifierMetrics {
     collectDefaultMetrics({ register: this.registry });
     this.attempts = new Counter({ name: 'ep_notifier_attempts_total', help: 'Webhook delivery attempts by endpoint and outcome: success | transient | permanent.', labelNames: ['endpoint', 'outcome'], registers });
     this.duration = new Histogram({ name: 'ep_notifier_delivery_duration_seconds', help: 'One HTTP attempt, request to response (or error).', labelNames: ['endpoint'], buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 15], registers });
+    // S7-F9 (step 4a): the notification-delivery SLI. Per action, once: its first attempt (attempt 1) started this long
+    // after the transition (the action's created_at). No endpoint label: the SLO is about the platform, not a receiver.
+    this.firstAttemptDelay = new Histogram({ name: 'ep_notifier_first_attempt_delay_seconds', help: 'From the transition (action created_at) to the start of its first webhook attempt; the notification-delivery SLI (good = within 60 s).', buckets: [0.5, 1, 2, 5, 10, 20, 30, 45, 60, 90, 120, 300, 600], registers });
     this.latency = new Histogram({ name: 'ep_notifier_delivery_latency_seconds', help: 'From the created_at of the action (the transition) to the 2xx: "condition met to webhook received".', buckets: [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120, 300], registers });
     this.duplicates = new Counter({ name: 'ep_notifier_duplicates_suppressed_total', help: 'actions.pending messages whose action was delivered already (action_log): skipped.', registers });
     this.inflight = new Gauge({ name: 'ep_notifier_inflight', help: 'HTTP attempts in flight, by endpoint.', labelNames: ['endpoint'], registers });

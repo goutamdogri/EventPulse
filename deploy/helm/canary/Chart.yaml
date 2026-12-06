@@ -1,0 +1,10 @@
+apiVersion: v2
+name: canary
+description: "EventPulse canary (MODE=canary: acknowledged-event loss) and deadman checker (MODE=deadman: the alerting pipeline's heartbeat), tools/canary (Stage 7 steps 4a / 4b)"
+type: application
+version: 0.1.0
+appVersion: "stage-7"
+dependencies:
+  - name: ep-service
+    version: 0.1.0
+    repository: file://../ep-service

@@ -303,10 +303,10 @@ pgbouncer-admin: ## PgBouncer admin console (:6432/pgbouncer): make pgbouncer-ad
 	docker exec -it ep-pgbouncer sh -c 'PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1 -p 6432 -U "$$POSTGRES_USER" pgbouncer $(if $(ARGS),-c "$(ARGS)")'
 pgbouncer-pools: ## PgBouncer pools at a glance: clients active/waiting, server connections per database
 	@docker exec ep-pgbouncer sh -c 'PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1 -p 6432 -U "$$POSTGRES_USER" pgbouncer -c "SHOW POOLS"'
-prom-rules-check: ## promtool check rules on infra/compose/prometheus/rules (inside the Prometheus container)
+prom-rules-check: ## promtool check rules on deploy/observability/rules (inside the Prometheus container)
 	docker exec ep-prometheus sh -c 'promtool check rules /etc/prometheus/rules/*.yml'
-prom-rules-test: ## promtool unit tests of the alert and recording rules (infra/compose/prometheus/tests/*.test.yml)
-	docker run --rm -v "$(CURDIR)/infra/compose/prometheus:/w:ro" --entrypoint promtool prom/prometheus:v3.15.0 test rules $$(cd infra/compose/prometheus && ls tests/*.test.yml | sed 's|^|/w/|')
+prom-rules-test: ## promtool unit tests of the alert and recording rules (deploy/observability/tests/*.test.yml; one source for compose and k8s)
+	docker run --rm -v "$(CURDIR)/deploy/observability:/w:ro" --entrypoint promtool prom/prometheus:v3.15.0 test rules $$(cd deploy/observability && ls tests/*.test.yml | sed 's|^|/w/|')
 partition-maint-test-int: ## partition-maint integration tests (S6-F1): create ahead, retention, safety, DEFAULT repair, lock_timeout, on throw-away tables of the test database
 	pnpm --filter @eventpulse/partition-maint build >/dev/null
 	pnpm --filter @eventpulse/partition-maint test:integration
@@ -370,6 +370,18 @@ observability-int: ## S7-F8: standard metrics, cardinality guard, JSON logs, tra
 	pnpm --filter @eventpulse/observability-tests test:int
 dashboards: ## S7-F8: regenerate the Stage 7 Grafana dashboards (deploy/observability/dashboards/stage-7/*.json; Grafana reloads them in 30 s)
 	python3 deploy/observability/dashboards/stage-7/generate.py
+
+# S7 steps 4a / 4b (S7-F9): SLOs, burn-rate alerts, alert routing, runbooks
+.PHONY: slo-gen slo-check alertmanager-test alerting-int
+slo-gen: ## S7-F9: deploy/observability/slo.yaml -> rules/slo.generated.yml + the tables of docs/slo.md and docs/alerts.md
+	node tools/slo-gen/src/cli.ts generate
+slo-check: ## S7-F9 (CI): generated files up to date; every page has a runbook with the required sections; promtool tests
+	node tools/slo-gen/src/cli.ts check
+	$(MAKE) prom-rules-test
+alertmanager-test: ## S7-F9: amtool check-config + routes (page -> pager, ticket -> tickets, Watchdog -> deadman, info -> nowhere)
+	scripts/alertmanager-test.sh
+alerting-int: ## S7-F9 live (needs make up): SLIs with data, canary, a burn-rate page end to end (test profile), inhibition, deadman
+	pnpm --filter @eventpulse/observability-tests exec vitest run --config ./vitest.config.int.ts test/alerting.int-spec.ts
 
 # S7 steps 3a / 3b (S7-F2): the whole system on Kubernetes (local k3d). Not at the same time as make up (RAM budget).
 .PHONY: k8s-cluster-up k8s-up k8s-down k8s-status k8s-secrets k8s-smoke k8s-validate k8s-data-health k8s-pg-failover k8s-pg-failover-drill k8s-diff

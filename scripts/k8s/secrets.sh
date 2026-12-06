@@ -9,8 +9,9 @@
 #                                       (PgBouncer), DIRECTORY_URL_DIRECT (pg-directory), SHARD_URLS (s1..s4, direct),
 #                                       POSTGRES_USER, POSTGRES_PASSWORD
 #                     ep-clickhouse     (copy of ep-data's)
-#                     ep-app            API_KEYS (key:tenant,...: smoke, demo, __probe), ADMIN_API_KEY, WEBHOOK_SECRET_KEY,
-#                                       CURSOR_SECRET, PROBE_API_KEY, MIGRATOR_ADMIN_KEY, SMOKE_API_KEY
+#                     ep-app            API_KEYS (key:tenant,...: smoke, demo, __probe, __canary), ADMIN_API_KEY,
+#                                       WEBHOOK_SECRET_KEY, CURSOR_SECRET, PROBE_API_KEY, MIGRATOR_ADMIN_KEY, SMOKE_API_KEY,
+#                                       CANARY_API_KEY
 #   ep-observability  ep-grafana-admin  admin-user, admin-password
 #
 # Idempotent: an existing Secret is kept (the databases were initialised with its passwords); the derived ones are
@@ -71,15 +72,16 @@ put ep-app ep-clickhouse <<<"${ch_env%$'\n'}"
 log "ep-clickhouse (ep-app): written (copy of $DATA_NS)"
 
 if exists ep-app ep-app; then log "ep-app: kept"; else
-  smoke="ep_smoke_$(rnd 16)"; probe="ep_probe_$(rnd 16)"; demo="ep_demo_$(rnd 16)"
-  put ep-app ep-app <<<"API_KEYS=$smoke:smoke,$demo:demo,$probe:__probe
+  smoke="ep_smoke_$(rnd 16)"; probe="ep_probe_$(rnd 16)"; demo="ep_demo_$(rnd 16)"; canary="ep_canary_$(rnd 16)"
+  put ep-app ep-app <<<"API_KEYS=$smoke:smoke,$demo:demo,$probe:__probe,$canary:__canary
 SMOKE_API_KEY=$smoke
 PROBE_API_KEY=$probe
+CANARY_API_KEY=$canary
 ADMIN_API_KEY=$(rnd)
 WEBHOOK_SECRET_KEY=$(rnd 32)
 CURSOR_SECRET=$(rnd)
 MIGRATOR_ADMIN_KEY=$(rnd)"
-  log "ep-app: created (tenants smoke, demo, __probe)"
+  log "ep-app: created (tenants smoke, demo, __probe, __canary)"
 fi
 
 if exists ep-observability ep-grafana-admin; then log "ep-grafana-admin: kept"; else

@@ -4,6 +4,9 @@
 # Step 8: every skew rule groups by `env`: only the integration tests' scrape job sets it (env="test"), so test
 # processes routing with directory_test never mix with the dev processes in one ratio.
 # Check: make prom-rules-check (syntax), make prom-rules-test (promtool unit tests in ../tests/).
+# Stage 7 step 4b (S7-F9): severities are page | ticket | info. Only symptoms page: CoreSplitBrain (two primaries
+# accepting writes: data diverges) is the one page here; every former "warning" is a ticket (a cause, no user
+# impact by itself), "info" stays dashboard-only. Why each: docs/alerts.md.
 groups:
   # Step 2a (S6-F2): the core pair "postgres" / "postgres-replica". Metrics from postgres_exporter
   # (infra/compose/postgres/exporter-queries.yaml + built-in collectors) on both nodes, whichever is the primary.
@@ -24,7 +27,7 @@ groups:
       - alert: ReplicaLagHigh
         expr: ep:pg_replica_lag_seconds > 5
         for: 2m
-        labels: {severity: warning}
+        labels: {severity: ticket}
         annotations:
           summary: "Core replica {{ $labels.server }} is {{ $value | humanize }}s behind the primary"
           description: "Tolerant reads above REPLICA_MAX_LAG_MS go to the primary (step 2b). Causes: write burst, long replica query blocking replay, slow disk."
@@ -32,7 +35,7 @@ groups:
       - alert: ReplicaNotStreaming
         expr: (sum(ep_pg_replication_streaming{state="streaming"}) or vector(0)) < 1
         for: 1m
-        labels: {severity: warning}
+        labels: {severity: ticket}
         annotations:
           summary: "No standby is streaming from the core primary"
           description: "The replica is down, disconnected or fenced, or a failover left no replica (scripts/pg-failover.sh rebuild-replica)."
@@ -40,7 +43,7 @@ groups:
       - alert: ReplicationSlotWalRetainedHigh
         expr: max by (slot_name) (pg_replication_slots_pg_wal_lsn_diff) > 1073741824
         for: 5m
-        labels: {severity: warning}
+        labels: {severity: ticket}
         annotations:
           summary: "Slot {{ $labels.slot_name }} retains {{ $value | humanize1024 }}B of WAL"
           description: "The standby of this slot is gone or far behind; at max_slot_wal_keep_size (4 GB) the slot is invalidated and the standby needs a rebuild."
@@ -48,7 +51,7 @@ groups:
       - alert: ReplicationHeartbeatStale
         expr: min(ep_pg_heartbeat_age_seconds{role="primary", server=~"postgres(-replica)?:5432"}) > 30
         for: 2m
-        labels: {severity: warning}
+        labels: {severity: ticket}
         annotations:
           summary: "Nobody writes the replication heartbeat ({{ $value | humanize }}s old on the primary)"
           description: "admin-api (HEARTBEAT_INTERVAL_MS) is down: the read routers' lag probes see growing staleness and send tolerant reads to the primary."
@@ -56,11 +59,11 @@ groups:
       - alert: CoreSplitBrain
         expr: count(ep_pg_replica_in_recovery{server=~"postgres(-replica)?:5432"} == 0) > 1
         for: 0m
-        labels: {severity: critical}
+        labels: {severity: page}
         annotations:
           summary: "Both core nodes accept writes"
           description: "A returning old primary was started without fencing. Stop the one that is not core_primary in pg-directory NOW."
-          runbook_url: docs/runbooks/failover.md#split-brain
+          runbook_url: https://github.com/goutamdogri/EventPulse/blob/main/docs/runbooks/core-split-brain.md
 
   # Step 3b (S6-F1): partition-maint (services/partition-maint, job eventpulse-partition-maint).
   - name: stage-6-partitions
@@ -68,7 +71,7 @@ groups:
       - alert: PartitionCoverageLow
         expr: min by (db, table) (ep_partition_future_coverage_seconds) < 2 * 86400
         for: 10m
-        labels: {severity: warning}
+        labels: {severity: ticket}
         annotations:
           summary: "{{ $labels.db }}/{{ $labels.table }}: partitions exist only {{ $value | humanizeDuration }} ahead"
           description: "partition-maint is not creating partitions ahead (down, failing, or blocked by lock timeouts). Writes beyond the last partition go to the DEFAULT partition."
@@ -76,7 +79,7 @@ groups:
       - alert: PartitionDefaultHasRows
         expr: max by (db, table) (ep_partition_default_rows) > 0
         for: 30m
-        labels: {severity: warning}
+        labels: {severity: ticket}
         annotations:
           summary: "{{ $labels.db }}/{{ $labels.table }}: {{ $value }} rows in the DEFAULT partition"
           description: "A period had no partition when its rows arrived and the passes since have not moved them out (DEFAULT repair failing)."
@@ -84,7 +87,7 @@ groups:
       - alert: PartitionMaintStale
         expr: time() - max by (db) (ep_partition_maint_last_success_timestamp) > 3600
         for: 5m
-        labels: {severity: warning}
+        labels: {severity: ticket}
         annotations:
           summary: "partition-maint: no successful pass on {{ $labels.db }} for {{ $value | humanizeDuration }}"
           description: "Every pass on this database ends with an error (see /debug/stats last[].tables[].errors)."
@@ -92,7 +95,7 @@ groups:
       - alert: PartitionMaintDown
         expr: (max(up{job="eventpulse-partition-maint"}) or vector(0)) < 1
         for: 15m
-        labels: {severity: warning}
+        labels: {severity: ticket}
         annotations:
           summary: "partition-maint is not running"
           description: "Nothing creates partitions ahead or drops expired ones; the outbox keeps growing (its row-level retention is off since step 3b)."
@@ -100,7 +103,7 @@ groups:
       - alert: PartitionCountHigh
         expr: max by (db, table) (ep_partition_count) > 500
         for: 1h
-        labels: {severity: warning}
+        labels: {severity: ticket}
         annotations:
           summary: "{{ $labels.db }}/{{ $labels.table }} has {{ $value }} partitions"
           description: "Planning time and memory grow with the partition count: retention is not dropping, or the granularity is too fine."
@@ -120,7 +123,7 @@ groups:
       - alert: RedisRingNodeDown
         expr: redis_up{job="redis-ring"} == 0
         for: 1m
-        labels: {severity: warning}
+        labels: {severity: ticket}
         annotations:
           summary: "Redis ring node {{ $labels.instance }} is down"
           description: "Only the tenants (limiter) or keys (cache) this node owns are affected: their limiter decisions follow LIMITER_FAILURE_POLICY on that node's breaker, their cache reads go to the origin."
@@ -128,7 +131,7 @@ groups:
       - alert: RingMembershipSkew
         expr: ep:ring_epoch_skew > 0
         for: 5m
-        labels: {severity: warning}
+        labels: {severity: ticket}
         annotations:
           summary: "ring {{ $labels.ring }}: processes route with different membership epochs"
           description: "A process has not applied the latest membership for 5 minutes (RING_POLL_MS is seconds): it writes moved keys to their old owner. Check its log for 'membership from ... not applied'."
@@ -136,7 +139,7 @@ groups:
       - alert: RingMembershipConflict
         expr: sum by (ring) (increase(ep_ring_membership_changes_total{result="conflict"}[10m])) > 0
         for: 0m
-        labels: {severity: warning}
+        labels: {severity: ticket}
         annotations:
           summary: "ring {{ $labels.ring }}: a membership changed without an epoch bump"
           description: "Same epoch, different fingerprint: the processes ignore it and keep routing with what they have. Make every change with shard-migrator ring (epoch + 1)."
@@ -156,7 +159,7 @@ groups:
       - alert: ShardMapStale
         expr: max by (job, instance, service) (ep_shard_map_age_seconds) > 60
         for: 2m
-        labels: {severity: warning}
+        labels: {severity: ticket}
         annotations:
           summary: "{{ $labels.job }} {{ $labels.instance }}: shard map not confirmed by the directory for {{ $value | humanizeDuration }}"
           description: "The directory is unreachable from this process: placed tenants keep routing from the cached map, new tenants cannot be created (503 directory_unavailable) and map changes are not seen."
@@ -178,7 +181,7 @@ groups:
       - alert: MigrationStuck
         expr: max by (migration, tenant, state) (ep_migration_state{state=~"PLANNED|COPYING|VERIFYING|CUTOVER|ABORTING"}) == 1
         for: 30m
-        labels: {severity: warning}
+        labels: {severity: ticket}
         annotations:
           summary: "migration {{ $labels.migration }} ({{ $labels.tenant }}) has been {{ $labels.state }} for 30 minutes"
           description: "A handler keeps failing (error in GET /migrations/:id, ep_migration_handler_errors_total) or the copy is throttled hard (MIGRATION_ROWS_PER_S). DUAL_WRITE and CLEANUP may legitimately last longer (held, safety period)."
@@ -186,7 +189,7 @@ groups:
       - alert: MigrationVerificationMismatch
         expr: sum(increase(ep_migration_verify_total{result="mismatch"}[15m])) > 0
         for: 0m
-        labels: {severity: warning}
+        labels: {severity: ticket}
         annotations:
           summary: "a tenant migration found rows that differ between source and target"
           description: "Not explained by pending changes: the migration went back to DUAL_WRITE and aborts after VERIFY_MAX_RETRIES. The differing keys are in the migration's error / last_verify."
@@ -202,7 +205,7 @@ groups:
       - alert: MigrationCutoverBackingOff
         expr: sum(increase(ep_migration_cutover_total{result=~"freeze_exceeded|final_mismatch"}[30m])) >= 2
         for: 0m
-        labels: {severity: warning}
+        labels: {severity: ticket}
         annotations:
           summary: "{{ $value }} cutovers backed off in 30 minutes"
           description: "The freeze exceeded CUTOVER_MAX_FREEZE_MS or the final verification differed: the migration returns to DUAL_WRITE and aborts after VERIFY_MAX_RETRIES."
@@ -211,7 +214,7 @@ groups:
       - alert: RebalancePlanPaused
         expr: max by (plan, reason) (ep_rebalance_paused) == 1
         for: 10m
-        labels: {severity: warning}
+        labels: {severity: ticket}
         annotations:
           summary: "rebalance plan {{ $labels.plan }} has been paused for 10 minutes ({{ $labels.reason }})"
           description: "No more tenants are released; the ones moving finished. guard:<name> = that guard rail was over its bound before the next batch (GET /rebalancer shows the values). Resume once it is back: shard-migrator rebalance resume --plan {{ $labels.plan }}."
@@ -219,7 +222,7 @@ groups:
       - alert: FencedWritesAfterCutover
         expr: sum by (job, shard) (increase(ep_fenced_writes_total{reason="moved"}[10m])) > 20
         for: 10m
-        labels: {severity: warning}
+        labels: {severity: ticket}
         annotations:
           summary: "{{ $labels.job }} keeps hitting the moved fence on {{ $labels.shard }}"
           description: "Its shard map does not learn the move (event and poll both failing?): every write pays a failed attempt and a refresh. Compare ep_shard_map_epoch across services."
@@ -287,7 +290,7 @@ groups:
             and on (env, topic) (ep:kafka_partition_bytes:skew > 2)
             and on (env, topic) (sum by (env, topic) (ep:kafka_partition_bytes:rate5m) > 1024)
         for: 10m
-        labels: {severity: warning}
+        labels: {severity: ticket}
         annotations:
           summary: "{{ $labels.topic }} partition {{ $labels.partition }} gets {{ $value | humanize1024 }}B/s, over 2x the topic's average"
           description: "One key (a tenant, with KAFKA_KEY_MODE=tenant) sends more than its share: that partition and the processor lane that owns it fall behind first. Find the tenant (ep_ratelimit_requests_total by tenant) and salt it (PUT /v1/admin/tenants/:id/salting) if the detector has not."
@@ -297,7 +300,7 @@ groups:
           (ep:kafka_partition_lag:skew > 5)
             and on (env, topic, consumergroup) (max by (env, topic, consumergroup) (kafka_consumergroup_lag) > 1000)
         for: 10m
-        labels: {severity: warning}
+        labels: {severity: ticket}
         annotations:
           summary: "{{ $labels.consumergroup }} on {{ $labels.topic }}: the most lagging partition is {{ $value | humanize }}x the average"
           description: "Lag concentrated on a few partitions: a hot key, or one slow consumer instance owning them. Compare with KafkaPartitionSkewHigh and the per-partition lag panel."
@@ -308,7 +311,7 @@ groups:
             and on (env) (ep:shard_load:skew > 1.5)
             and on (env) (sum by (env) (ep:shard_load:rate5m) > 1)
         for: 15m
-        labels: {severity: warning}
+        labels: {severity: ticket}
         annotations:
           summary: "shard {{ $labels.shard }} takes {{ $value | humanize }} routings/s, over 1.5x the shards' average"
           description: "Tenant traffic is uneven across shards. If tenants per shard are even too (ShardKeyBalancedLoadImbalanced), one or a few heavy tenants are the cause: move them (tenant-migrator) rather than adding a shard."
@@ -320,7 +323,7 @@ groups:
             and on (env) (ep:shard_tenants:skew < 1.2)
             and on (env) (sum by (env) (ep:shard_load:rate5m) > 1)
         for: 15m
-        labels: {severity: warning}
+        labels: {severity: ticket}
         annotations:
           summary: "shard {{ $labels.shard }} is hot while tenants per shard are even"
           description: "Placement balances tenant counts, not load (the S11 signature): a few heavy tenants make a shard hot. Rebalancing by count does not help; move the heavy tenants."
@@ -331,7 +334,7 @@ groups:
             and on (env, ring) (ep:ring_node_ops:skew > 2)
             and on (env, ring) (sum by (env, ring) (ep:ring_node_ops:rate5m) > 10)
         for: 15m
-        labels: {severity: warning}
+        labels: {severity: ticket}
         annotations:
           summary: "ring {{ $labels.ring }}: node {{ $labels.node }} runs {{ $value | humanize }} commands/s, over 2x the ring's average"
           description: "A hot tenant ({tenant} hash tag: all its limiter keys on one node) or uneven ownership (ep_ring_ownership_ratio, vnodes per weight). Keys per node (ep:ring_node_keys:skew) tell the two apart."
@@ -339,7 +342,7 @@ groups:
       - alert: RouterEpochSkew
         expr: ep:router_epoch_skew > 0
         for: 2m
-        labels: {severity: warning}
+        labels: {severity: ticket}
         annotations:
           summary: "shard routers disagree on the map epoch for 2 minutes"
           description: "A router missed config.changed kind=shard_map AND its poll (SHARD_MAP_POLL_MS) is failing: it routes with an older map. Stale routers hit the moved fence (FencedWritesAfterCutover) on every write of a moved tenant."

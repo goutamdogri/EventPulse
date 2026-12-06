@@ -7,5 +7,5 @@ dashboards:
   folder: Stage 7
 rules:
   enabled: true
-  # infra/compose/prometheus/rules/<file>: the ones that apply in the cluster (stage-6 rules watch the compose shards)
-  files: [stage-7.yml]
+  # deploy/observability/rules/*.yml, all of them (one source for compose and Kubernetes); a file name here is skipped
+  exclude: []

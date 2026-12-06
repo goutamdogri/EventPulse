@@ -1,7 +1,7 @@
 {
   "uid": "ep-s7-slo",
   "title": "EventPulse / SLOs (Stage 7)",
-  "description": "Each SLO's SLI, error budget remaining and burn rates per window (step 4a: deploy/observability/slo.yaml). Skeleton until step 4a.",
+  "description": "The SLOs of deploy/observability/slo.yaml (step 4a): SLI, error budget remaining, burn rate per alert window (docs/slo.md), and the invariant (the canary) and the alerting pipeline's heartbeat (the deadman).",
   "tags": [
     "eventpulse",
     "stage-7"
@@ -50,8 +50,8 @@
     },
     {
       "type": "timeseries",
-      "title": "SLI (good / valid) per SLO",
-      "description": "[no data until: step-4a]",
+      "title": "SLI (good / valid) over 30 d",
+      "description": "",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -78,7 +78,7 @@
             "uid": "prometheus"
           },
           "refId": "A",
-          "expr": "slo:sli:ratio_rate30d",
+          "expr": "1 - slo:sli_error:ratio_rate30d",
           "legendFormat": "{{slo}}"
         }
       ],
@@ -94,15 +94,12 @@
         "tooltip": {
           "mode": "multi"
         }
-      },
-      "ep": {
-        "expect": "step-4a"
       }
     },
     {
       "type": "timeseries",
-      "title": "Error budget remaining",
-      "description": "[no data until: step-4a]",
+      "title": "Error budget remaining (30 d)",
+      "description": "1 = untouched, 0 = spent, below 0 = the SLO is missed (error budget policy: docs/slo.md).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -145,14 +142,11 @@
         "tooltip": {
           "mode": "multi"
         }
-      },
-      "ep": {
-        "expect": "step-4a"
       }
     },
     {
       "type": "row",
-      "title": "Burn rates",
+      "title": "Burn rates (x the budget rate)",
       "id": 4,
       "collapsed": false,
       "gridPos": {
@@ -165,8 +159,8 @@
     },
     {
       "type": "timeseries",
-      "title": "Burn rate 1h / 5m (page at 14.4)",
-      "description": "[no data until: step-4a]",
+      "title": "1 h and 5 m: page above 14.4 on both",
+      "description": "",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -191,7 +185,7 @@
             "uid": "prometheus"
           },
           "refId": "A",
-          "expr": "slo:burn_rate:1h",
+          "expr": "slo:sli_error:ratio_rate1h / on (slo) (1 - slo:objective:ratio)",
           "legendFormat": "1h {{slo}}"
         },
         {
@@ -200,7 +194,7 @@
             "uid": "prometheus"
           },
           "refId": "B",
-          "expr": "slo:burn_rate:5m",
+          "expr": "slo:sli_error:ratio_rate5m / on (slo) (1 - slo:objective:ratio)",
           "legendFormat": "5m {{slo}}"
         }
       ],
@@ -216,15 +210,12 @@
         "tooltip": {
           "mode": "multi"
         }
-      },
-      "ep": {
-        "expect": "step-4a"
       }
     },
     {
       "type": "timeseries",
-      "title": "Burn rate 6h / 30m (page at 6), 3d (ticket at 1)",
-      "description": "[no data until: step-4a]",
+      "title": "6 h and 30 m: page above 6; 3 d: ticket above 1",
+      "description": "",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -249,7 +240,7 @@
             "uid": "prometheus"
           },
           "refId": "A",
-          "expr": "slo:burn_rate:6h",
+          "expr": "slo:sli_error:ratio_rate6h / on (slo) (1 - slo:objective:ratio)",
           "legendFormat": "6h {{slo}}"
         },
         {
@@ -258,7 +249,16 @@
             "uid": "prometheus"
           },
           "refId": "B",
-          "expr": "slo:burn_rate:3d",
+          "expr": "slo:sli_error:ratio_rate30m / on (slo) (1 - slo:objective:ratio)",
+          "legendFormat": "30m {{slo}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "C",
+          "expr": "slo:sli_error:ratio_rate3d / on (slo) (1 - slo:objective:ratio)",
           "legendFormat": "3d {{slo}}"
         }
       ],
@@ -274,9 +274,166 @@
         "tooltip": {
           "mode": "multi"
         }
+      }
+    },
+    {
+      "type": "row",
+      "title": "Invariant and alerting pipeline",
+      "id": 7,
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 18
       },
-      "ep": {
-        "expect": "step-4a"
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Canary: acknowledged events lost / verified (10 m)",
+      "description": "tools/canary: one traced event every 5 s, each acknowledged one looked up in ClickHouse (AcknowledgedEventLost).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 8,
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 19
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum(increase(ep_canary_lost_total[10m]))",
+          "legendFormat": "lost (pages)"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "sum(increase(ep_canary_verified_total[10m]))",
+          "legendFormat": "verified"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Canary: acknowledged -> visible in ClickHouse p99",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 9,
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 19
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(ep_canary_visibility_seconds_bucket[1m])))",
+          "legendFormat": "p99"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Deadman: seconds since the last Watchdog heartbeat",
+      "description": "Alarms above 180 s (docs/runbooks/watchdog.md): the alerting pipeline itself is down.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "id": 10,
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 19
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "max(ep_deadman_last_heartbeat_age_seconds)",
+          "legendFormat": "age"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
       }
     }
   ]

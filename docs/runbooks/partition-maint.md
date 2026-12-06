@@ -94,3 +94,15 @@ also clears `detached_table_in_the_way` for its period).
 
 `PartitionCountHigh` (> 500 on one table). Planning time and memory grow with the partition count. Either retention is
 not dropping (see above) or a spec is too fine (`PARTITION_MAINT_SPECS`): days for a table that should be monthly.
+
+## On Kubernetes (Stage 7)
+
+The `make` targets above talk to the compose host ports. Against the k3d cluster (or the cloud, with its context) the
+same checks are:
+
+| Compose | Kubernetes |
+| --- | --- |
+| make partition-maint-run | `kubectl --context k3d-eventpulse -n ep-app port-forward deploy/partition-maint 8110` then `curl -XPOST localhost:8110/debug/run` |
+| make migrate / migrate-shards | the `ep-jobs` hooks run them on every `helmfile apply` (`make k8s-up`) |
+
+Logs of any service: `kubectl --context k3d-eventpulse -n ep-app logs deploy/<service> --tail 200`, or Loki `{service="<service>"}` in Grafana.

@@ -42,7 +42,7 @@ Migrations come in three sets (`tools/pg-migrate`, `make migrate-all`, `make mig
 
 Services connect through PgBouncer (`DATABASE_URL=...:6432/<db>`); migrations use `DATABASE_URL_DIRECT` (Postgres
 itself). Monitoring: job `pgbouncer` (pgbouncer-exporter :9127), job `postgres-stage6` (`postgres-exporter-stage6` in multi-target mode, `instance` = the database) and job
-`redis-ring` (label `ring` = `limiter` | `cache`). Rule files: `infra/compose/prometheus/rules/*.yml`
+`redis-ring` (label `ring` = `limiter` | `cache`). Rule files: `deploy/observability/rules/*.yml`
 (`make prom-rules-check`). Toxiproxy proxies for every new instance: `make toxiproxy`.
 
 Added later in Stage 6: the services `partition-maint` (:8110, step 3b) and `tenant-migrator` (:8100, steps 6-9: tenant

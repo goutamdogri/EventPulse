@@ -979,13 +979,47 @@ Templates every service uses, all driven by values:
 
 ### 4a.6 Done when
 
-- [ ] `slo.yaml` covers the four SLOs; every SLI metric exists and has data.
-- [ ] Canary runs and its loss alert is unit tested.
-- [ ] Burn-rate rules generated, `promtool` tests pass, one rule source serves compose and k8s.
+- [ ] `slo.yaml` covers the four SLOs; every SLI metric exists and has data. *(Three of four with live data on compose; the notification SLI's metric exists and is unit tested, but compose runs no notifier: its live data is checked on the next k3d run.)*
+- [x] Canary runs and its loss alert is unit tested.
+- [x] Burn-rate rules generated, `promtool` tests pass, one rule source serves compose and k8s.
 
 ### 4a.7 Implementation notes
 
-*(fill in while building)*
+The SLO document is [docs/slo.md](../slo.md); the design summary in [observability.md](../design/observability.md#slos-and-alerting-steps-4a-4b).
+
+- **`deploy/observability/slo.yaml`**: the four SLOs with their SLIs as PromQL selectors (`good`, `total`, optional
+  `total_extra`), target, window, `min_events` (the low-traffic guard), runbook, owner; the alert policy (fast page
+  14.4x 1h/5m, slow page 6x 6h/30m, ticket 1x 3d/6h).
+  - **ingest-latency** counts every response, not only the 202s: the duration histogram has no status code label
+    (adding one multiplies its series); the 4xx are a small, fast minority. Recorded as a blind spot.
+  - **freshness** uses the existing prober histogram `ep_freshness_seconds{path="mv"}` (it already had a 5 s bucket)
+    plus `ep_freshness_probe_timeouts_total{path="mv"}` as bad events, instead of a new `ep_freshness_probes_total`.
+  - **notification-delivery**: new `ep_notifier_first_attempt_delay_seconds` (attempt 1 only, no endpoint label).
+  - Single-service metrics are matched by name, not `service` (compose has no `service` label on them; k8s adds one).
+- **`tools/slo-gen`** (10 unit tests, golden file): recording rules per window, error budget, burn-rate alerts with the
+  guard; the SLO and alert tables of docs/slo.md and the inventory of docs/alerts.md between GENERATED markers; a test
+  profile (`--profile test`: windows / 60, names `slo_test:`, label `profile=test`, so it loads next to production).
+  `make slo-gen`, `make slo-check` (stale files, runbooks, promtool). New dependency `yaml` 2.9.1 (September 2026).
+- **One rule source**: `infra/compose/prometheus/{rules,tests}` moved to `deploy/observability/{rules,tests}`; compose
+  mounts it, the ep-observability chart wraps every file in a PrometheusRule (Files.Glob). Rules use `service` and
+  metric names, so the ServiceMonitor `job` relabeling of the plan was not needed.
+- **Canary** (`tools/canary`, MODE=canary, :8120; 8 unit tests): one traced event every 5 s for the reserved tenant
+  `__canary`, each acknowledged id looked up in ClickHouse (`eventpulse_reader`) until visible; lost after 60 s; a
+  failed lookup decides nothing; bounded pending set. `AcknowledgedEventLost` (page), `CanaryStalled` (ticket). Image
+  `eventpulse/canary`, chart `deploy/helm/canary`; compose: `make up` starts it when ingest-api has a `<key>:__canary`.
+- **Fault injection for the live check**: ingest-api arms `FAULT_ERRORS=api:before-produce=...` (a 500 before the
+  produce, idempotency key released; tested).
+- **promtool** (`deploy/observability/tests/slo.test.yml`, through `ALERTS` so the live-value annotations do not make
+  the cases brittle): steady 0.05% nothing; 20% for 10 m the fast page fires and resolves; 0.7% for 7 h the slow page
+  (and the ticket); 0.15% for 3 d the ticket only; one failed request at night nothing (guard); latency, freshness
+  (timeouts as bad) and delivery each fire and resolve; budget exhausted; canary loss; data-plane pages; the Watchdog.
+  Two of my first expectations were wrong (the 7 h case also raises the ticket; 30% slow for 15 m is under 14.4% of an
+  hour), and the cases were fixed to what the policy says.
+- **Live** (`make alerting-int`, compose, `docs/generated/alerting.json`): SLIs with data (ingest x2, freshness), the
+  canary 0 lost; 100% injected 500s on a second ingest-api (:8001) with the test profile: the fast-burn page reached
+  `/alerts/page` after 47 s and resolved 8 s after the errors stopped. The k3d live run is not done in this step.
+- **SLO dashboard** (`make dashboards`): SLI over 30 d, budget remaining, burn rates per window
+  (`ratio / (1 - slo:objective:ratio)`), canary and deadman panels; the no-data test checks 37 panels, all with data.
 
 ---
 
@@ -1024,13 +1058,39 @@ SLIs and why each is measured where it is, targets, windows, the generated alert
 
 ### 4b.6 Done when
 
-- [ ] Pages and tickets route correctly; the watchdog and deadman work.
-- [ ] Every page has a runbook (CI-enforced); cause-based alerts demoted and documented.
-- [ ] `docs/slo.md` with the error budget policy.
+- [x] Pages and tickets route correctly; the watchdog and deadman work.
+- [x] Every page has a runbook (CI-enforced); cause-based alerts demoted and documented.
+- [x] `docs/slo.md` with the error budget policy.
 
 ### 4b.7 Implementation notes
 
-*(fill in while building)*
+- **Alertmanager** v0.35.0 (kube-prometheus-stack's version) added to compose (:9093); one config,
+  `deploy/observability/alertmanager/config.yml`: page -> `pager`, ticket -> `tickets`, info|none -> nowhere, Watchdog
+  -> `deadman` every minute; group_by alertname+slo, group_wait 30 s, pages repeat every 4 h. Kubernetes reads the same
+  file through helmfile (`values/kube-prometheus-stack-alertmanager.yaml.gotmpl`), only the receiver hosts change.
+  Locally the receivers are webhook-sim paths `/alerts/page`, `/alerts/ticket`, `/alerts/deadman` (not `/_alerts/...`:
+  webhook-sim treats `/_` paths as its control API). No desktop notification script: webhook-sim keeps every
+  notification inspectable (`/_received`), which the live test reads.
+- **Inhibition**: `KafkaBrokersDown` (`max(kafka_brokers) < 2`) and `PostgresCoreDown` (admin-api's replication
+  heartbeat writes attempted, none succeeding: the core primary as the services see it, the same in both
+  environments) page with `cause=data-plane` and hold back the SLO and canary pages. Checked live by posting synthetic
+  alerts to Alertmanager's API: the burn page was `suppressed`, inhibited by 1.
+- **Watchdog and deadman** (`tools/canary` MODE=deadman, :8121, its own Deployment in ep-app): silence of 3 minutes
+  -> an error log line and a POST to `DEADMAN_ALERT_URL`, resolved on the next heartbeat. Live: Alertmanager stopped,
+  the alarm 111 s later (3 min after the last heartbeat), resolved 39 s after the restart.
+- **Severities and demotions**: page | ticket | info | heartbeat (checked). 24 Stage 6 `warning` alerts became
+  tickets, `CoreSplitBrain` (critical) the one Stage 6 page, info unchanged; each with its reason in
+  [docs/alerts.md](../alerts.md) (generated inventory: 48 alerts, 12 pages).
+- **Runbooks**: ingest-availability, ingest-latency, freshness, notification-delivery, acknowledged-event-lost,
+  watchdog, kafka-brokers-down, pg-primary-down, core-split-brain, each with the eight sections; every metric they cite
+  checked against the code (three names corrected while writing). The ten Stage 3-6 runbooks got an "On Kubernetes"
+  table next to their compose commands. `make slo-check` enforces the sections for every page.
+- **amtool** (`make alertmanager-test`): config valid, 10 routing cases (incl. kube-prometheus-stack's own
+  warning/critical, which land in tickets).
+- **Found on the way**: a lifecycle unit test flaked under load (an upper bound on a 20 ms sleep); now a lower bound.
+- **Open**: the ep-observability chart's old `files/rules` symlink (to the moved `infra/compose/prometheus/rules`) must
+  be deleted by hand before `make k8s-validate` passes again (the safety check of this session refuses deletions);
+  the chart already reads the new link `files/alert-rules`.
 
 ---
 

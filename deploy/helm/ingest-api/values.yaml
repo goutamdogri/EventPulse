@@ -29,3 +29,4 @@ networkPolicy:
   fromEnvoy: true
   from:
   - query-api
+  - canary

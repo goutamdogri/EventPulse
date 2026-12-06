@@ -6,13 +6,14 @@ tests:
       - hasDocuments: { count: 8 }
       - equal: { path: metadata.labels.grafana_dashboard, value: "1" }
       - equal: { path: 'metadata.annotations.grafana_folder', value: Stage 7 }
-  - it: the stage-7 rule file becomes a PrometheusRule with its groups
+  - it: every rule file becomes a PrometheusRule with its groups
     template: templates/rules.yaml
     asserts:
-      - isKind: { of: PrometheusRule }
-      - equal: { path: 'spec.groups[0].name', value: stage-7-cardinality }
-  - it: a missing rule file fails the render
+      - containsDocument: { kind: PrometheusRule, apiVersion: monitoring.coreos.com/v1, name: stage-7, any: true }
+      - containsDocument: { kind: PrometheusRule, apiVersion: monitoring.coreos.com/v1, name: slo-generated, any: true }
+  - it: an excluded file is not rendered
     template: templates/rules.yaml
-    set: { rules.files: [nope.yml] }
+    set: { rules.exclude: [stage-6.yml] }
     asserts:
-      - failedTemplate: { errorMessage: rules file nope.yml not found }
+      # three rule files (slo.generated, stage-6, stage-7) minus the excluded one
+      - hasDocuments: { count: 2 }

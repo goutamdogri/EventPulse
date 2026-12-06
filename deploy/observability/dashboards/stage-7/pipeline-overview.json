@@ -525,8 +525,8 @@
     },
     {
       "type": "stat",
-      "title": "SLO status",
-      "description": "[no data until: step-4a] Filled by step 4a (deploy/observability/slo.yaml).",
+      "title": "SLO status: errors over 5 m",
+      "description": "The SLIs of deploy/observability/slo.yaml (recording rules: rules/slo.generated.yml); the SLO dashboard has budgets and burn rates.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -567,9 +567,6 @@
         },
         "colorMode": "value",
         "graphMode": "area"
-      },
-      "ep": {
-        "expect": "step-4a"
       }
     }
   ]

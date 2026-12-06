@@ -30,7 +30,7 @@ tests:
       - eval_time: 4m
         alertname: ReplicaLagHigh
         exp_alerts:
-          - exp_labels: {severity: warning, server: "postgres-replica:5432"}
+          - exp_labels: {severity: ticket, server: "postgres-replica:5432"}
             exp_annotations:
               summary: "Core replica postgres-replica:5432 is 10s behind the primary"
               description: "Tolerant reads above REPLICA_MAX_LAG_MS go to the primary (step 2b). Causes: write burst, long replica query blocking replay, slow disk."
@@ -56,7 +56,7 @@ tests:
       - eval_time: 4m
         alertname: ReplicationHeartbeatStale
         exp_alerts:
-          - exp_labels: {severity: warning}
+          - exp_labels: {severity: ticket}
             exp_annotations:
               summary: "Nobody writes the replication heartbeat (340s old on the primary)"
               description: "admin-api (HEARTBEAT_INTERVAL_MS) is down: the read routers' lag probes see growing staleness and send tolerant reads to the primary."
@@ -65,7 +65,7 @@ tests:
       - eval_time: 2m
         alertname: ReplicaNotStreaming
         exp_alerts:
-          - exp_labels: {severity: warning}
+          - exp_labels: {severity: ticket}
             exp_annotations:
               summary: "No standby is streaming from the core primary"
               description: "The replica is down, disconnected or fenced, or a failover left no replica (scripts/pg-failover.sh rebuild-replica)."
@@ -86,7 +86,7 @@ tests:
       - eval_time: 7m
         alertname: ReplicationSlotWalRetainedHigh
         exp_alerts:
-          - exp_labels: {severity: warning, slot_name: ep_postgres_replica}
+          - exp_labels: {severity: ticket, slot_name: ep_postgres_replica}
             exp_annotations:
               summary: "Slot ep_postgres_replica retains 2GiB of WAL"
               description: "The standby of this slot is gone or far behind; at max_slot_wal_keep_size (4 GB) the slot is invalidated and the standby needs a rebuild."
@@ -97,11 +97,11 @@ tests:
       - eval_time: 3m
         alertname: CoreSplitBrain
         exp_alerts:
-          - exp_labels: {severity: critical}
+          - exp_labels: {severity: page}
             exp_annotations:
               summary: "Both core nodes accept writes"
               description: "A returning old primary was started without fencing. Stop the one that is not core_primary in pg-directory NOW."
-              runbook_url: docs/runbooks/failover.md#split-brain
+              runbook_url: https://github.com/goutamdogri/EventPulse/blob/main/docs/runbooks/core-split-brain.md
 
   # Step 3b: partition-maint alerts.
   - interval: 1m
@@ -124,7 +124,7 @@ tests:
       - eval_time: 11m
         alertname: PartitionCoverageLow
         exp_alerts:
-          - exp_labels: {severity: warning, db: core, table: outbox}
+          - exp_labels: {severity: ticket, db: core, table: outbox}
             exp_annotations:
               summary: "core/outbox: partitions exist only 1d 23h 46m 40s ahead"
               description: "partition-maint is not creating partitions ahead (down, failing, or blocked by lock timeouts). Writes beyond the last partition go to the DEFAULT partition."
@@ -135,7 +135,7 @@ tests:
       - eval_time: 35m
         alertname: PartitionDefaultHasRows
         exp_alerts:
-          - exp_labels: {severity: warning, db: core, table: dlq_meta}
+          - exp_labels: {severity: ticket, db: core, table: dlq_meta}
             exp_annotations:
               summary: "core/dlq_meta: 5 rows in the DEFAULT partition"
               description: "A period had no partition when its rows arrived and the passes since have not moved them out (DEFAULT repair failing)."
@@ -146,7 +146,7 @@ tests:
       - eval_time: 70m
         alertname: PartitionMaintStale
         exp_alerts:
-          - exp_labels: {severity: warning, db: s3}
+          - exp_labels: {severity: ticket, db: s3}
             exp_annotations:
               summary: "partition-maint: no successful pass on s3 for 1h 10m 0s"
               description: "Every pass on this database ends with an error (see /debug/stats last[].tables[].errors)."
@@ -176,7 +176,7 @@ tests:
       - eval_time: 20m
         alertname: PartitionMaintDown
         exp_alerts:
-          - exp_labels: {severity: warning}
+          - exp_labels: {severity: ticket}
             exp_annotations:
               summary: "partition-maint is not running"
               description: "Nothing creates partitions ahead or drops expired ones; the outbox keeps growing (its row-level retention is off since step 3b)."
@@ -203,7 +203,7 @@ tests:
       - eval_time: 4m
         alertname: RedisRingNodeDown
         exp_alerts:
-          - exp_labels: {severity: warning, job: redis-ring, instance: "redis://redis-rl-2:6402"}
+          - exp_labels: {severity: ticket, job: redis-ring, instance: "redis://redis-rl-2:6402"}
             exp_annotations:
               summary: "Redis ring node redis://redis-rl-2:6402 is down"
               description: "Only the tenants (limiter) or keys (cache) this node owns are affected: their limiter decisions follow LIMITER_FAILURE_POLICY on that node's breaker, their cache reads go to the origin."
@@ -214,7 +214,7 @@ tests:
       - eval_time: 7m
         alertname: RingMembershipSkew
         exp_alerts:
-          - exp_labels: {severity: warning, ring: limiter}
+          - exp_labels: {severity: ticket, ring: limiter}
             exp_annotations:
               summary: "ring limiter: processes route with different membership epochs"
               description: "A process has not applied the latest membership for 5 minutes (RING_POLL_MS is seconds): it writes moved keys to their old owner. Check its log for 'membership from ... not applied'."
@@ -225,7 +225,7 @@ tests:
       - eval_time: 4m
         alertname: RingMembershipConflict
         exp_alerts:
-          - exp_labels: {severity: warning, ring: cache}
+          - exp_labels: {severity: ticket, ring: cache}
             exp_annotations:
               summary: "ring cache: a membership changed without an epoch bump"
               description: "Same epoch, different fingerprint: the processes ignore it and keep routing with what they have. Make every change with shard-migrator ring (epoch + 1)."
@@ -257,7 +257,7 @@ tests:
       - eval_time: 5m
         alertname: ShardMapStale
         exp_alerts:
-          - exp_labels: {severity: warning, job: admin-api, instance: a, service: admin-api}
+          - exp_labels: {severity: ticket, job: admin-api, instance: a, service: admin-api}
             exp_annotations:
               summary: "admin-api a: shard map not confirmed by the directory for 4m 30s"
               description: "The directory is unreachable from this process: placed tenants keep routing from the cached map, new tenants cannot be created (503 directory_unavailable) and map changes are not seen."
@@ -269,7 +269,7 @@ tests:
       - eval_time: 4m
         alertname: RouterEpochSkew
         exp_alerts:
-          - exp_labels: {severity: warning}
+          - exp_labels: {severity: ticket}
             exp_annotations:
               summary: "shard routers disagree on the map epoch for 2 minutes"
               description: "A router missed config.changed kind=shard_map AND its poll (SHARD_MAP_POLL_MS) is failing: it routes with an older map. Stale routers hit the moved fence (FencedWritesAfterCutover) on every write of a moved tenant."
@@ -309,7 +309,7 @@ tests:
       - eval_time: 35m
         alertname: MigrationStuck
         exp_alerts:
-          - exp_labels: {severity: warning, migration: m_1, tenant: t1, state: COPYING}
+          - exp_labels: {severity: ticket, migration: m_1, tenant: t1, state: COPYING}
             exp_annotations:
               summary: "migration m_1 (t1) has been COPYING for 30 minutes"
               description: "A handler keeps failing (error in GET /migrations/:id, ep_migration_handler_errors_total) or the copy is throttled hard (MIGRATION_ROWS_PER_S). DUAL_WRITE and CLEANUP may legitimately last longer (held, safety period)."
@@ -320,7 +320,7 @@ tests:
       - eval_time: 4m
         alertname: MigrationVerificationMismatch
         exp_alerts:
-          - exp_labels: {severity: warning}
+          - exp_labels: {severity: ticket}
             exp_annotations:
               summary: "a tenant migration found rows that differ between source and target"
               description: "Not explained by pending changes: the migration went back to DUAL_WRITE and aborts after VERIFY_MAX_RETRIES. The differing keys are in the migration's error / last_verify."
@@ -331,7 +331,7 @@ tests:
       - eval_time: 5m
         alertname: MigrationCutoverBackingOff
         exp_alerts:
-          - exp_labels: {severity: warning}
+          - exp_labels: {severity: ticket}
             exp_annotations:
               summary: "2 cutovers backed off in 30 minutes"
               description: "The freeze exceeded CUTOVER_MAX_FREEZE_MS or the final verification differed: the migration returns to DUAL_WRITE and aborts after VERIFY_MAX_RETRIES."
@@ -347,7 +347,7 @@ tests:
       - eval_time: 25m
         alertname: FencedWritesAfterCutover
         exp_alerts:
-          - exp_labels: {severity: warning, job: admin-api, shard: s2}
+          - exp_labels: {severity: ticket, job: admin-api, shard: s2}
             exp_annotations:
               summary: "admin-api keeps hitting the moved fence on s2"
               description: "Its shard map does not learn the move (event and poll both failing?): every write pays a failed attempt and a refresh. Compare ep_shard_map_epoch across services."
@@ -403,7 +403,7 @@ tests:
       - eval_time: 20m
         alertname: KafkaPartitionSkewHigh
         exp_alerts:
-          - exp_labels: {severity: warning, topic: events.raw, partition: "0"}
+          - exp_labels: {severity: ticket, topic: events.raw, partition: "0"}
             exp_annotations:
               summary: "events.raw partition 0 gets 1000B/s, over 2x the topic's average"
               description: "One key (a tenant, with KAFKA_KEY_MODE=tenant) sends more than its share: that partition and the processor lane that owns it fall behind first. Find the tenant (ep_ratelimit_requests_total by tenant) and salt it (PUT /v1/admin/tenants/:id/salting) if the detector has not."
@@ -456,7 +456,7 @@ tests:
       - eval_time: 12m
         alertname: KafkaPartitionLagSkewHigh
         exp_alerts:
-          - exp_labels: {severity: warning, consumergroup: processor, topic: events.raw}
+          - exp_labels: {severity: ticket, consumergroup: processor, topic: events.raw}
             exp_annotations:
               summary: "processor on events.raw: the most lagging partition is 7.729x the average"
               description: "Lag concentrated on a few partitions: a hot key, or one slow consumer instance owning them. Compare with KafkaPartitionSkewHigh and the per-partition lag panel."
@@ -512,12 +512,12 @@ tests:
       - eval_time: 22m
         alertname: ShardLoadSkewHigh
         exp_alerts:
-          - exp_labels: {severity: warning, shard: s2}
+          - exp_labels: {severity: ticket, shard: s2}
             exp_annotations:
               summary: "shard s2 takes 10 routings/s, over 1.5x the shards' average"
               description: "Tenant traffic is uneven across shards. If tenants per shard are even too (ShardKeyBalancedLoadImbalanced), one or a few heavy tenants are the cause: move them (tenant-migrator) rather than adding a shard."
               runbook_url: docs/runbooks/skew.md#shard-load
-          - exp_labels: {severity: warning, shard: s2, env: b}
+          - exp_labels: {severity: ticket, shard: s2, env: b}
             exp_annotations:
               summary: "shard s2 takes 10 routings/s, over 1.5x the shards' average"
               description: "Tenant traffic is uneven across shards. If tenants per shard are even too (ShardKeyBalancedLoadImbalanced), one or a few heavy tenants are the cause: move them (tenant-migrator) rather than adding a shard."
@@ -525,7 +525,7 @@ tests:
       - eval_time: 22m
         alertname: ShardKeyBalancedLoadImbalanced
         exp_alerts:
-          - exp_labels: {severity: warning, shard: s2}
+          - exp_labels: {severity: ticket, shard: s2}
             exp_annotations:
               summary: "shard s2 is hot while tenants per shard are even"
               description: "Placement balances tenant counts, not load (the S11 signature): a few heavy tenants make a shard hot. Rebalancing by count does not help; move the heavy tenants."
@@ -612,7 +612,7 @@ tests:
       - eval_time: 22m
         alertname: RingNodeSkewHigh
         exp_alerts:
-          - exp_labels: {severity: warning, ring: limiter, node: redis-rl-1}
+          - exp_labels: {severity: ticket, ring: limiter, node: redis-rl-1}
             exp_annotations:
               summary: "ring limiter: node redis-rl-1 runs 100 commands/s, over 2x the ring's average"
               description: "A hot tenant ({tenant} hash tag: all its limiter keys on one node) or uneven ownership (ep_ring_ownership_ratio, vnodes per weight). Keys per node (ep:ring_node_keys:skew) tell the two apart."
@@ -702,7 +702,7 @@ tests:
       - eval_time: 12m
         alertname: RebalancePlanPaused
         exp_alerts:
-          - exp_labels: {severity: warning, plan: rb_1, reason: "guard:ingest_p99_s"}
+          - exp_labels: {severity: ticket, plan: rb_1, reason: "guard:ingest_p99_s"}
             exp_annotations:
               summary: "rebalance plan rb_1 has been paused for 10 minutes (guard:ingest_p99_s)"
               description: "No more tenants are released; the ones moving finished. guard:<name> = that guard rail was over its bound before the next batch (GET /rebalancer shows the values). Resume once it is back: shard-migrator rebalance resume --plan rb_1."

@@ -16,7 +16,7 @@ Tool versions are pinned in the repo-root `mise.toml` (checksums in `mise.lock`)
 | `k3d/` | local cluster config (nodes, registry, port mappings) | 3a |
 | `helm/` | `ep-service` library chart, one chart per service, `ep-jobs`, `ep-data`, `ep-observability`, values per environment | 3a, 3b |
 | `helmfile.yaml.gotmpl` | every release, in order, per environment (`local`, `ci`, `cloud-test`, `demo`) | 3b |
-| `observability/` | `slo.yaml`, alert and recording rules, promtool tests, dashboards, OTel Collector and Alertmanager config | 2b-4b |
+| `observability/` | `slo.yaml` (SLOs), `rules/` (every alert and recording rule, compose and k8s), `tests/` (promtool), `alertmanager/config.yml`, dashboards, the OTel Collector, Tempo, Loki and Alloy configs | 2b-4b |
 | `envoy/` | the Envoy config | 5 |
 | `terraform/` | state bootstrap, modules (network, cluster, nodes, storage, budget, tags), envs (`cloud-test`, `demo`, `account`) | 8a, 8b |
 

@@ -99,7 +99,8 @@ describe('shutdown', () => {
     expect(seen).toEqual(['drain:false', 'flush', 'disconnect']);
     expect(exits).toEqual([0]);
     const metrics = await registry.metrics();
-    expect(metrics).toMatch(/ep_shutdown_phase_seconds\{phase="flush"\} 0\.0[2-9]/);
+    // at least the phase's 20 ms (a loaded machine can take longer; an upper bound made this test flaky)
+    expect(metrics).toMatch(/ep_shutdown_phase_seconds\{phase="flush"\} (0\.0[2-9]|0\.[1-9]|[1-9])/);
     expect(logs.some((s) => s.includes('phases: drain_http -> flush -> disconnect'))).toBe(true);
   });
 

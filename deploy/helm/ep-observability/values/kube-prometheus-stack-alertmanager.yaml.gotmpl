@@ -1,0 +1,9 @@
+# kube-prometheus-stack: the Alertmanager config is deploy/observability/alertmanager/config.yml, the file compose
+# mounts, read here by helmfile; only the receivers change, from the compose host ports to the in-cluster Services
+# (webhook-sim and the deadman checker in ep-app). The stack's own default Watchdog also routes to the deadman.
+{{- $c := readFile "../../../observability/alertmanager/config.yml"
+      | replace "http://host.docker.internal:8090/" "http://webhook-sim.ep-app.svc:8090/"
+      | replace "http://host.docker.internal:8121/" "http://deadman.ep-app.svc:8121/"
+      | fromYaml }}
+alertmanager:
+  config: {{ toJson $c }}
