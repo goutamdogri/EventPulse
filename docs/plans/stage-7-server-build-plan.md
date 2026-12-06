@@ -634,13 +634,56 @@ The full design and the decision table are in [docs/design/observability.md](../
 
 ### 2b.4 Done when
 
-- [ ] One tagged event produces one trace from ingest through Kafka to both sinks and the processor; outbox paths carry context.
-- [ ] Logs and exemplars link to traces in Grafana.
-- [ ] Collector tail sampling configured; overhead measured.
+- [x] One tagged event produces one trace from ingest through Kafka to both sinks and the processor; outbox paths carry context.
+- [x] Logs and exemplars link to traces in Grafana.
+- [x] Collector tail sampling configured; overhead measured.
 
 ### 2b.5 Implementation notes
 
-*(fill in while building)*
+The design is in [docs/design/observability.md](../design/observability.md#traces).
+
+- **`packages/telemetry`** (5 unit tests: sampling, header round trip, produce → consume parentage with the force flag
+  kept across the hop, batch links, `traceBatch`). OpenTelemetry JS pinned to the SDK 2.x line (`sdk-trace-node` 2.12,
+  instrumentations 0.223 / pg 0.76 / ioredis 0.71 / undici 0.33): the newer instrumentation line needs core 3.x, which
+  the 2.x SDK cannot load beside it.
+  - `startTelemetry()` instead of `initTelemetry()`, called by the `register` preload. ESM needs the loader hook
+    registered before the app's imports, so: `make up` uses `node --import`, the image's entrypoint imports
+    `register.js` statically and then the app dynamically, tests use `NODE_OPTIONS`.
+  - The force flag is a propagator (reads `x-ep-trace: 1`) plus a sampler (`ep=force` in tracestate, `ep.force=true`
+    attribute). Express/Nest instrumentation was not added: `HttpMetrics` renames the server span to the route
+    template, which is all it would have given.
+  - Outgoing HTTP / pg / ioredis / undici spans only inside a trace, so pollers make no root spans. ClickHouse calls
+    are `clickhouse.<verb>` with `db.system`; table and rows are not attributes (they are in the query body).
+- **Kafka** spans live in kafka-config's existing `createKafka()` wrappers (no call site changed): `<topic> publish`,
+  `<topic> process` (parent = producer span; the header is rewritten so later readers continue from it), `<topic>
+  batch` (links, max 10), and `traceBatch()` for work on buffered records (sink-clickhouse's `<table> flush`, the
+  `clickhouse.insert` under it). No `kafka.produce batch` span in ingest-api's micro-batcher: each record already
+  carries its own request's context, and its `publish` span is that request's child.
+- **Processor and rule-engine, different from the plan:** each remembers the last sampled context (per tenant and
+  type / per tenant) and continues it, because emission and evaluation run on timers outside the consuming batch. No
+  link list on the aggregate (an extra header per record for little use).
+- **Outbox, different from the plan:** the context travels in the row's existing `headers` jsonb (`enqueue()` adds it;
+  the relay already copied headers). No `trace_context` column, no migration.
+- **Exemplars:** every registry became OpenMetrics (`newRegistry()`, `/metrics` serves its content type); exemplars
+  need it, and flipping per registry would have renamed counters. All counters already ended in `_total`. metrics-lint
+  learned to skip the exemplar part of a line (5th unit test).
+- **Logs** get `trace_id` / `span_id` from the active sampled span (logger's default context provider). A forced trace
+  writes one info line per hop. **Shutdown** flushes spans (`flush_traces` phase, 2 s).
+- **Collector** contrib 0.165 (memory limiter, tail sampling: errors, > 500 ms, `ep.force`, 5%), Tempo 2.10 (72 h).
+  `k8sattributes` is deferred to 3a's values (no Kubernetes API in compose). Collector, Tempo, Loki and Alloy
+  self-metrics are scraped.
+- **Tests** (`tests/observability`, passing):
+  - `[S7-F8.trace-event]`: one forced event → one trace with ingest `POST /v1/events`, `events.raw publish`, both
+    consumers' `process`, `events_raw flush` with links, `clickhouse.insert`, `aggregates.out publish` and the agg
+    sink's `process` (32-44 spans: it varies with how records share batches); its `trace_id` is in 10 Loki lines and a Prometheus exemplar.
+  - `[S7-F8.trace-outbox]`: a rules lane with the preload; aggregates produced with a forced context (so the test does
+    not depend on the running processor's timing) → FIRING → action → relay → notifier → webhook, all in that trace,
+    notifier `process` a child of the relay's `publish`.
+  - `[S7-F8.trace-overhead]`: ingest-api at 300 requests/s, off / 1% / 100%, 3 interleaved rounds: p99 69.7 / 70.7 /
+    70.9 ms (+1.4% / +1.7%). On a laptop p99 is noisy (one off round hit 159 ms; a run during image builds gave
+    110 / 108 / 116 ms), so the bar is 5% of the median plus 1 ms, and p50-p95 are recorded too.
+- `OTEL_SDK_DISABLED`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_TRACES_SAMPLER_ARG` and `DEPLOYMENT_ENVIRONMENT` are in
+  every `CONFIG.md`. The compose apps get `OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317`.
 
 ---
 
@@ -670,13 +713,24 @@ The full design and the decision table are in [docs/design/observability.md](../
 
 ### 2c.3 Done when
 
-- [ ] Logs of every service searchable in Loki, linked to traces.
-- [ ] The dashboards above exist (Envoy, autoscaling and SLO panels are skeletons until their steps), and the no-data test passes.
-- [ ] `docs/design/observability.md`: what is measured where, naming, cardinality rules, sampling, retention.
+- [x] Logs of every service searchable in Loki, linked to traces.
+- [x] The dashboards above exist (Envoy, autoscaling and SLO panels are skeletons until their steps), and the no-data test passes.
+- [x] `docs/design/observability.md`: what is measured where, naming, cardinality rules, sampling, retention.
 
 ### 2c.4 Implementation notes
 
-*(fill in while building)*
+- **Loki** 3.7 (single binary, tsdb v13, filesystem, 72 h) and **Alloy** 1.22. Alloy reads the Docker logs of the
+  `eventpulse-apps` project and, beyond the plan, `.run/*.log`: `make up` runs services on the host, not in Docker.
+  Labels `service`, `level`, `source` only.
+- **Grafana:** Tempo and Loki datasources; Loki `trace_id` derived field → Tempo; Tempo → Loki (trace to logs) and →
+  Prometheus; Prometheus exemplars → Tempo.
+- **Dashboards:** `generate.py` writes 8 JSON files (57 panels) into the "Stage 7" folder; `make dashboards`
+  regenerates them. Panels that cannot have data yet are flagged `"ep": {"expect": reason}` (24: Resources USE is k8s
+  only; Envoy, autoscaling, SLO and deploy markers wait for steps 5, 6b, 4a, 7b; notifier panels need a notifier
+  running). The 5xx ratio uses `or vector(0)` so a clean run is 0, not empty.
+- **No-data test** (`dashboards.int-spec.ts`): 70 s of load instead of 2 minutes (every panel's window is shorter);
+  `$service` / `$group` become `.+`; 29 panels checked, 24 skipped, all with data.
+- **RAM** of the new containers, measured after the tests / limit: collector 66 / 300 MiB, Tempo 130 / 512, Loki 70 / 384, Alloy 47 / 256 (313 MiB in all, about what the k3d budget assumed; recorded in `deployment.md`).
 
 ---
 

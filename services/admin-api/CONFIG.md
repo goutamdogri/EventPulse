@@ -75,4 +75,8 @@ problems (packages/lifecycle `loadConfigOrExit`), not one error at a time.
 | `SERVICE_NAME` | packages/metrics + packages/logger: the service label and log field (default: the service's own name; a canary sets e.g. ingest-api-canary). |
 | `SERVICE_VERSION` | the version label of ep_build_info and the version log field (the image sets it to its tag; default dev). SERVICE_REVISION: the git revision label. |
 | `METRICS_TENANT_LABELS` | packages/metrics: on (default, the local setting) keeps the per-tenant / per-endpoint label values of the Stage 5-6 metrics that have them; off (the cloud values) folds them into __all__. Off needs HOT_RATE_SOURCE=redis for the hot-tenant detector. docs/design/observability.md. |
+| `OTEL_SDK_DISABLED` | packages/telemetry: true turns tracing off entirely (the preload starts nothing). |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | packages/telemetry: the OpenTelemetry collector, OTLP gRPC (default http://localhost:4317; containers: http://otel-collector:4317). |
+| `OTEL_TRACES_SAMPLER_ARG` | packages/telemetry: head sampling ratio of the traces this service starts (default 0.1); a request with x-ep-trace: 1 is always traced, and a sampled parent always continues. The collector then tail-samples. |
+| `DEPLOYMENT_ENVIRONMENT` | packages/telemetry: the deployment.environment resource attribute of every span (default local). |
 | `<NAME>_FILE` | any variable can come from a file instead (Kubernetes Secrets mounted as files): X_FILE=/path sets X to the file's content. Setting both X and X_FILE is a configuration error. |

@@ -3,6 +3,7 @@ import { Counter, Histogram, Registry, collectDefaultMetrics } from '@prometheus
 import { classifyError } from '@eventpulse/retry';
 import { registerBuildInfo, serviceIdentity } from '@eventpulse/metrics';
 import { instrumentKafkaClients } from '@eventpulse/kafka-config';
+import { newRegistry } from '@eventpulse/metrics';
 
 export const PUT_RESULTS = ['ok', 'invalid', 'not_found', 'precondition_failed', 'unavailable', 'error'] as const;
 export type PutResult = (typeof PUT_RESULTS)[number];
@@ -30,7 +31,7 @@ export function outcomeOf(e: unknown): WriteOutcome {
 
 @Injectable()
 export class AdminMetrics {
-  readonly registry = new Registry();
+  readonly registry = newRegistry(); // OpenMetrics: exemplars (Stage 7 step 2b)
   readonly puts: Counter;
   readonly putSeconds: Histogram;
   readonly enqueued: Counter;

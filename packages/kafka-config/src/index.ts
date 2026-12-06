@@ -2,5 +2,5 @@ export * from './topics.js';
 export * from './env.js';
 export * from './envelope.js';
 export * from './client.js';
-export { instrumentKafkaClients, kafkaInstrumentation, resetKafkaInstrumentation } from './instrument.js';
+export { consumeSpans, injectTraceHeaders, instrumentConsumer, instrumentKafkaClients, instrumentProducer, isSampled, kafkaInstrumentation, resetKafkaInstrumentation, traceBatch, traceContextOf } from './instrument.js';
 export * from './scan.js';

@@ -20,6 +20,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { hostname } from 'node:os';
 import { format } from 'node:util';
 import pino from 'pino';
+import { trace } from '@opentelemetry/api';
 import type { Logger, LoggerOptions } from 'pino';
 
 export type { Logger } from 'pino';
@@ -51,7 +52,13 @@ export function addLogContext(fields: LogContext): void {
 export const currentLogContext = (): LogContext | undefined => store.getStore();
 
 /** Context providers run on every line (step 2b registers the active span's trace_id / span_id). */
-const providers: Array<() => LogContext | undefined> = [];
+const providers: Array<() => LogContext | undefined> = [
+  // the active span, when sampled (packages/telemetry): Grafana jumps from a log line to its trace
+  () => {
+    const sc = trace.getActiveSpan()?.spanContext();
+    return sc && (sc.traceFlags & 1) === 1 ? { trace_id: sc.traceId, span_id: sc.spanId } : undefined;
+  },
+];
 export function addContextProvider(fn: () => LogContext | undefined): void {
   providers.push(fn);
 }

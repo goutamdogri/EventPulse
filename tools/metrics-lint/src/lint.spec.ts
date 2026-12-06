@@ -25,6 +25,11 @@ describe('cardinality guard', () => {
     expect(s[0].labels).toEqual({ le: '1', x: 'a\\"b' });
   });
 
+  it('OpenMetrics: an exemplar is not a label; counters keep their _total sample name; # EOF is ignored', () => {
+    const s = parseExposition('# TYPE h histogram\nh_bucket{le="0.05",service="a"} 3 # {trace_id="abc"} 0.01 1.7e9\n# TYPE c counter\nc_total{service="a"} 2\n# EOF\n');
+    expect(s).toEqual([{ family: 'h', labels: { le: '0.05', service: 'a' } }, { family: 'c_total', labels: { service: 'a' } }]);
+  });
+
   it('allow-listed tenant labels within the local cap pass; past the cap fail', () => {
     expect(lint(text(['a', 'b']), allowlist, 'local').violations).toEqual([]);
     const r = lint(text(['a', 'b', 'c', 'd']), { ...allowlist, seriesBudget: 100 }, 'local');

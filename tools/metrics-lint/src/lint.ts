@@ -35,7 +35,8 @@ export function parseExposition(text: string): Sample[] {
   }
   const out: Sample[] = [];
   for (const raw of text.split('\n')) {
-    const line = raw.trim();
+    // OpenMetrics: a sample may end with an exemplar (` # {trace_id="..."} value ts`); it is not part of the series
+    const line = raw.trim().split(' # ')[0];
     if (!line || line.startsWith('#')) continue;
     const m = /^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{(.*)\})?\s+\S+/.exec(line);
     if (!m) continue;

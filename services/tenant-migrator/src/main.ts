@@ -110,7 +110,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   const path = url.pathname;
   if (life.handle(req, res)) return;
   if (req.method === 'GET' && path === '/metrics') {
-    res.writeHead(200, { 'content-type': 'text/plain; version=0.0.4' });
+    res.writeHead(200, { 'content-type': metrics.registry.contentType });
     return res.end(await metrics.registry.metrics());
   }
   if (req.method === 'GET' && path === '/debug/stats') {

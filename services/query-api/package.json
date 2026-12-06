@@ -6,7 +6,7 @@
   "license": "UNLICENSED",
   "type": "module",
   "scripts": {
-    "build:deps": "pnpm --filter @eventpulse/logger --filter @eventpulse/metrics --filter @eventpulse/lifecycle --filter @eventpulse/kafka-config --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries --filter @eventpulse/tenant-auth --filter @eventpulse/config-invalidator build",
+    "build:deps": "pnpm --filter @eventpulse/telemetry --filter @eventpulse/logger --filter @eventpulse/metrics --filter @eventpulse/lifecycle --filter @eventpulse/kafka-config --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries --filter @eventpulse/tenant-auth --filter @eventpulse/config-invalidator build",
     "build": "pnpm build:deps && nest build",
     "start:prod": "node --env-file-if-exists=.env dist/main.js",
     "pretest": "pnpm build:deps",
@@ -27,6 +27,7 @@
     "@eventpulse/pg": "workspace:*",
     "@eventpulse/redis-ring": "workspace:*",
     "@eventpulse/shard-router": "workspace:*",
+    "@eventpulse/telemetry": "workspace:*",
     "@eventpulse/tenant-auth": "workspace:*",
     "@eventpulse/windowing": "workspace:*",
     "@nestjs/common": "^12.0.1",

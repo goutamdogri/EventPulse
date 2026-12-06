@@ -1,7 +1,15 @@
 # Observability design (Stage 7, S7-F8)
 
-Step 2a: structured logs, standard metrics and the cardinality guard. Traces (2b), dashboards and log search (2c)
-extend this document.
+Step 2a: structured logs, standard metrics and the cardinality guard. Step 2b: traces across Kafka and the outbox,
+exemplars. Step 2c: the logs backend, Grafana links and the Stage 7 dashboards.
+
+**What is measured where**
+
+| Signal | Produced by | Collected by | Stored in (local retention) | Read in |
+| --- | --- | --- | --- | --- |
+| Logs | `packages/logger`, JSON on stdout (`.run/<svc>.log` for `make up`, Docker logs for the compose apps) | Grafana Alloy | Loki (72 h) | Grafana Explore (Loki), "Logs for this span" from a trace |
+| Metrics | `packages/metrics` and each service's registry, `/metrics` (OpenMetrics) | Prometheus scrape (15 s) | Prometheus (exemplars kept) | Stage 7 dashboards, alerts |
+| Traces | `packages/telemetry` (OpenTelemetry SDK, preloaded) | OpenTelemetry Collector (OTLP gRPC :4317), tail sampling | Tempo (72 h) | Grafana Explore (Tempo), from an exemplar, from a log line |
 
 ## Logs
 
@@ -116,3 +124,109 @@ series, so it must read the usage counters in Redis.
   values set it off.
 - Running pipeline, series per service: ingest-api 1 196, sink-clickhouse 395, processor 331, partition-maint 308,
   query-api 201, outbox-relay 184, admin-api 167.
+
+## Traces
+
+**Loading.** `packages/telemetry` is preloaded, so the instrumentation patches `http`, `pg`, `ioredis` and `undici`
+before the app imports them (ESM needs the loader hook registered first):
+
+- `make up` runs `node --import @eventpulse/telemetry/register dist/main.js`;
+- the image's entrypoint imports `register.js` statically, then the app dynamically;
+- a test that spawns services sets `NODE_OPTIONS=--import @eventpulse/telemetry/register`.
+
+`OTEL_SDK_DISABLED=true` turns it all off. The service name is `SERVICE_NAME`, else the package name. Resource
+attributes: `service.name`, `service.version`, `deployment.environment`, `k8s.pod.name`.
+
+**Instrumented:** incoming and outgoing HTTP (probe and scrape routes ignored; a span is named `METHOD /route/template`
+once the route is known), `pg`, `ioredis`, `undici` (the notifier's webhooks). Outgoing spans are made only inside a
+trace (`requireParent…`), so background polling makes no root spans. A call to `CLICKHOUSE_URL` is named
+`clickhouse.<verb>` with `db.system=clickhouse`.
+
+**Sampling.**
+
+- *Head, in each service:* `parentbased(traceidratio(OTEL_TRACES_SAMPLER_ARG))`, default 0.1. A request with
+  `x-ep-trace: 1` is always sampled: the force flag is a context key set by a propagator, and the sampler then writes
+  `tracestate ep=force` and the span attribute `ep.force=true`. Every later hop sees `ep=force` in the tracestate it
+  receives and keeps it.
+- *Tail, in the collector* (`deploy/observability/otel/collector.yaml`): keep a trace with an ERROR span, a trace over
+  500 ms, a trace with `ep.force=true`, and 5% of the rest (`decision_wait` 10 s).
+- *k8s:* the `k8sattributes` processor is added by the cluster's values (step 3a); compose has no Kubernetes API.
+
+**Kafka** (the confluent client has no auto-instrumentation; `packages/kafka-config/src/instrument.ts`, inside the
+same `createKafka()` wrappers as the 2a metrics, so no call site changed):
+
+- *Produce:* each record that carries a sampled `traceparent` gets a `<topic> publish` span (PRODUCER), and its header
+  is rewritten to point at that span. ingest-api injects the request's context into each record (120 bytes counted in
+  the batch size).
+- *Consume:* each sampled record gets a `<topic> process` span (CONSUMER) whose **parent** is the producer span, so one
+  event stays one trace. Its header is rewritten to the process span, so code that reads the headers later continues
+  from there. With more than one sampled record, a `<topic> batch` span has the last one as parent and **links** to the
+  others (at most 10). Unsampled records cost one header parse.
+- *Later work on buffered records* (`traceBatch(name, headers[], fn)`): the same rule, parent = the last sampled
+  record, links to the rest. sink-clickhouse's `events_raw flush` uses it, so `clickhouse.insert` is a child of the
+  flush and the flush links the records it wrote.
+- *An aggregate has many parents.* The processor remembers the last sampled context per (tenant, type) as it merges;
+  the emitted `aggregates.out` record carries that one context. Choosing one parent keeps "one tagged event is one
+  trace"; the other contributors are not linked (the emit runs on a timer, outside their batch). rule-engine does the
+  same per tenant: `rule-engine.evaluate` continues the last sampled aggregate it read.
+- A forced record writes one info line per hop (`traced record`, with `trace_id`), so its path is in Loki too.
+
+**Outbox.** The trace context rides in the outbox row's existing `headers` jsonb column: `enqueue()` adds the active
+context's `traceparent` / `tracestate` when the caller set none, and the relay already copies `headers` to the Kafka
+record. No migration (the plan's separate `trace_context` column turned out unnecessary). So alert transition → relay
+→ `actions.pending` → notifier → webhook is one trace, and so is admin change → relay → `config.changed`.
+
+**Exemplars.** Every registry is OpenMetrics (`newRegistry()`), the only format that carries exemplars, and Prometheus
+runs with `--enable-feature=exemplar-storage`. `http_server_request_duration_seconds` observations made inside a sampled
+span carry `trace_id`. All counters already ended in `_total`, so no metric name changed.
+
+**Shutdown.** packages/lifecycle runs a `flush_traces` phase (2 s budget) before exit.
+
+**Measured** (`make observability-int`):
+
+- one `x-ep-trace: 1` event → one trace through ingest, `events.raw`, both sinks, ClickHouse, the processor and
+  `aggregates.out`; 10 log lines in Loki and an exemplar in Prometheus with its `trace_id`
+  (`docs/generated/trace-e2e.json`);
+- a rule firing on traced aggregates → rule-engine, outbox-relay, notifier and the webhook POST in that trace, the
+  notifier's process span a child of the relay's publish span;
+- overhead (`docs/generated/trace-overhead.json`, ingest-api at 300 requests/s, median of 3 interleaved rounds): p99
+  off 69.7 ms, 1% 70.7 ms (+1.4%), 100% 70.9 ms (+1.7%); p50 6.9 / 7.1 / 7.2 ms. A laptop running the whole stack makes
+  p99 noisy (one off round hit 159 ms; an earlier run during image builds gave 110 / 108 / 116 ms), so the bar is 5%
+  of the median plus 1 ms.
+
+## Logs backend
+
+- **Alloy** (`deploy/observability/alloy/config.alloy`) tails `.run/*.log` (services started by `make up`) and the
+  Docker logs of the `eventpulse-apps` compose project. In k8s the same pipeline reads pod logs (step 3a).
+- **Labels:** only `service`, `level` and `source` (k8s adds `namespace`). `trace_id`, `tenant_id`, `request_id` stay
+  in the line and are queried with `| json`, so per-tenant or per-trace values never become streams.
+- **Loki** single binary, filesystem, tsdb v13, 72 h retention.
+- **Links in Grafana:** a Loki line's `trace_id` opens the trace in Tempo (derived field); a span opens its logs
+  (Tempo → Loki, by `service` and `trace_id`) and its service's metrics; a Prometheus exemplar opens its trace.
+
+## Dashboards
+
+Generated by `deploy/observability/dashboards/stage-7/generate.py` (`make dashboards`), provisioned into the Grafana
+folder "Stage 7" (compose: file provider; k8s: ConfigMaps for the sidecar, step 3a).
+
+| Dashboard | Contents |
+| --- | --- |
+| Pipeline overview | ingest rate, 5xx ratio, p50-p99, produce rate, lag per group, sink and processor throughput, freshness, deliveries, deploy annotations (`ep_build_info` changes) |
+| Service RED (`$service`) | rate by route, error ratio by code, latency heatmap with exemplars, in-flight, versions |
+| Consumers (`$group`) | lag per partition, records/s, batch duration, rebalances, assigned partitions |
+| Resources USE | k8s only (CPU vs request/limit, throttling, memory vs limit, OOM, restarts, PVCs) |
+| Data plane | Kafka, Postgres / PgBouncer, Redis, ClickHouse |
+| Envoy, Autoscaling, SLO | skeletons, filled in steps 5, 6 and 4a |
+
+A panel whose data cannot exist yet carries `"ep": {"expect": "<reason>"}` (k8s, step-4a, step-5, step-6b, step-7b,
+notifier). The no-data test (`tests/observability/test/dashboards.int-spec.ts`) runs every other panel's queries
+through Grafana's `/api/ds/query` after load and fails on an empty one.
+
+## Naming and cardinality rules (summary)
+
+- Metric names: `ep_*` for EventPulse metrics, `http_server_*` for RED; base units (`_seconds`, `_bytes`); counters end
+  in `_total`; labels are bounded enums or templates, never ids.
+- Span names: `METHOD /route/template`, `<topic> publish | process | batch`, `<table> flush`, `clickhouse.<verb>`,
+  `rule-engine.evaluate`. Ids go in attributes (`ep.event_id`, `ep.tenant_id`, `ep.event_type`), which TraceQL can
+  search.
+- Log labels: `service`, `level`, `source`, `namespace` only.

@@ -1,9 +1,10 @@
 // ep_notifier_* (S5-F8, step 9b). Endpoint labels bounded: the first ENDPOINT_LABEL_MAX endpoints keep theirs.
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from '@prometheus-io/client';
 import { ALL_TENANTS, tenantLabelsEnabled } from '@eventpulse/metrics';
+import { newRegistry } from '@eventpulse/metrics';
 
 export class NotifierMetrics {
-  readonly registry = new Registry();
+  readonly registry = newRegistry(); // OpenMetrics: exemplars (Stage 7 step 2b)
   readonly attempts: Counter<string>;
   readonly duration: Histogram<string>;
   readonly latency: Histogram<string>;

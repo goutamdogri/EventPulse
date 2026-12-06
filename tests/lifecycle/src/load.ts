@@ -11,6 +11,8 @@ export interface Outcome {
   reason?: string;
   /** ECONNREFUSED (the server stopped accepting: a load balancer sends the client elsewhere), ECONNRESET, ... */
   error?: string;
+  /** request to response, ms (step 2b's overhead measurement) */
+  ms?: number;
 }
 
 export interface LoadOptions {
@@ -37,6 +39,7 @@ export async function constantLoad(o: LoadOptions): Promise<Outcome[]> {
     const eventId = randomUUID();
     const body = JSON.stringify({ event_id: eventId, type: o.tenantType ?? 'lifecycle.sigterm', occurred_at: new Date().toISOString(), schema_version: 1, payload: { i } });
     const out: Outcome = { eventId, at: Date.now() - t0 };
+    const sent = performance.now();
     outcomes.push(out);
     pending.push(
       new Promise<void>((resolve) => {
@@ -46,6 +49,7 @@ export async function constantLoad(o: LoadOptions): Promise<Outcome[]> {
             let b = '';
             res.on('data', (c) => (b += c));
             res.on('end', () => {
+              out.ms = performance.now() - sent;
               out.status = res.statusCode;
               try {
                 out.reason = JSON.parse(b).reason;

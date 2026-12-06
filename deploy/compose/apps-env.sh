@@ -44,6 +44,8 @@ DEFAULTS=(
   "PG_HOST_MAP=localhost:6432=pgbouncer:6432,127.0.0.1:6432=pgbouncer:6432"
   "PROMETHEUS_URL=http://prom-server:9090"
   "PROBE_INGEST_URL=http://ingest-api:8000"
+  # Stage 7 step 2b: traces to the collector of the monitoring group
+  "OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317"
 )
 
 for s in "${SERVICES[@]}"; do

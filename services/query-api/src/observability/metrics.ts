@@ -8,13 +8,14 @@ import {
 } from "@prometheus-io/client";
 import { registerBuildInfo, serviceIdentity } from '@eventpulse/metrics';
 import { instrumentKafkaClients } from '@eventpulse/kafka-config';
+import { newRegistry } from '@eventpulse/metrics';
 
 export const FRESHNESS_PATHS = ["processor", "mv", "raw"] as const;
 export type FreshnessPath = (typeof FRESHNESS_PATHS)[number];
 
 @Injectable()
 export class QueryMetrics {
-  readonly registry = new Registry();
+  readonly registry = newRegistry(); // OpenMetrics: exemplars (Stage 7 step 2b)
   readonly requests: Counter;
   readonly requestSeconds: Histogram;
   readonly readRows: Histogram;

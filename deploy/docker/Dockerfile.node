@@ -30,7 +30,9 @@
 #   /app/schemas, /app/db, /app/clickhouse/{migrations,queries}, /app/infra/compose/redis/rings.json
 #                                   data files the services and jobs read (the rings seed: shard-migrator bootstrap)
 #   /app/entrypoint.mjs             imports /app/<SERVICE>/<ENTRY>: one fixed ENTRYPOINT for every image; the
-#                                   container's arguments reach the program as process.argv[2..]
+#                                   container's arguments reach the program as process.argv[2..]. A service imports the
+#                                   OpenTelemetry preload first (packages/telemetry register), then the app dynamically:
+#                                   the instrumentation hooks must exist before the app's import graph loads
 # REDIS_RINGS_FILE: a ring's first membership comes from a rings file (then it follows the directory). The default
 # path (<repo>/.run/redis-rings.json, created from the seed on first use) is computed from the package's location,
 # which in the image is inside node_modules: the image points at the read-only seed instead.
@@ -110,7 +112,9 @@ RUN set -eu; cd "/out/app/$SERVICE"; \
     cp -r /src/schemas /src/db /out/app/; \
     cp -r /src/clickhouse/migrations /src/clickhouse/queries /out/app/clickhouse/; \
     mkdir -p /out/app/infra/compose/redis && cp /src/infra/compose/redis/rings.json /out/app/infra/compose/redis/; \
-    printf "import '/app/%s/%s';\n" "$SERVICE" "$ENTRY" > /out/app/entrypoint.mjs
+    tel="/app/$SERVICE/node_modules/@eventpulse/telemetry/dist/register.js"; \
+    if [ -f "/out$tel" ]; then printf "import '%s';\nawait import('/app/%s/%s');\n" "$tel" "$SERVICE" "$ENTRY"; \
+    else printf "import '/app/%s/%s';\n" "$SERVICE" "$ENTRY"; fi > /out/app/entrypoint.mjs
 
 # --- runtime --------------------------------------------------------------------------------------------------------
 FROM ${RUNTIME_IMAGE} AS runtime

@@ -112,7 +112,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (req.method !== 'GET') return json(res, 405, { message: 'method not allowed' });
   if (life.handle(req, res)) return;
   if (url.pathname === '/metrics') {
-    res.writeHead(200, { 'content-type': 'text/plain; version=0.0.4' });
+    res.writeHead(200, { 'content-type': metrics.registry.contentType });
     return res.end(await metrics.registry.metrics());
   }
   if (url.pathname === '/debug/stats') {

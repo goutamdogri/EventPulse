@@ -358,7 +358,7 @@ lifecycle-e2e: ## S7-F1: liveness independence (Toxiproxy cuts), SIGTERM under l
 	pnpm --filter @eventpulse/lifecycle-tests test:e2e
 
 # S7 step 2a (S7-F8): structured logs, standard metrics, cardinality guard
-.PHONY: lint-console metrics-lint metrics-lint-cloud observability-int
+.PHONY: lint-console metrics-lint metrics-lint-cloud observability-int dashboards
 OXLINT := services/ingest-api/node_modules/.bin/oxlint
 lint-console: ## S7-F8: no console.* in service code (CLIs excepted): every line goes through packages/logger
 	$(OXLINT) -A all -D no-console --ignore-pattern '**/*.spec.ts' --ignore-pattern '**/cli.ts' services/*/src
@@ -366,8 +366,10 @@ metrics-lint: ## S7-F8: cardinality guard over the running services (make up): f
 	node tools/metrics-lint/src/cli.ts --profile local $(ARGS)
 metrics-lint-cloud: ## S7-F8: the same with the cloud caps (services started with METRICS_TENANT_LABELS=off)
 	node tools/metrics-lint/src/cli.ts --profile cloud $(ARGS)
-observability-int: ## S7-F8: standard metrics on every service, the guard (local, and cloud with 50 tenants), JSON logs, ~0 lines per request (needs make up)
+observability-int: ## S7-F8: standard metrics, cardinality guard, JSON logs, trace e2e (event + outbox chain), dashboards no-data, tracing overhead (needs make up)
 	pnpm --filter @eventpulse/observability-tests test:int
+dashboards: ## S7-F8: regenerate the Stage 7 Grafana dashboards (deploy/observability/dashboards/stage-7/*.json; Grafana reloads them in 30 s)
+	python3 deploy/observability/dashboards/stage-7/generate.py
 
 # --- Schemas (S3-F7: schemas/, tools/schema-check, Schema Registry on :8081) ---
 .PHONY: schemas schema-check schema-check-against schema-fixtures

@@ -303,6 +303,10 @@ export class Lifecycle {
       await run(p.name, p.fn, p.timeoutMs);
     }
     if (deadlineHit) return;
+    // packages/telemetry's batch span processor: send what is queued (process.exit would drop it), at most 2 s
+    const flushTraces = (globalThis as Record<symbol, unknown>)[Symbol.for('eventpulse.telemetry.flush')] as (() => Promise<void>) | undefined;
+    if (flushTraces) await run('flush_traces', flushTraces, 2_000);
+    if (deadlineHit) return;
     clearTimeout(deadline);
     this.st = 'stopped';
     this.log(`[${this.service}] shutdown complete in ${this.now() - t0} ms: exiting ${exitCode}`);

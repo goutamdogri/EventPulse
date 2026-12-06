@@ -100,14 +100,15 @@ export class AggregatePublisher {
   }
 
   /** Resolves when every record is acknowledged (acks=all). `watermarkMs`: see toMessage. */
-  async publish(records: readonly AggregateRecord[], now: number, watermarkMs?: number | null): Promise<void> {
+  async publish(records: readonly AggregateRecord[], now: number, watermarkMs?: number | null, traceOf?: (r: AggregateRecord) => Record<string, unknown> | undefined): Promise<void> {
     if (records.length === 0) return;
     await this.producer.send({
       topic: this.topic,
       messages: records.map((r) => ({
         key: r.id,
         value: this.serde.encode(toMessage(r, this.processorId, now, watermarkMs)),
-        headers: { version: String(r.version), kind: r.kind },
+        // traceOf: the contributing event's trace context (step 2b): the `aggregates.out publish` span continues it
+        headers: { version: String(r.version), kind: r.kind, ...(traceOf?.(r) ?? {}) },
       })) as any,
     });
   }

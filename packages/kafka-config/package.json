@@ -14,14 +14,16 @@
     }
   },
   "scripts": {
-    "build": "pnpm --filter @eventpulse/lifecycle --filter @eventpulse/metrics --filter @eventpulse/hashring build && tsc -p tsconfig.json",
+    "build": "pnpm --filter @eventpulse/logger --filter @eventpulse/lifecycle --filter @eventpulse/metrics --filter @eventpulse/hashring build && tsc -p tsconfig.json",
     "test": "vitest run"
   },
   "dependencies": {
     "@confluentinc/kafka-javascript": "1.11.0",
     "@eventpulse/hashring": "workspace:*",
     "@eventpulse/lifecycle": "workspace:*",
+    "@eventpulse/logger": "workspace:*",
     "@eventpulse/metrics": "workspace:*",
+    "@opentelemetry/api": "1.9.1",
     "@prometheus-io/client": "^0.16.1"
   },
   "devDependencies": {

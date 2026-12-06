@@ -1,3 +1,4 @@
+import { context, propagation } from '@opentelemetry/api';
 // enqueue (S3-F4): write an outbox row with the CALLER'S transaction client, next to the state change it announces.
 //
 // The dual-write bug is "change the database, then publish to Kafka": a crash between the two loses the event, and
@@ -44,7 +45,13 @@ export interface EnqueueOptions {
 export async function enqueue(tx: TxClient, msg: OutboxMessage, opts: EnqueueOptions = {}): Promise<string> {
   const t = await tx.query('SELECT txid_current_if_assigned() AS xid');
   if (t.rows[0]?.xid === null || t.rows[0]?.xid === undefined) throw new OutsideTransactionError();
-  const r = await tx.query(ENQUEUE_SQL, [msg.aggregateId, msg.topic, msg.key, msg.payload, JSON.stringify(msg.headers ?? {})]);
+  // S7-F8 (step 2b): the writer's trace context (an admin request, a rule engine batch) rides in the row's headers, which
+  // the relay copies onto the Kafka record: admin change -> relay -> config.changed -> invalidation, and alert
+  // transition -> relay -> actions.pending -> notifier -> webhook, are each one trace. No schema change: the headers
+  // column exists since S3-F4.
+  const headers: Record<string, unknown> = { ...(msg.headers ?? {}) };
+  if (!('traceparent' in headers)) propagation.inject(context.active(), headers);
+  const r = await tx.query(ENQUEUE_SQL, [msg.aggregateId, msg.topic, msg.key, msg.payload, JSON.stringify(headers)]);
   if (opts.notify !== false) await tx.query('SELECT pg_notify($1, $2)', [OUTBOX_CHANNEL, msg.topic]);
   return String(r.rows[0].id);
 }

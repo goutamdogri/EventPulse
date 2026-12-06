@@ -1,0 +1,71 @@
+// Grafana Alloy (Stage 7 step 2c, S7-F8): collects every service's JSON log lines into Loki.
+//
+// Compose: two sources
+//   files     the services make up runs as host processes write .run/<service>.log (mounted at /eventpulse-run)
+//   docker    the app containers of make apps-up-containers (compose project eventpulse-apps)
+// Kubernetes (step 3a): the pod logs instead (discovery.kubernetes + loki.source.kubernetes), same processing.
+//
+// Processing: the line is the JSON written by packages/logger. Only low-cardinality labels are promoted:
+//   service (from the line's "service"), level ("level"), source (file | docker)
+// trace_id, span_id, tenant_id, request_id stay fields of the line: query them with | json, and Grafana's Loki
+// datasource turns trace_id into a link to the trace in Tempo.
+
+// ---------------------------------------------------------------------------------------------- host-run services
+local.file_match "run_logs" {
+  path_targets = [{ "__path__" = "/eventpulse-run/*.log", "source" = "file" }]
+  sync_period  = "5s"
+}
+
+loki.source.file "run_logs" {
+  targets       = local.file_match.run_logs.targets
+  forward_to    = [loki.process.json.receiver]
+  tail_from_end = true
+}
+
+// ---------------------------------------------------------------------------------------------- app containers
+discovery.docker "apps" {
+  host = "unix:///var/run/docker.sock"
+  filter {
+    name   = "label"
+    values = ["com.docker.compose.project=eventpulse-apps"]
+  }
+}
+
+discovery.relabel "apps" {
+  targets = discovery.docker.apps.targets
+  rule {
+    target_label = "source"
+    replacement  = "docker"
+  }
+}
+
+loki.source.docker "apps" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.apps.output
+  forward_to = [loki.process.json.receiver]
+}
+
+// ---------------------------------------------------------------------------------------------- JSON lines
+loki.process "json" {
+  stage.json {
+    expressions = { service = "service", level = "level", ts = "ts" }
+  }
+  stage.timestamp {
+    source = "ts"
+    format = "RFC3339Nano"
+  }
+  stage.labels {
+    values = { service = "", level = "" }
+  }
+  // a file's path is not a useful label (the service label says which process it is)
+  stage.label_drop {
+    values = ["filename"]
+  }
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

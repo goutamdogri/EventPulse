@@ -1,9 +1,10 @@
 // /metrics of the processor (S4-F2). Prefix ep_processor_. Events per second = rate(ep_processor_events_total[1m]).
 
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from '@prometheus-io/client';
+import { newRegistry } from '@eventpulse/metrics';
 
 export class ProcessorMetrics {
-  readonly registry = new Registry();
+  readonly registry = newRegistry(); // OpenMetrics: exemplars (Stage 7 step 2b)
   readonly events: Counter;
   readonly assignments: Counter;
   readonly stateEntries: Gauge;

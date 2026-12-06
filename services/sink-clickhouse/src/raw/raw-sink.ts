@@ -38,6 +38,7 @@ import { PartitionBuffer, dedupToken } from './buffer.js';
 import type { Batch, FlushReason } from './buffer.js';
 import { PoisonBlockedError } from './writer.js';
 import type { WriteResult } from './writer.js';
+import { traceBatch } from '@eventpulse/kafka-config';
 
 /** Which role this consumer is: its topic, group and table. */
 export interface SinkBinding {
@@ -323,10 +324,10 @@ export class RawSink {
     lane.lastToken = token;
     this.faults.startBatch();
     try {
-      const res = await this.writer.write(
-        b.records.map((r) => r.item),
-        token,
-      );
+      // S7-F8 (step 2b): the flush is a span over the buffered rows' traces (parent: the last sampled row's `process`
+      // span, links to the others); the ClickHouse insert inside it is its child (clickhouse.insert)
+      const items = b.records.map((r) => r.item);
+      const res = await traceBatch(`${this.binding.table} flush`, items.map((i) => i.headers), () => this.writer.write(items, token), { 'ep.sink.role': this.role, 'messaging.destination.partition.id': String(lane.partition) });
       if (lane.revoked) {
         this.log(`[raw] p${lane.partition}: batch ${b.firstOffset}-${b.lastOffset} stored after the partition was revoked: not committed (the next owner's copy is deduplicated)`);
         return;

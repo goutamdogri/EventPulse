@@ -2,9 +2,10 @@
 // series carries `db` (directory, s1, s2, ...; "core" in the single-database mode).
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from '@prometheus-io/client';
 import type { PublishedRow, RelayObserver } from '@eventpulse/outbox';
+import { newRegistry } from '@eventpulse/metrics';
 
 export class RelayMetrics {
-  readonly registry = new Registry();
+  readonly registry = newRegistry(); // OpenMetrics: exemplars (Stage 7 step 2b)
   readonly unpublished: Gauge<string>;
   readonly oldestAge: Gauge<string>;
   readonly sources: Gauge<string>;

@@ -57,6 +57,7 @@ import type { CheckpointBody } from './checkpoint/codec.js';
 import { CorruptCheckpointError } from './checkpoint/store.js';
 import type { CheckpointStore } from './checkpoint/store.js';
 import { logger } from './log.js';
+import { isSampled, traceContextOf } from '@eventpulse/kafka-config';
 
 type TopicPartition = { topic: string; partition: number };
 type Admin = ReturnType<ReturnType<typeof createKafka>['admin']>;
@@ -388,6 +389,7 @@ export class Processor {
         continue; // already merged: no contribution, no side output
       }
       merged++;
+      this.rememberTrace(r.event.tenantId, r.event.type, msg.headers);
       for (const w of res.stateLimitWindows) m.stateLimitRejections.labels(w).inc();
       if (res.lateAcceptedWindows.length > 0 || res.beyondWindows.length > 0) m.lateEvents.labels(latenessBucket(res.latenessMs), res.beyondWindows.length > 0 ? 'side_output' : 'accepted').inc();
       const rec = buildLateRecord({ event: r.event, row: r.row, watermark: wm, beyondWindows: res.beyondWindows, stateLimitWindows: res.stateLimitWindows, partitionWasIdle: wasIdle, possibleDuplicate: res.beyondDedupHorizon, processorId: this.cfg.processorId, srcTopic: this.topic, emittedAt: now });
@@ -397,6 +399,22 @@ export class Processor {
     if (dups > 0) m.duplicates.labels(String(lane.partition)).inc(dups);
     for (const [w, n] of Object.entries(lane.engine.assignmentsByWindow)) if (n > (before[w] ?? 0)) m.assignments.labels(w).inc(n - (before[w] ?? 0));
     return { letters, late };
+  }
+
+  /**
+   * S7-F8 (step 2b): the trace context of the last SAMPLED event per (tenant, type), at most 1000 keys. An aggregate has
+   * many parents; it is published as a child of the last sampled event that contributed to its (tenant, type), so a
+   * traced event's trace continues into aggregates.out (the consumer side links the rest). Emission often happens on
+   * the timer, outside the batch that merged the event, hence the map.
+   */
+  private readonly traces = new Map<string, Record<string, unknown>>();
+
+  private rememberTrace(tenantId: string, type: string, headers: Record<string, unknown> | undefined): void {
+    if (!headers || !isSampled(traceContextOf(headers))) return;
+    const key = `${tenantId}|${type}`;
+    this.traces.delete(key);
+    this.traces.set(key, { traceparent: headers.traceparent, ...(headers.tracestate ? { tracestate: headers.tracestate } : {}) });
+    if (this.traces.size > 1000) this.traces.delete(this.traces.keys().next().value!);
   }
 
   private outboxSize(l: Lane): number {
@@ -441,7 +459,7 @@ export class Processor {
         }
         const now = this.now();
         const send = this.cfg.backfill ? batch.filter((r) => this.inRange(r.windowStart)) : batch;
-        if (send.length > 0) await this.d.agg.publish(send, now, this.publishedWatermark());
+        if (send.length > 0) await this.d.agg.publish(send, now, this.publishedWatermark(), (rec) => this.traces.get(`${rec.tenantId}|${rec.type}`));
         lane.engine.pending.ack(batch);
         if (send.length > 0) this.crash('processor:after-emit-before-checkpoint', send.length);
         this.filtered += batch.length - send.length;

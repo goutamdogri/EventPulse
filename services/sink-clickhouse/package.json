@@ -6,7 +6,7 @@
   "license": "UNLICENSED",
   "type": "module",
   "scripts": {
-    "build:deps": "pnpm --filter @eventpulse/logger --filter @eventpulse/metrics --filter @eventpulse/lifecycle --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/idempotency --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/sink-common --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build",
+    "build:deps": "pnpm --filter @eventpulse/telemetry --filter @eventpulse/logger --filter @eventpulse/metrics --filter @eventpulse/lifecycle --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/idempotency --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/sink-common --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build",
     "build": "pnpm build:deps && tsc -p tsconfig.json",
     "start:prod": "node --env-file-if-exists=.env dist/main.js",
     "pretest": "pnpm build:deps",
@@ -27,6 +27,7 @@
     "@eventpulse/retry": "workspace:*",
     "@eventpulse/schema": "workspace:*",
     "@eventpulse/sink-common": "workspace:*",
+    "@eventpulse/telemetry": "workspace:*",
     "@eventpulse/windowing": "workspace:*",
     "@prometheus-io/client": "^0.16.1",
     "pg": "^8.23.1"

@@ -11,7 +11,8 @@
 // `service` and `version` come from SERVICE_NAME / SERVICE_VERSION (the image sets SERVICE_VERSION); in Kubernetes the
 // namespace and pod labels come from the ServiceMonitor, not from the app.
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
-import { Counter, Gauge, Histogram } from '@prometheus-io/client';
+import { Counter, Gauge, Histogram, Registry as PromRegistry } from '@prometheus-io/client';
+import { trace } from '@opentelemetry/api';
 import type { Registry } from '@prometheus-io/client';
 
 export const HTTP_BUCKETS = [0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5];
@@ -56,6 +57,7 @@ export class HttpMetrics {
   readonly requests: Counter<'service' | 'route' | 'method' | 'code'>;
   readonly duration: Histogram<'service' | 'route' | 'method'>;
   readonly inFlight: Gauge<'service'>;
+  private readonly exemplars: boolean;
 
   constructor(
     registry: Registry,
@@ -63,7 +65,9 @@ export class HttpMetrics {
   ) {
     const registers = [registry];
     this.requests = new Counter({ name: 'http_server_requests_total', help: 'HTTP requests by route template, method and status code (health and metrics routes excluded).', labelNames: ['service', 'route', 'method', 'code'], registers });
-    this.duration = new Histogram({ name: 'http_server_request_duration_seconds', help: 'HTTP request duration by route template and method (health and metrics routes excluded).', labelNames: ['service', 'route', 'method'], buckets: HTTP_BUCKETS, registers });
+    // Exemplars (trace_id of a sampled request) need an OpenMetrics registry: every service's is (newRegistry())
+    this.exemplars = registry.contentType === PromRegistry.OPENMETRICS_CONTENT_TYPE;
+    this.duration = new Histogram({ name: 'http_server_request_duration_seconds', help: 'HTTP request duration by route template and method (health and metrics routes excluded). Exemplars: trace_id of sampled requests.', labelNames: ['service', 'route', 'method'], buckets: HTTP_BUCKETS, registers, enableExemplars: this.exemplars });
     this.inFlight = new Gauge({ name: 'http_server_requests_in_flight', help: 'HTTP requests being served (health and metrics routes excluded).', labelNames: ['service'], registers });
     this.requests.labels(service, 'other', 'GET', '200').inc(0); // the series exist from the first scrape
     this.inFlight.labels(service).set(0);
@@ -78,6 +82,8 @@ export class HttpMetrics {
       const path = (req.url ?? '/').split('?')[0];
       if (UNCOUNTED_PATHS.has(path)) return;
       const start = process.hrtime.bigint();
+      // the server span of the HTTP instrumentation (packages/telemetry) is active here: named by route at the end
+      const span = trace.getActiveSpan();
       this.inFlight.labels(this.service).inc();
       let done = false;
       const end = () => {
@@ -88,7 +94,14 @@ export class HttpMetrics {
         const method = req.method ?? 'GET';
         const secondsTaken = Number(process.hrtime.bigint() - start) / 1e9;
         this.requests.labels(this.service, r, method, String(res.statusCode)).inc();
-        this.duration.labels(this.service, r, method).observe(secondsTaken);
+        const sc = span?.spanContext();
+        const sampled = !!sc && (sc.traceFlags & 1) === 1;
+        if (span && r !== 'other') {
+          span.updateName(`${method} ${r}`);
+          span.setAttribute('http.route', r);
+        }
+        if (this.exemplars && sampled) this.duration.observe({ labels: { service: this.service, route: r, method }, value: secondsTaken, exemplarLabels: { trace_id: sc!.traceId } as never });
+        else this.duration.labels(this.service, r, method).observe(secondsTaken);
         o.onFinish?.({ route: r, method, code: res.statusCode, ms: secondsTaken * 1000 });
       };
       res.once('finish', end);
@@ -136,6 +149,11 @@ export function expressAppRoute(expressApp: unknown): (req: IncomingMessage) => 
     }
     return matcher(path);
   });
+}
+
+/** Every service's registry: OpenMetrics, so histograms can carry exemplars (counter samples keep their _total names). */
+export function newRegistry(): PromRegistry {
+  return new PromRegistry(PromRegistry.OPENMETRICS_CONTENT_TYPE);
 }
 
 /** Everything a service registers at startup: build info + HTTP RED. */

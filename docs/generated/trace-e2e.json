@@ -1,0 +1,2221 @@
+{
+  "event": {
+    "event_id": "1dc6a6e2-05d0-4abf-8ad0-ec45fa7e2667",
+    "trace_id": "7e8bb1cce9fe35523c29ea63892bc0b9",
+    "log_lines": 10,
+    "exemplar": true,
+    "spans": [
+      {
+        "service": "ingest-api",
+        "name": "evalsha",
+        "start_ms": 0,
+        "duration_ms": 0.32,
+        "links": 0
+      },
+      {
+        "service": "ingest-api",
+        "name": "POST /v1/events",
+        "start_ms": 0,
+        "duration_ms": 52.7,
+        "links": 0
+      },
+      {
+        "service": "ingest-api",
+        "name": "evalsha",
+        "start_ms": 1,
+        "duration_ms": 0.29,
+        "links": 0
+      },
+      {
+        "service": "ingest-api",
+        "name": "events.raw publish",
+        "start_ms": 7,
+        "duration_ms": 44.32,
+        "links": 0
+      },
+      {
+        "service": "sink-clickhouse",
+        "name": "events.raw process",
+        "start_ms": 52,
+        "duration_ms": 0.57,
+        "links": 0
+      },
+      {
+        "service": "ingest-api",
+        "name": "evalsha",
+        "start_ms": 52,
+        "duration_ms": 0.31,
+        "links": 0
+      },
+      {
+        "service": "processor",
+        "name": "events.raw process",
+        "start_ms": 53,
+        "duration_ms": 1.46,
+        "links": 0
+      },
+      {
+        "service": "sink-clickhouse",
+        "name": "events_raw flush",
+        "start_ms": 1159,
+        "duration_ms": 10.37,
+        "links": 1
+      },
+      {
+        "service": "sink-clickhouse",
+        "name": "clickhouse.insert",
+        "start_ms": 1162,
+        "duration_ms": 7.61,
+        "links": 0
+      },
+      {
+        "service": "processor",
+        "name": "aggregates.out publish",
+        "start_ms": 1541,
+        "duration_ms": 70.3,
+        "links": 0
+      },
+      {
+        "service": "processor",
+        "name": "aggregates.out publish",
+        "start_ms": 1541,
+        "duration_ms": 70.26,
+        "links": 0
+      },
+      {
+        "service": "processor",
+        "name": "aggregates.out publish",
+        "start_ms": 1541,
+        "duration_ms": 70.24,
+        "links": 0
+      },
+      {
+        "service": "processor",
+        "name": "aggregates.out publish",
+        "start_ms": 1541,
+        "duration_ms": 70.23,
+        "links": 0
+      },
+      {
+        "service": "processor",
+        "name": "aggregates.out publish",
+        "start_ms": 1541,
+        "duration_ms": 70.22,
+        "links": 0
+      },
+      {
+        "service": "processor",
+        "name": "aggregates.out publish",
+        "start_ms": 1541,
+        "duration_ms": 70.21,
+        "links": 0
+      },
+      {
+        "service": "processor",
+        "name": "aggregates.out publish",
+        "start_ms": 1541,
+        "duration_ms": 70.2,
+        "links": 0
+      },
+      {
+        "service": "sink-clickhouse",
+        "name": "aggregates.out process",
+        "start_ms": 1564,
+        "duration_ms": 0.37,
+        "links": 0
+      },
+      {
+        "service": "sink-clickhouse",
+        "name": "aggregates.out process",
+        "start_ms": 1564,
+        "duration_ms": 0.23,
+        "links": 0
+      },
+      {
+        "service": "sink-clickhouse",
+        "name": "aggregates.out process",
+        "start_ms": 1564,
+        "duration_ms": 0.15,
+        "links": 0
+      },
+      {
+        "service": "sink-clickhouse",
+        "name": "aggregates.out batch",
+        "start_ms": 1564,
+        "duration_ms": 0.08,
+        "links": 3
+      },
+      {
+        "service": "sink-clickhouse",
+        "name": "aggregates.out process",
+        "start_ms": 1610,
+        "duration_ms": 0.26,
+        "links": 0
+      },
+      {
+        "service": "sink-clickhouse",
+        "name": "aggregates.out process",
+        "start_ms": 1612,
+        "duration_ms": 0.52,
+        "links": 0
+      },
+      {
+        "service": "sink-clickhouse",
+        "name": "aggregates.out process",
+        "start_ms": 1612,
+        "duration_ms": 0.3,
+        "links": 0
+      },
+      {
+        "service": "sink-clickhouse",
+        "name": "aggregates.out process",
+        "start_ms": 1612,
+        "duration_ms": 0.16,
+        "links": 0
+      },
+      {
+        "service": "sink-clickhouse",
+        "name": "aggregates.out batch",
+        "start_ms": 1612,
+        "duration_ms": 0.08,
+        "links": 3
+      },
+      {
+        "service": "sink-clickhouse",
+        "name": "agg_1m+agg_1h+agg_5m_s1m flush",
+        "start_ms": 2774,
+        "duration_ms": 5.4,
+        "links": 1
+      },
+      {
+        "service": "sink-clickhouse",
+        "name": "agg_1m+agg_1h+agg_5m_s1m flush",
+        "start_ms": 2774,
+        "duration_ms": 5.65,
+        "links": 3
+      },
+      {
+        "service": "sink-clickhouse",
+        "name": "agg_1m+agg_1h+agg_5m_s1m flush",
+        "start_ms": 2774,
+        "duration_ms": 9.74,
+        "links": 3
+      },
+      {
+        "service": "sink-clickhouse",
+        "name": "clickhouse.insert",
+        "start_ms": 2776,
+        "duration_ms": 3.87,
+        "links": 0
+      },
+      {
+        "service": "sink-clickhouse",
+        "name": "clickhouse.insert",
+        "start_ms": 2776,
+        "duration_ms": 3.37,
+        "links": 0
+      },
+      {
+        "service": "sink-clickhouse",
+        "name": "clickhouse.insert",
+        "start_ms": 2776,
+        "duration_ms": 3.85,
+        "links": 0
+      },
+      {
+        "service": "sink-clickhouse",
+        "name": "clickhouse.insert",
+        "start_ms": 2781,
+        "duration_ms": 2.77,
+        "links": 0
+      }
+    ]
+  },
+  "outbox": {
+    "trace_id": "213f160714b8a4b4bfb0e9acc4de6203",
+    "spans": [
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 0,
+        "duration_ms": 6.75,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "GET",
+        "start_ms": 1,
+        "duration_ms": 2.76,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 7,
+        "duration_ms": 0.33,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 10,
+        "duration_ms": 2.02,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 11,
+        "duration_ms": 1.63,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 11,
+        "duration_ms": 1.39,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 11,
+        "duration_ms": 1.21,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 batch",
+        "start_ms": 12,
+        "duration_ms": 0.8,
+        "links": 4
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 13,
+        "duration_ms": 1.23,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 13,
+        "duration_ms": 0.96,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 13,
+        "duration_ms": 0.82,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 13,
+        "duration_ms": 0.68,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 batch",
+        "start_ms": 13,
+        "duration_ms": 0.53,
+        "links": 4
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 14,
+        "duration_ms": 0.72,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 14,
+        "duration_ms": 0.59,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 14,
+        "duration_ms": 0.49,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 14,
+        "duration_ms": 0.4,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 batch",
+        "start_ms": 15,
+        "duration_ms": 0.29,
+        "links": 4
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 15,
+        "duration_ms": 0.61,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 15,
+        "duration_ms": 0.48,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 15,
+        "duration_ms": 0.39,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 15,
+        "duration_ms": 0.29,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 batch",
+        "start_ms": 15,
+        "duration_ms": 0.21,
+        "links": 4
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 16,
+        "duration_ms": 0.72,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 16,
+        "duration_ms": 0.59,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 16,
+        "duration_ms": 0.47,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 16,
+        "duration_ms": 0.36,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 batch",
+        "start_ms": 16,
+        "duration_ms": 0.24,
+        "links": 4
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 17,
+        "duration_ms": 0.6,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 17,
+        "duration_ms": 0.49,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 17,
+        "duration_ms": 0.39,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 17,
+        "duration_ms": 0.28,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 batch",
+        "start_ms": 17,
+        "duration_ms": 0.19,
+        "links": 4
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 17,
+        "duration_ms": 0.52,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 17,
+        "duration_ms": 0.44,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 18,
+        "duration_ms": 0.36,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 18,
+        "duration_ms": 0.28,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 batch",
+        "start_ms": 18,
+        "duration_ms": 0.21,
+        "links": 4
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 18,
+        "duration_ms": 0.52,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 18,
+        "duration_ms": 0.43,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 18,
+        "duration_ms": 0.33,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 18,
+        "duration_ms": 0.24,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 batch",
+        "start_ms": 18,
+        "duration_ms": 0.18,
+        "links": 4
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 19,
+        "duration_ms": 0.29,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 19,
+        "duration_ms": 0.21,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 batch",
+        "start_ms": 19,
+        "duration_ms": 0.13,
+        "links": 2
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 19,
+        "duration_ms": 0.52,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 19,
+        "duration_ms": 0.42,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 19,
+        "duration_ms": 0.31,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 19,
+        "duration_ms": 0.22,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 batch",
+        "start_ms": 19,
+        "duration_ms": 0.14,
+        "links": 4
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 20,
+        "duration_ms": 0.49,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 20,
+        "duration_ms": 0.41,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 20,
+        "duration_ms": 0.32,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 20,
+        "duration_ms": 0.23,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 batch",
+        "start_ms": 20,
+        "duration_ms": 0.16,
+        "links": 4
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 20,
+        "duration_ms": 0.46,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 20,
+        "duration_ms": 0.38,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 20,
+        "duration_ms": 0.3,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 21,
+        "duration_ms": 0.23,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 batch",
+        "start_ms": 21,
+        "duration_ms": 0.16,
+        "links": 4
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 21,
+        "duration_ms": 0.42,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 21,
+        "duration_ms": 0.34,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 21,
+        "duration_ms": 0.26,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 21,
+        "duration_ms": 0.19,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 batch",
+        "start_ms": 21,
+        "duration_ms": 0.13,
+        "links": 4
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 21,
+        "duration_ms": 0.47,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 21,
+        "duration_ms": 0.39,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 21,
+        "duration_ms": 0.32,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 22,
+        "duration_ms": 0.24,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 batch",
+        "start_ms": 22,
+        "duration_ms": 0.18,
+        "links": 4
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 22,
+        "duration_ms": 0.47,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 22,
+        "duration_ms": 0.39,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 22,
+        "duration_ms": 0.32,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 22,
+        "duration_ms": 0.25,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 batch",
+        "start_ms": 22,
+        "duration_ms": 0.17,
+        "links": 4
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 22,
+        "duration_ms": 0.48,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 23,
+        "duration_ms": 0.4,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 23,
+        "duration_ms": 0.31,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 23,
+        "duration_ms": 0.23,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 batch",
+        "start_ms": 23,
+        "duration_ms": 0.16,
+        "links": 4
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 23,
+        "duration_ms": 0.52,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 23,
+        "duration_ms": 0.43,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 23,
+        "duration_ms": 0.34,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 23,
+        "duration_ms": 0.22,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 batch",
+        "start_ms": 23,
+        "duration_ms": 0.14,
+        "links": 4
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 24,
+        "duration_ms": 0.46,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 24,
+        "duration_ms": 0.38,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 24,
+        "duration_ms": 0.3,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 24,
+        "duration_ms": 0.23,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 batch",
+        "start_ms": 24,
+        "duration_ms": 0.15,
+        "links": 4
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 24,
+        "duration_ms": 35.22,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 24,
+        "duration_ms": 35.12,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 25,
+        "duration_ms": 35.01,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 25,
+        "duration_ms": 34.93,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 batch",
+        "start_ms": 25,
+        "duration_ms": 34.84,
+        "links": 4
+      },
+      {
+        "service": "rule-engine",
+        "name": "rule-engine.evaluate",
+        "start_ms": 26,
+        "duration_ms": 30.99,
+        "links": 1
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg-pool.connect",
+        "start_ms": 28,
+        "duration_ms": 0.56,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg-pool.connect",
+        "start_ms": 28,
+        "duration_ms": 4.12,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:SELECT eventpulse_test",
+        "start_ms": 29,
+        "duration_ms": 1.07,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.connect",
+        "start_ms": 29,
+        "duration_ms": 3.09,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:SELECT eventpulse_test",
+        "start_ms": 32,
+        "duration_ms": 0.48,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "evalsha",
+        "start_ms": 34,
+        "duration_ms": 0.47,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg-pool.connect",
+        "start_ms": 36,
+        "duration_ms": 0.08,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:BEGIN eventpulse_test",
+        "start_ms": 36,
+        "duration_ms": 0.38,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT eventpulse_test",
+        "start_ms": 36,
+        "duration_ms": 1.83,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT eventpulse_test",
+        "start_ms": 38,
+        "duration_ms": 0.64,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT eventpulse_test",
+        "start_ms": 39,
+        "duration_ms": 0.85,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT eventpulse_test",
+        "start_ms": 40,
+        "duration_ms": 1.24,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:SELECT eventpulse_test",
+        "start_ms": 42,
+        "duration_ms": 0.25,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT eventpulse_test",
+        "start_ms": 42,
+        "duration_ms": 0.37,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:SELECT eventpulse_test",
+        "start_ms": 42,
+        "duration_ms": 0.42,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT eventpulse_test",
+        "start_ms": 43,
+        "duration_ms": 0.52,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:COMMIT eventpulse_test",
+        "start_ms": 44,
+        "duration_ms": 2.83,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg-pool.connect",
+        "start_ms": 47,
+        "duration_ms": 0.12,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:BEGIN shard2_test",
+        "start_ms": 47,
+        "duration_ms": 0.24,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT shard2_test",
+        "start_ms": 47,
+        "duration_ms": 1,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:COMMIT shard2_test",
+        "start_ms": 48,
+        "duration_ms": 4.5,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg-pool.connect",
+        "start_ms": 53,
+        "duration_ms": 0.09,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:BEGIN shard3_test",
+        "start_ms": 53,
+        "duration_ms": 0.25,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT shard3_test",
+        "start_ms": 53,
+        "duration_ms": 0.69,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:COMMIT shard3_test",
+        "start_ms": 54,
+        "duration_ms": 3.24,
+        "links": 0
+      },
+      {
+        "service": "outbox-relay",
+        "name": "actions-rules-1e545f86-72f0-4995-ac37-025b6a579a9b publish",
+        "start_ms": 55,
+        "duration_ms": 45.36,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "hset",
+        "start_ms": 59,
+        "duration_ms": 0.42,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "rule-engine.evaluate",
+        "start_ms": 60,
+        "duration_ms": 33.87,
+        "links": 1
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 60,
+        "duration_ms": 35.35,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 60,
+        "duration_ms": 35.23,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 60,
+        "duration_ms": 35.18,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 60,
+        "duration_ms": 35.14,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 batch",
+        "start_ms": 60,
+        "duration_ms": 35.08,
+        "links": 4
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg-pool.connect",
+        "start_ms": 61,
+        "duration_ms": 0.05,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:BEGIN eventpulse_test",
+        "start_ms": 61,
+        "duration_ms": 0.36,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "evalsha",
+        "start_ms": 61,
+        "duration_ms": 0.27,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT eventpulse_test",
+        "start_ms": 62,
+        "duration_ms": 2.36,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:UPDATE eventpulse_test",
+        "start_ms": 64,
+        "duration_ms": 0.65,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT eventpulse_test",
+        "start_ms": 65,
+        "duration_ms": 0.63,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:SELECT eventpulse_test",
+        "start_ms": 65,
+        "duration_ms": 0.2,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT eventpulse_test",
+        "start_ms": 66,
+        "duration_ms": 0.36,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:SELECT eventpulse_test",
+        "start_ms": 66,
+        "duration_ms": 0.26,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT eventpulse_test",
+        "start_ms": 66,
+        "duration_ms": 0.5,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:COMMIT eventpulse_test",
+        "start_ms": 67,
+        "duration_ms": 8.22,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg-pool.connect",
+        "start_ms": 75,
+        "duration_ms": 0.08,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:BEGIN shard2_test",
+        "start_ms": 75,
+        "duration_ms": 0.28,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT shard2_test",
+        "start_ms": 76,
+        "duration_ms": 0.55,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:COMMIT shard2_test",
+        "start_ms": 76,
+        "duration_ms": 8.6,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg-pool.connect",
+        "start_ms": 85,
+        "duration_ms": 0.07,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:BEGIN shard3_test",
+        "start_ms": 85,
+        "duration_ms": 0.24,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT shard3_test",
+        "start_ms": 86,
+        "duration_ms": 0.5,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:COMMIT shard3_test",
+        "start_ms": 86,
+        "duration_ms": 7.95,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 95,
+        "duration_ms": 22.53,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 95,
+        "duration_ms": 22.4,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "hset",
+        "start_ms": 95,
+        "duration_ms": 0.34,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "rule-engine.evaluate",
+        "start_ms": 96,
+        "duration_ms": 20.5,
+        "links": 1
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 96,
+        "duration_ms": 22.34,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 96,
+        "duration_ms": 22.3,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 batch",
+        "start_ms": 96,
+        "duration_ms": 22.22,
+        "links": 4
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg-pool.connect",
+        "start_ms": 96,
+        "duration_ms": 0.07,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:BEGIN eventpulse_test",
+        "start_ms": 96,
+        "duration_ms": 0.23,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT eventpulse_test",
+        "start_ms": 97,
+        "duration_ms": 0.63,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:UPDATE eventpulse_test",
+        "start_ms": 97,
+        "duration_ms": 0.46,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT eventpulse_test",
+        "start_ms": 98,
+        "duration_ms": 0.3,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:COMMIT eventpulse_test",
+        "start_ms": 98,
+        "duration_ms": 3.47,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg-pool.connect",
+        "start_ms": 102,
+        "duration_ms": 0.11,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:BEGIN shard2_test",
+        "start_ms": 102,
+        "duration_ms": 0.23,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT shard2_test",
+        "start_ms": 102,
+        "duration_ms": 0.36,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:COMMIT shard2_test",
+        "start_ms": 103,
+        "duration_ms": 8.96,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "actions-rules-1e545f86-72f0-4995-ac37-025b6a579a9b process",
+        "start_ms": 103,
+        "duration_ms": 2.67,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "GET",
+        "start_ms": 105,
+        "duration_ms": 2.87,
+        "links": 0
+      },
+      {
+        "service": "outbox-relay",
+        "name": "actions-rules-1e545f86-72f0-4995-ac37-025b6a579a9b publish",
+        "start_ms": 111,
+        "duration_ms": 7.62,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg-pool.connect",
+        "start_ms": 112,
+        "duration_ms": 0.07,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:BEGIN shard3_test",
+        "start_ms": 112,
+        "duration_ms": 0.26,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT shard3_test",
+        "start_ms": 112,
+        "duration_ms": 0.57,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:COMMIT shard3_test",
+        "start_ms": 113,
+        "duration_ms": 3.79,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.connect",
+        "start_ms": 113,
+        "duration_ms": 3.21,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg-pool.connect",
+        "start_ms": 113,
+        "duration_ms": 3.8,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "hset",
+        "start_ms": 117,
+        "duration_ms": 0.62,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:UPDATE eventpulse_test",
+        "start_ms": 117,
+        "duration_ms": 1.06,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 118,
+        "duration_ms": 45.63,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 118,
+        "duration_ms": 45.4,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg-pool.connect",
+        "start_ms": 118,
+        "duration_ms": 0.41,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "rule-engine.evaluate",
+        "start_ms": 119,
+        "duration_ms": 43.62,
+        "links": 1
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 119,
+        "duration_ms": 45.26,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 119,
+        "duration_ms": 45.18,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 batch",
+        "start_ms": 119,
+        "duration_ms": 45.09,
+        "links": 4
+      },
+      {
+        "service": "notifier",
+        "name": "pg-pool.connect",
+        "start_ms": 119,
+        "duration_ms": 0.47,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:SELECT eventpulse_test_ro",
+        "start_ms": 119,
+        "duration_ms": 1.5,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:SELECT eventpulse_test",
+        "start_ms": 119,
+        "duration_ms": 1.39,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "evalsha",
+        "start_ms": 120,
+        "duration_ms": 0.35,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "evalsha",
+        "start_ms": 120,
+        "duration_ms": 0.29,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg-pool.connect",
+        "start_ms": 121,
+        "duration_ms": 0.07,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:BEGIN eventpulse_test",
+        "start_ms": 121,
+        "duration_ms": 0.37,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT eventpulse_test",
+        "start_ms": 121,
+        "duration_ms": 0.61,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT eventpulse_test",
+        "start_ms": 122,
+        "duration_ms": 0.52,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg-pool.connect",
+        "start_ms": 122,
+        "duration_ms": 0.21,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg-pool.connect",
+        "start_ms": 122,
+        "duration_ms": 0.29,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:SELECT eventpulse_test_ro",
+        "start_ms": 122,
+        "duration_ms": 2.49,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT eventpulse_test",
+        "start_ms": 123,
+        "duration_ms": 0.68,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:UPDATE eventpulse_test",
+        "start_ms": 123,
+        "duration_ms": 1.31,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "actions-rules-1e545f86-72f0-4995-ac37-025b6a579a9b process",
+        "start_ms": 123,
+        "duration_ms": 0.51,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:SELECT eventpulse_test",
+        "start_ms": 123,
+        "duration_ms": 2.63,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.connect",
+        "start_ms": 124,
+        "duration_ms": 3.34,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg-pool.connect",
+        "start_ms": 124,
+        "duration_ms": 3.66,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.connect",
+        "start_ms": 124,
+        "duration_ms": 3.26,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg-pool.connect",
+        "start_ms": 124,
+        "duration_ms": 3.44,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT eventpulse_test",
+        "start_ms": 125,
+        "duration_ms": 1.21,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg-pool.connect",
+        "start_ms": 125,
+        "duration_ms": 0.06,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:SELECT eventpulse_test",
+        "start_ms": 126,
+        "duration_ms": 1.46,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:INSERT eventpulse_test",
+        "start_ms": 126,
+        "duration_ms": 11.42,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:SELECT eventpulse_test_ro",
+        "start_ms": 127,
+        "duration_ms": 14.61,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT eventpulse_test",
+        "start_ms": 128,
+        "duration_ms": 9.69,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:SELECT eventpulse_test",
+        "start_ms": 128,
+        "duration_ms": 14.51,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:SELECT eventpulse_test",
+        "start_ms": 137,
+        "duration_ms": 1.03,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT eventpulse_test",
+        "start_ms": 139,
+        "duration_ms": 1.35,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:SELECT eventpulse_test",
+        "start_ms": 140,
+        "duration_ms": 0.46,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT eventpulse_test",
+        "start_ms": 141,
+        "duration_ms": 0.6,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:SELECT eventpulse_test",
+        "start_ms": 141,
+        "duration_ms": 0.3,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "POST",
+        "start_ms": 141,
+        "duration_ms": 14.05,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT eventpulse_test",
+        "start_ms": 142,
+        "duration_ms": 0.69,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:COMMIT eventpulse_test",
+        "start_ms": 142,
+        "duration_ms": 3.02,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg-pool.connect",
+        "start_ms": 142,
+        "duration_ms": 0.07,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:INSERT eventpulse_test",
+        "start_ms": 142,
+        "duration_ms": 7.69,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg-pool.connect",
+        "start_ms": 146,
+        "duration_ms": 0.09,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:BEGIN shard2_test",
+        "start_ms": 146,
+        "duration_ms": 0.46,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT shard2_test",
+        "start_ms": 146,
+        "duration_ms": 3.46,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:COMMIT shard2_test",
+        "start_ms": 150,
+        "duration_ms": 4.23,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "POST",
+        "start_ms": 151,
+        "duration_ms": 9.11,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg-pool.connect",
+        "start_ms": 154,
+        "duration_ms": 0.07,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:BEGIN shard3_test",
+        "start_ms": 155,
+        "duration_ms": 0.35,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT shard3_test",
+        "start_ms": 155,
+        "duration_ms": 1.53,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:COMMIT shard3_test",
+        "start_ms": 157,
+        "duration_ms": 6.39,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg-pool.connect",
+        "start_ms": 157,
+        "duration_ms": 0.13,
+        "links": 0
+      },
+      {
+        "service": "outbox-relay",
+        "name": "actions-rules-1e545f86-72f0-4995-ac37-025b6a579a9b publish",
+        "start_ms": 158,
+        "duration_ms": 7.34,
+        "links": 0
+      },
+      {
+        "service": "outbox-relay",
+        "name": "actions-rules-1e545f86-72f0-4995-ac37-025b6a579a9b publish",
+        "start_ms": 158,
+        "duration_ms": 7.24,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:BEGIN eventpulse_test",
+        "start_ms": 158,
+        "duration_ms": 1.63,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:UPDATE eventpulse_test",
+        "start_ms": 159,
+        "duration_ms": 1.64,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg-pool.connect",
+        "start_ms": 161,
+        "duration_ms": 0.08,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:BEGIN eventpulse_test",
+        "start_ms": 161,
+        "duration_ms": 0.58,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:UPDATE eventpulse_test",
+        "start_ms": 161,
+        "duration_ms": 0.66,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:UPDATE eventpulse_test",
+        "start_ms": 161,
+        "duration_ms": 1.03,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:UPDATE eventpulse_test",
+        "start_ms": 162,
+        "duration_ms": 0.44,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:COMMIT eventpulse_test",
+        "start_ms": 162,
+        "duration_ms": 3.78,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "hset",
+        "start_ms": 163,
+        "duration_ms": 0.33,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:COMMIT eventpulse_test",
+        "start_ms": 163,
+        "duration_ms": 12.15,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 164,
+        "duration_ms": 38.44,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 process",
+        "start_ms": 164,
+        "duration_ms": 38.28,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "aggregates-rules-3fcd3fb2-65f7-4428-9a85-7db60e4fef30 batch",
+        "start_ms": 164,
+        "duration_ms": 38.14,
+        "links": 2
+      },
+      {
+        "service": "rule-engine",
+        "name": "rule-engine.evaluate",
+        "start_ms": 165,
+        "duration_ms": 36.99,
+        "links": 1
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg-pool.connect",
+        "start_ms": 165,
+        "duration_ms": 0.06,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:BEGIN eventpulse_test",
+        "start_ms": 165,
+        "duration_ms": 1.58,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT eventpulse_test",
+        "start_ms": 166,
+        "duration_ms": 8.63,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "actions-rules-1e545f86-72f0-4995-ac37-025b6a579a9b process",
+        "start_ms": 167,
+        "duration_ms": 1.71,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "actions-rules-1e545f86-72f0-4995-ac37-025b6a579a9b process",
+        "start_ms": 167,
+        "duration_ms": 1.5,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "actions-rules-1e545f86-72f0-4995-ac37-025b6a579a9b batch",
+        "start_ms": 167,
+        "duration_ms": 1.31,
+        "links": 2
+      },
+      {
+        "service": "notifier",
+        "name": "actions-notifier-f6c8cb14-retry-1 publish",
+        "start_ms": 168,
+        "duration_ms": 43.39,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg-pool.connect",
+        "start_ms": 169,
+        "duration_ms": 0.11,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:INSERT eventpulse_test",
+        "start_ms": 169,
+        "duration_ms": 13.08,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:UPDATE eventpulse_test",
+        "start_ms": 175,
+        "duration_ms": 0.98,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT eventpulse_test",
+        "start_ms": 176,
+        "duration_ms": 0.53,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:COMMIT eventpulse_test",
+        "start_ms": 177,
+        "duration_ms": 10.18,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "POST",
+        "start_ms": 182,
+        "duration_ms": 1.02,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg-pool.connect",
+        "start_ms": 184,
+        "duration_ms": 0.08,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:BEGIN eventpulse_test",
+        "start_ms": 184,
+        "duration_ms": 0.34,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:UPDATE eventpulse_test",
+        "start_ms": 184,
+        "duration_ms": 0.79,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:UPDATE eventpulse_test",
+        "start_ms": 185,
+        "duration_ms": 0.42,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:COMMIT eventpulse_test",
+        "start_ms": 186,
+        "duration_ms": 9.71,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg-pool.connect",
+        "start_ms": 187,
+        "duration_ms": 0.07,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:BEGIN shard2_test",
+        "start_ms": 187,
+        "duration_ms": 0.26,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT shard2_test",
+        "start_ms": 188,
+        "duration_ms": 0.39,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:COMMIT shard2_test",
+        "start_ms": 188,
+        "duration_ms": 7.2,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg-pool.connect",
+        "start_ms": 195,
+        "duration_ms": 0.07,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:BEGIN shard3_test",
+        "start_ms": 195,
+        "duration_ms": 0.23,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:INSERT shard3_test",
+        "start_ms": 196,
+        "duration_ms": 0.38,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "pg.query:COMMIT shard3_test",
+        "start_ms": 196,
+        "duration_ms": 5.37,
+        "links": 0
+      },
+      {
+        "service": "rule-engine",
+        "name": "hset",
+        "start_ms": 202,
+        "duration_ms": 0.36,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "actions-notifier-f6c8cb14-retry-1 process",
+        "start_ms": 211,
+        "duration_ms": 0.49,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg-pool.connect",
+        "start_ms": 917,
+        "duration_ms": 0.09,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:INSERT eventpulse_test",
+        "start_ms": 917,
+        "duration_ms": 7.32,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "POST",
+        "start_ms": 925,
+        "duration_ms": 1.18,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg-pool.connect",
+        "start_ms": 926,
+        "duration_ms": 0.06,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:BEGIN eventpulse_test",
+        "start_ms": 927,
+        "duration_ms": 0.22,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:UPDATE eventpulse_test",
+        "start_ms": 927,
+        "duration_ms": 0.48,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:UPDATE eventpulse_test",
+        "start_ms": 927,
+        "duration_ms": 0.35,
+        "links": 0
+      },
+      {
+        "service": "notifier",
+        "name": "pg.query:COMMIT eventpulse_test",
+        "start_ms": 928,
+        "duration_ms": 12.9,
+        "links": 0
+      }
+    ]
+  },
+  "measured_at": "2026-12-06T05:24:03.714Z"
+}

@@ -31,6 +31,7 @@ import { StateConflictError } from './store.js';
 import type { ActionOutbox, EngineStore, PersistResult } from './store.js';
 import { planActions } from './actions.js';
 import { logger } from './log.js';
+import { isSampled, traceBatch, traceContextOf } from '@eventpulse/kafka-config';
 
 type TopicPartition = { topic: string; partition: number; offset?: number };
 
@@ -219,7 +220,7 @@ export class RuleEngine {
   }
 
   /** One batch of one partition: decode, assemble, then evaluate. Never throws for a bad record. */
-  private async onBatch(partition: number, messages: { offset: string; value: Buffer | null }[]): Promise<void> {
+  private async onBatch(partition: number, messages: { offset: string; value: Buffer | null; headers?: Record<string, unknown> }[]): Promise<void> {
     const now = this.now();
     await this.d.serde.prefetch(messages.map((m) => m.value)); // registry down: throws, the batch comes again (nothing applied)
     for (const m of messages) {
@@ -235,12 +236,23 @@ export class RuleEngine {
         this.d.metrics.records.labels('undecodable').inc();
         continue;
       }
+      this.rememberTrace(r.tenant_id, m.headers);
       const outcome = this.asm.add(normalize(r), partition, offset);
       this.d.metrics.records.labels(outcome).inc();
       if (outcome === 'late') this.d.metrics.lateUpdates.inc();
       this.wm.seen(partition, r.watermark_ms === null ? null : Number(r.watermark_ms), now);
     }
     await this.tick('batch');
+  }
+
+  /** S7-F8 (step 2b): the trace context of the last sampled aggregate per tenant (at most 1000 tenants). */
+  private readonly traces = new Map<string, Record<string, unknown>>();
+
+  private rememberTrace(tenantId: string, headers: Record<string, unknown> | undefined): void {
+    if (!headers || !isSampled(traceContextOf(headers))) return;
+    this.traces.delete(tenantId);
+    this.traces.set(tenantId, { traceparent: headers.traceparent, ...(headers.tracestate ? { tracestate: headers.tracestate } : {}) });
+    if (this.traces.size > 1000) this.traces.delete(this.traces.keys().next().value!);
   }
 
   /** Evaluate every closed window; persist; retire; save offsets. */
@@ -264,7 +276,10 @@ export class RuleEngine {
     const closed = this.evaluator.closedForRetire(evalWm);
     const offsets = this.offsetsToSave(closed);
     try {
-      inserted = (await this.write(res.transitions, res.writes, offsets)).transitions;
+      // S7-F8 (step 2b): the write (transitions, actions, their outbox rows) continues the trace of the last sampled
+      // aggregate of a tenant it fires for; the relay carries it to actions.pending, the notifier to the webhook
+      const traced = res.transitions.map((t) => this.traces.get(t.tenant_id)).find((h) => h !== undefined);
+      inserted = (await traceBatch('rule-engine.evaluate', traced ? [traced] : [], () => this.write(res.transitions, res.writes, offsets), { 'ep.rule.transitions': res.transitions.length })).transitions;
     } catch (e) {
       if (e instanceof StateConflictError) {
         this.counts.conflicts++;

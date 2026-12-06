@@ -24,9 +24,10 @@
 // report to this process.
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from '@prometheus-io/client';
 import { ALL_TENANTS, tenantLabelsEnabled } from '@eventpulse/metrics';
+import { newRegistry } from '@eventpulse/metrics';
 
 export class MigratorMetrics {
-  readonly registry = new Registry();
+  readonly registry = newRegistry(); // OpenMetrics: exemplars (Stage 7 step 2b)
   readonly state: Gauge<string>;
   readonly rowsCopied: Counter<string>;
   readonly rowsPerSecond: Gauge<string>;

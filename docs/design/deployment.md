@@ -37,6 +37,7 @@ was about **100 events/s**: these are working sets at light load, a floor, not a
 | PgBouncer | 4 | 128 MiB |
 | Redis: main, replica, 3 sentinels, cache, rl-1..4, cache-1..3 | 2 to 10 each, 73 in total | 64 MiB to 1.25 GiB |
 | Exporters (kafka, node, postgres ×2, pgbouncer, redis) + Toxiproxy | 12 to 18 each, 90 in total | none |
+| Step 2b/2c: OTel Collector / Tempo / Loki / Alloy (after the trace and dashboard tests) | 66 / 130 / 70 / 47 (313 in total; not in the total below) | 300 / 512 / 384 / 256 MiB |
 | **Containers total** | **3 922** | |
 | ingest-api | 296 | process |
 | processor | 403 | process |

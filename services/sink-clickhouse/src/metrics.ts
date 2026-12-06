@@ -2,9 +2,10 @@
 
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from '@prometheus-io/client';
 import type { FlushReason } from './raw/buffer.js';
+import { newRegistry } from '@eventpulse/metrics';
 
 export class SinkMetrics {
-  readonly registry = new Registry();
+  readonly registry = newRegistry(); // OpenMetrics: exemplars (Stage 7 step 2b)
   readonly rowsInserted: Counter;
   readonly rowsDeduplicated: Counter;
   readonly batches: Counter;

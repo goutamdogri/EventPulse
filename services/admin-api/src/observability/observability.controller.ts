@@ -8,6 +8,7 @@ import { ConfigSerdeService } from '../tenant-config/config-serde.service.js';
 import { FAULT_INJECTOR } from '../common/tenant-write.service.js';
 import { AdminMetrics } from './metrics.js';
 import { ReplicationService } from '../replication.service.js';
+import { openMetricsContentType } from '@prometheus-io/client';
 
 @Controller()
 export class ObservabilityController {
@@ -21,7 +22,7 @@ export class ObservabilityController {
   ) {}
 
   @Get('metrics')
-  @Header('Content-Type', 'text/plain; version=0.0.4')
+  @Header('Content-Type', openMetricsContentType) // OpenMetrics registry: exemplars (Stage 7 step 2b)
   metrics_() {
     return this.metrics.registry.metrics();
   }

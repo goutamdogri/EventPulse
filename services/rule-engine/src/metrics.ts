@@ -1,9 +1,10 @@
 // ep_rule_* (S5-F7, step 8b); ep_agg_* (S6-F7, step 7b): the partial / merge view of the assembled windows.
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from '@prometheus-io/client';
 import { ALL_TENANTS, tenantLabelsEnabled } from '@eventpulse/metrics';
+import { newRegistry } from '@eventpulse/metrics';
 
 export class EngineMetrics {
-  readonly registry = new Registry();
+  readonly registry = newRegistry(); // OpenMetrics: exemplars (Stage 7 step 2b)
   readonly evaluations: Counter<string>;
   readonly evaluationLag: Histogram<string>;
   readonly transitions: Counter<string>;

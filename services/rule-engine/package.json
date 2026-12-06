@@ -6,7 +6,7 @@
   "license": "UNLICENSED",
   "type": "module",
   "scripts": {
-    "build": "pnpm --filter @eventpulse/logger --filter @eventpulse/metrics --filter @eventpulse/lifecycle --filter @eventpulse/pg --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/outbox --filter @eventpulse/redis --filter @eventpulse/hashring --filter @eventpulse/redis-ring --filter @eventpulse/shard-router --filter @eventpulse/rules --filter @eventpulse/windowing --filter @eventpulse/ratelimit --filter @eventpulse/tenant-config build && tsc -p tsconfig.json",
+    "build": "pnpm --filter @eventpulse/telemetry --filter @eventpulse/logger --filter @eventpulse/metrics --filter @eventpulse/lifecycle --filter @eventpulse/pg --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/outbox --filter @eventpulse/redis --filter @eventpulse/hashring --filter @eventpulse/redis-ring --filter @eventpulse/shard-router --filter @eventpulse/rules --filter @eventpulse/windowing --filter @eventpulse/ratelimit --filter @eventpulse/tenant-config build && tsc -p tsconfig.json",
     "start:prod": "node --env-file-if-exists=.env dist/main.js",
     "pretest": "pnpm --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/outbox --filter @eventpulse/redis --filter @eventpulse/rules --filter @eventpulse/windowing --filter @eventpulse/ratelimit --filter @eventpulse/tenant-config build",
     "test": "vitest run",
@@ -27,6 +27,7 @@
     "@eventpulse/rules": "workspace:*",
     "@eventpulse/schema": "workspace:*",
     "@eventpulse/shard-router": "workspace:*",
+    "@eventpulse/telemetry": "workspace:*",
     "@eventpulse/tenant-config": "workspace:*",
     "@eventpulse/windowing": "workspace:*",
     "@prometheus-io/client": "^0.16.1",

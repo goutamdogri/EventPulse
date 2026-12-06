@@ -123,14 +123,15 @@ export async function twoShardCrashRun(point: string): Promise<{ crashed: boolea
   }
 }
 
-export async function produce(topic: string, records: Placed[]): Promise<void> {
+/** `headers`: put on every record (Stage 7 step 2b's trace e2e passes a forced trace context). */
+export async function produce(topic: string, records: Placed[], headers?: Record<string, string>): Promise<void> {
   const serde = new RecordSerde<Agg>(new RegistryClient({ url: process.env.SCHEMA_REGISTRY_URL || 'http://localhost:8081', timeoutMs: 3_000 }), { subject: SUBJECT_AGGREGATES_OUT, schema: latestSchema(SUBJECT_AGGREGATES_OUT).parsed });
   await serde.init();
   const producer = createKafka({ ...loadKafkaClientConfig(process.env, 'rules-e2e'), logLevel: 'error' }).producer({ kafkaJS: { acks: -1, idempotent: true }, 'linger.ms': 0 } as any);
   await producer.connect();
   try {
     for (const p of [0, 1, 2]) {
-      const msgs = records.filter((r) => r.partition === p).map((r) => ({ partition: p, key: `${r.record.tenant_id}|${r.record.type}|${r.record.window}|${r.record.window_start}|${r.record.src_partition}`, value: serde.encode(r.record) }));
+      const msgs = records.filter((r) => r.partition === p).map((r) => ({ partition: p, key: `${r.record.tenant_id}|${r.record.type}|${r.record.window}|${r.record.window_start}|${r.record.src_partition}`, value: serde.encode(r.record), ...(headers ? { headers: { ...headers } } : {}) }));
       if (msgs.length > 0) await producer.send({ topic, messages: msgs as any });
     }
   } finally {

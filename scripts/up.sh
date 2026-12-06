@@ -71,7 +71,9 @@ pnpm --filter @eventpulse/partition-maint build >/dev/null   # S6-F1
 pnpm --filter @eventpulse/tenant-migrator build >/dev/null   # S6-F6
 
 start() { # name dir port
-  (cd "services/$2" && exec node --env-file=.env dist/main.js) >"$RUN/$1.log" 2>&1 &
+  # Stage 7 step 2b: the OpenTelemetry preload (packages/telemetry) patches http/pg/ioredis/undici before the app loads;
+  # traces go to the collector on :4317 (OTEL_SDK_DISABLED=true turns it off)
+  (cd "services/$2" && exec node --import @eventpulse/telemetry/register --env-file=.env dist/main.js) >"$RUN/$1.log" 2>&1 &
   echo $! >"$RUN/$1.pid"
   for i in $(seq 1 60); do curl -sf "localhost:$3/readyz" >/dev/null && return 0; sleep 1; done
   echo "$1 not ready after 60 s, see $RUN/$1.log"; return 1
