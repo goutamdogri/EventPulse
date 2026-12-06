@@ -14,10 +14,11 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "pnpm --filter @eventpulse/lifecycle build && tsc -p tsconfig.json",
     "test": "vitest run"
   },
   "dependencies": {
+    "@eventpulse/lifecycle": "workspace:*",
     "@prometheus-io/client": "^0.16.1",
     "pg": "^8.23.1"
   },

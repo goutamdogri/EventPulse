@@ -14,10 +14,13 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "pnpm --filter @eventpulse/lifecycle build && tsc -p tsconfig.json",
     "test": "vitest run"
   },
-  "dependencies": { "@clickhouse/client": "^1.25.0" },
+  "dependencies": {
+    "@clickhouse/client": "^1.25.0",
+    "@eventpulse/lifecycle": "workspace:*"
+  },
   "devDependencies": {
     "@types/node": "^24.19.2",
     "fast-check": "^4.11.0",

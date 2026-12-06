@@ -1,4 +1,4 @@
-import { Controller, Get, Header, HttpException, Inject } from '@nestjs/common';
+import { Controller, Get, Header, Inject } from '@nestjs/common';
 import type { Pool } from 'pg';
 import { FaultInjector } from '@eventpulse/fault-injector';
 import { CONFIG } from '../config.js';
@@ -26,24 +26,7 @@ export class ObservabilityController {
     return this.metrics.registry.metrics();
   }
 
-  @Get('healthz')
-  healthz() {
-    return { status: 'ok' };
-  }
-
-  /** Ready = Postgres answers and the config.changed schema id is known (a PUT can succeed). */
-  @Get('readyz')
-  async readyz() {
-    const checks = { postgres: false, schema: this.serde.serde.ready };
-    try {
-      await this.pool.query('SELECT 1');
-      checks.postgres = true;
-    } catch {
-      /* not ready */
-    }
-    if (!checks.postgres || !checks.schema) throw new HttpException({ status: 'not_ready', checks, schema_error: this.serde.lastError }, 503);
-    return { status: 'ready', checks };
-  }
+  // /healthz and /readyz: packages/lifecycle (bootstrap.ts), in front of Nest's router.
 
   @Get('debug/stats')
   stats() {

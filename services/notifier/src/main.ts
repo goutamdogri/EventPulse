@@ -1,11 +1,15 @@
 // services/notifier (S5-F8, step 9b): delivers actions.pending to webhook endpoints. Plain node:http.
 //
-//   GET  /healthz        process alive
-//   GET  /readyz         Postgres answers, the consumers are running
+//   GET  /healthz        process alive (packages/lifecycle: no check, no I/O)
+//   GET  /readyz         Postgres answers (background SELECT 1 every 2 s), the consumers are running, the endpoint
+//                        config is loaded; 503 as soon as shutdown begins
+//   Shutdown (packages/lifecycle): readiness false -> stop_consumers (stop fetching, finish in-flight deliveries,
+//   bounded by the delivery timeout; commit; leave the groups) -> close_clients -> drain_http, time-boxed.
 //   GET  /metrics        ep_notifier_* + process metrics
 //   GET  /debug/stats    counts, gone counters, config
 //   GET|POST|DELETE /debug/faults   fault injector (only with DEBUG_FAULTS=true)
 import { createServer } from 'node:http';
+import { Lifecycle, drainHttpServer, hardenHttpServer, loadConfigOrExit, logHeap } from '@eventpulse/lifecycle';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createPool, createReplicaReads } from '@eventpulse/pg';
 import { CacheAside } from '@eventpulse/cache';
@@ -24,12 +28,14 @@ import { ShardRouter, ShardedTenantDb, openDirectory } from '@eventpulse/shard-r
 import { directoryUrlFromEnv } from '@eventpulse/pg';
 import type { EndpointRow } from './store.js';
 
-const cfg = loadConfig();
+const cfg = loadConfigOrExit('notifier', loadConfig);
+logHeap('notifier');
 const log = (s: string) => {
   if (cfg.logEnabled) console.log(s);
 };
 const faults = new FaultInjector(cfg.faults);
 const metrics = new NotifierMetrics(cfg.endpointLabelMax);
+const life = new Lifecycle({ service: 'notifier', registry: metrics.registry });
 const pool = createPool({ url: cfg.databaseUrl, name: 'notifier', max: 16 }); // S6-F3: PgBouncer, transaction pool
 pool.on('error', (e) => console.error('[pg idle client error]', e.message));
 const registry = new RegistryClient({ url: cfg.registryUrl, timeoutMs: 3_000 });
@@ -99,18 +105,7 @@ async function readBody(req: IncomingMessage): Promise<any> {
 
 async function handle(req: IncomingMessage, res: ServerResponse) {
   const path = (req.url ?? '/').split('?')[0];
-  if (req.method === 'GET' && path === '/healthz') return json(res, 200, { status: 'ok' });
-  if (req.method === 'GET' && path === '/readyz') {
-    let postgres = false;
-    try {
-      await pool.query('SELECT 1');
-      postgres = true;
-    } catch {
-      /* not ready */
-    }
-    const ok = postgres && notifier.running && notifier.configReady;
-    return json(res, ok ? 200 : 503, { status: ok ? 'ready' : 'not_ready', checks: { postgres, consumer: notifier.running, config: notifier.configReady } });
-  }
+  if (life.handle(req, res)) return;
   if (req.method === 'GET' && path === '/metrics') {
     res.writeHead(200, { 'content-type': 'text/plain; version=0.0.4' });
     return res.end(await metrics.registry.metrics());
@@ -133,26 +128,27 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   json(res, 404, { message: 'not found' });
 }
 
-const server = createServer((req, res) => {
-  handle(req, res).catch((e) => json(res, 500, { message: (e as Error).message }));
-});
+const server = hardenHttpServer(
+  createServer((req, res) => {
+    handle(req, res).catch((e) => json(res, 500, { message: (e as Error).message }));
+  }),
+);
+life
+  .check('postgres', () => pool.query('SELECT 1').then(() => true), { refreshMs: 2_000, timeoutMs: 1_500 })
+  .check('consumer', () => notifier.running)
+  .check('config', () => notifier.configReady);
 
-let stopping = false;
-async function shutdown(signal: string) {
-  if (stopping) return;
-  stopping = true;
-  console.log(`[notifier] ${signal}: stopping`);
-  server.close();
-  await notifier.stop();
-  await Promise.all([tierProducer.disconnect().catch(() => undefined), dlqSink.disconnect().catch(() => undefined)]);
-  await replicaReads.stop();
-  await shardRouter?.stop();
-  await shardDirectory?.o.pool.end().catch(() => undefined);
-  await pool.end().catch(() => undefined);
-  process.exit(0);
-}
-process.on('SIGTERM', () => void shutdown('SIGTERM'));
-process.on('SIGINT', () => void shutdown('SIGINT'));
+life
+  .onShutdown('stop_consumers', () => notifier.stop(), { timeoutMs: Math.max(15_000, cfg.connectTimeoutMs + 5_000) })
+  .onShutdown('close_clients', async () => {
+    await Promise.all([tierProducer.disconnect().catch(() => undefined), dlqSink.disconnect().catch(() => undefined)]);
+    await replicaReads.stop();
+    await shardRouter?.stop();
+    await shardDirectory?.o.pool.end().catch(() => undefined);
+    await pool.end().catch(() => undefined);
+  }, { timeoutMs: 5_000 })
+  .onShutdown('drain_http', () => drainHttpServer(server, 2_000), { timeoutMs: 3_000 })
+  .installSignalHandlers();
 
 server.listen(cfg.port, '0.0.0.0', () => {
   console.log(`notifier listening on :${cfg.port} pid=${process.pid} topic=${cfg.topic} group=${cfg.groupId}`);
@@ -164,6 +160,7 @@ void (async () => {
   replicaReads.start();
   await shardRouter?.start(); // S6-F5: the shard map (retried by its poll while the directory is down)
   await notifier.start();
+  life.started();
   log('[notifier] consuming');
 })().catch((e) => {
   console.error(`[notifier] cannot start: ${(e as Error).stack ?? e}`);

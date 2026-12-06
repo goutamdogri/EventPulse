@@ -18,11 +18,12 @@
     "lua"
   ],
   "scripts": {
-    "build": "pnpm --filter @eventpulse/redis --filter @eventpulse/retry build && tsc -p tsconfig.json",
+    "build": "pnpm --filter @eventpulse/lifecycle --filter @eventpulse/redis --filter @eventpulse/retry build && tsc -p tsconfig.json",
     "test": "vitest run",
     "test:integration": "vitest run --config ./vitest.config.integration.ts"
   },
   "dependencies": {
+    "@eventpulse/lifecycle": "workspace:*",
     "@eventpulse/redis": "workspace:*",
     "@eventpulse/retry": "workspace:*",
     "@prometheus-io/client": "^0.16.1",

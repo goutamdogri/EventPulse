@@ -1,0 +1,28 @@
+{
+  "name": "@eventpulse/lifecycle",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 7 (S7-F1): one health state (/healthz shallow, /readyz from named checks), ordered time-boxed graceful shutdown, HTTP draining, config errors collected and exit 78, *_FILE secrets, heap vs memory limit. Shared by every service.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@prometheus-io/client": "^0.16.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

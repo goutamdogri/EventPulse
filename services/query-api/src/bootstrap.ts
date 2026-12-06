@@ -1,5 +1,7 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { readContextMiddleware } from '@eventpulse/pg';
+import { Lifecycle, drainHttpServer, hardenHttpServer } from '@eventpulse/lifecycle';
+import { QueryRepository } from './query/repository.js';
 import type { NextFunction, Request, Response } from 'express';
 import { CONFIG } from './config.js';
 import type { AppConfig } from './config.js';
@@ -15,10 +17,29 @@ const ROUTES: [RegExp, string][] = [
 ];
 const routeOf = (path: string) => ROUTES.find(([re]) => re.test(path))?.[1] ?? 'other';
 
+const LIFECYCLES = new WeakMap<object, Lifecycle>();
+/** The app's lifecycle (configureApp made it): main.ts installs its signal handlers. */
+export const appLifecycle = (app: NestExpressApplication): Lifecycle => LIFECYCLES.get(app)!;
+
 export function configureApp(app: NestExpressApplication): AppConfig {
   const cfg = app.get<AppConfig>(CONFIG);
   const m = app.get(QueryMetrics);
   app.disable('x-powered-by');
+  // Health and shutdown (Stage 7 step 1b, packages/lifecycle): /healthz alive, no check; /readyz = ClickHouse answers
+  // as query_api (a SELECT 1 in the background every 2 s: proves the user, the password and the network), 503 once a
+  // shutdown begins. Shutdown: drain_http (in-flight queries finish) -> close_app (app.close(): pools, prober).
+  const server = hardenHttpServer(app.getHttpServer());
+  const repo = app.get(QueryRepository);
+  const life = new Lifecycle({ service: 'query-api', registry: m.registry });
+  life
+    .check('clickhouse', () => repo.ch.ping(), { refreshMs: 2_000, timeoutMs: 1_500 })
+    .onShutdown('drain_http', () => drainHttpServer(server, 10_000), { timeoutMs: 11_000 })
+    .onShutdown('close_app', () => app.close(), { timeoutMs: 5_000 })
+    .started();
+  LIFECYCLES.set(app, life);
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (!life.handle(req, res)) next();
+  });
   // S6-F2: X-EP-Read-Source on responses whose API key lookup read Postgres (primary | replica)
   app.use(readContextMiddleware({ consistency: false }));
   app.use((req: Request, res: Response, next: NextFunction) => {
@@ -32,7 +53,6 @@ export function configureApp(app: NestExpressApplication): AppConfig {
     next();
   });
   app.useGlobalFilters(new AllExceptionsFilter());
-  app.enableShutdownHooks();
   if (cfg.cursorSecretGenerated) console.warn('[query-api] CURSOR_SECRET not set: a random one is used; /v1/events cursors do not survive a restart');
   if (cfg.probe.enabled) console.log(`[query-api] freshness prober on: every ${cfg.probe.intervalMs} ms via ${cfg.probe.ingestUrl} as __probe`);
   return cfg;

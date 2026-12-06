@@ -10,17 +10,7 @@ export class ObservabilityController {
     private readonly m: QueryMetrics,
   ) {}
 
-  @Get('healthz')
-  health() {
-    return { status: 'ok' };
-  }
-
-  /** Ready when ClickHouse answers as query_api (a SELECT 1: proves the user, the password and the network). */
-  @Get('readyz')
-  async ready(@Res() res: Response) {
-    const ok = await this.repo.ch.ping().catch(() => false);
-    res.status(ok ? 200 : 503).json({ status: ok ? 'ready' : 'not_ready', checks: { clickhouse: ok } });
-  }
+  // /healthz and /readyz: packages/lifecycle (bootstrap.ts), in front of Nest's router.
 
   @Get('metrics')
   async metrics(@Res() res: Response) {

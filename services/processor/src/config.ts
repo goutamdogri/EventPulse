@@ -72,6 +72,18 @@
 //   REGISTRY_RETRY_MS              2000: pause of a partition whose schemas cannot be fetched (registry down)
 //   LAG_POLL_MS                    5000
 //   KAFKA_*                        packages/kafka-config
+//
+// Also read (Stage 7 config docs):
+//   CONSUMER_TOPIC                   input topic (default events.raw)
+//   CONSUMER_GROUP_ID                consumer group (default processor)
+//   CONSUMER_SESSION_TIMEOUT_MS      group session timeout: a crashed member is evicted after this (default 30000; a clean shutdown leaves at once)
+//   CONSUMER_HEARTBEAT_INTERVAL_MS   group heartbeat interval (default 3000)
+//   DLQ_TOPIC                        dead-letter topic (default events.dlq)
+//   SINK_DLQ_ENABLED                 dead-letter undecodable records (default true; false = count and skip)
+//   SINK_ACCEPT_JSON                 also accept Stage 2 JSON records (default true)
+//   CONSUMER_MAX_BATCH_SIZE             records per eachBatch call (default 1000)
+//   CONSUMER_MAX_WAIT_MS                fetch max wait (default 500)
+//   CONSUMER_MAX_BYTES_PER_PARTITION    fetch max bytes per partition (default 4194304)
 
 import { GROUP_PROCESSOR, TOPIC_AGGREGATES_OUT, TOPIC_EVENTS_DLQ, TOPIC_EVENTS_LATE, TOPIC_EVENTS_RAW, envBool, envEnum, envInt, loadKafkaClientConfig } from '@eventpulse/kafka-config';
 import type { KafkaClientConfig } from '@eventpulse/kafka-config';
@@ -80,6 +92,7 @@ import type { FaultConfig } from '@eventpulse/fault-injector';
 import { SUBJECT_AGGREGATES_OUT, SUBJECT_EVENTS_LATE, SUBJECT_EVENTS_RAW } from '@eventpulse/schema';
 import { DEFAULT_PROCESSOR_WINDOWS, DEFAULT_VALUE_FIELD, IDLE_ADVANCE_MODES, parseValuePath, parseWindowSpecs } from '@eventpulse/windowing';
 import type { WatermarkOptions, WindowSpec } from '@eventpulse/windowing';
+import { configError } from '@eventpulse/lifecycle';
 
 export const START_MODES = ['earliest', 'latest', 'timestamp'] as const;
 export const CONFIG_CHANGE_MODES = ['refuse', 'reset'] as const;
@@ -93,7 +106,7 @@ export interface BackfillConfig {
 /** ISO 8601 (a time without a zone is UTC) or epoch ms. */
 export function parseTime(name: string, v: string): number {
   const ms = /^\d+$/.test(v) ? Number(v) : Date.parse(/[zZ]|[+-]\d{2}:?\d{2}$/.test(v) || /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : `${v}Z`);
-  if (!Number.isFinite(ms)) throw new Error(`${name}: not a date-time: ${v}`);
+  if (!Number.isFinite(ms)) configError(`${name}: not a date-time: ${v}`);
   return ms;
 }
 
@@ -141,26 +154,26 @@ export interface ProcessorConfig {
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): ProcessorConfig {
   const processorId = env.PROCESSOR_ID || 'processor-1';
-  if (!/^[A-Za-z0-9_.-]{1,64}$/.test(processorId)) throw new Error('PROCESSOR_ID: letters, digits, . _ - only (1-64)');
+  if (!/^[A-Za-z0-9_.-]{1,64}$/.test(processorId)) configError('PROCESSOR_ID: letters, digits, . _ - only (1-64)');
   const valueField = env.AGG_VALUE_FIELD || DEFAULT_VALUE_FIELD;
   const dlqEnabled = envBool(env, 'SINK_DLQ_ENABLED', true);
   const windows = parseWindowSpecs(env.PROCESSOR_WINDOWS || DEFAULT_PROCESSOR_WINDOWS);
   const allowedLatenessMs = envInt(env, 'ALLOWED_LATENESS_MS', 120_000, 0);
   const start = envEnum(env, 'PROCESSOR_START', START_MODES, 'earliest');
-  if (start === 'timestamp' && !env.PROCESSOR_START_AT) throw new Error('PROCESSOR_START=timestamp needs PROCESSOR_START_AT');
+  if (start === 'timestamp' && !env.PROCESSOR_START_AT) configError('PROCESSOR_START=timestamp needs PROCESSOR_START_AT');
   const startAtMs = start === 'timestamp' ? parseTime('PROCESSOR_START_AT', env.PROCESSOR_START_AT!) : undefined;
   const checkpointEnabled = envBool(env, 'CHECKPOINT_ENABLED', true);
-  if (checkpointEnabled && !env.DATABASE_URL) throw new Error('DATABASE_URL is required for checkpoints unless CHECKPOINT_ENABLED=false');
+  if (checkpointEnabled && !env.DATABASE_URL) configError('DATABASE_URL is required for checkpoints unless CHECKPOINT_ENABLED=false');
   let backfill: BackfillConfig | undefined;
   if (env.BACKFILL_FROM || env.BACKFILL_TO) {
-    if (!env.BACKFILL_FROM || !env.BACKFILL_TO) throw new Error('BACKFILL_FROM and BACKFILL_TO go together');
+    if (!env.BACKFILL_FROM || !env.BACKFILL_TO) configError('BACKFILL_FROM and BACKFILL_TO go together');
     const fromMs = parseTime('BACKFILL_FROM', env.BACKFILL_FROM);
     const toMs = parseTime('BACKFILL_TO', env.BACKFILL_TO);
-    if (fromMs >= toMs) throw new Error('BACKFILL_FROM must be before BACKFILL_TO');
+    if (fromMs >= toMs) configError('BACKFILL_FROM must be before BACKFILL_TO');
     const exitAfterMs = env.BACKFILL_EXIT_AFTER ? parseTime('BACKFILL_EXIT_AFTER', env.BACKFILL_EXIT_AFTER) : toMs + Math.max(...windows.map((w) => w.sizeMs)) + allowedLatenessMs;
     backfill = { fromMs, toMs, exitAfterMs };
   }
-  if (dlqEnabled && !env.DATABASE_URL) throw new Error('DATABASE_URL is required (dlq_meta) unless SINK_DLQ_ENABLED=false');
+  if (dlqEnabled && !env.DATABASE_URL) configError('DATABASE_URL is required (dlq_meta) unless SINK_DLQ_ENABLED=false');
   return {
     processorId,
     windows,

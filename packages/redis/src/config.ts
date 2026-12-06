@@ -1,3 +1,4 @@
+import { configError } from '@eventpulse/lifecycle';
 // Redis connection config from the environment (Stage 5, step 0). Pure: no I/O, fully unit tested.
 //
 // One prefix per Redis a service talks to, so the same parser serves both deployments:
@@ -48,13 +49,13 @@ type Env = Record<string, string | undefined>;
 export function parseHostPort(s: string, what = 'address'): HostPort {
   const m = s.trim().match(/^([A-Za-z0-9_.-]+|\[[0-9a-fA-F:]+\]):(\d{1,5})$/);
   const port = m ? Number(m[2]) : NaN;
-  if (!m || port < 1 || port > 65535) throw new Error(`Bad ${what} "${s}": expected host:port`);
+  if (!m || port < 1 || port > 65535) configError(`Bad ${what} "${s}": expected host:port`);
   return { host: m[1].replace(/^\[|\]$/g, ''), port };
 }
 
 export function parseHostPortList(s: string, what = 'address'): HostPort[] {
   const list = s.split(',').map((x) => x.trim()).filter(Boolean).map((x) => parseHostPort(x, what));
-  if (list.length === 0) throw new Error(`Empty ${what} list`);
+  if (list.length === 0) configError(`Empty ${what} list`);
   return list;
 }
 
@@ -63,7 +64,7 @@ export function parseNatMap(s: string): Record<string, HostPort> {
   const out: Record<string, HostPort> = {};
   for (const pair of s.split(',').map((x) => x.trim()).filter(Boolean)) {
     const i = pair.indexOf('=');
-    if (i <= 0) throw new Error(`Bad NAT_MAP entry "${pair}": expected from_host:port=to_host:port`);
+    if (i <= 0) configError(`Bad NAT_MAP entry "${pair}": expected from_host:port=to_host:port`);
     const from = parseHostPort(pair.slice(0, i), 'NAT_MAP source');
     out[`${from.host}:${from.port}`] = parseHostPort(pair.slice(i + 1), 'NAT_MAP target');
   }
@@ -74,7 +75,7 @@ function int(env: Env, name: string, def: number, min: number, max = Number.MAX_
   const raw = env[name];
   if (raw === undefined || raw === '') return def;
   const n = Number(raw);
-  if (!Number.isInteger(n) || n < min || n > max) throw new Error(`${name} must be an integer in [${min}, ${max}], got "${raw}"`);
+  if (!Number.isInteger(n) || n < min || n > max) configError(`${name} must be an integer in [${min}, ${max}], got "${raw}"`);
   return n;
 }
 
@@ -82,22 +83,22 @@ function bool(env: Env, name: string): boolean {
   const raw = (env[name] ?? '').toLowerCase();
   if (raw === '' || raw === '0' || raw === 'false' || raw === 'no') return false;
   if (raw === '1' || raw === 'true' || raw === 'yes') return true;
-  throw new Error(`${name} must be a boolean (1/0/true/false), got "${env[name]}"`);
+  configError(`${name} must be a boolean (1/0/true/false), got "${env[name]}"`);
 }
 
 export function redisConfigFromEnv(env: Env = process.env, prefix = 'REDIS', defaults: { url?: string } = {}): RedisConfig {
   const p = (k: string) => `${prefix}_${k}`;
   const mode = (env[p('MODE')] || 'standalone') as RedisMode;
-  if (mode !== 'standalone' && mode !== 'sentinel') throw new Error(`${p('MODE')} must be standalone or sentinel, got "${mode}"`);
+  if (mode !== 'standalone' && mode !== 'sentinel') configError(`${p('MODE')} must be standalone or sentinel, got "${mode}"`);
   const url = env[p('URL')] || defaults.url || 'redis://localhost:6379';
   let urlDb = 0;
   try {
     const path = new URL(url).pathname.replace(/^\//, '');
     urlDb = path ? Number(path) : 0;
   } catch {
-    throw new Error(`${p('URL')} is not a URL: "${url}"`);
+    configError(`${p('URL')} is not a URL: "${url}"`);
   }
-  if (!Number.isInteger(urlDb) || urlDb < 0 || urlDb > 15) throw new Error(`${p('URL')} database must be 0-15, got "${url}"`);
+  if (!Number.isInteger(urlDb) || urlDb < 0 || urlDb > 15) configError(`${p('URL')} database must be 0-15, got "${url}"`);
   const viaToxiproxy = bool(env, p('VIA_TOXIPROXY'));
   const natRaw = viaToxiproxy ? env[p('TOXIPROXY_NAT_MAP')] || DEFAULT_TOXIPROXY_NAT_MAP : env[p('NAT_MAP')] || DEFAULT_NAT_MAP;
   return {

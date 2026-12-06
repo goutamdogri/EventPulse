@@ -387,16 +387,114 @@ One small package so ten services behave the same:
 
 ### 1b.4 Done when
 
-- [ ] Every service has a shallow `/healthz` and a real `/readyz`, both documented.
-- [ ] Readiness flips to false as the first action of shutdown on every service.
-- [ ] SIGTERM-under-load test passes for ingest-api and every consumer; audit reconciles.
-- [ ] Every service starts from environment only and fails fast with a full config error list.
-- [ ] Heap limit is derived from memory limit and logged at startup.
-- [ ] `notebook/ops-notes.md`: why a liveness probe must not check the database (PRD reading task).
+- [x] Every service has a shallow `/healthz` and a real `/readyz`, both documented.
+- [x] Readiness flips to false as the first action of shutdown on every service.
+- [x] SIGTERM-under-load test passes for ingest-api and every consumer; audit reconciles.
+- [x] Every service starts from environment only and fails fast with a full config error list.
+- [x] Heap limit is derived from memory limit and logged at startup.
+- [x] `notebook/ops-notes.md`: why a liveness probe must not check the database (PRD reading task).
 
 ### 1b.5 Implementation notes
 
-*(fill in while building)*
+- **`packages/lifecycle`** (16 unit tests). It holds:
+  - `Lifecycle`: the states, named checks, ordered time-boxed phases, the global deadline and the second-signal exit;
+  - `hardenHttpServer` and `drainHttpServer`;
+  - `configError`, `collectConfigErrors`, `loadConfigOrExit` (exit 78) and `applySecretFiles` (`X_FILE`);
+  - `heapReport` and `logHeap`.
+
+  How checks work:
+  - A check is either synchronous state, read on every `/readyz`, or registered with `refreshMs` (I/O, run in the
+    background with a timeout; `/readyz` reads the cached result). Nothing is awaited in the probe's request.
+  - A failing check always has a detail: a bare `false` from a ping reads "check returned false".
+- **Wired into all 10 services and webhook-sim.** The per-service readiness checks and shutdown phases are in each
+  service README.
+  - Several old `/readyz` handlers ran `SELECT 1` or a ClickHouse ping inside the request (outbox-relay, rule-engine,
+    notifier, partition-maint, tenant-migrator, query-api, admin-api, sink-clickhouse); those checks now run in the
+    background every 2 s.
+  - Consumers keep the HTTP server up to the last phase, so probes see the 503 and `/metrics` can be scraped while
+    they flush.
+- **Nest services: `enableShutdownHooks()` was removed (the plan said it stays).** A readiness delay cannot be put
+  between our flip and Nest's own signal handler, so the lifecycle owns SIGTERM and calls `app.close()` as a phase.
+  Nest's hooks still run inside it (the batcher drain, producer disconnect).
+  - `/healthz` and `/readyz` are served by an Express middleware in front of Nest's router. The old controllers are
+    removed.
+  - The `/readyz` body changed to the lifecycle shape (`status`, `state`, `checks`). The contract only describes what
+    readiness covers, and the scripts only read the status code. One e2e assertion of the exact body was updated.
+- **ingest-api phases**:
+  - `flush`: stop accepting new connections, then flush the micro-batcher at once and wait for the acks;
+  - `drain_http`: the in-flight requests finish with their 202;
+  - `close_app`: `app.close()`.
+
+  The first version drained HTTP before flushing, so shutdown waited for the batcher's `BATCH_MAX_WAIT_MS` timer. The
+  Stage 2 `shutdown.e2e-spec` caught it.
+- **HTTP drain without resets (found by the SIGTERM test).** `http.Server.close()` closes every idle keep-alive
+  connection at once (since Node 19), and one request written on such a connection in that instant was reset
+  (ECONNRESET). `drainHttpServer` now works like this:
+  - it closes only the listening socket (`net.Server.close`);
+  - requests on existing connections are answered with `Connection: close`;
+  - idle connections close after 250 ms without a request, and everything left closes at the deadline.
+
+  The irreducible race (an idle connection closed while a client writes on it) is what readiness plus the preStop
+  delay remove behind a load balancer (step 9 re-tests it in Kubernetes).
+- **Exit takes ~2 s after real Kafka traffic.** The phases finish in ~0.6 s, then `process.exit(0)` waits ~2 s for
+  librdkafka's native teardown, with every client already disconnected. It is independent of the batch settings and
+  inside the 25 s deadline. Nest used to re-raise SIGTERM and die by signal, which hid this.
+  `shutdown.e2e-spec` now asserts what it meant: every queued request answered within 1.5 s, then exit 0 (not killed
+  by a signal) within 10 s.
+- **Config: every error at once, exit 78.**
+  - The env helpers of 9 packages (kafka-config, redis, cache, config-invalidator, shard-router, pg, ratelimit,
+    clickhouse, tenant-auth) and every service `config.ts` call `configError()` instead of `throw`. Outside a
+    collection it still throws, so the 686 existing unit tests passed unchanged.
+  - `loadConfigOrExit` collects everything, prints the list and exits 78.
+  - `FaultConfigError` and `RingConfigError` keep their own classes (tests match on them); the collector reports them
+    as the error that stopped the load.
+  - Nest services load once in `main.ts` (`preloadConfig`); the config module reuses it.
+- **`X_FILE` for any variable.** It is generic rather than `DATABASE_PASSWORD_FILE`: the services take whole URLs, so
+  `DATABASE_URL_FILE` is the Kubernetes Secret mount. Setting both `X` and `X_FILE` is an error.
+- **`--env-file-if-exists=.env`** in every `start:prod` / `start:pinned`. `make up` still passes `--env-file=.env`
+  (the file exists there).
+- **Generated config docs** (`tools/config-docs`, `make config-docs`, `make config-docs-check` for CI, 5 unit tests):
+  `services/<name>/CONFIG.md` is generated from what each built `loadConfig` really reads.
+  - Discovery: an empty recording environment inside `collectConfigErrors`. When an error names a required variable,
+    the next round fills it with a placeholder, so no read after it is missed (admin-api went from 4 discovered
+    variables to 48).
+  - Descriptions, from these sources:
+    - the variable comments of the service `config.ts`;
+    - its `.env.example`;
+    - the packages' headers;
+    - a short conventions list (`PORT`, `LOG_ENABLED`, the registry URL).
+  - About 140 missing descriptions were written, each where the variable is read. All 577 variable reads across the
+    10 services are documented; the check fails on a stale file or a variable without a description.
+- **Heap:** `logHeap` prints the V8 heap limit against the cgroup memory limit (v2, then v1) at startup and warns above
+  85% with the `--max-old-space-size` to use. The chart sets 75% in 3b.
+- **Kafka consumers:**
+  - Every consumer already disconnected explicitly after its final flush, commit or checkpoint.
+  - Eager round-robin assignment is kept (sink, processor, rule-engine; the notifier uses the library default).
+  - Not cooperative-sticky: the revoke handlers flush, commit and checkpoint assuming a full revocation. That would be
+    a redesign with Stage 4 and 6 risk, not a setting.
+  - Session timeouts are recorded in the READMEs.
+- **Integration suite `tests/lifecycle`** (`pnpm --filter @eventpulse/lifecycle-tests test:e2e`, test databases only):
+  - `liveness.e2e-spec` (2 tests), six services through Toxiproxy:
+    - PgBouncer cut: `/readyz` 503 only on admin-api and outbox-relay.
+    - ClickHouse cut: 503 only on query-api and sink-clickhouse.
+    - `/healthz` stays 200, under 250 ms, on all six; all ready again after.
+  - `sigterm-ingest.e2e-spec`, 300 req/s with SIGTERM at 2.5 s, 3 runs:
+    - outcomes per run: 751 x 202, 10-25 x 503 `shutting_down`, 1 refused new connection;
+    - 0 resets, every 202 in the Kafka log;
+    - exit 0 within 0.5-0.6 s of the signal.
+  - `consumer-handover.e2e-spec` (4 tests), SIGTERM one instance of two mid-stream:
+    - sink-clickhouse: 4000 produced = 4000 stored as stored and under FINAL (no duplicate), group fully committed,
+      the survivor owns all 6 partitions;
+    - processor: the survivor owns every partition, group committed;
+    - rule-engine: the leader exits 0 after `stop_engine` and `release_lock`, the standby takes the lock;
+    - notifier: exits 0 after `stop_consumers`, the survivor stays ready.
+  - Not covered:
+    - The liveness matrix does not include partition-maint, tenant-migrator, rule-engine and notifier (their checks
+      are the same background `SELECT 1` pattern).
+    - Kafka is not cut there (no Kafka proxy). ingest-api's Kafka readiness is covered by the Stage 2
+      `events-kafka-down` suite.
+- **Exit 78 from every image** is now part of `make images-check` (`smoke.exit: 78` for the 10 services): each image
+  started with an empty environment lists all its configuration errors and exits 78.
 
 ---
 

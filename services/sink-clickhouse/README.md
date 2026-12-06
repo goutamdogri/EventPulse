@@ -60,3 +60,20 @@ make test-e2e-ch                # e2e against Kafka, ClickHouse eventpulse_test,
 The e2e suite covers: full mapping of 10k events; time-triggered flush; a retried, already-stored batch dropped by its token; a re-send in another batch shape (copies until a merge, exact under `FINAL` / after `OPTIMIZE`); poison to the DLQ; a ClickHouse outage (pause, lag, 503, drain, nothing lost); SIGTERM flush; and a crash at every `raw-sink:*` point (nothing lost, nothing stored twice, not even before a merge).
 
 Docs: [ADR 0009](../../docs/adr/0009-clickhouse-raw-schema.md) (schema), [ADR 0010](../../docs/adr/0010-clickhouse-dedup.md) (dedup), [runbook](../../docs/runbooks/clickhouse-sink-lag.md).
+
+## Health, shutdown and configuration (Stage 7, S7-F1)
+
+- `GET /healthz`: 200 while the process runs. No dependency is checked, so a database or broker outage never makes
+  an orchestrator restart a process that would recover by itself (notebook/ops-notes.md).
+- `GET /readyz`: 200 only when every critical check passes; the body lists each check with its detail. Checks: consumer_joined, clickhouse (background ping every 2 s), inserts_healthy (no partition failing for longer than `CH_UNHEALTHY_AFTER_MS`).
+  503 from the first moment of a shutdown.
+- Shutdown (SIGTERM / SIGINT, packages/lifecycle): readiness false, then stop_pollers -> flush_and_leave (per role: flush every buffered batch, commit, leave the group) -> close_clients -> drain_http; each phase time-boxed, the whole
+  within `SHUTDOWN_DEADLINE_MS` (default 25000, exit 1 past it); exit 0. A second signal exits at once. Phase
+  durations: `ep_shutdown_phase_seconds{phase}` and one log line each.
+- Kafka consumer: groups sink-clickhouse (raw), sink-clickhouse-late, sink-clickhouse-agg; round-robin (eager) assignment; `CONSUMER_SESSION_TIMEOUT_MS` 30000, heartbeat 3000; librdkafka `max.poll.interval.ms` default 300000; on shutdown every buffered batch is flushed and committed, then `consumer.disconnect()` leaves the group at once. Cooperative-sticky assignment is not used: the revoke handlers flush,
+  commit and checkpoint assuming a full (eager) revocation.
+- Configuration: environment only (`--env-file-if-exists=.env` on a laptop). Every variable this service reads:
+  [CONFIG.md](CONFIG.md) (generated: `make config-docs`). Any variable can come from a file (`X_FILE`, for
+  Kubernetes Secrets). A bad or missing value exits 78 with the full list of problems.
+- Heap: the startup log prints the V8 heap limit against the container memory limit (warning above 85%); the chart
+  sets `NODE_OPTIONS=--max-old-space-size` to 75% of the limit.

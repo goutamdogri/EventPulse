@@ -1,0 +1,30 @@
+{
+  "name": "@eventpulse/lifecycle-tests",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 7 step 1b (S7-F1): liveness independence (Toxiproxy cuts), SIGTERM under load (ingest-api), consumer handover on SIGTERM (sink-clickhouse, processor, rule-engine, notifier). Against compose, test databases only.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "pretest:e2e": "pnpm --filter @eventpulse/ingest-api --filter @eventpulse/query-api --filter @eventpulse/admin-api --filter @eventpulse/outbox-relay --filter @eventpulse/sink-clickhouse --filter @eventpulse/processor --filter @eventpulse/rule-engine --filter @eventpulse/notifier build",
+    "test:e2e": "vitest run --config ./vitest.config.e2e.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@eventpulse/clickhouse": "workspace:*",
+    "@eventpulse/kafka-config": "workspace:*",
+    "@eventpulse/outbox": "workspace:*",
+    "@eventpulse/pg": "workspace:*",
+    "@eventpulse/schema": "workspace:*",
+    "@eventpulse/shard-router": "workspace:*",
+    "@eventpulse/webhook-sim": "workspace:*",
+    "dotenv": "^18.0.10",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "@types/pg": "^8.23.1",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

@@ -4,7 +4,8 @@
 #   2. runs as a non-root user (Config.User set, not root / 0)
 #   3. starts with a read-only root filesystem, a /tmp tmpfs, all capabilities dropped and no new privileges (the
 #      pod securityContext of step 3b), with smoke.args, and prints smoke.expect (its config validation or usage
-#      message) and no permission error (EACCES / EROFS / EPERM / permission denied / read-only file system)
+#      message) and no permission error (EACCES / EROFS / EPERM / permission denied / read-only file system), and
+#      exits with smoke.exit when given (78: a service with an empty environment, step 1b)
 # Exit 1 on any failure. Only the named images with arguments: scripts/k8s/images-check.sh ingest-api
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
@@ -36,9 +37,12 @@ for n in "${WANT[@]}"; do
   case "${user%%:*}" in ''|root|0) problems+=("runs as root"); ;; esac
 
   # A server keeps running when its config is valid enough (webhook-sim): stop it after 8 s, its output decides.
+  want_exit=$(jq -r '.smoke.exit // empty' <<<"$spec")
   out=$(timeout -k 2 8 docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m \
           --cap-drop ALL --security-opt no-new-privileges --network none "$ref" "${sargs[@]}" 2>&1)
+  rc=$?
   ro=ok
+  if [ -n "$want_exit" ] && [ "$rc" != "$want_exit" ]; then problems+=("exit code $rc, want $want_exit"); fi
   if grep -qiE 'EACCES|EROFS|EPERM|permission denied|read-only file system' <<<"$out"; then ro=FAIL; problems+=("needs a writable path or a privilege"); fi
   if ! grep -qE "$expect" <<<"$out"; then ro=FAIL; problems+=("start output does not match /$expect/: $(head -c 300 <<<"$out" | tr '\n' ' ')"); fi
 

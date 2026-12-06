@@ -21,6 +21,7 @@ import type { FaultConfig } from '@eventpulse/fault-injector';
 import { directoryUrlFromEnv } from '@eventpulse/pg';
 import { DEFAULT_SPECS, validateSpecs } from './specs.js';
 import type { DbRole, TableSpec } from './specs.js';
+import { configError } from '@eventpulse/lifecycle';
 
 export interface DbTarget {
   id: string;
@@ -47,8 +48,8 @@ export function parseShardUrls(spec: string | undefined): DbTarget[] {
     const i = part.indexOf('=');
     const id = i > 0 ? part.slice(0, i).trim() : '';
     const url = i > 0 ? part.slice(i + 1).trim() : '';
-    if (!/^[a-z0-9_-]{1,32}$/.test(id) || !/^postgres(ql)?:\/\//.test(url)) throw new Error(`PARTITION_MAINT_SHARD_URLS: bad entry "${part}" (id=postgres://...)`);
-    if (id === 'core' || out.some((t) => t.id === id)) throw new Error(`PARTITION_MAINT_SHARD_URLS: duplicate id ${id}`);
+    if (!/^[a-z0-9_-]{1,32}$/.test(id) || !/^postgres(ql)?:\/\//.test(url)) configError(`PARTITION_MAINT_SHARD_URLS: bad entry "${part}" (id=postgres://...)`);
+    if (id === 'core' || out.some((t) => t.id === id)) configError(`PARTITION_MAINT_SHARD_URLS: duplicate id ${id}`);
     out.push({ id, url, roles: ['shard'] });
   }
   return out;
@@ -64,16 +65,16 @@ function directoryTarget(env: Record<string, string | undefined>): DbTarget[] {
 function parseNow(v: string | undefined): number | null {
   if (!v) return null;
   const n = /^\d+$/.test(v) ? Number(v) : Date.parse(v);
-  if (!Number.isFinite(n)) throw new Error(`PARTITION_MAINT_NOW: not a time: ${v}`);
+  if (!Number.isFinite(n)) configError(`PARTITION_MAINT_NOW: not a time: ${v}`);
   return n;
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): MaintConfig {
   const core = env.DATABASE_URL;
-  if (!core) throw new Error('DATABASE_URL is required (the core database)');
+  if (!core) configError('DATABASE_URL is required (the core database)');
   const faults = loadFaultConfig(env);
   const fixedNow = parseNow(env.PARTITION_MAINT_NOW);
-  if (fixedNow !== null && !envBool(env, 'DEBUG_FAULTS', false)) throw new Error('PARTITION_MAINT_NOW is a test knob: it needs DEBUG_FAULTS=true');
+  if (fixedNow !== null && !envBool(env, 'DEBUG_FAULTS', false)) configError('PARTITION_MAINT_NOW is a test knob: it needs DEBUG_FAULTS=true');
   return {
     port: envInt(env, 'PORT', 8110, 0),
     intervalMs: envInt(env, 'PARTITION_MAINT_INTERVAL_MS', 600_000, 1_000),

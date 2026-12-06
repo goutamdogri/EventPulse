@@ -48,6 +48,14 @@
 //   KAFKA_*                        packages/kafka-config
 //   DEBUG_FAULTS, FAULTS, FAULT_ERRORS    crash points raw-sink:*, agg-sink:* (tests)
 //   DEBUG_INSERT_DELAY_MS          sleep before every INSERT (debug only, W6/W9)
+//
+// Also read (Stage 7 config docs):
+//   CONSUMER_SESSION_TIMEOUT_MS        group session timeout: a crashed member is evicted after this (default 30000; a clean shutdown leaves at once)
+//   CONSUMER_HEARTBEAT_INTERVAL_MS     group heartbeat interval (default 3000)
+//   CONSUMER_MAX_BATCH_SIZE            records per eachBatch call (default 1000)
+//   CONSUMER_MAX_WAIT_MS               fetch max wait (default 500)
+//   CONSUMER_MAX_BYTES_PER_PARTITION   fetch max bytes per partition (default 4194304)
+//   SINK_ACCEPT_JSON                   also accept Stage 2 JSON records (default true)
 
 import { envBool, envInt, envList, GROUP_SINK_CLICKHOUSE, GROUP_SINK_CLICKHOUSE_AGG, GROUP_SINK_CLICKHOUSE_LATE, loadKafkaClientConfig, TOPIC_AGGREGATES_OUT, TOPIC_EVENTS_DLQ, TOPIC_EVENTS_LATE, TOPIC_EVENTS_RAW } from '@eventpulse/kafka-config';
 import type { KafkaClientConfig } from '@eventpulse/kafka-config';
@@ -58,6 +66,7 @@ import type { FaultConfig } from '@eventpulse/fault-injector';
 import { SUBJECT_AGGREGATES_OUT, SUBJECT_EVENTS_LATE, SUBJECT_EVENTS_RAW } from '@eventpulse/schema';
 import { parseAggTables } from './agg/decoder.js';
 import { DEFAULT_VALUE_FIELD, parseValuePath } from '@eventpulse/windowing';
+import { configError } from '@eventpulse/lifecycle';
 
 export const ROLES = ['raw', 'late', 'agg'] as const;
 export type Role = (typeof ROLES)[number];
@@ -112,8 +121,8 @@ export interface SinkConfig {
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): SinkConfig {
   const roles = envList(env, 'SINK_ROLES', ['raw', 'late', 'agg']);
-  if (roles.length === 0) throw new Error('SINK_ROLES: no role');
-  for (const r of roles) if (!(ROLES as readonly string[]).includes(r)) throw new Error(`SINK_ROLES: unknown role "${r}" (known: ${ROLES.join(', ')})`);
+  if (roles.length === 0) configError('SINK_ROLES: no role');
+  for (const r of roles) if (!(ROLES as readonly string[]).includes(r)) configError(`SINK_ROLES: unknown role "${r}" (known: ${ROLES.join(', ')})`);
 
   const maxRows = envInt(env, 'CH_BATCH_MAX_ROWS', 10_000, 1);
   const batch: BatchConfig = {
@@ -129,12 +138,12 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     unhealthyAfterMs: envInt(env, 'CH_UNHEALTHY_AFTER_MS', 30_000, 0),
     insertDelayMs: envInt(env, 'DEBUG_INSERT_DELAY_MS', 0, 0),
   };
-  if (batch.maxBufferedRows < batch.maxRows) throw new Error('CH_MAX_BUFFERED_ROWS must be >= CH_BATCH_MAX_ROWS');
-  if (batch.retryMaxMs < batch.retryBaseMs) throw new Error('CH_RETRY_MAX_MS must be >= CH_RETRY_BASE_MS');
+  if (batch.maxBufferedRows < batch.maxRows) configError('CH_MAX_BUFFERED_ROWS must be >= CH_BATCH_MAX_ROWS');
+  if (batch.retryMaxMs < batch.retryBaseMs) configError('CH_RETRY_MAX_MS must be >= CH_RETRY_BASE_MS');
   if (!batch.dedupToken) console.warn('[config] DEBUG: CH_DEDUP_TOKEN=false: a retried batch is stored twice until a merge collapses it');
 
   const dlqEnabled = envBool(env, 'SINK_DLQ_ENABLED', true);
-  if (dlqEnabled && !env.DATABASE_URL) throw new Error('DATABASE_URL is required (dlq_meta) unless SINK_DLQ_ENABLED=false');
+  if (dlqEnabled && !env.DATABASE_URL) configError('DATABASE_URL is required (dlq_meta) unless SINK_DLQ_ENABLED=false');
   const valueField = env.AGG_VALUE_FIELD || DEFAULT_VALUE_FIELD;
 
   return {

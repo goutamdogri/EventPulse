@@ -22,6 +22,10 @@
 //   ACTION_RATE_LIMIT_ENABLED  per-tenant outbound action rate (tenant_limits.action_rate_per_min; default true)
 //   LIMITER_FAILURE_POLICY ... the action limiter's failure policy (ADR 0016), default OPEN here; LIMITER_TIMEOUT_MS ...
 //   SCHEMA_REGISTRY_URL, KAFKA_*, LOG_ENABLED, DEBUG_FAULTS / FAULTS (rule-engine:* crash points)
+//
+// Also read (Stage 7 config docs):
+//   RULE_TOPIC      input topic (default aggregates.out)
+//   RULE_GROUP_ID   consumer group (default rule-engine)
 import { envBool, envInt, envList, loadKafkaClientConfig } from '@eventpulse/kafka-config';
 import type { KafkaClientConfig } from '@eventpulse/kafka-config';
 import { GROUP_RULE_ENGINE, GROUP_RULE_ENGINE_CONFIG, TOPIC_ACTIONS_PENDING, TOPIC_AGGREGATES_OUT } from '@eventpulse/kafka-config';

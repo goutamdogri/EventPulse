@@ -348,6 +348,15 @@ apps-down-containers: ## S7-F1: stop the service containers (SIGTERM, 30 s grace
 apps-ps-containers: ## S7-F1: the service containers, state and health
 	docker compose -f deploy/compose/docker-compose.apps.yml ps
 
+# S7 step 1b (S7-F1): configuration through the environment, documented from what the code reads
+.PHONY: config-docs config-docs-check lifecycle-e2e
+config-docs: ## S7-F1: regenerate services/<name>/CONFIG.md from the variables each loadConfig reads (build the services first)
+	node tools/config-docs/src/cli.ts
+config-docs-check: ## S7-F1: fail when a CONFIG.md is stale or a variable read has no description comment (CI)
+	node tools/config-docs/src/cli.ts --check
+lifecycle-e2e: ## S7-F1: liveness independence (Toxiproxy cuts), SIGTERM under load (ingest-api), consumer handover on SIGTERM (test databases)
+	pnpm --filter @eventpulse/lifecycle-tests test:e2e
+
 # --- Schemas (S3-F7: schemas/, tools/schema-check, Schema Registry on :8081) ---
 .PHONY: schemas schema-check schema-check-against schema-fixtures
 schemas: ## Register every schema version in order (idempotent deploy step; services never register at runtime)
@@ -453,13 +462,15 @@ stage5-unit: ## Stage 5 unit tables that prove guarantees (G19 limiter propertie
 	pnpm --filter @eventpulse/ratelimit --filter @eventpulse/ssrf-guard build >/dev/null
 	pnpm --filter @eventpulse/ratelimit test $(call json_report,ratelimit-unit); $(call stamp,ratelimit-unit)
 	pnpm --filter @eventpulse/ssrf-guard test $(call json_report,ssrf-guard-unit); $(call stamp,ssrf-guard-unit)
-test-all: test stream-test stage5-unit test-e2e stream-e2e correctness ## Everything above, in order (Stage 5: + rules-e2e, isolation-e2e SHORT=1; Stage 6: + sharding-int, migration-int, skew-int, prom-rules-test), then guarantees
+test-all: test stream-test stage5-unit test-e2e stream-e2e correctness ## Everything above, in order (Stage 5: + rules-e2e, isolation-e2e SHORT=1; Stage 6: + sharding-int, migration-int, skew-int, prom-rules-test), then guarantees (Stage 7: + lifecycle-e2e, config-docs-check)
 	$(MAKE) rules-e2e
 	$(MAKE) isolation-e2e SHORT=1
 	$(MAKE) sharding-int
 	$(MAKE) migration-int
 	$(MAKE) skew-int
 	$(MAKE) prom-rules-test
+	$(MAKE) lifecycle-e2e
+	$(MAKE) config-docs-check
 	$(MAKE) guarantees
 guarantees: ## Every claim of docs/delivery-guarantees.md proved by a passing, current test; crash matrix complete; no Postgres events outside the archive (what CI runs)
 	pnpm --filter @eventpulse/fault-injector build >/dev/null

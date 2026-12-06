@@ -104,6 +104,18 @@ describe('POST /v1/events -> Kafka', () => {
     expect(totalOf(await endOffsets())).toBe(before);
   });
 
-  it('readyz reports Kafka up', () =>
-    request(app.getHttpServer()).get('/readyz').expect(200, { ok: true, kafka: 'up', schema: 'ready', limiter: 'disabled' })); // S5-F4: the limiter's policy (off in this suite)
+  it('readyz reports Kafka up (packages/lifecycle body: every check, its detail)', async () => {
+    const r = await request(app.getHttpServer()).get('/readyz').expect(200);
+    expect(r.body).toMatchObject({
+      status: 'ready',
+      state: 'ready',
+      checks: {
+        kafka_producer: { ok: true, critical: true },
+        kafka_health: { ok: true },
+        breaker: { ok: true, detail: 'closed' },
+        schema: { ok: true, detail: 'ready' },
+        limiter: { ok: true, detail: 'disabled' }, // S5-F4: the limiter's policy (off in this suite)
+      },
+    });
+  });
 });

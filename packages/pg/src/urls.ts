@@ -1,3 +1,8 @@
+// Also read (Stage 7 config docs):
+//   PGBOUNCER_PORT   the port that marks a DATABASE_URL as PgBouncer (default 6432): <db>_session / <db>_ro / directory are derived only then
+//   PG_HOST_MAP      from_host:port=to_host:port,... translation of the directory's shard DSNs (a container or pod reaching PgBouncer under another name); empty = none
+
+import { configError } from '@eventpulse/lifecycle';
 // Which URL a service uses for what (Stage 6, step 1, S6-F3).
 //
 //   DATABASE_URL           request traffic: PgBouncer, transaction pool  (postgres://...@localhost:6432/eventpulse)
@@ -55,7 +60,11 @@ export interface PgUrls {
 /** Resolve the three URLs from an environment (DATABASE_URL required). */
 export function pgUrlsFromEnv(env: NodeJS.ProcessEnv = process.env, prefix = 'DATABASE_URL'): PgUrls {
   const url = env[prefix];
-  if (!url) throw new Error(`${prefix} is required`);
+  if (!url) {
+    configError(`${prefix} is required`);
+    // collecting (packages/lifecycle): keep loading so every later error is reported too; this value is never used
+    return { url: '', sessionUrl: '', directUrl: '', viaPgBouncer: false };
+  }
   const bouncerPort = env.PGBOUNCER_PORT ? Number(env.PGBOUNCER_PORT) : DEFAULT_PGBOUNCER_PORT;
   return {
     url,

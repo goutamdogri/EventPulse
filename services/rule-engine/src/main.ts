@@ -1,9 +1,11 @@
 // services/rule-engine (S5-F7, step 8b): evaluates tenants' alert rules on the closed windows of aggregates.out.
 // Plain node:http, like outbox-relay.
 //
-//   GET  /healthz        process alive
-//   GET  /readyz         Postgres answers; the leader also has its rules loaded and its consumer running
-//                        (a standby is ready too: it can take over)
+//   GET  /healthz        process alive (packages/lifecycle: no check, no I/O)
+//   GET  /readyz         Postgres answers (background SELECT 1 every 2 s); the leader also has its rules loaded and
+//                        its consumer running (a standby is ready too: it can take over); 503 once shutdown begins
+//   Shutdown (packages/lifecycle): readiness false -> stop_engine (stop fetching, finish the in-flight evaluation,
+//   commit, leave the group) -> release_lock -> close_clients -> drain_http, time-boxed.
 //   GET  /metrics        ep_rule_* + process metrics
 //   GET  /debug/stats    leader, open windows, watermark per partition, rules, offsets
 //   GET|POST|DELETE /debug/faults   fault injector (only with DEBUG_FAULTS=true)
@@ -11,6 +13,7 @@
 // One active engine: a standby polls the advisory lock every RULE_LEADER_POLL_MS. Losing the lock's connection
 // exits the process (a supervisor restarts it as a standby; the new leader re-reads from the saved offsets).
 import { createServer } from 'node:http';
+import { Lifecycle, drainHttpServer, hardenHttpServer, loadConfigOrExit, logHeap } from '@eventpulse/lifecycle';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createPool } from '@eventpulse/pg';
 import { FaultConfigError, FaultInjector, describeCrash } from '@eventpulse/fault-injector';
@@ -32,12 +35,14 @@ import { LeaderLock, RuleStore } from './store.js';
 import type { EngineStore } from './store.js';
 import { ShardedRuleStore } from './sharded-store.js';
 
-const cfg = loadConfig();
+const cfg = loadConfigOrExit('rule-engine', loadConfig);
+logHeap('rule-engine');
 const log = (s: string) => {
   if (cfg.logEnabled) console.log(s);
 };
 const faults = new FaultInjector(cfg.faults);
 const metrics = new EngineMetrics();
+const life = new Lifecycle({ service: 'rule-engine', registry: metrics.registry });
 const pool = createPool({ url: cfg.databaseUrl, name: 'rule-engine', max: 4 }); // S6-F3: PgBouncer, transaction pool
 const onBadRule = (id: string, why: string) => console.error(`[rule-engine] rule ${id} does not parse (${why}): not evaluated`);
 // S6-F5 (step 5c): rules, alerts, transitions, actions and offsets on the tenants' shards (directory placement);
@@ -92,7 +97,6 @@ const engine = new RuleEngine(cfg, {
   onRingChanged: () => void limiterRing?.poll(true),
   onShardMapChanged: (epoch) => void shardRouter?.onEvent(epoch).catch(() => undefined),
 });
-let stopping = false;
 const lock = new LeaderLock(cfg.databaseUrlSession, cfg.lockName, (why) => {
   console.error(`[rule-engine] lost leadership (${why}): exiting`);
   process.exit(1);
@@ -115,19 +119,7 @@ async function readBody(req: IncomingMessage): Promise<any> {
 
 async function handle(req: IncomingMessage, res: ServerResponse) {
   const path = (req.url ?? '/').split('?')[0];
-  if (req.method === 'GET' && path === '/healthz') return json(res, 200, { status: 'ok' });
-  if (req.method === 'GET' && path === '/readyz') {
-    let postgres = false;
-    try {
-      await pool.query('SELECT 1');
-      postgres = true;
-    } catch {
-      /* not ready */
-    }
-    const leaderOk = !lock.leader || (engine.running && engine.rulesReady && engine.configReady);
-    const ok = postgres && leaderOk;
-    return json(res, ok ? 200 : 503, { status: ok ? 'ready' : 'not_ready', checks: { postgres, leader: lock.leader, engine: leaderOk } });
-  }
+  if (life.handle(req, res)) return;
   if (req.method === 'GET' && path === '/metrics') {
     res.writeHead(200, { 'content-type': 'text/plain; version=0.0.4' });
     return res.end(await metrics.registry.metrics());
@@ -150,12 +142,20 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   json(res, 404, { message: 'not found' });
 }
 
-const server = createServer((req, res) => {
-  handle(req, res).catch((e) => json(res, 500, { message: (e as Error).message }));
-});
+const server = hardenHttpServer(
+  createServer((req, res) => {
+    handle(req, res).catch((e) => json(res, 500, { message: (e as Error).message }));
+  }),
+);
+life
+  .check('postgres', () => pool.query('SELECT 1').then(() => true), { refreshMs: 2_000, timeoutMs: 1_500 })
+  .check('engine', () => {
+    const ok = !lock.leader || (engine.running && engine.rulesReady && engine.configReady);
+    return { ok, detail: lock.leader ? (ok ? 'leader: rules loaded, consumer running' : 'leader: starting the engine') : 'standby' };
+  });
 
 async function becomeLeader() {
-  while (!stopping) {
+  while (!life.draining) {
     try {
       if (await lock.tryAcquire()) {
         metrics.isLeader.set(1);
@@ -172,27 +172,24 @@ async function becomeLeader() {
   }
 }
 
-async function shutdown(signal: string) {
-  if (stopping) return;
-  stopping = true;
-  console.log(`[rule-engine] ${signal}: stopping`);
-  server.close();
-  await engine.stop();
-  await lock.release();
-  if (redis) await closeRedis(redis).catch(() => undefined);
-  if (limiterRedis) await closeRedis(limiterRedis).catch(() => undefined);
-  limiterRing?.stop();
-  await limiterRing?.ring.close();
-  await ringDirectory?.o.pool.end().catch(() => undefined);
-  await shardRouter?.stop();
-  await shardDirectory?.o.pool.end().catch(() => undefined);
-  await pool.end().catch(() => undefined);
-  process.exit(0);
-}
-process.on('SIGTERM', () => void shutdown('SIGTERM'));
-process.on('SIGINT', () => void shutdown('SIGINT'));
+life
+  .onShutdown('stop_engine', () => engine.stop(), { timeoutMs: 15_000 })
+  .onShutdown('release_lock', () => lock.release(), { timeoutMs: 3_000 })
+  .onShutdown('close_clients', async () => {
+    if (redis) await closeRedis(redis).catch(() => undefined);
+    if (limiterRedis) await closeRedis(limiterRedis).catch(() => undefined);
+    limiterRing?.stop();
+    await limiterRing?.ring.close();
+    await ringDirectory?.o.pool.end().catch(() => undefined);
+    await shardRouter?.stop();
+    await shardDirectory?.o.pool.end().catch(() => undefined);
+    await pool.end().catch(() => undefined);
+  }, { timeoutMs: 5_000 })
+  .onShutdown('drain_http', () => drainHttpServer(server, 2_000), { timeoutMs: 3_000 })
+  .installSignalHandlers();
 
 server.listen(cfg.port, '0.0.0.0', () => {
+  life.started(); // leader or standby: both ready (the checks decide)
   console.log(`rule-engine listening on :${cfg.port} pid=${process.pid} topic=${cfg.topic} lock=${cfg.lockName} grace=${cfg.graceMs}ms`);
   if (cfg.faults.crashes.length > 0) console.warn(`DEBUG FAULTS ARMED: ${cfg.faults.crashes.map(describeCrash).join(', ')}`);
 });

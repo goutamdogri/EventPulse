@@ -196,6 +196,9 @@ importers:
 
   packages/cache:
     dependencies:
+      '@eventpulse/lifecycle':
+        specifier: workspace:*
+        version: link:../lifecycle
       '@eventpulse/redis':
         specifier: workspace:*
         version: link:../redis
@@ -221,6 +224,9 @@ importers:
       '@clickhouse/client':
         specifier: ^1.25.0
         version: 1.25.0
+      '@eventpulse/lifecycle':
+        specifier: workspace:*
+        version: link:../lifecycle
     devDependencies:
       '@types/node':
         specifier: ^24.19.2
@@ -243,6 +249,9 @@ importers:
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../kafka-config
+      '@eventpulse/lifecycle':
+        specifier: workspace:*
+        version: link:../lifecycle
       '@eventpulse/outbox':
         specifier: workspace:*
         version: link:../outbox
@@ -341,6 +350,25 @@ importers:
       '@eventpulse/hashring':
         specifier: workspace:*
         version: link:../hashring
+      '@eventpulse/lifecycle':
+        specifier: workspace:*
+        version: link:../lifecycle
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  packages/lifecycle:
+    dependencies:
+      '@prometheus-io/client':
+        specifier: ^0.16.1
+        version: 0.16.1
     devDependencies:
       '@types/node':
         specifier: ^24.19.2
@@ -382,6 +410,9 @@ importers:
 
   packages/pg:
     dependencies:
+      '@eventpulse/lifecycle':
+        specifier: workspace:*
+        version: link:../lifecycle
       '@prometheus-io/client':
         specifier: ^0.16.1
         version: 0.16.1
@@ -404,6 +435,9 @@ importers:
 
   packages/ratelimit:
     dependencies:
+      '@eventpulse/lifecycle':
+        specifier: workspace:*
+        version: link:../lifecycle
       '@eventpulse/redis':
         specifier: workspace:*
         version: link:../redis
@@ -432,6 +466,9 @@ importers:
 
   packages/redis:
     dependencies:
+      '@eventpulse/lifecycle':
+        specifier: workspace:*
+        version: link:../lifecycle
       '@prometheus-io/client':
         specifier: ^0.16.1
         version: 0.16.1
@@ -532,6 +569,9 @@ importers:
       '@eventpulse/hashring':
         specifier: workspace:*
         version: link:../hashring
+      '@eventpulse/lifecycle':
+        specifier: workspace:*
+        version: link:../lifecycle
       '@eventpulse/outbox':
         specifier: workspace:*
         version: link:../outbox
@@ -616,6 +656,9 @@ importers:
       '@eventpulse/cache':
         specifier: workspace:*
         version: link:../cache
+      '@eventpulse/lifecycle':
+        specifier: workspace:*
+        version: link:../lifecycle
       '@eventpulse/pg':
         specifier: workspace:*
         version: link:../pg
@@ -693,6 +736,9 @@ importers:
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
+      '@eventpulse/lifecycle':
+        specifier: workspace:*
+        version: link:../../packages/lifecycle
       '@eventpulse/outbox':
         specifier: workspace:*
         version: link:../../packages/outbox
@@ -811,6 +857,9 @@ importers:
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
+      '@eventpulse/lifecycle':
+        specifier: workspace:*
+        version: link:../../packages/lifecycle
       '@eventpulse/pg':
         specifier: workspace:*
         version: link:../../packages/pg
@@ -938,6 +987,9 @@ importers:
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
+      '@eventpulse/lifecycle':
+        specifier: workspace:*
+        version: link:../../packages/lifecycle
       '@eventpulse/outbox':
         specifier: workspace:*
         version: link:../../packages/outbox
@@ -999,6 +1051,9 @@ importers:
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
+      '@eventpulse/lifecycle':
+        specifier: workspace:*
+        version: link:../../packages/lifecycle
       '@eventpulse/outbox':
         specifier: workspace:*
         version: link:../../packages/outbox
@@ -1039,6 +1094,9 @@ importers:
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
+      '@eventpulse/lifecycle':
+        specifier: workspace:*
+        version: link:../../packages/lifecycle
       '@eventpulse/pg':
         specifier: workspace:*
         version: link:../../packages/pg
@@ -1073,6 +1131,9 @@ importers:
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
+      '@eventpulse/lifecycle':
+        specifier: workspace:*
+        version: link:../../packages/lifecycle
       '@eventpulse/pg':
         specifier: workspace:*
         version: link:../../packages/pg
@@ -1128,6 +1189,9 @@ importers:
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
+      '@eventpulse/lifecycle':
+        specifier: workspace:*
+        version: link:../../packages/lifecycle
       '@eventpulse/pg':
         specifier: workspace:*
         version: link:../../packages/pg
@@ -1201,6 +1265,9 @@ importers:
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
+      '@eventpulse/lifecycle':
+        specifier: workspace:*
+        version: link:../../packages/lifecycle
       '@eventpulse/outbox':
         specifier: workspace:*
         version: link:../../packages/outbox
@@ -1274,6 +1341,9 @@ importers:
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
+      '@eventpulse/lifecycle':
+        specifier: workspace:*
+        version: link:../../packages/lifecycle
       '@eventpulse/pg':
         specifier: workspace:*
         version: link:../../packages/pg
@@ -1326,6 +1396,9 @@ importers:
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
+      '@eventpulse/lifecycle':
+        specifier: workspace:*
+        version: link:../../packages/lifecycle
       '@eventpulse/outbox':
         specifier: workspace:*
         version: link:../../packages/outbox
@@ -1428,6 +1501,49 @@ importers:
       ioredis:
         specifier: ^6.1.0
         version: 6.1.0(supports-color@7.2.0)
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
+  tests/lifecycle:
+    dependencies:
+      '@eventpulse/clickhouse':
+        specifier: workspace:*
+        version: link:../../packages/clickhouse
+      '@eventpulse/kafka-config':
+        specifier: workspace:*
+        version: link:../../packages/kafka-config
+      '@eventpulse/outbox':
+        specifier: workspace:*
+        version: link:../../packages/outbox
+      '@eventpulse/pg':
+        specifier: workspace:*
+        version: link:../../packages/pg
+      '@eventpulse/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
+      '@eventpulse/shard-router':
+        specifier: workspace:*
+        version: link:../../packages/shard-router
+      '@eventpulse/webhook-sim':
+        specifier: workspace:*
+        version: link:../../tools/webhook-sim
+      dotenv:
+        specifier: ^18.0.10
+        version: 18.0.10
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -1760,6 +1876,22 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
 
+  tools/config-docs:
+    dependencies:
+      '@eventpulse/lifecycle':
+        specifier: workspace:*
+        version: link:../../packages/lifecycle
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      typescript:
+        specifier: ^6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.19.2)(@vitest/coverage-v8@4.1.12)(vite@8.3.8(@types/node@24.19.2)(jiti@2.7.0))
+
   tools/dlq-replay:
     dependencies:
       '@eventpulse/fault-injector':
@@ -1994,6 +2126,9 @@ importers:
 
   tools/webhook-sim:
     dependencies:
+      '@eventpulse/lifecycle':
+        specifier: workspace:*
+        version: link:../../packages/lifecycle
       '@eventpulse/webhook-signing':
         specifier: workspace:*
         version: link:../../packages/webhook-signing
