@@ -27,3 +27,6 @@ __pycache__/
 # node-exporter textfile metrics written at runtime (tools/dlq-replay, scripts/listen-queue-exporter.sh)
 infra/compose/textfile/*.prom
 infra/compose/textfile/*.tmp
+
+# Stage 7 step 3b: helm dependency build output (charts/*.tgz is the vendored ep-service library)
+deploy/helm/*/charts/

@@ -1,0 +1,31 @@
+# Every service release (ep-service charts) in every environment: the image, the in-cluster addresses of the data
+# plane and the collector, the ring seed, and the environment's appEnv. Per-service and per-environment overrides:
+# <env>/<service>.yaml.
+{{- $ns := .Values.dataNamespace }}
+image:
+  registry: {{ .Values.imageRegistry | quote }}
+  tag: {{ .Values.imageTag | quote }}
+globalEnv:
+  KAFKA_BROKERS: eventpulse-kafka-bootstrap.{{ $ns }}.svc:9092
+  SCHEMA_REGISTRY_URL: http://schema-registry.{{ $ns }}.svc:8081
+  CLICKHOUSE_URL: http://clickhouse.{{ $ns }}.svc:8123
+  # "ep-main" through its Sentinels (the data nodes announce <name>.<ns>.svc, resolvable from any namespace)
+  REDIS_MODE: sentinel
+  REDIS_SENTINELS: redis-sentinel-0.redis-sentinel.{{ $ns }}.svc:26379,redis-sentinel-1.redis-sentinel.{{ $ns }}.svc:26379,redis-sentinel-2.redis-sentinel.{{ $ns }}.svc:26379
+  REDIS_URL: redis://redis.{{ $ns }}.svc:6379
+  # a ring's first membership (then the directory): the in-cluster seed rendered by ep-jobs
+  REDIS_RINGS_FILE: /etc/eventpulse/rings.json
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.ep-observability.svc:4317
+  {{- if not .Values.observability.tracing }}
+  OTEL_SDK_DISABLED: "true"
+  {{- end }}
+  {{- range $k, $v := .Values.appEnv }}
+  {{ $k }}: {{ $v | quote }}
+  {{- end }}
+networkPolicy:
+  dataNamespace: {{ $ns }}
+extraVolumes:
+  - name: rings
+    configMap: { name: ep-rings }
+extraVolumeMounts:
+  - { name: rings, mountPath: /etc/eventpulse, readOnly: true }

@@ -1,0 +1,51 @@
+# opentelemetry-collector chart 0.182.0 (collector-contrib 0.165.0, the compose version). The pipeline is
+# deploy/observability/otel/collector.yaml, the same file compose mounts, read here by helmfile. In the cluster the
+# k8sattributes processor (preset below: its RBAC and config) adds k8s.pod.name, k8s.namespace.name,
+# k8s.deployment.name to every span; it runs right after memory_limiter, before tail sampling.
+mode: deployment
+replicaCount: 1
+fullnameOverride: otel-collector
+image:
+  repository: otel/opentelemetry-collector-contrib
+  tag: "0.165.0"
+command:
+  name: otelcol-contrib
+presets:
+  kubernetesAttributes:
+    enabled: true
+resources:
+  requests: { cpu: 50m, memory: 128Mi }
+  limits: { memory: 300Mi }
+ports:
+  jaeger-compact: { enabled: false }
+  jaeger-thrift: { enabled: false }
+  jaeger-grpc: { enabled: false }
+  zipkin: { enabled: false }
+  metrics: { enabled: true }
+serviceMonitor:
+  enabled: true
+{{- $c := readFile "../../../observability/otel/collector.yaml" | fromYaml }}
+{{- $tp := $c.service.pipelines.traces }}
+config:
+  receivers:
+    otlp: {{ toJson $c.receivers.otlp }}
+    jaeger: null
+    zipkin: null
+    prometheus: null
+  processors: {{ toJson $c.processors }}
+  exporters:
+    otlp/tempo:
+      endpoint: tempo.ep-observability.svc:4317
+      tls: { insecure: true }
+    debug: null
+  extensions: {{ toJson $c.extensions }}
+  service:
+    extensions: {{ toJson $c.service.extensions }}
+    telemetry: {{ toJson $c.service.telemetry }}
+    pipelines:
+      traces:
+        receivers: {{ toJson $tp.receivers }}
+        processors: {{ toJson (concat (list "memory_limiter" "k8sattributes") (without $tp.processors "memory_limiter")) }}
+        exporters: {{ toJson $tp.exporters }}
+      logs: null
+      metrics: null

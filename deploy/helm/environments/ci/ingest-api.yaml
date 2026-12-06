@@ -1,0 +1,2 @@
+# ci: one ingest-api (the HPA tests of step 6a run in local, not ci)
+replicas: 1

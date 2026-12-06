@@ -1,0 +1,11 @@
+# The Stage 7 dashboards (deploy/observability/dashboards/stage-7, make dashboards) as ConfigMaps for the Grafana
+# sidecar of kube-prometheus-stack, and the compose rule files as PrometheusRules. The upstream charts (Prometheus
+# stack, OpenTelemetry Collector, Tempo, Loki, Alloy) take their values from values/*.yaml in this directory, plus
+# deploy/helm/environments/<env>/ overrides (helmfile).
+dashboards:
+  enabled: true
+  folder: Stage 7
+rules:
+  enabled: true
+  # infra/compose/prometheus/rules/<file>: the ones that apply in the cluster (stage-6 rules watch the compose shards)
+  files: [stage-7.yml]

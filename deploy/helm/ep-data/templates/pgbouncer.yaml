@@ -1,0 +1,149 @@
+{{- $b := .Values.pgbouncer }}
+{{- if $b.enabled }}
+{{- $sec := .Values.secrets.postgres }}
+# PgBouncer (S6-F3) in front of every Postgres: the Stage 6 template, entrypoint and render script, unchanged.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pgbouncer-template
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" "pgbouncer") | nindent 4 }}
+data:
+  entrypoint.sh: |
+    {{- $.Files.Get "files/pgbouncer/entrypoint.sh" | nindent 4 }}
+  render.sh: |
+    {{- $.Files.Get "files/pgbouncer/render.sh" | nindent 4 }}
+  pgbouncer.ini: |
+    {{- $.Files.Get "files/pgbouncer/pgbouncer.ini" | nindent 4 }}
+---
+# Which core node is the primary / replica (render.sh sources it as /state/core-hosts). scripts/k8s/pg-failover.sh
+# rewrites it on promotion; an upgrade keeps what is there (lookup), so a release never undoes a failover.
+{{- $existing := lookup "v1" "ConfigMap" .Release.Namespace "pgbouncer-core-hosts" }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pgbouncer-core-hosts
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" "pgbouncer") | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+data:
+  {{- if and $existing $existing.data }}
+  core-hosts: {{ index $existing.data "core-hosts" | quote }}
+  {{- else }}
+  core-hosts: "CORE_PRIMARY={{ $b.corePrimary }}\nCORE_REPLICA={{ $b.coreReplica }}\n"
+  {{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pgbouncer
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" "pgbouncer") | nindent 4 }}
+spec:
+  replicas: {{ $b.replicas }}
+  strategy:
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  selector:
+    matchLabels:
+      {{- include "ep-data.selector" (dict "name" "pgbouncer") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ep-data.labels" (dict "root" $ "name" "pgbouncer") | nindent 8 }}
+        eventpulse.io/group: pgbouncer
+      annotations:
+        checksum/template: {{ printf "%s%s%s" ($.Files.Get "files/pgbouncer/pgbouncer.ini") ($.Files.Get "files/pgbouncer/render.sh") ($.Files.Get "files/pgbouncer/entrypoint.sh") | sha256sum }}
+    spec:
+      {{- include "ep-data.podPlacement" $ | nindent 6 }}
+      {{- include "ep-data.spread" (dict "root" $ "group" "pgbouncer") | nindent 6 }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    eventpulse.io/group: pgbouncer
+      containers:
+        - name: pgbouncer
+          image: {{ $b.image }}
+          imagePullPolicy: {{ $.Values.global.imagePullPolicy }}
+          command: ["/bin/sh", "/etc/pgbouncer-template/entrypoint.sh"]
+          env:
+            - { name: POSTGRES_USER, valueFrom: { secretKeyRef: { name: {{ $sec }}, key: POSTGRES_USER } } }
+            - { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: {{ $sec }}, key: POSTGRES_PASSWORD } } }
+          ports:
+            - { name: pgbouncer, containerPort: 6432 }
+          readinessProbe:
+            tcpSocket: { port: pgbouncer }
+            periodSeconds: 3
+          livenessProbe:
+            tcpSocket: { port: pgbouncer }
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            {{- toYaml $b.resources | nindent 12 }}
+          volumeMounts:
+            - { name: template, mountPath: /etc/pgbouncer-template }
+            - { name: state, mountPath: /state }
+            - { name: tmp, mountPath: /tmp }
+        {{- if $b.exporter.enabled }}
+        - name: exporter
+          image: {{ $b.exporter.image }}
+          imagePullPolicy: {{ $.Values.global.imagePullPolicy }}
+          env:
+            - { name: PGB_USER, valueFrom: { secretKeyRef: { name: {{ $sec }}, key: POSTGRES_USER } } }
+            - { name: PGB_PASSWORD, valueFrom: { secretKeyRef: { name: {{ $sec }}, key: POSTGRES_PASSWORD } } }
+          args: ["--pgBouncer.connectionString=postgres://$(PGB_USER):$(PGB_PASSWORD)@127.0.0.1:6432/pgbouncer?sslmode=disable"]
+          ports:
+            - { name: metrics, containerPort: 9127 }
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            {{- toYaml $b.exporter.resources | nindent 12 }}
+        {{- end }}
+      volumes:
+        - name: template
+          configMap: { name: pgbouncer-template }
+        - name: state
+          configMap: { name: pgbouncer-core-hosts }
+        - name: tmp
+          emptyDir: { medium: Memory, sizeLimit: 8Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pgbouncer
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" "pgbouncer") | nindent 4 }}
+spec:
+  selector:
+    {{- include "ep-data.selector" (dict "name" "pgbouncer") | nindent 4 }}
+  ports:
+    - { name: pgbouncer, port: 6432, targetPort: pgbouncer }
+    - { name: metrics, port: 9127, targetPort: metrics }
+{{- if and $.Values.pdb.enabled (gt (int $b.replicas) 1) }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: pgbouncer
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" "pgbouncer") | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "ep-data.selector" (dict "name" "pgbouncer") | nindent 6 }}
+{{- end }}
+{{ include "ep-data.serviceMonitor" (dict "root" $ "name" "pgbouncer") }}
+{{- end }}

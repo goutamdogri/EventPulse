@@ -1,0 +1,22 @@
+# processor: windowed aggregation of events.raw -> aggregates.out.
+# Defaults: deploy/helm/ep-service (templates/_defaults.tpl, ADR 0029/0030); environment values: deploy/helm/environments/<env>/.
+# Configuration reference: services/processor/CONFIG.md.
+image:
+  repository: eventpulse/processor
+replicas: 1
+port: 8040
+env:
+  METRICS_PORT: '8040'
+  PROCESSOR_ID: processor-1
+secretEnv:
+  DATABASE_URL:
+    secret: ep-db
+    key: DATABASE_URL
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 512Mi
+consumer:
+  partitions: 6

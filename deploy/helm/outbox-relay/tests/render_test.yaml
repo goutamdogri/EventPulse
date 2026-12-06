@@ -1,0 +1,17 @@
+suite: outbox-relay renders with the library defaults
+templates: [templates/all.yaml]
+tests:
+  - it: a hardened Deployment with the PRD probes and a computed heap
+    documentSelector: { path: "kind", value: Deployment }
+    asserts:
+      - equal: { path: "metadata.name", value: outbox-relay }
+      - equal: { path: "spec.strategy.rollingUpdate", value: { maxSurge: 1, maxUnavailable: 0 } }
+      - equal: { path: "spec.template.spec.securityContext.runAsUser", value: 65532 }
+      - equal: { path: "spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem", value: true }
+      - equal: { path: "spec.template.spec.containers[0].livenessProbe.httpGet.path", value: /healthz }
+      - equal: { path: "spec.template.spec.containers[0].readinessProbe.httpGet.path", value: /readyz }
+      - equal: { path: "spec.template.spec.containers[0].lifecycle.preStop.sleep.seconds", value: 8 }
+      - isNull: { path: "spec.template.spec.containers[0].resources.limits.cpu" }
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: { name: NODE_OPTIONS, value: "--max-old-space-size=192" }

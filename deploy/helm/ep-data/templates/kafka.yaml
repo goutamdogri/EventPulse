@@ -1,0 +1,142 @@
+{{- $k := .Values.kafka }}
+{{- if and $k.enabled (not $k.external.enabled) }}
+# Kafka on Strimzi (KRaft): one node pool of 3 combined controller+broker nodes, rack-aware by zone, the compose
+# broker settings, the Strimzi metrics reporter, the topic operator (KafkaTopic CRs below) and kafka-exporter.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaNodePool
+metadata:
+  name: combined
+  labels:
+    strimzi.io/cluster: {{ $k.name }}
+    {{- include "ep-data.labels" (dict "root" $ "name" "kafka") | nindent 4 }}
+spec:
+  replicas: {{ $k.replicas }}
+  roles: [controller, broker]
+  storage:
+    type: jbod
+    volumes:
+      - id: 0
+        type: persistent-claim
+        size: {{ $k.storage.size }}
+        class: {{ $.Values.global.storageClass }}
+        deleteClaim: {{ $k.storage.deleteClaim }}
+        kraftMetadata: shared
+  resources:
+    {{- toYaml $k.resources | nindent 4 }}
+  jvmOptions:
+    -Xms: {{ $k.heap }}
+    -Xmx: {{ $k.heap }}
+  template:
+    pod:
+      metadata:
+        labels:
+          eventpulse.io/group: kafka
+      {{- with $.Values.global.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.global.nodeSelector }}
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  {{- range $key, $val := . }}
+                  - { key: {{ $key }}, operator: In, values: [{{ $val | quote }}] }
+                  {{- end }}
+      {{- end }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: {{ $.Values.global.zoneKey }}
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              strimzi.io/pool-name: combined
+---
+apiVersion: kafka.strimzi.io/v1
+kind: Kafka
+metadata:
+  name: {{ $k.name }}
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" "kafka") | nindent 4 }}
+spec:
+  kafka:
+    version: {{ $k.version }}
+    listeners:
+      - name: plain
+        port: 9092
+        type: internal
+        tls: false
+    config:
+      {{- toYaml $k.config | nindent 6 }}
+    rack:
+      topologyKey: {{ $.Values.global.zoneKey }}
+    {{- if $k.jmxMetrics }}
+    metricsConfig:
+      type: strimziMetricsReporter
+      values:
+        allowList:
+          - "kafka_server_replicamanager_.*"
+          - "kafka_server_brokertopicmetrics_.*"
+          - "kafka_controller_kafkacontroller_.*"
+          - "kafka_network_requestmetrics_requests_total"
+          - "kafka_log_log_size"
+          - "kafka_server_kafkaserver_.*"
+    {{- end }}
+  entityOperator:
+    topicOperator:
+      reconciliationIntervalMs: 60000
+      resources:
+        {{- toYaml $k.topicOperator.resources | nindent 8 }}
+      jvmOptions:
+        -Xms: 96m
+        -Xmx: 160m
+  {{- if $k.exporter.enabled }}
+  kafkaExporter:
+    groupRegex: ".*"
+    topicRegex: "^[^_].*"
+    resources:
+      {{- toYaml $k.exporter.resources | nindent 6 }}
+  {{- end }}
+{{- range $t := $k.topics }}
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: {{ $t.name | replace "." "-" }}
+  labels:
+    strimzi.io/cluster: {{ $k.name }}
+    {{- include "ep-data.labels" (dict "root" $ "name" "kafka" "component" "topic") | nindent 4 }}
+spec:
+  topicName: {{ $t.name }}
+  partitions: {{ if eq (toString $t.partitions) "raw" }}{{ $k.rawPartitions }}{{ else }}{{ $t.partitions }}{{ end }}
+  replicas: {{ $k.replicationFactor }}
+  config:
+    min.insync.replicas: {{ $k.config | dig "min.insync.replicas" 2 }}
+    {{- range $ck, $cv := $t.config }}
+    {{- /* Helm reads YAML numbers as float64: 1209600000 would render as 1.2096e+09, which Kafka refuses */}}
+    {{ $ck }}: {{ if kindIs "float64" $cv }}{{ $cv | int64 | quote }}{{ else }}{{ $cv | quote }}{{ end }}
+    {{- end }}
+{{- end }}
+{{- if $.Values.monitoring.enabled }}
+---
+# broker metrics (Strimzi metrics reporter, port tcp-prometheus) and kafka-exporter (lag)
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: kafka
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" "kafka") | nindent 4 }}
+    {{- with $.Values.monitoring.labels }}{{ toYaml . | nindent 4 }}{{ end }}
+spec:
+  selector:
+    matchExpressions:
+      - { key: strimzi.io/kind, operator: In, values: [Kafka] }
+      - { key: strimzi.io/cluster, operator: In, values: [{{ $k.name }}] }
+  podMetricsEndpoints:
+    - port: tcp-prometheus
+      interval: 15s
+{{- end }}
+{{- else if $k.external.enabled }}
+{{ include "ep-data.external" (dict "root" $ "name" (printf "%s-kafka-bootstrap" $k.name) "ext" $k.external "ports" (list (dict "name" "tcp-clients" "port" 9092))) }}
+{{- end }}

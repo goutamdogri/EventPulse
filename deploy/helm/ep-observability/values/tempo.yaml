@@ -1,0 +1,24 @@
+# tempo chart 1.24.4 (single binary). The chart's newest release ships Tempo 2.9.0 (compose runs 2.10.10); the
+# chart's config template matches 2.9, so its image stays. Retention as compose: 72 h.
+fullnameOverride: tempo
+tempo:
+  retention: 72h
+  reportingEnabled: false
+  metricsGenerator:
+    enabled: false
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+        http:
+          endpoint: 0.0.0.0:4318
+  resources:
+    requests: { cpu: 25m, memory: 128Mi }
+    limits: { memory: 512Mi }
+persistence:
+  enabled: true
+  storageClassName: local-path
+  size: 5Gi
+serviceMonitor:
+  enabled: true

@@ -1,0 +1,6 @@
+dependencies:
+- name: ep-service
+  repository: file://../ep-service
+  version: 0.1.0
+digest: sha256:37f783c130da18bbc44b811f98a57c6772b18ead609b453614e419ef711893a5
+generated: "2026-12-06T11:51:44.840841377+05:30"

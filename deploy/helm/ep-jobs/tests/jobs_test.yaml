@@ -1,0 +1,25 @@
+suite: setup jobs
+templates: [templates/jobs.yaml]
+tests:
+  - it: every setup step is a pre-install / pre-upgrade hook, in the make up order
+    asserts:
+      - hasDocuments: { count: 9 }
+  - it: the core migration runs first among the Jobs, against Postgres itself (not PgBouncer)
+    documentSelector: { path: metadata.name, value: migrate-core }
+    asserts:
+      - equal: { path: 'metadata.annotations["helm.sh/hook-weight"]', value: "-20" }
+      - equal: { path: 'metadata.annotations["helm.sh/hook"]', value: "pre-install,pre-upgrade" }
+      - equal: { path: "spec.template.spec.containers[0].args", value: [core, up] }
+      - equal: { path: "spec.template.spec.containers[0].env[2].valueFrom.secretKeyRef.key", value: DATABASE_URL_DIRECT }
+      - equal: { path: spec.backoffLimit, value: 4 }
+      - equal: { path: spec.activeDeadlineSeconds, value: 600 }
+  - it: the ring seed lists every node's in-cluster address, members first
+    documentSelector: { path: metadata.name, value: ep-rings }
+    set: { rings.limiter.spares: 1 }
+    asserts:
+      - matchRegex: { path: 'data["rings.json"]', pattern: 'redis://redis-rl-3.ep-data.svc:6379' }
+      - notMatchRegex: { path: 'data["rings.json"]', pattern: '"id": "redis-rl-3"' }
+  - it: no tenant seed in the cloud values
+    set: { jobs.seedTenants.enabled: false }
+    asserts:
+      - hasDocuments: { count: 8 }

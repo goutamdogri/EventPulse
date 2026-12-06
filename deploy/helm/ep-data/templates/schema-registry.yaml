@@ -1,0 +1,65 @@
+{{- $s := .Values.schemaRegistry }}
+{{- if and $s.enabled (not $s.external.enabled) }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: schema-registry
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" "schema-registry") | nindent 4 }}
+spec:
+  replicas: 1
+  # it restarts until Kafka is up, which on a first install takes minutes: the default 600 s deadline marks the
+  # rollout Failed (and helm --wait with it) although it then becomes ready by itself
+  progressDeadlineSeconds: 1800
+  selector:
+    matchLabels:
+      {{- include "ep-data.selector" (dict "name" "schema-registry") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ep-data.labels" (dict "root" $ "name" "schema-registry") | nindent 8 }}
+    spec:
+      enableServiceLinks: false   # a Service named schema-registry would inject SCHEMA_REGISTRY_PORT, which the image reads as config
+      {{- include "ep-data.podPlacement" $ | nindent 6 }}
+      containers:
+        - name: schema-registry
+          image: {{ $s.image }}
+          imagePullPolicy: {{ $.Values.global.imagePullPolicy }}
+          env:
+            - { name: SCHEMA_REGISTRY_HOST_NAME, valueFrom: { fieldRef: { fieldPath: status.podIP } } }
+            - { name: SCHEMA_REGISTRY_LISTENERS, value: "http://0.0.0.0:8081" }
+            - { name: SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS, value: "PLAINTEXT://{{ $.Values.kafka.name }}-kafka-bootstrap:9092" }
+            - { name: SCHEMA_REGISTRY_KAFKASTORE_TOPIC, value: _schemas }
+            - { name: SCHEMA_REGISTRY_KAFKASTORE_TOPIC_REPLICATION_FACTOR, value: "{{ $.Values.kafka.replicationFactor }}" }
+            - { name: SCHEMA_REGISTRY_SCHEMA_COMPATIBILITY_LEVEL, value: full_transitive }
+            - { name: SCHEMA_REGISTRY_HEAP_OPTS, value: "-Xms{{ $s.heap }} -Xmx{{ $s.heap }}" }
+          ports:
+            - { name: http, containerPort: 8081 }
+          readinessProbe:
+            httpGet: { path: /subjects, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: { port: http }
+            periodSeconds: 20
+            failureThreshold: 6
+          startupProbe:
+            tcpSocket: { port: http }
+            periodSeconds: 5
+            failureThreshold: 60
+          resources:
+            {{- toYaml $s.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: schema-registry
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" "schema-registry") | nindent 4 }}
+spec:
+  selector:
+    {{- include "ep-data.selector" (dict "name" "schema-registry") | nindent 4 }}
+  ports:
+    - { name: http, port: 8081, targetPort: http }
+{{- else if $s.external.enabled }}
+{{ include "ep-data.external" (dict "root" $ "name" "schema-registry" "ext" $s.external "ports" (list (dict "name" "http" "port" 8081))) }}
+{{- end }}

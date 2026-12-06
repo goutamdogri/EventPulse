@@ -34,7 +34,10 @@ design docs around it, is in [docs/README.md](../README.md).
 | [0026](0026-kafka-hot-partition-mitigation.md) | Hot tenants salted at the producer (`tenant:bucket`, murmur3(event_id) mod K) from a directory hot list (auto + manual); windows merged from per-partition partials; the processor stamps its published watermark so no partial arrives after its window closes |
 | [0027](0027-what-we-did-not-shard-and-why.md) | What Stage 6 did not shard (ClickHouse, Kafka beyond partitions, processor state, the directory) and when each sharded mechanism would be worth it in production |
 
+| [0028](0028-stateful-systems-on-kubernetes.md) | Kafka on the Strimzi operator; Postgres, Redis, ClickHouse as StatefulSets with the Stage 6 configs and failover procedure unchanged (names as in compose); external mode per system; no PDB on single-pod systems |
+| [0029](0029-cpu-requests-and-limits.md) | CPU requests always, CPU limits off by default (throttling costs p99); memory request and limit always; V8 heap at 75% of the limit; LimitRange and ResourceQuota per namespace |
+| [0030](0030-probe-policy.md) | Liveness only `/healthz` (never a dependency), readiness `/readyz` from background checks, startup 60 s; preStop sleep 8 s; grace > preStop + shutdown deadline, enforced at render time |
+
 Reserved for Stage 7 (Infrastructure and Operations, [plan](../plans/stage-7-server-build-plan.md)); each is written in
-the step that owns it: 0028 stateful systems on Kubernetes (3a), 0029 CPU requests and limits policy (3b), 0030 probe
-policy (3b), 0031 Envoy over NGINX (5), 0032 partition-parallel rule engine (6c), 0033 cloud and cluster choice (8a),
+the step that owns it: 0031 Envoy over NGINX (5), 0032 partition-parallel rule engine (6c), 0033 cloud and cluster choice (8a),
 0034 autoscaling signals (6b, if `docs/design/autoscaling.md` does not cover it).

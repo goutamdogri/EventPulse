@@ -1,0 +1,15 @@
+{{- if .Values.rules.enabled }}
+{{- range $f := .Values.rules.files }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $f | trimSuffix ".yml" }}
+  labels:
+    app.kubernetes.io/part-of: eventpulse
+spec:
+  {{- $content := $.Files.Get (printf "files/rules/%s" $f) }}
+  {{- if not $content }}{{ fail (printf "rules file %s not found" $f) }}{{ end }}
+  {{- $content | fromYaml | toYaml | nindent 2 }}
+{{- end }}
+{{- end }}

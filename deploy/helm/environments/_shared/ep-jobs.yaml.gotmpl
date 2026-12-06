@@ -1,0 +1,13 @@
+# ep-jobs in every environment: the images, the ring seed (same counts as ep-data) and the tenant seed switch.
+image:
+  registry: {{ .Values.imageRegistry | quote }}
+  tag: {{ .Values.imageTag | quote }}
+dataNamespace: {{ .Values.dataNamespace }}
+schemaRegistryUrl: http://schema-registry.{{ .Values.dataNamespace }}.svc:8081
+clickhouseUrl: http://clickhouse.{{ .Values.dataNamespace }}.svc:8123
+shardDsnHost: pgbouncer.{{ .Values.dataNamespace }}.svc:6432
+rings:
+  limiter: {{ toJson .Values.rings.limiter }}
+  cache: {{ toJson .Values.rings.cache }}
+jobs:
+  seedTenants: { enabled: {{ .Values.seedTenants }} }

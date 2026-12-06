@@ -1,0 +1,31 @@
+# ingest-api: HTTP ingest (POST /v1/events) -> events.raw.
+# Defaults: deploy/helm/ep-service (templates/_defaults.tpl, ADR 0029/0030); environment values: deploy/helm/environments/<env>/.
+# Configuration reference: services/ingest-api/CONFIG.md.
+image:
+  repository: eventpulse/ingest-api
+replicas: 2
+port: 8000
+env:
+  PORT: '8000'
+  # keys from api_keys (admin-api creates them), API_KEYS as the fallback: the env-only default would refuse every
+  # key created after the deploy
+  AUTH_SOURCE: postgres
+secretEnv:
+  DATABASE_URL:
+    secret: ep-db
+    key: DATABASE_URL
+  API_KEYS:
+    secret: ep-app
+    key: API_KEYS
+resources:
+  requests:
+    cpu: 100m
+    memory: 192Mi
+  limits:
+    memory: 384Mi
+service:
+  headless: true
+networkPolicy:
+  fromEnvoy: true
+  from:
+  - query-api

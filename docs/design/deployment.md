@@ -110,3 +110,85 @@ with compose (even though both are not meant to run together).
 | 13000 | k3d → Grafana (compose Grafana keeps :3000) | step 3a |
 | 19090 | k3d → Prometheus (compose Prometheus keeps :9090) | step 3a |
 | 19093 | k3d → Alertmanager | step 3a |
+
+## The system on Kubernetes (steps 3a, 3b)
+
+One command (`make k8s-up`) builds the whole system on the local k3d cluster; `make k8s-down` removes it. The same
+charts serve every environment; environments differ only in `deploy/helm/environments/<env>/` (values).
+
+```
+                      k3d cluster "eventpulse" (1 server z1 + 2 agents z2, z3), registry k3d-ep-registry.localhost:5005
+ ┌─ ep-system ───────────────┐ ┌─ ep-observability ──────────────────────────────────────────────────────────────┐
+ │ Strimzi operator, KEDA    │ │ Prometheus (+ Operator, kube-state-metrics, node-exporter x3), Alertmanager,       │
+ └───────────────────────────┘ │ Grafana (Stage 7 dashboards from ConfigMaps), OTel Collector, Tempo, Loki, Alloy   │
+                               └────────────────────────────────────────────────────────────────────────────────────┘
+ ┌─ ep-data ───────────────────────────────────────────────────────────────────────────────────────────────────────┐
+ │ Kafka x3 (Strimzi, KRaft, rack = zone) + 13 KafkaTopics + kafka-exporter   Schema Registry                          │
+ │ postgres + postgres-replica (core pair, Stage 6 entrypoint)   pg-directory   pg-shard-2..4   PgBouncer x2          │
+ │ redis + redis-replica + 3 Sentinels ("ep-main")   redis-rl-1..2 (limiter ring)   redis-cache-1..2 (cache ring)      │
+ │ ClickHouse                                                                                                          │
+ └─────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ ┌─ ep-app (default deny; each service allows its own traffic) ───────────────────────────────────────────────────┐
+ │ setup Jobs (hooks): migrate-core, migrate-shards, migrate-directory, ch-migrate, register-schemas, seed-tenants,   │
+ │                      bootstrap-directory                                                                           │
+ │ ingest-api x2, query-api, admin-api, outbox-relay, sink-clickhouse, processor, rule-engine, notifier,              │
+ │ partition-maint, tenant-migrator, webhook-sim (local / ci)          Envoy (step 5), canary (step 4a)               │
+ └─────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+| Command | What |
+| --- | --- |
+| `make k8s-up` | tools, cluster, images (cached), push to the k3d registry, namespaces, secrets, `helmfile apply`, smoke |
+| `make k8s-validate` | no cluster: helm lint + unittest, every environment through kubeconform (CRD schemas), trivy config, no secrets |
+| `make k8s-status` | releases, pods not ready, restarts, lag, memory per namespace |
+| `make k8s-smoke` | tenant + key via admin-api, one event, raw + 1-minute aggregate within 5 s, consumer groups, no restarts |
+| `make k8s-data-health` | topics / partitions / RF, replica streaming, Sentinel, ClickHouse; `RESILIENCE=1` kills a broker and the PG replica |
+| `make k8s-pg-failover`, `make k8s-pg-failover-drill` | the Stage 6 failover on Kubernetes (runbook: failover.md) |
+| `make k8s-diff` | what `helmfile apply` would change |
+| `make k8s-down` | delete the cluster, its volumes and the registry |
+
+**Releases, in order** (`deploy/helmfile.yaml.gotmpl`, each waits for the previous): `ep-cluster` (namespaces,
+LimitRanges, ResourceQuotas, ep-app default deny) -> `strimzi`, `keda`, `kube-prometheus-stack` -> `otel-collector`,
+`tempo`, `loki`, `alloy`, `ep-observability` -> `ep-data` -> `ep-jobs` (pre-install / pre-upgrade hooks: the setup
+steps of `make up`, in its order) -> one release per service.
+
+**Values per environment** (`deploy/helm/environments/`): `<env>/env.yaml.gotmpl` (image registry and tag, storage
+class, ring sizes, tracing / logs switches, settings for every service), `_shared/*.yaml.gotmpl` (what every
+environment derives from those: in-cluster addresses, the ring seed), `<env>/<release>.yaml` (overrides).
+
+| | local | ci | cloud-test | demo |
+| --- | --- | --- | --- | --- |
+| registry | k3d (:5005) | k3d or CI registry | CI registry (GHCR) | CI registry |
+| ingest-api / other APIs | 2 / 1 | 1 / 1 | 3 / 3 (admin 2) | 1 / 1 |
+| relay, partition-maint, tenant-migrator | 1 | 1 | 2 (leader + standby) | 1 |
+| topology spread | ScheduleAnyway | ScheduleAnyway | DoNotSchedule, spot for stateless, on-demand for data | on-demand for data |
+| Tempo / Loki / Alloy | on | off | on | Tempo only |
+| per-tenant metric labels | on | on | off (`HOT_RATE_SOURCE=redis`) | off |
+| webhook-sim, tenant seed | on | on | off | off |
+| storage class | local-path | local-path | ebs-gp3 (Terraform, 8a) | ebs-gp3 |
+
+**Secrets**: created by `scripts/k8s/secrets.sh` once per cluster (random), referenced by name only; nothing secret is
+in the repo or in values (checked by `make k8s-validate`). Cloud: the same names from SSM (8a).
+
+**Images**: the services pull `k3d-ep-registry.localhost:5005/eventpulse/<name>:sha-<git sha>[-dirty]`
+(`EP_IMAGE_TAG`). The data plane's upstream images that compose already pulled are copied into the nodes once
+(`deploy/k3d/seed-images.txt`, `k3d image import`), and the kubelet pulls in parallel: a first install over a laptop's
+Wi-Fi otherwise spends most of its time downloading the same images three times, one at a time.
+
+## RAM measured on k3d (step 3a)
+
+2026-12-06, the whole system running (`make k8s-up`, smoke passed, idle pipeline), working sets from `kubectl top`:
+
+| Group | Pods | Working set (MiB) | Budget estimate (MiB) | Requests (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| ep-data: Kafka x3 (384 MiB heap) 654-680 each, entity operator 194, Schema Registry 375, kafka-exporter; Postgres x6 ~60 each, PgBouncer x2, Redis x6 + 3 Sentinels, ClickHouse 744 | 24 | 3 796 | ~3 650 | 4 656 |
+| ep-observability: Prometheus, Alertmanager, Grafana, operator, kube-state-metrics, node-exporter x3, Collector, Tempo, Loki, Alloy | 12 | 2 095 | ~1 290 | 1 456 |
+| ep-app: ingest x2 ~121 each, query 121, sink 104, admin 97, processor 93, rule-engine 88, notifier 85, tenant-migrator 70, partition-maint 64, relay 64, webhook-sim 43 | 12 | 1 072 | ~2 860 (with Envoy, canary, the split sink) | 1 856 |
+| ep-system: Strimzi operator, KEDA x3 | 4 | 446 | (in Kafka's row) | 400 |
+| k3s itself (server + 2 agents), CoreDNS, local-path, metrics-server | | ~1 600 (node containers 9.1 GiB in all, minus the pods) | ~1 000 | |
+| **Total** | 52 | **~9 100** (`docker stats` of the 3 node containers) | ~8 800 | **8 368** |
+
+Host: 2.9 GB still available (`free`) with the browser and editor open. **It fits, at the budget's edge**: the services
+use less than estimated (an idle pipeline: they grow under load, step 9 re-measures), observability more (Prometheus
+with every ServiceMonitor, Grafana and its sidecars). The cuts of the budget table still apply in that order if load
+tests need room; the quotas (requests 4/6/3/1 GiB per namespace) hold with ~10% to spare.

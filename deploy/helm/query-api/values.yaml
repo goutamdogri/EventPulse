@@ -1,0 +1,39 @@
+# query-api: reads: raw lookup, aggregates, freshness probe.
+# Defaults: deploy/helm/ep-service (templates/_defaults.tpl, ADR 0029/0030); environment values: deploy/helm/environments/<env>/.
+# Configuration reference: services/query-api/CONFIG.md.
+image:
+  repository: eventpulse/query-api
+replicas: 1
+port: 8050
+env:
+  PORT: '8050'
+  AUTH_SOURCE: postgres
+  CLICKHOUSE_DB: eventpulse
+  CLICKHOUSE_QUERY_USER: query_api
+  FRESHNESS_PROBE: 'true'
+  PROBE_INGEST_URL: http://ingest-api:8000
+secretEnv:
+  DATABASE_URL:
+    secret: ep-db
+    key: DATABASE_URL
+  CLICKHOUSE_QUERY_PASSWORD:
+    secret: ep-clickhouse
+    key: CLICKHOUSE_QUERY_API_PASSWORD
+  CURSOR_SECRET:
+    secret: ep-app
+    key: CURSOR_SECRET
+  PROBE_API_KEY:
+    secret: ep-app
+    key: PROBE_API_KEY
+resources:
+  requests:
+    cpu: 50m
+    memory: 160Mi
+  limits:
+    memory: 320Mi
+service:
+  headless: true
+networkPolicy:
+  fromEnvoy: true
+  to:
+  - ingest-api

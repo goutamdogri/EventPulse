@@ -1,0 +1,18 @@
+suite: dashboards and rules
+tests:
+  - it: one ConfigMap per Stage 7 dashboard, labelled for the Grafana sidecar
+    template: templates/dashboards.yaml
+    asserts:
+      - hasDocuments: { count: 8 }
+      - equal: { path: metadata.labels.grafana_dashboard, value: "1" }
+      - equal: { path: 'metadata.annotations.grafana_folder', value: Stage 7 }
+  - it: the stage-7 rule file becomes a PrometheusRule with its groups
+    template: templates/rules.yaml
+    asserts:
+      - isKind: { of: PrometheusRule }
+      - equal: { path: 'spec.groups[0].name', value: stage-7-cardinality }
+  - it: a missing rule file fails the render
+    template: templates/rules.yaml
+    set: { rules.files: [nope.yml] }
+    asserts:
+      - failedTemplate: { errorMessage: rules file nope.yml not found }

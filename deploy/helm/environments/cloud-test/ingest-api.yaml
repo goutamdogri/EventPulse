@@ -1,0 +1,7 @@
+replicas: 3
+resources:
+  requests: { cpu: 250m, memory: 256Mi }
+  limits: { memory: 512Mi }
+env:
+  # METRICS_TENANT_LABELS is off in the cloud: the hot-tenant detector reads the usage counters in Redis (step 2a)
+  HOT_RATE_SOURCE: redis

@@ -371,6 +371,31 @@ observability-int: ## S7-F8: standard metrics, cardinality guard, JSON logs, tra
 dashboards: ## S7-F8: regenerate the Stage 7 Grafana dashboards (deploy/observability/dashboards/stage-7/*.json; Grafana reloads them in 30 s)
 	python3 deploy/observability/dashboards/stage-7/generate.py
 
+# S7 steps 3a / 3b (S7-F2): the whole system on Kubernetes (local k3d). Not at the same time as make up (RAM budget).
+.PHONY: k8s-cluster-up k8s-up k8s-down k8s-status k8s-secrets k8s-smoke k8s-validate k8s-data-health k8s-pg-failover k8s-pg-failover-drill k8s-diff
+k8s-cluster-up: ## S7-F2: the k3d cluster (1 server + 2 agents, zones, registry :5005); idempotent [FORCE=1: even with compose running]
+	scripts/k8s/cluster-up.sh
+k8s-up: ## S7-F2: ONE command: cluster, images, secrets, helmfile apply (operators, observability, data, jobs, services), smoke [ENV=ci] [SKIP_IMAGES=1]
+	ENV=$(or $(ENV),local) scripts/k8s/up.sh
+k8s-down: ## S7-F2: delete the cluster, its volumes and the registry
+	scripts/k8s/down.sh
+k8s-status: ## S7-F2: releases, pods not ready, restarts, consumer lag, memory per namespace
+	scripts/k8s/status.sh
+k8s-secrets: ## S7-F2: (re)write the cluster's Secrets; generated once per cluster, never printed
+	scripts/k8s/secrets.sh
+k8s-smoke: ## S7-F2: tenant + key via admin-api, one event, raw + 1m aggregate visible within the freshness SLO, groups, no restarts
+	scripts/k8s/smoke.sh
+k8s-diff: ## S7-F2: what helmfile apply would change [ENV=local]
+	helmfile -f deploy/helmfile.yaml.gotmpl -e $(or $(ENV),local) --kube-context k3d-eventpulse diff
+k8s-validate: ## S7-F2: helm lint + unittest, every environment through kubeconform (CRD schemas), trivy config, no secrets (no cluster needed)
+	scripts/k8s/validate.sh
+k8s-data-health: ## S7-F2: data plane in the cluster: topics, replication, Sentinel, ClickHouse [RESILIENCE=1: kill a broker and the PG replica]
+	RESILIENCE=$(RESILIENCE) scripts/k8s/data-health.sh
+k8s-pg-failover: ## S6-F2 on k8s: core Postgres failover [ARGS="status | promote [--force] | rebuild-replica"]
+	scripts/k8s/pg-failover.sh $(or $(ARGS),status)
+k8s-pg-failover-drill: ## S6-F2 on k8s: promote, fence, rebuild, fail back, with checks
+	scripts/k8s/pg-failover.sh drill
+
 # --- Schemas (S3-F7: schemas/, tools/schema-check, Schema Registry on :8081) ---
 .PHONY: schemas schema-check schema-check-against schema-fixtures
 schemas: ## Register every schema version in order (idempotent deploy step; services never register at runtime)

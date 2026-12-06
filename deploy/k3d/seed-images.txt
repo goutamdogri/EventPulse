@@ -1,0 +1,17 @@
+# Stage 7 step 3a: upstream images of the data plane and the collector that make up (compose) already pulled into the
+# host's Docker. scripts/k8s/up.sh copies the ones present locally into the k3d nodes (k3d image import) before the
+# first install, instead of every node downloading them again. Keep in step with deploy/helm/ep-data/values.yaml and
+# deploy/helm/ep-observability/values/ (an image missing here is simply pulled).
+postgres:15
+redis:7.4.2-alpine
+clickhouse/clickhouse-server:25.8
+confluentinc/cp-schema-registry:8.1.1
+quay.io/prometheuscommunity/postgres-exporter:v0.20.1
+prometheuscommunity/pgbouncer-exporter:v0.12.1
+oliver006/redis_exporter:v1.67.0
+edoburu/pgbouncer:v1.26.1-p0
+otel/opentelemetry-collector-contrib:0.165.0
+grafana/alloy:v1.22.0
+# not pulled by compose, but present after a first k3d install (or a docker pull): seeded when there
+quay.io/strimzi/kafka:1.3.1-kafka-4.3.1
+quay.io/strimzi/operator:1.3.1

@@ -1,0 +1,89 @@
+suite: ep-service guardrails and switches (tested through ingest-api)
+templates: [templates/all.yaml]
+tests:
+  - it: refuses a grace period that does not cover preStop + the shutdown deadline
+    set: { terminationGracePeriodSeconds: 30 }
+    asserts:
+      - failedTemplate:
+          errorPattern: "terminationGracePeriodSeconds \\(30\\) must exceed preStop.sleepSeconds \\(8\\) \\+ SHUTDOWN_DEADLINE_MS \\(25000 ms\\)"
+  - it: a longer SHUTDOWN_DEADLINE_MS needs a longer grace period too
+    set: { env.SHUTDOWN_DEADLINE_MS: "35000" }
+    asserts:
+      - failedTemplate: { errorPattern: "must exceed" }
+  - it: refuses a liveness probe on anything but /healthz
+    set: { probes.liveness.path: /readyz }
+    asserts:
+      - failedTemplate: { errorPattern: "the liveness probe must be /healthz, got /readyz" }
+  - it: refuses an empty memory limit (the defaults set one; an override must not blank it)
+    set: { resources.limits.memory: "" }
+    asserts:
+      - failedTemplate: { errorPattern: "resources.limits.memory is required" }
+  - it: refuses maxReplicas above the partitions a consumer reads
+    set: { consumer.partitions: 6, autoscaling.keda.enabled: true, autoscaling.keda.maxReplicas: 8 }
+    asserts:
+      - failedTemplate: { errorPattern: "maxReplicas \\(8\\) exceeds the partitions it consumes \\(6\\)" }
+  - it: refuses a PDB that blocks drains
+    set: { pdb.maxUnavailable: 0 }
+    asserts:
+      - failedTemplate: { errorPattern: "pdb.maxUnavailable 0 blocks every node drain" }
+  - it: an explicit false is honoured (pdb off, no PodDisruptionBudget rendered)
+    set: { pdb.enabled: false }
+    asserts:
+      - notFailedTemplate: {}
+      - hasDocuments: { count: 6 }
+  - it: no CPU limit by default; a value turns it on
+    set: { resources.limits.cpu: 500m }
+    documentSelector: { path: kind, value: Deployment }
+    asserts:
+      - equal: { path: "spec.template.spec.containers[0].resources.limits.cpu", value: 500m }
+  - it: the heap follows the memory limit (75%)
+    set: { resources.limits.memory: 1Gi }
+    documentSelector: { path: kind, value: Deployment }
+    asserts:
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: { name: NODE_OPTIONS, value: "--max-old-space-size=768" }
+  - it: replicas come from the HPA when autoscaling is on
+    set: { autoscaling.hpa.enabled: true }
+    asserts:
+      - containsDocument: { kind: HorizontalPodAutoscaler, apiVersion: autoscaling/v2, name: ingest-api, any: true }
+  - it: roles render one Deployment each (sink-clickhouse, step 6b)
+    set:
+      roles:
+        raw: { env: { SINK_ROLES: raw } }
+        agg: { env: { SINK_ROLES: agg }, replicas: 2 }
+    asserts:
+      - containsDocument: { kind: Deployment, apiVersion: apps/v1, name: ingest-api-raw, any: true }
+      - containsDocument: { kind: Deployment, apiVersion: apps/v1, name: ingest-api-agg, any: true }
+  - it: a role's replicas override the chart's
+    set:
+      roles:
+        agg: { replicas: 3 }
+    documentSelector: { path: spec.replicas, value: 3 }
+    asserts:
+      - isKind: { of: Deployment }
+      - equal: { path: metadata.name, value: ingest-api-agg }
+  - it: settings land in a ConfigMap and change the pod template checksum
+    set: { env.LOG_LEVEL: debug }
+    documentSelector: { path: kind, value: ConfigMap }
+    asserts:
+      - equal: { path: data.LOG_LEVEL, value: debug }
+  - it: the API takes ingress from Envoy and its listed peers only
+    documentSelector: { path: kind, value: NetworkPolicy }
+    asserts:
+      - contains:
+          path: "spec.ingress[1].from"
+          content: { podSelector: { matchLabels: { app.kubernetes.io/name: envoy } } }
+      - contains:
+          path: "spec.ingress[1].from"
+          content: { podSelector: { matchLabels: { app.kubernetes.io/name: query-api } } }
+  - it: cloud spread is strict when the values say so
+    set: { topologySpread.whenUnsatisfiable: DoNotSchedule }
+    documentSelector: { path: kind, value: Deployment }
+    asserts:
+      - equal: { path: "spec.template.spec.topologySpreadConstraints[0].whenUnsatisfiable", value: DoNotSchedule }
+  - it: a large numeric setting renders as an integer, not in e-notation
+    set: { env.EVENTS_RETENTION_MS: 1209600000 }
+    documentSelector: { path: kind, value: ConfigMap }
+    asserts:
+      - equal: { path: data.EVENTS_RETENTION_MS, value: "1209600000" }

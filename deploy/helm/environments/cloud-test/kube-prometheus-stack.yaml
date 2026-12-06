@@ -1,0 +1,18 @@
+prometheus:
+  service: { type: ClusterIP }
+  prometheusSpec:
+    retention: 7d
+    retentionSize: 40GB
+    resources:
+      requests: { cpu: 500m, memory: 2Gi }
+      limits: { memory: 4Gi }
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: ebs-gp3
+          resources:
+            requests: { storage: 50Gi }
+grafana:
+  service: { type: ClusterIP }
+alertmanager:
+  service: { type: ClusterIP }

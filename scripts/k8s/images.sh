@@ -7,7 +7,7 @@
 #   PUSH=1 REGISTRY=ghcr.io/me scripts/k8s/images.sh   also push (CI, step 7a); without PUSH the images are --load'ed
 #   NO_CACHE=1                               ignore the build cache (the cold-build measurement)
 #
-# Tags: <prefix>eventpulse/<name>:sha-<git short sha>[-dirty] (dirty = uncommitted changes in the tree) and
+# Tags: <prefix>eventpulse/<name>:sha-<git short sha>[-dirty-<diff hash>] (dirty = uncommitted changes in the tree) and
 # <prefix>eventpulse/<name>:local (what deploy/compose/docker-compose.apps.yml runs). Prints image, compressed size,
 # user and build time; the same table goes to .run/images/last-build.tsv.
 set -euo pipefail
@@ -16,7 +16,9 @@ cd "$(dirname "$0")/../.."
 LIST=deploy/docker/images.json
 PREFIX=${REGISTRY:+$REGISTRY/}
 SHA=$(git rev-parse --short=12 HEAD)
-DIRTY=; if [ -n "$(git status --porcelain --untracked-files=no)" ]; then DIRTY=-dirty; fi
+# dirty = uncommitted changes to tracked files; the tag then also carries a hash of that diff, so two builds of two
+# different dirty trees never share a tag (Kubernetes would not roll pods to a rebuilt image under the same tag)
+DIRTY=; if [ -n "$(git status --porcelain --untracked-files=no)" ]; then DIRTY=-dirty-$(git diff HEAD | sha256sum | cut -c1-8); fi
 TAG=sha-$SHA$DIRTY
 CREATED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 SOURCE=$(git remote get-url origin 2>/dev/null | sed -E 's#^git@([^:]+):#https://\1/#; s#\.git$##' || echo unknown)

@@ -61,10 +61,17 @@ export function collectConfigErrors<T>(fn: () => T): Collected<T> {
   }
 }
 
+/**
+ * Settings whose own name ends in _FILE: a path the service reads itself, not "<base> from a file". Without this,
+ * REDIS_RINGS_FILE (the rings seed, set by the image) became REDIS_RINGS = the JSON, and the service refused to start
+ * (found on Kubernetes, Stage 7 step 3b).
+ */
+export const PATH_SETTINGS: ReadonlySet<string> = new Set(['REDIS_RINGS_FILE']);
+
 export function applySecretFiles(env: Env = process.env, read: (path: string) => string = (p) => readFileSync(p, 'utf8')): string[] {
   const errors: string[] = [];
   for (const [k, path] of Object.entries(env)) {
-    if (!k.endsWith('_FILE') || !path) continue;
+    if (!k.endsWith('_FILE') || !path || PATH_SETTINGS.has(k)) continue;
     const base = k.slice(0, -'_FILE'.length);
     if (!/^[A-Z][A-Z0-9_]*$/.test(base)) continue;
     if (env[base] !== undefined && env[base] !== '') {

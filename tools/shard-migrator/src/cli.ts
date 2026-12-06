@@ -65,6 +65,12 @@ if (menv !== 'dev' && menv !== 'test') throw new Error('--env dev | test');
 const source = (arg('source') ?? ringsEnv.source) as 'directory' | 'file';
 const file = arg('file') ?? ringsEnv.file;
 const operator = arg('operator') ?? process.env.USER ?? 'shard-migrator';
+// Stage 7 (step 3b): what the directory seed registers, for deployments where PgBouncer and the ring nodes have other
+// names than on the laptop. SHARD_DSN_HOST: host:port of PgBouncer in the shard DSNs (default localhost:6432, the
+// compose host port; Kubernetes: pgbouncer.ep-data.svc:6432). RINGS_SEED_FILE: the seed rings file (default
+// infra/compose/redis/rings.json; Kubernetes: the ConfigMap the ep-jobs chart renders, in-cluster addresses).
+const shardDsnHost = process.env.SHARD_DSN_HOST || 'localhost:6432';
+const ringsSeedFile = process.env.RINGS_SEED_FILE || SEED_RINGS_FILE;
 const clients = new Map<string, Redis>();
 let directory: DirectoryStore | undefined;
 
@@ -145,8 +151,8 @@ async function change(f: RingsFile, ring: string, c: MembershipChange): Promise<
   if (!m) throw new Error(`no ring "${ring}" in ${store.name} (${Object.keys(f.rings).join(', ')})`);
   if (c.op === 'add' && !f.addresses[c.id]) {
     // a node new to this ring: its address from the seed file
-    const seed = readRingsFile(SEED_RINGS_FILE);
-    if (!seed.addresses[c.id]) throw new Error(`${c.id} has no address (seed ${SEED_RINGS_FILE})`);
+    const seed = readRingsFile(ringsSeedFile);
+    if (!seed.addresses[c.id]) throw new Error(`${c.id} has no address (seed ${ringsSeedFile})`);
     f = { ...f, addresses: { ...f.addresses, [c.id]: seed.addresses[c.id] } };
   }
   const next = nextMembership(m, c);
@@ -189,7 +195,7 @@ async function move(f: RingsFile, ring: string, node: string): Promise<number> {
 async function ringCommand(cmd: string | undefined) {
   if (cmd === 'reset') {
     // the seed's nodes with an epoch above the live one, so running services apply it like any change
-    const seed = readRingsFile(SEED_RINGS_FILE);
+    const seed = readRingsFile(ringsSeedFile);
     const live = await store.read().catch(() => ({ addresses: {}, rings: {} }) as RingsFile);
     for (const [name, m] of Object.entries(seed.rings)) {
       m.epoch = Math.max(m.epoch, (live.rings[name]?.epoch ?? 0) + 1);
@@ -241,7 +247,7 @@ async function ringCommand(cmd: string | undefined) {
 async function directorySeed() {
   const d = await dir();
   const have = new Set((await d.shards()).map((s) => s.shardId));
-  for (const s of defaultShards(menv)) {
+  for (const s of defaultShards(menv, shardDsnHost)) {
     if (have.has(s.shardId)) {
       console.log(`shard ${s.shardId}: registered`);
       continue;
@@ -250,7 +256,7 @@ async function directorySeed() {
     console.log(`shard ${s.shardId}: registered as ${s.state} (map epoch ${r.epoch})`);
   }
   const rings = new Set((await d.rings()).map((r) => r.ringId));
-  const seed = readRingsFile(SEED_RINGS_FILE);
+  const seed = readRingsFile(ringsSeedFile);
   for (const [name, m] of Object.entries(seed.rings)) {
     if (rings.has(name)) {
       console.log(`ring ${name}: present`);

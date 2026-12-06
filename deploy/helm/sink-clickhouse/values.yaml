@@ -1,0 +1,36 @@
+# sink-clickhouse: events.raw / aggregates.out / events.late -> ClickHouse.
+# Defaults: deploy/helm/ep-service (templates/_defaults.tpl, ADR 0029/0030); environment values: deploy/helm/environments/<env>/.
+# Configuration reference: services/sink-clickhouse/CONFIG.md.
+image:
+  repository: eventpulse/sink-clickhouse
+replicas: 1
+port: 8030
+env:
+  METRICS_PORT: '8030'
+  CLICKHOUSE_DB: eventpulse
+secretEnv:
+  DATABASE_URL:
+    secret: ep-db
+    key: DATABASE_URL
+  DATABASE_URL_DIRECT:
+    secret: ep-db
+    key: DATABASE_URL_DIRECT
+  CLICKHOUSE_USER:
+    secret: ep-clickhouse
+    key: CLICKHOUSE_USER
+  CLICKHOUSE_PASSWORD:
+    secret: ep-clickhouse
+    key: CLICKHOUSE_PASSWORD
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 512Mi
+consumer:
+  partitions: 6
+# Step 6b splits the roles into Deployments that scale on their own lag (one process runs all three until then):
+# roles:
+#   raw:  { env: { SINK_ROLES: raw } }
+#   agg:  { env: { SINK_ROLES: agg } }
+#   late: { env: { SINK_ROLES: late } }

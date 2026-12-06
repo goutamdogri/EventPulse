@@ -1,0 +1,5 @@
+apiVersion: v2
+name: ep-service
+description: Library chart for every EventPulse service - Deployment, Service, PDB, ServiceMonitor, NetworkPolicy, autoscaling stubs, render-time guardrails (Stage 7 step 3b, S7-F2)
+type: library
+version: 0.1.0

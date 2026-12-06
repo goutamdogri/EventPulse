@@ -1,0 +1,10 @@
+apiVersion: v2
+name: notifier
+description: "EventPulse notifier: actions.pending -> webhooks (retries, breakers, bulkheads) (Stage 7 step 3b)"
+type: application
+version: 0.1.0
+appVersion: "stage-7"
+dependencies:
+  - name: ep-service
+    version: 0.1.0
+    repository: file://../ep-service

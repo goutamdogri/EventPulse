@@ -1,0 +1,22 @@
+# webhook-sim: webhook receiver for local and CI runs (never in cloud-test or demo).
+# Defaults: deploy/helm/ep-service; environment values: deploy/helm/environments/<env>/ (enabled in local and ci only).
+image:
+  repository: eventpulse/webhook-sim
+replicas: 1
+port: 8090
+args:
+- --port
+- '8090'
+resources:
+  requests:
+    cpu: 10m
+    memory: 64Mi
+  limits:
+    memory: 128Mi
+networkPolicy:
+  from:
+  - notifier
+serviceMonitor:
+  enabled: false
+pdb:
+  enabled: false

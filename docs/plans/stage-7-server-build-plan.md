@@ -776,13 +776,64 @@ The design is in [docs/design/observability.md](../design/observability.md#trace
 
 ### 3a.6 Done when
 
-- [ ] Cluster, namespaces, quotas and operators up with one command.
-- [ ] Every data system runs in the cluster (or external, by values) and is monitored.
-- [ ] ADR 0028 written; RAM measured against the budget.
+- [x] Cluster, namespaces, quotas and operators up with one command.
+- [x] Every data system runs in the cluster (or external, by values) and is monitored.
+- [x] ADR 0028 written; RAM measured against the budget.
 
 ### 3a.7 Implementation notes
 
-*(fill in while building)*
+The design is in [ADR 0028](../adr/0028-stateful-systems-on-kubernetes.md); topology, commands, environments and the
+measured RAM in [deployment.md](../design/deployment.md#the-system-on-kubernetes-steps-3a-3b).
+
+- **Cluster** (`deploy/k3d/cluster.yaml`, `make k8s-cluster-up`): k3s v1.37.2 (= the kubectl pin), 1 server + 2
+  agents in zones z1-z3, registry `k3d-ep-registry.localhost:5005`, Traefik and ServiceLB off, ports on 127.0.0.1
+  only. From nothing in 18 s (100 s the first time, pulling k3s); a second run is a no-op (0.5 s). Three additions
+  found while building:
+  - `serialize-image-pulls=false` and seeding the nodes with the images compose already pulled
+    (`deploy/k3d/seed-images.txt`, imported into every node's containerd; `k3d image import` had left two nodes
+    without them): the first install otherwise spent most of its time downloading each image three times, one at a
+    time, over Wi-Fi.
+  - **Host inotify limits**: after a reboot one node stayed NotReady (containerd's CRI plugin: "too many open files"
+    for an fsnotify watcher; three k3s nodes share root's 128 inotify instances). `cluster-up.sh` now refuses below
+    512 / 262144 and prints the sysctl (`fs.inotify.max_user_instances=1024`, `max_user_watches=524288`).
+  - `make up` refuses while the cluster runs, `cluster-up` while compose runs (RAM budget; `FORCE=1`).
+- **Namespaces** (`deploy/helm/ep-cluster`): ep-system, ep-data, ep-app, ep-observability, each with a LimitRange and
+  a ResourceQuota from the budget; ep-app default-deny NetworkPolicy (k3s enforces NetworkPolicy).
+- **Operators and platform charts** (helmfile, pinned, each at least 2 weeks old): Strimzi 1.3.1 (Kafka 4.3.1: Strimzi
+  has 4.3.1, not compose's 4.3.2), KEDA 2.21.1, kube-prometheus-stack 93.6.1, opentelemetry-collector 0.182.0
+  (contrib 0.165.0, the compose collector config read from `deploy/observability/otel/collector.yaml` plus
+  `k8sattributes`), tempo 1.24.4 (Tempo 2.9.0: the chart's newest), loki 7.6.0, alloy 1.16.0 (pod logs through the
+  API, `deploy/observability/alloy/k8s.alloy`: one unprivileged Deployment, no host mounts). Values in
+  `deploy/helm/ep-observability/values/` and `deploy/helm/operators/`; the Stage 7 dashboards and the stage-7 rules
+  as ConfigMaps / PrometheusRule (`ep-observability` chart, linked from their compose sources).
+- **ep-data**, different from the plan in three places:
+  - the core pair is two single-pod StatefulSets named `postgres` / `postgres-replica`, not one `pg-core` StatefulSet,
+    so the Stage 6 marker (`core_primary = 'postgres'`), node entrypoint and failover script work unchanged;
+  - every Service keeps its compose name (pgbouncer.ini, sentinel addresses unchanged); Redis nodes announce
+    `<name>.ep-data.svc` so Sentinel hands clients in ep-app an address they resolve;
+  - pg-shard-4 runs locally (the directory always registers s4, and the relay, partition-maint and tenant-migrator
+    connect to every registered shard; ~50 MB).
+  The Stage 6 files are linked into the chart (`files/` symlinks to `infra/compose/`). Exporters run as sidecars
+  (postgres, pgbouncer, redis), Kafka through the Strimzi metrics reporter + kafka-exporter; ServiceMonitors /
+  PodMonitor for each. External mode per system (ExternalName, or Service + EndpointSlice for an IP). PDBs: core pair
+  (one at a time), Sentinels (quorum), PgBouncer; none on single-pod systems (would block drains).
+- **Bugs found by the install**: Helm reads numbers as floats, so `retention.ms: 1209600000` rendered as `1.2096e+09`
+  and Kafka refused the topic (integers are rendered as integers now, in topics and in service env; tested);
+  Schema Registry restarts until Kafka is up, which passed the Deployment's 600 s progress deadline on a first
+  install (now 1800 s).
+- **Failover on Kubernetes** (`scripts/k8s/pg-failover.sh`, `make k8s-pg-failover[-drill]`): the Stage 6 procedure;
+  fence = scale the StatefulSet to 0; pg_rewind inside the fenced pod; PgBouncer repointed through its ConfigMap and,
+  for an immediate RELOAD, `/tmp/pgbouncer/core-hosts` in every pod (`render.sh` reads it; absent in compose). The
+  drill passes: write outage 3.6 s / 4.3 s. It found a bug in both scripts (pg_rewind right after a promotion copied
+  a control file still naming the old timeline): `CHECKPOINT` after promote and before rewind. Runbook:
+  `docs/runbooks/failover.md`, "On Kubernetes" and "Node drain".
+- **Tests**: `make k8s-data-health RESILIENCE=1` passes (13 topics with their partitions and RF 3, no under-replicated
+  partitions, replica streaming and its lag metric, Sentinels agree, rings and ClickHouse answer; a deleted broker
+  back on its PVC in sync; the deleted replica resumes from its own volume and replays what was written meanwhile).
+  `helm unittest` for ep-data (12), ep-cluster (3), ep-observability (3); kubeconform with the CRD schemas of the
+  pinned charts (`make k8s-validate`).
+- **RAM**: 9.1 GB for the whole system (budget 8.8), 2.9 GB left on the host: fits, at the edge
+  ([measured](../design/deployment.md#ram-measured-on-k3d-step-3a)).
 
 ---
 
@@ -833,14 +884,53 @@ Templates every service uses, all driven by values:
 
 ### 3b.8 Done when
 
-- [ ] One command deploys the whole system to k3d and the smoke test passes.
-- [ ] Per-environment values exist for local, CI, cloud-test and demo; templates are identical across them.
-- [ ] Charts lint, unit-test and validate clean; no secret in the repo.
-- [ ] ADR 0029 (CPU limits and requests policy) and ADR 0030 (probe policy) written.
+- [x] One command deploys the whole system to k3d and the smoke test passes.
+- [x] Per-environment values exist for local, CI, cloud-test and demo; templates are identical across them.
+- [x] Charts lint, unit-test and validate clean; no secret in the repo.
+- [x] ADR 0029 (CPU limits and requests policy) and ADR 0030 (probe policy) written.
 
 ### 3b.9 Implementation notes
 
-*(fill in while building)*
+- **`ep-service`** (library): Deployment (rolling surge 1 / unavailable 0, grace 40, hardened security context, `/tmp`
+  emptyDir, the PRD probes, preStop `sleep` action: the images have no shell, heap = 75% of the memory limit,
+  topology spread by zone and host, preferred anti-affinity, env ConfigMap + `secretKeyRef` + `*_FILE` mounts),
+  Service (+ headless for Envoy), PDB, ServiceMonitor, NetworkPolicy, HPA / ScaledObject stubs, PrometheusRule
+  passthrough; sink-clickhouse-style `roles` (one Deployment per role) ready for 6b. Defaults live in the library
+  (`_defaults.tpl`) and are merged with a recursive merge that keeps an explicit `false` / `0` (Sprig's merge drops
+  them: `pdb.enabled: false` would have been ignored). Render-time guards: grace > preStop + `SHUTDOWN_DEADLINE_MS`,
+  liveness only `/healthz`, memory limit, maxReplicas <= partitions, PDB never 0. One shared `values.schema.json`
+  (unknown keys fail lint). Policies: [ADR 0029](../adr/0029-cpu-requests-and-limits.md),
+  [ADR 0030](../adr/0030-probe-policy.md).
+- **Service charts**: 10 services + webhook-sim, values only (port, replicas, env, secret refs, resources, network
+  peers). Not built: canary (step 4a). ingest-api runs `AUTH_SOURCE=postgres` in the cluster (keys created through
+  admin-api must work; the env-only default refused them: found by the smoke test).
+- **`ep-jobs`**: hook Jobs in make up's order (weights -20..-14): migrate-core, migrate-shards, migrate-directory,
+  ch-migrate, register-schemas, seed-tenants (local / ci), bootstrap-directory; plus the jobs' NetworkPolicy and the
+  ring seed ConfigMap `ep-rings` (in-cluster addresses, also mounted by every service as `REDIS_RINGS_FILE`).
+  Code changes for the cluster: shard-migrator registers the shards with `SHARD_DSN_HOST`
+  (`pgbouncer.ep-data.svc:6432`) and seeds the rings from `RINGS_SEED_FILE`.
+- **Bug found** (step 1b's config loader): `REDIS_RINGS_FILE` (a path the service reads, set by the image) was taken
+  by the `<NAME>_FILE` secret convention as `REDIS_RINGS` = the file's JSON, and every ring user refused to start in a
+  container. `applySecretFiles` now skips settings whose own name ends in `_FILE` (`PATH_SETTINGS`; tested).
+- **Secrets** (`scripts/k8s/secrets.sh`): generated once per cluster from `openssl rand`, written through files, never
+  printed; DB URLs derived from the Postgres secret. `trivy fs --scanners secret deploy/`: none.
+- **Environments** (`deploy/helm/environments/`): `<env>/env.yaml.gotmpl` + `_shared/*.gotmpl` + per-release overrides
+  for local, ci, cloud-test, demo; the table is in deployment.md. All four render and validate; templates are the
+  same for all.
+- **helmfile**: pinned 1.8.4 instead of step 0's 1.1.3 (1.1.3 calls `helm version --client`, which Helm 4 removed).
+  `make k8s-diff` after an apply: no changes (`--detailed-exitcode` 0).
+- **One command** (`make k8s-up`): tools, cluster, images (`make images`; a dirty tree's tag now carries a hash of the
+  diff, so a rebuilt image always rolls out), push, namespaces, secrets, `helmfile apply`, smoke. Measured: 1 091 s
+  with a full image rebuild (817 s of it the build), the apply and smoke ~4.5 min on a warm cluster.
+- **Smoke** (`make k8s-smoke`) passes: tenant through admin-api (placed on s3), key, one traced event, raw lookup
+  visible in 1.2 s and the 1-minute aggregate in 1.25 s (SLO 5 s), all 5 consumer groups with members, no pod
+  restarted (compared per pod, so a rollout finishing during the smoke is not counted). Port-forward until Envoy (5).
+- **Validation** (`make k8s-validate`, no cluster): helm lint + unittest for 15 charts (48 tests, 17 of them
+  ingest-api's guardrail and switch tests), every environment through kubeconform strict with the CRD schemas extracted from the pinned charts
+  (KEDA's own CRD objects skipped: no schema for CRDs themselves), trivy config on our manifests: no CRITICAL.
+- **Not done here**: `make k8s-down` followed by a full `make k8s-up` from nothing in one go (done in pieces: cluster
+  from nothing, every release, a second apply with no changes); the existing compose suites run again at the end of
+  the step (`make up`), the full Stage 0-6 suites at the stage close (per the plan's testing rhythm).
 
 ---
 

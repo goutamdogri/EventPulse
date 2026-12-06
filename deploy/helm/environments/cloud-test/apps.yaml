@@ -1,0 +1,12 @@
+# cloud-test, every service: three zones for real, so spread is strict; stateless pods prefer spot nodes and
+# tolerate their taint (the stateful systems never do: ep-data.yaml pins them to on-demand nodes).
+topologySpread:
+  whenUnsatisfiable: DoNotSchedule
+tolerations:
+  - { key: eventpulse.io/capacity, operator: Equal, value: spot, effect: NoSchedule }
+nodeAffinity:
+  preferredDuringSchedulingIgnoredDuringExecution:
+    - weight: 100
+      preference:
+        matchExpressions:
+          - { key: eventpulse.io/capacity, operator: In, values: [spot] }

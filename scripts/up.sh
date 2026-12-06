@@ -15,6 +15,8 @@ cd "$(dirname "$0")/.."
 RUN=.run; mkdir -p "$RUN"
 
 running() { [ -f "$RUN/$1.pid" ] && kill -0 "$(cat "$RUN/$1.pid")" 2>/dev/null; }
+# Stage 7 (RAM budget, docs/design/deployment.md): compose and the k3d cluster never run at the same time
+if [ "${FORCE:-0}" != 1 ] && docker ps --format '{{.Names}}' | grep -q '^k3d-eventpulse-'; then echo "the k3d cluster runs (make k8s-down, or k3d cluster stop eventpulse; FORCE=1 overrides)"; exit 1; fi
 if running ingest-api || running admin-api || running outbox-relay || running sink-clickhouse || running processor || running query-api || running rule-engine || running notifier || running webhook-sim; then echo "already running (make down to stop)"; exit 1; fi
 APPS_COMPOSE=deploy/compose/docker-compose.apps.yml
 if [ -n "$(docker compose -f "$APPS_COMPOSE" ps -q 2>/dev/null)" ]; then echo "the services run as containers (make apps-down-containers to stop)"; exit 1; fi

@@ -245,6 +245,14 @@ describe('config errors', () => {
     expect(env.DATABASE_URL).toBe('postgres://u:p@h/db');
     expect(errors).toEqual(['ADMIN_API_KEY and ADMIN_API_KEY_FILE are both set: use one', 'BAD_FILE: cannot read /missing (ENOENT)']);
   });
+
+  it('a setting that is itself a path (REDIS_RINGS_FILE) is not a secret file: REDIS_RINGS stays unset', () => {
+    const env: Record<string, string | undefined> = { REDIS_RINGS_FILE: '/etc/eventpulse/rings.json' };
+    const errors = applySecretFiles(env, () => '{"rings":{}}');
+    expect(errors).toEqual([]);
+    expect(env.REDIS_RINGS).toBeUndefined();
+    expect(env.REDIS_RINGS_FILE).toBe('/etc/eventpulse/rings.json');
+  });
 });
 
 describe('heap report', () => {

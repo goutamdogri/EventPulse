@@ -1,0 +1,28 @@
+# alloy chart 1.16.0 (Alloy v1.22.0, the compose version). The pipeline is deploy/observability/alloy/k8s.alloy:
+# pod logs through the Kubernetes API, so one unprivileged Deployment instead of a DaemonSet with host mounts.
+fullnameOverride: alloy
+controller:
+  type: deployment
+  replicas: 1
+alloy:
+  configMap:
+    create: true
+    content: |
+      {{- readFile "../../../observability/alloy/k8s.alloy" | nindent 6 }}
+  mounts:
+    varlog: false
+    dockercontainers: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 473
+    allowPrivilegeEscalation: false
+    capabilities: { drop: [ALL] }
+  resources:
+    requests: { cpu: 25m, memory: 96Mi }
+    limits: { memory: 256Mi }
+configReloader:
+  resources:
+    requests: { cpu: 5m, memory: 16Mi }
+    limits: { memory: 48Mi }
+serviceMonitor:
+  enabled: true
