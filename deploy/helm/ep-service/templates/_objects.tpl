@@ -132,7 +132,10 @@ spec:
     {{- end }}
 {{- end -}}
 
-{{/* Autoscaling stubs: the HPA is filled in by step 6a, the ScaledObject (Kafka lag) by step 6b. */}}
+{{/*
+Step 6a (S7-F4): HPA on CPU (autoscaling/v2), target = utilization of the CPU request, behavior from values (up fast,
+down slow: docs/design/autoscaling.md).
+*/}}
 {{- define "ep-service.hpa" -}}
 {{- $root := .root }}{{ $w := .w }}{{ $h := $root.Values.autoscaling.hpa -}}
 apiVersion: autoscaling/v2
@@ -156,27 +159,87 @@ spec:
   {{- end }}
 {{- end -}}
 
+{{/* The keda settings of a workload: autoscaling.keda, then its role's keda over it. */}}
+{{- define "ep-service.kedaFor" -}}
+{{- $v := .root.Values -}}
+{{- $role := dict -}}
+{{- if .w.role }}{{ $role = (index $v.roles .w.role).keda | default dict }}{{ end -}}
+{{- include "ep-service.merge" (dict "base" $v.autoscaling.keda "over" $role) -}}
+{{- end -}}
+
+{{/* The partitions of the topic a workload's ScaledObject reads (kafka.topics, else consumer.partitions); 0 = unknown. */}}
+{{- define "ep-service.topicPartitions" -}}
+{{- $v := .root.Values -}}
+{{- $t := index ($v.kafka.topics | default dict) .topic | default dict -}}
+{{- $t.partitions | default $v.consumer.partitions | default 0 | int -}}
+{{- end -}}
+
+{{/*
+Step 6b (S7-F4): KEDA ScaledObject on the consumer group's lag (Kafka scaler, KEDA 2.21). maxReplicaCount = the topic's
+partitions unless set lower; higher fails the render (an extra consumer would sit idle). Scale-down through the HPA
+behavior (stabilization 300 s, one pod a minute) plus KEDA's cooldown.
+*/}}
 {{- define "ep-service.scaledObject" -}}
-{{- $root := .root }}{{ $w := .w }}{{ $k := $root.Values.autoscaling.keda -}}
+{{- $root := .root }}{{ $w := .w }}{{ $k := include "ep-service.kedaFor" . | fromYaml -}}
+{{- $name := include "ep-service.name" $root -}}
+{{- if not (and $k.topic $k.consumerGroup $k.bootstrapServers) -}}
+{{- fail (printf "%s: autoscaling.keda needs topic, consumerGroup and bootstrapServers" $w.name) -}}
+{{- end -}}
+{{- $parts := include "ep-service.topicPartitions" (dict "root" $root "topic" $k.topic) | int -}}
+{{- if eq $parts 0 -}}
+{{- fail (printf "%s: the partitions of %s are unknown (kafka.topics or consumer.partitions): maxReplicaCount cannot be bounded" $w.name $k.topic) -}}
+{{- end -}}
+{{- $max := int ($k.maxReplicas | default 0) -}}
+{{- if gt $max $parts -}}
+{{- fail (printf "%s: maxReplicaCount %d exceeds the %d partitions of %s: a consumer beyond the partitions gets none and sits idle (set it to at most %d, or 0 = the partitions)" $w.name $max $parts $k.topic $parts) -}}
+{{- end -}}
+{{- if eq $max 0 }}{{ $max = $parts }}{{ end -}}
+{{- if gt (int $k.minReplicas) $max -}}
+{{- fail (printf "%s: minReplicaCount %d exceeds maxReplicaCount %d" $w.name (int $k.minReplicas) $max) -}}
+{{- end -}}
 apiVersion: keda.sh/v1alpha1
 kind: ScaledObject
 metadata:
   name: {{ $w.name }}
   labels:
-    {{- include "ep-service.labels" (dict "root" $root "name" (include "ep-service.name" $root) "role" $w.role) | nindent 4 }}
+    {{- include "ep-service.labels" (dict "root" $root "name" $name "role" $w.role) | nindent 4 }}
+  {{- if not (kindIs "invalid" $k.pausedReplicas) }}
+  annotations:
+    autoscaling.keda.sh/paused-replicas: {{ $k.pausedReplicas | int | quote }}
+  {{- end }}
 spec:
   scaleTargetRef: { name: {{ $w.name }} }
   minReplicaCount: {{ $k.minReplicas }}
-  maxReplicaCount: {{ $k.maxReplicas }}
+  maxReplicaCount: {{ $max }}
   pollingInterval: {{ $k.pollingInterval }}
   cooldownPeriod: {{ $k.cooldownPeriod }}
+  {{- with $k.behavior }}
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        {{- toYaml . | nindent 8 }}
+  {{- end }}
   triggers:
     - type: kafka
+      name: lag
       metadata:
         bootstrapServers: {{ $k.bootstrapServers | quote }}
         consumerGroup: {{ $k.consumerGroup | quote }}
         topic: {{ $k.topic | quote }}
-        lagThreshold: {{ $k.lagThreshold | quote }}
+        lagThreshold: {{ $k.lagThreshold | toString | quote }}
+        activationLagThreshold: {{ $k.activationLagThreshold | toString | quote }}
+        offsetResetPolicy: {{ $k.offsetResetPolicy | quote }}
+        allowIdleConsumers: {{ $k.allowIdleConsumers | toString | quote }}
+        limitToPartitionsWithLag: {{ $k.limitToPartitionsWithLag | toString | quote }}
+      {{- with $k.authenticationRef }}
+      authenticationRef: { name: {{ . }} }
+      {{- end }}
+{{- end -}}
+
+{{/* A workload scaled by something (HPA or KEDA): its Deployment leaves replicas to the autoscaler. */}}
+{{- define "ep-service.autoscaled" -}}
+{{- $k := include "ep-service.kedaFor" . | fromYaml -}}
+{{- if or .root.Values.autoscaling.hpa.enabled $k.enabled }}true{{ end -}}
 {{- end -}}
 
 {{- define "ep-service.prometheusRule" -}}
@@ -220,7 +283,7 @@ spec:
 ---
 {{ include "ep-service.hpa" (dict "root" $root "w" $w) }}
 {{- end }}
-{{- if $root.Values.autoscaling.keda.enabled }}
+{{- if (include "ep-service.kedaFor" (dict "root" $root "w" $w) | fromYaml).enabled }}
 ---
 {{ include "ep-service.scaledObject" (dict "root" $root "w" $w) }}
 {{- end }}

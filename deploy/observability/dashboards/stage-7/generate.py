@@ -157,8 +157,8 @@ CONSUMERS = render("ep-s7-consumers", "EventPulse / Consumers (Stage 7)",
         panel("Assigned partitions", [q('sum by (service, group) (ep_consumer_assigned_partitions{service=~"$service", group=~"$group"})', "{{service}} {{group}}")], w=8),
     ]),
     ("Autoscaling", [
-        panel("Consumer replicas (KEDA)", [q('sum by (scaledObject) (keda_scaler_metrics_value)', "{{scaledObject}}")], w=24, expect="step-6b",
-              desc="Filled by step 6b (KEDA on Kafka lag)."),
+        panel("Consumer replicas and the lag KEDA reads", [q('sum by (deployment) (kube_deployment_status_replicas_ready{namespace="ep-app"})', "replicas {{deployment}}"), q('sum by (scaledObject) (keda_scaler_metrics_value)', "lag {{scaledObject}}")], w=24, expect="k8s",
+              desc="KEDA on Kafka lag (step 6b); the detail is on the Autoscaling dashboard."),
     ]),
 ], variables=[("service", "label_values(ep_consumer_assigned_partitions, service)", "service"), ("group", "label_values(ep_consumer_assigned_partitions, group)", "group")])
 
@@ -220,14 +220,31 @@ ENVOY = render("ep-s7-envoy", "EventPulse / Envoy (Stage 7)",
 ])
 
 AUTOSCALING = render("ep-s7-autoscaling", "EventPulse / Autoscaling (Stage 7)",
-    "HPA on the APIs (step 6a) and KEDA on Kafka lag (step 6b): desired vs current replicas, metric vs target, scale events. Skeleton until step 6.", [
+    "HPA on CPU for the APIs and Envoy (step 6a), KEDA on Kafka lag for the consumers (step 6b), the partition-parallel rule engine (step 6c): replicas, the metric each scaler reads against its target, scale events next to the rebalances they cause. docs/design/autoscaling.md.", [
     ("Replicas", [
-        panel("Desired vs current replicas", [q("sum by (horizontalpodautoscaler) (kube_horizontalpodautoscaler_status_desired_replicas)", "desired {{horizontalpodautoscaler}}"), q("sum by (horizontalpodautoscaler) (kube_horizontalpodautoscaler_status_current_replicas)", "current {{horizontalpodautoscaler}}")], w=12, expect="k8s"),
-        panel("HPA metric vs target", [q("sum by (horizontalpodautoscaler, metric_name) (kube_horizontalpodautoscaler_status_target_metric)", "{{horizontalpodautoscaler}} {{metric_name}}")], w=12, expect="k8s"),
+        panel("Desired vs current replicas (every HPA; KEDA's are keda-hpa-<name>)", [q("sum by (horizontalpodautoscaler) (kube_horizontalpodautoscaler_status_desired_replicas)", "desired {{horizontalpodautoscaler}}"), q("sum by (horizontalpodautoscaler) (kube_horizontalpodautoscaler_status_current_replicas)", "current {{horizontalpodautoscaler}}")], w=12, expect="k8s"),
+        panel("Ready replicas per Deployment", [q('sum by (deployment) (kube_deployment_status_replicas_ready{namespace="ep-app"})', "{{deployment}}")], w=12, expect="k8s"),
     ]),
-    ("KEDA", [
-        panel("KEDA lag vs threshold", [q("sum by (scaledObject) (keda_scaler_metrics_value)", "lag {{scaledObject}}")], w=12, expect="step-6b"),
-        panel("Scale events (replica changes per 10 min)", [q("sum by (deployment) (changes(kube_deployment_status_replicas[10m]))", "{{deployment}}")], w=12, expect="k8s"),
+    ("HPA on CPU (APIs, Envoy)", [
+        panel("CPU used / requested (the HPA's metric) vs target", [q('sum by (horizontalpodautoscaler) (kube_horizontalpodautoscaler_status_target_metric{metric_name="cpu", metric_target_type="utilization"})', "used {{horizontalpodautoscaler}}"), q('sum by (horizontalpodautoscaler) (kube_horizontalpodautoscaler_spec_target_metric{metric_name="cpu", metric_target_type="utilization"})', "target {{horizontalpodautoscaler}}")], unit="percent", w=12, expect="k8s",
+              desc="Utilization of the CPU REQUEST (ADR 0029: no CPU limit). Above the target the HPA adds pods within 15 s; below it removes one per minute after a 5-minute window."),
+        panel("Ingest p99 latency while scaling", [q(pq(0.99, "http_server_request_duration_seconds", "service", '{service="ingest-api"}'), "p99 ingest-api")], unit="s", w=12,
+              desc="The target was set below the per-pod CPU at which p99 crosses 50 ms (docs/design/autoscaling.md)."),
+    ]),
+    ("KEDA on Kafka lag (consumers)", [
+        panel("Lag the scaler reads vs threshold x replicas", [q("sum by (scaledObject) (keda_scaler_metrics_value)", "lag {{scaledObject}}")], w=12, expect="k8s",
+              desc="KEDA wants ceil(lag / lagThreshold) replicas, capped by the partitions with lag (limitToPartitionsWithLag) and maxReplicaCount = the topic's partitions."),
+        panel("Consumer group lag (kafka-exporter)", [q("sum by (consumergroup) (kafka_consumergroup_lag)", "{{consumergroup}}")], w=12, expect="k8s"),
+        panel("Scaler active / paused / errors", [q("sum by (scaledObject) (keda_scaler_active)", "active {{scaledObject}}"), q("sum by (scaledObject) (keda_scaled_object_paused)", "paused {{scaledObject}}"), q("sum by (scaledObject) (rate(keda_scaler_detail_errors_total[5m]))", "errors {{scaledObject}}")], w=12, expect="k8s"),
+        panel("Scale events vs rebalances (per 10 min)", [q('sum by (deployment) (changes(kube_deployment_spec_replicas{namespace="ep-app"}[10m]))', "replica changes {{deployment}}"), q("sum by (service, group) (increase(ep_consumer_rebalances_total[10m]))", "rebalances {{service}} {{group}}")], w=12, expect="k8s",
+              desc="Every scale event of a consumer is a rebalance of its group (eager assignment: every member pauses). Flapping shows up here first."),
+    ]),
+    ("Rule engine (partition-parallel, step 6c)", [
+        panel("Partitions owned per instance", [q("sum by (instance) (ep_rule_engine_assigned_partitions)", "{{instance}}")], w=8),
+        panel("Fenced writes and claims (per 10 min)", [q("sum(increase(ep_rule_engine_fenced_writes_total[10m]))", "fenced writes"), q("sum(increase(ep_rule_engine_partition_claims_total[10m]))", "claims")], w=8,
+              desc="A fenced write = a zombie owner (paused while its partitions moved) stopped from committing. Claims rise with every rebalance."),
+        panel("Records off their tenant's partition", [q("sum(rate(ep_rule_engine_misplaced_records_total[5m]))", "misplaced /s")], w=8,
+              desc="Must be 0 before running more than one engine (docs/runbooks/rule-engine-partitioning.md)."),
     ]),
 ])
 

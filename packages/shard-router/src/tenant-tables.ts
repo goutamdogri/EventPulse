@@ -33,13 +33,14 @@ export const TENANT_TABLES: readonly TenantTable[] = [
 export const NOT_MIGRATED: Readonly<Record<string, string>> = {
   outbox: 'events of the source shard, published by its relay; a moved tenant\'s new events go to the target\'s outbox',
   rule_engine_offsets: 'the rule engine\'s offsets of that shard (no tenant column)',
+  rule_engine_owners: 'the rule engine\'s partition claims on that shard (Stage 7 step 6c fencing; no tenant column)',
   migration_changelog: 'the migrator\'s own capture of this shard',
   migration_capture: 'the migrator\'s own capture of this shard',
   tenant_fence: 'the fence of this shard (step 6b): written by the migrator, it outlives the tenant\'s rows here',
 };
 
 /** Every table holding tenant rows on a shard (the migrated ones and the outbox): the sharding lint's list. */
-export const TENANT_SCOPED_TABLE_NAMES: readonly string[] = [...TENANT_TABLES.map((t) => t.table), 'outbox', 'rule_engine_offsets'];
+export const TENANT_SCOPED_TABLE_NAMES: readonly string[] = [...TENANT_TABLES.map((t) => t.table), 'outbox', 'rule_engine_offsets', 'rule_engine_owners'];
 
 export function tenantTable(name: string): TenantTable {
   const t = TENANT_TABLES.find((x) => x.table === name);

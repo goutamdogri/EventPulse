@@ -16,7 +16,9 @@ namespaces:
     purpose: the EventPulse services and their hook Jobs
     defaultRequest: { cpu: 25m, memory: 96Mi }
     defaultLimit: { memory: 256Mi }
-    quota: { requests.cpu: "6", requests.memory: 4Gi, limits.memory: 8Gi, pods: "60" }
+    # memory: every Deployment at its autoscaling maximum needs ~9.3Gi of requests and ~20Gi of limits (step 6b). The
+    # old 4Gi / 8Gi refused pods KEDA asked for long before the maximums. Limits are a ceiling, not a reservation.
+    quota: { requests.cpu: "6", requests.memory: 10Gi, limits.memory: 22Gi, pods: "60" }
   ep-observability:
     purpose: Prometheus, Alertmanager, Grafana, OpenTelemetry Collector, Tempo, Loki, Alloy
     defaultRequest: { cpu: 25m, memory: 64Mi }

@@ -27,7 +27,7 @@ metadata:
   labels:
     {{- include "ep-service.labels" (dict "root" $root "name" (include "ep-service.name" $root) "role" $w.role) | nindent 4 }}
 spec:
-  {{- if not (or $v.autoscaling.hpa.enabled $v.autoscaling.keda.enabled) }}
+  {{- if not (include "ep-service.autoscaled" (dict "root" $root "w" $w)) }}
   replicas: {{ $replicas }}
   {{- end }}
   revisionHistoryLimit: 5

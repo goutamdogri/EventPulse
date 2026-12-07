@@ -99,10 +99,11 @@ aggregates.out (every partition) ──► Assembler ──► tick ──► Po
 config.changed (kind=rule) ──────────► reload rule ──┘            └─► Redis mirror alert:{tenant}:{rule_id}
 ```
 
-- **One active engine.** A tenant window is spread over several `aggregates.out` partitions (`src_partition` is in
-  the key), so one process must see all of them. The leader holds `pg_try_advisory_lock(hashtext('rule-engine'))`
-  on a dedicated connection; standbys retry every second (`ep_rule_engine_is_leader`). Losing the lock's
-  connection exits the process. Scaling past one leader is a Stage 6 item.
+- **One active engine (Stage 5; replaced in Stage 7 step 6c).** A tenant window was spread over several
+  `aggregates.out` partitions (`src_partition` is in the key), so one process had to see all of them: a leader on
+  `pg_try_advisory_lock(hashtext('rule-engine'))`. Since step 6c the processor puts all of a tenant's records on one
+  partition and every engine instance owns partitions, with per-partition fencing:
+  [ADR 0032](adr/0032-partition-parallel-rule-engine.md).
 - **Assembly.** `(tenant, type, window, window_start)` → the latest version of each `src_partition`'s
   sub-aggregate. A record for a window already evaluated is a **late update**: counted
   (`ep_rule_late_updates_total`) and never re-evaluated. The number of open windows is bounded

@@ -58,6 +58,9 @@ else
 fi
 ADMIN_KEY=$(secret ep-app ADMIN_API_KEY)
 tenant="smoke-$(date +%s)-$RANDOM"
+# right after a helmfile apply the pods are Ready before Envoy has their endpoints (503 "no healthy upstream" on
+# 2026-12-07): wait up to 60 s for the edge to route to admin-api before the first write
+for _ in $(seq 1 30); do [ "$(curl -s -o /dev/null -w '%{http_code}' "$ADMIN/v1/admin/tenants/none" -H "authorization: Bearer $ADMIN_KEY")" != 503 ] && break; sleep 2; done
 code=$(curl -s -o "$OUT/tenant.json" -w '%{http_code}' -X POST "$ADMIN/v1/admin/tenants" -H "authorization: Bearer $ADMIN_KEY" -H 'content-type: application/json' -H 'x-ep-operator: smoke' -d "{\"tenant_id\":\"$tenant\",\"name\":\"k8s smoke\"}")
 [[ $code =~ ^20[01]$ ]] && check tenant_created ok "$tenant on $(jq -r '.shard_id // .placement.shard_id // "?"' "$OUT/tenant.json" 2>/dev/null)" || check tenant_created fail "HTTP $code $(head -c 300 "$OUT/tenant.json")"
 key=$(curl -s -X POST "$ADMIN/v1/admin/tenants/$tenant/api-keys" -H "authorization: Bearer $ADMIN_KEY" -H 'content-type: application/json' -d '{"label":"k8s smoke"}' | jq -r '.api_key // empty')

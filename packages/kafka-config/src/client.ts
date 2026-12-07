@@ -32,13 +32,24 @@ const LOG_LEVELS = {
  * Kafka metrics (instrument.ts). */
 export function createKafka(cfg: KafkaClientConfig): Kafka {
   const kafka = newKafka(cfg);
+  const consumer = kafka.consumer.bind(kafka);
+  (kafka as any).consumer = (config?: any) => consumer(withConsumerBuffers(config));
   const m = kafkaInstrumentation();
   if (!m) return kafka;
   const producer = kafka.producer.bind(kafka);
-  const consumer = kafka.consumer.bind(kafka);
+  const bounded = (kafka as any).consumer;
   (kafka as any).producer = (config?: any) => instrumentProducer(producer(config) as any, m);
-  (kafka as any).consumer = (config?: any) => instrumentConsumer(consumer(config) as any, m, groupOfConfig(config));
+  (kafka as any).consumer = (config?: any) => instrumentConsumer(bounded(config) as any, m, groupOfConfig(config));
   return kafka;
+}
+
+/** librdkafka's prefetch buffers live outside the V8 heap, so NODE_OPTIONS' heap limit does not bound them. Its defaults
+ * (a 64 MB prefetch queue, 50 MB per fetch response) took a processor catching up a backlog to ~240 MB of native
+ * memory on top of its heap and over its 512 Mi limit: OOMKilled four times in the KEDA lag test (Stage 7 step 6b,
+ * 2026-12-07). 16 MB each is still ~80 s of the sink's measured drain rate. A consumer's own setting wins. */
+export const CONSUMER_BUFFER_DEFAULTS = { 'queued.max.messages.kbytes': 16_384, 'fetch.max.bytes': 16 * 1024 * 1024 } as const;
+export function withConsumerBuffers(config: Record<string, any> | undefined): Record<string, any> {
+  return { ...CONSUMER_BUFFER_DEFAULTS, ...(config ?? {}) };
 }
 
 function newKafka(cfg: KafkaClientConfig): Kafka {

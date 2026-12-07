@@ -1213,12 +1213,42 @@ The design, every number and the measurements: [docs/design/edge.md](../design/e
 
 ### 6a.3 Done when
 
-- [ ] HPA on ingest, query and Envoy with tuned behavior; requests and targets measured.
-- [ ] Scale-up and scale-down tests pass with zero failed requests.
+- [x] HPA on ingest, query and Envoy with tuned behavior; requests and targets measured. *(ingest calibrated on k3d; query-api's request raised from its idle use, not calibrated under query load)*
+- [x] Scale-up and scale-down tests pass with zero failed requests. *(k3d, 2026-12-07: 0 of ~160 000 up, 0 of ~10 000 down)*
 
 ### 6a.4 Implementation notes
 
-*(fill in while building)*
+Design and numbers: [docs/design/autoscaling.md](../design/autoscaling.md).
+
+- **ep-service HPA** (filled from the 3b stub): target = utilization of the CPU request (no CPU limit, ADR 0029),
+  default 60%; behavior up fast (no window, +100% or +4 pods per 15 s, `selectPolicy: Max`), down slow (300 s window,
+  1 pod / 60 s). Enabled on ingest-api (2-6; local 2-4, cloud 3-12) and query-api (1-3; cloud 2-6); the Envoy
+  chart's HPA got the same behavior; admin-api stays fixed. `ci` turns autoscaling off (`ci/apps.yaml`), `demo`
+  turns the HPAs off and caps KEDA at 2 (`demo/apps.yaml`). Guard: HPA + KEDA on one Deployment is refused.
+- **Autoscaling dashboard** rewritten (generator): desired vs current replicas, CPU vs target, ingest p99 while
+  scaling, KEDA lag, exporter lag, scaler state, scale events next to rebalances, rule-engine ownership.
+- **I/O-bound measurement** (`make autoscaling-io-bound`, compose): Toxiproxy has no Kafka proxy (the brokers
+  advertise their own addresses), so 30 ms went on ingest's idempotency Redis instead. At 50/s: p50 8.6x, p99 1.8x,
+  CPU -5% (`docs/generated/autoscaling-io-bound.json`). Recorded as the known limitation for I11.
+- **Run on k3d (2026-12-07)**: `make autoscaling-calibrate`, `make autoscaling-hpa` (k6
+  `loadtests/k6/stage-7/ingest-stages.js`, every failure logged with its time to `.run/autoscaling/k6-<name>.log`).
+  - Calibration, one pod: idle 16m, ~1.3m per event/s, p99 < 50 ms to 600/s (805m), 438 ms at 800/s (902m). The 100m
+    request put the 60% target at ~40 events/s (the HPA sat at max): now **500m, target 90%** (450m, ~330/s, half the
+    ~850m knee). query-api idled at its target (30m of 50m): request 100m.
+  - Scale-up: HPA reacted in 22 s, first new pod ready 34 s, peak 4, **0 failed of 159 597**. Scale-down: first pod
+    removed at 306 s, one a minute, no flapping, **0 failed of 10 199**.
+  - Found and fixed on the way: Envoy kept a host that left DNS while it passed health checks (`/readyz` is 200 in
+    the preStop sleep): 23 x 503 on scale-down -> `ignore_health_on_host_removal`. Least-request sent a cold pod
+    ~450/s at once: 34 x 504 on scale-up -> slow start (`slowStartWindow` 30 s). Calibration read empty CPU half the
+    time with 30 s windows -> 1 m.
+  - Known limitation: Envoy exits on SIGTERM without draining client connections (1 network error in one run, none in
+    the next; autoscaling.md).
+- **k3d image seeding**: the import pushed the disk to 86% and the kubelet's image GC (85%) deleted every seeded image;
+  Grafana (1.4 GB) then timed out from Docker Hub. `deploy/k3d/cluster.yaml`: image GC at 95/90%. The smoke waits for
+  Envoy to route before its first write (503 right after the apply).
+- **k3d cluster config** (`deploy/k3d/cluster.yaml`): `imagefs.available<5%` and `eviction-minimum-reclaim` 1Gi. With
+  the disk at 88% the kubelet's defaults (imagefs 15%, minimum reclaim 10%) tainted every node `disk-pressure` for
+  good, and no pod scheduled.
 
 ---
 
@@ -1246,13 +1276,55 @@ The design, every number and the measurements: [docs/design/edge.md](../design/e
 
 ### 6b.3 Done when
 
-- [ ] Every consumer listed has a ScaledObject bounded by its partitions (enforced at render).
-- [ ] Lag injection test meets the scale-up target and scale-down has no flapping.
-- [ ] Audit reconciles through scaling; `docs/design/autoscaling.md` documents thresholds, cooldowns, and when autoscaling helps vs hurts.
+- [x] Every consumer listed has a ScaledObject bounded by its partitions (enforced at render).
+- [ ] Lag injection test meets the scale-up target and scale-down has no flapping. *(scale-down: no flapping, passed. Scale-up: sink 2 pods at 53 s (pass), processor at 82.7 s against 75 s because its first pod ran out of memory; the memory fixes are in, the run was not repeated: laptop resources, see 6b.4)*
+- [x] Audit reconciles through scaling; `docs/design/autoscaling.md` documents thresholds, cooldowns, and when autoscaling helps vs hurts. *(241 374 accepted = stored, 0 duplicates, Path B = reference)*
 
 ### 6b.4 Implementation notes
 
-*(fill in while building)*
+- **ScaledObject template** (ep-service): Kafka trigger with `lagThreshold`, `activationLagThreshold`,
+  `offsetResetPolicy: earliest`, `allowIdleConsumers: false`, `limitToPartitionsWithLag: true`, the HPA behavior
+  through `advanced.horizontalPodAutoscalerConfig`, `pollingInterval` 15, `cooldownPeriod` 300, optional
+  `authenticationRef`, and `pausedReplicas` -> KEDA's `autoscaling.keda.sh/paused-replicas`. A role overrides any key
+  (`roles.<role>.keda`). `maxReplicas: 0` = the topic's partitions.
+- **Partitions at render time**: helmfile passes `kafka.topics` to every service (`_shared/apps.yaml.gotmpl`) from
+  the environment's `kafka.rawPartitions`, the same number ep-data now takes for its topics. A ScaledObject above its
+  topic's partitions fails `helm template` ("maxReplicaCount 12 exceeds the 6 partitions of events.raw"); one whose
+  partitions are unknown fails too. Chart tests: 23 in ingest-api's guardrail suite (6 new for 6a/6b).
+- **sink-clickhouse split** into `sink-clickhouse-raw / -agg / -late` (one image, `SINK_ROLES`), each with its own
+  group and ScaledObject; processor, notifier and rule-engine have theirs. lagThresholds (6000 / 3000 / 3000, 6000,
+  300, 2000) are starting values: the lag test measures the per-pod drain rate they must come from.
+- **Not as planned**: cooperative-sticky assignment was not adopted in 1b (every consumer uses eager round robin);
+  switching it is a change of its own, recorded in autoscaling.md. Downstream concurrency at maxReplicaCount is
+  documented there (inserts do not grow with replicas: one owner per partition; Postgres connections do, PgBouncer
+  queues them).
+- **Validated without a cluster**: `make k8s-validate` (lint, unittest, every environment through kubeconform with
+  the KEDA CRD schemas, trivy config) passes.
+- **Run on k3d (2026-12-07)**, `make autoscaling-keda`, several rounds; what they found:
+  - **lagThresholds** from measured per-pod drain (pods' own counters read every 2 s by `kubectl exec`: Prometheus
+    scrapes apps every 30 s and the API proxy is refused by the NetworkPolicies): sink-raw 4 460/s, processor
+    3 740/s. Threshold = ~20 s of one pod (the time new pods take to arrive): **90 000 / 75 000** (were 6 000: a
+    27 000-event backlog was drained by one pod before KEDA's first poll). Burst 2 000/s x 120 s; the test fails
+    when the lag is under 2x the threshold (nothing to prove).
+  - **Processor memory** (crash loop on catch-up, OOMKilled and V8 heap out of memory): librdkafka prefetch/fetch
+    buffers capped at 16 MB for every consumer (`withConsumerBuffers`, packages/kafka-config), `MALLOC_ARENA_MAX=2`,
+    768Mi with a 40% heap, and the dedup index bounded (`PROCESSOR_DEDUP_HORIZON_MS` 10 min,
+    `PROCESSOR_DEDUP_MAX_IDS` 30 000 per partition with a floor; an unchecked event is refused, possible_duplicate).
+    Decided with the user: a shorter horizon over a compact index.
+    The default horizon is never below the smallest window + ALLOWED_LATENESS_MS (a raised lateness keeps Stage 4's).
+    Cost: the 1h and 5m windows now take events at most ~10 min behind the watermark (before: anything in the hour).
+    The stream e2e tests run the processor with the Stage 4 bounds (`tests/stream/src/processes.ts`): golden and
+    recovery assert that contract; the new bounds are unit tested (dedup.spec.ts, config.spec.ts).
+  - **Namespace quota** (4Gi/8Gi) refused pods long before the maximums: 10Gi/22Gi (ep-cluster values).
+  - **Audit**: k6's 504s are unknown outcomes (ingest may finish them): the test now asserts every 202 stored and any
+    extra explained by unknown outcomes. Last run: exact (241 374 = 241 374, 0 duplicates, Path B = reference).
+  - Results kept in `docs/generated/autoscaling.json`.
+- **Compose regressions after these changes**: `make stream-e2e` (golden, duplicates, emission, late, recovery,
+  replay, backfill...), `make rules-partitioned-e2e` 5/5, `make rules-e2e` 30/30, `make k8s-validate`,
+  `make envoy-validate`, unit tests of kafka-config, windowing, processor, rule-engine, sink-clickhouse, ingest-api.
+- **Not repeated** after the last fixes (the user stopped the measurement reruns: on this laptop k6, the cluster and
+  the data plane share the CPU and memory, and the runs failed on resources more than on code): the KEDA scale-up
+  with the bounded dedup index, and the full suite in one passing run. The cloud run (Appendix A) repeats them.
 
 ---
 
@@ -1280,12 +1352,57 @@ The design, every number and the measurements: [docs/design/edge.md](../design/e
 
 ### 6c.3 Done when
 
-- [ ] The engine scales horizontally with per-partition ownership and fencing; no double or missed alerts under rebalances.
-- [ ] Rule engine ScaledObject in place, bounded by partitions; migration runbook written.
+- [x] The engine scales horizontally with per-partition ownership and fencing; no double or missed alerts under rebalances. *(compose tests; on k3d KEDA scaled it to 4-6 engines, every partition owned once, 0 fenced writes)*
+- [x] Rule engine ScaledObject in place, bounded by partitions; migration runbook written. *(applied on k3d)*
 
 ### 6c.4 Implementation notes
 
-*(fill in while building)*
+[ADR 0032](../adr/0032-partition-parallel-rule-engine.md); runbook
+[rule-engine-partitioning.md](../runbooks/rule-engine-partitioning.md) (drain, deploy, resume: the plan's "simpler
+alternative"; the marker-offset mixed mode was not built).
+
+- **Partitioner**: `packages/kafka-config` `murmur2` / `tenantPartition`, equal to the Java client's vectors. The
+  processor sets the partition (`AGG_PARTITIONING=tenant`, default; `key` = before 6c) and the header
+  `ep-agg-partitioning: tenant`; the partition count is read lazily (a missing topic at start keeps the output in the
+  outbox, G16 still passes).
+- **Engine**: no leader lock; a group member owning partitions. `rule_engine_owners` (db/shard-migrations/0007, on
+  every shard: a table of its own, not columns of rule_engine_offsets, because a claim must not create an offset
+  row) holds the claim token and generation; every write transaction checks it `FOR SHARE` first (`FencedError`),
+  with `idle_in_transaction_session_timeout` 10 s so a stalled writer cannot hold a claim row. Per-instance
+  config.changed group (no commits). `RULE_OWNER_ID`, `RULE_SESSION_TIMEOUT_MS`, `RULE_HEARTBEAT_INTERVAL_MS`,
+  `RULE_TX_IDLE_TIMEOUT_MS`, `RULE_START_RETRY_MS`; `RULE_LOCK_NAME` / `RULE_LEADER_POLL_MS` /
+  `DATABASE_URL_SESSION` are gone. `POST /debug/hold` (DEBUG_FAULTS only) makes the zombie test deterministic.
+- **Found by the tests** (each fixed, each with a unit test):
+  - the client hands over the first batches of an assignment before the async assign callback has finished: they
+    are assembled (only explicitly revoked partitions' batches are dropped), the watermark ignores partitions not
+    yet owned, and only owned tenants' windows retire;
+  - gaining a partition far behind the others closed its windows early: the evaluation watermark is recomputed from
+    scratch on a gain (it may go back; rule cursors never do);
+  - the high watermarks for "empty at assignment" were read once at start: now on every assignment;
+  - a rule that never left OK has no persisted cursor: the new owner re-evaluated the last window the previous one
+    had closed, with its data before the saved offset (an absence rule fired one window early). The evaluation
+    watermark is saved with the offsets (`rule_engine_offsets.eval_watermark_ms`) and such a rule starts after it.
+    This also existed on a Stage 5 restart; rebalances made it frequent.
+  - only the gained tenants' rule states are reloaded on assignment (a full reset dropped the in-memory cursors of
+    every OK rule).
+- **Harness** (`tests/rules/src/harness.ts`): scripts put a tenant's records on its partition, and stamp watermarks
+  as the processor does: a window's own finals carry its start (the first final stamped with its end closed the
+  window before its sibling partials on one partition), window 0 carries none.
+- **Tests (compose)**: `make rules-partitioned-e2e` 5/5 (claim CAS; golden with 1 and 3 engines on 6 partitions;
+  3 engines, one SIGKILLed and one SIGTERMed mid-stream; a zombie's held write fenced, no duplicate); the Stage 5
+  rules suite unchanged 13/13 (golden, replay, every crash point, reload, storm, cross-shard crash); crash matrix
+  rule-engine points; lifecycle handover (rewritten: both active, the survivor owns every partition); sharding lint
+  and parity; stream golden, golden-salted and emission (G16) e2e; rule-engine 25 and processor 39 unit tests.
+- **Metrics**: `ep_rule_engine_assigned_partitions`, `_fenced_writes_total`, `_partition_claims_total`,
+  `_misplaced_records_total`; `ep_rule_engine_is_leader` and `/debug/stats.is_leader` kept until the close-out
+  (1 = owns a partition).
+- **k3d (2026-12-07)**: KEDA scaled the engine to 4-6 instances within 28 s, each partition owned once, 0 fenced.
+  It found a gap: a partition holding only quiet tenants never advanced its owner's watermark (6 engines: the smoke
+  alert never fired). Fix: **watermark punctuation**, the processor sends a `kind: watermark` record to every
+  aggregates.out partition when its published watermark advances (`AGG_PUNCTUATION_MS`, 1 s; `AGG_KIND_WATERMARK`
+  in packages/kafka-config); the engine moves the partition's watermark, the agg sink skips it (a new `skip` decode
+  outcome), the stream tests' processors run without it. The alert then arrived in 32 s with 6 engines (ADR 0032
+  updated).
 
 ---
 

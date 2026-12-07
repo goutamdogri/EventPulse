@@ -13,15 +13,16 @@ problems (packages/lifecycle `loadConfigOrExit`), not one error at a time.
 | Variable | Secret | Description | Documented in |
 | --- | --- | --- | --- |
 | `ACTION_RATE_LIMIT_ENABLED` |  | per-tenant outbound action rate (tenant_limits.action_rate_per_min; default true) | services/rule-engine/src/config.ts |
-| `CONFIG_TOPIC` |  | config.changed / rule-engine-config (kind=rule -> reload that rule) | services/rule-engine/src/config.ts |
+| `CONFIG_TOPIC` |  | config.changed / rule-engine-config: the group PREFIX; each instance reads every change in its own group <prefix>-<owner id> (kind=rule -> reload that rule) | services/rule-engine/src/config.ts |
 | `CRASH_AT` |  | Stage 2 name of a crash point (legacy alias of FAULTS) | packages/fault-injector |
 | `DATABASE_URL` | yes | rules (read), alerts / alert_transitions / rule_engine_offsets (written); through PgBouncer (transaction mode) since S6-F3 | services/rule-engine/src/config.ts |
 | `DATABASE_URL_DIRECT` | yes | Postgres itself, bypassing PgBouncer: migrations (node-pg-migrate holds a session advisory lock for the whole run) and admin tools. Defaults to DATABASE_URL. | packages/pg |
 | `DATABASE_URL_REPLICA` | yes | the replica (default: PgBouncer <db>_ro derived from DATABASE_URL; none for a direct URL) | packages/pg |
-| `DATABASE_URL_SESSION` | yes | the leader lock's session (default: <db>_session when DATABASE_URL is PgBouncer) | services/rule-engine/src/config.ts |
+| `DATABASE_URL_SESSION` | yes | session features: PgBouncer <db>_session entry (or Postgres directly). Optional: derived from DATABASE_URL when it points at PgBouncer (port PGBOUNCER_PORT, default 6432) by appending "_session" to the database name; a direct Postgres URL is its own session URL. | packages/pg |
 | `DEBUG_FAULTS` |  | true enables fault injection (FAULTS, FAULT_ERRORS, POST /debug/faults); refused unless set | packages/fault-injector |
 | `FAULTS` |  | crash points to arm: <point>[@N\|@bN],... (process exits at the Nth hit) | packages/fault-injector |
 | `FAULT_ERRORS` |  | injected errors: <point>=<CODE>[xN\|x*][:marker=TEXT],... | packages/fault-injector |
+| `HOSTNAME` |  | the pod name (Kubernetes sets it): the default owner id is <HOSTNAME>-<pid> | services/rule-engine/src/config.ts |
 | `KAFKA_BROKERS` |  | bootstrap brokers, comma list (default localhost:9092,localhost:9094,localhost:9096: the compose host listeners) | packages/kafka-config |
 | `KAFKA_CLIENT_ID` |  | client.id sent to the brokers (default: the service name) | packages/kafka-config |
 | `KAFKA_CONNECTION_TIMEOUT_MS` |  | connect + authentication timeout (default 3000) | packages/kafka-config |
@@ -61,21 +62,24 @@ problems (packages/lifecycle `loadConfigOrExit`), not one error at a time.
 | `RING_SOURCE` |  | directory \| file (step 5b; default directory when the service has a directory URL, else file): where the memberships come from | packages/redis-ring |
 | `RING_STRATEGY` |  | immediate \| dual-read (default) \| drain | packages/redis-ring |
 | `RULE_ACTIONS_TOPIC` |  | S5-F8: FIRING / RESOLVED actions go there through the outbox (actions.pending) | services/rule-engine/src/config.ts |
-| `RULE_CONFIG_GROUP_ID` |  | config.changed / rule-engine-config (kind=rule -> reload that rule) | services/rule-engine/src/config.ts |
+| `RULE_CONFIG_GROUP_ID` |  | config.changed / rule-engine-config: the group PREFIX; each instance reads every change in its own group <prefix>-<owner id> (kind=rule -> reload that rule) | services/rule-engine/src/config.ts |
 | `RULE_EVAL_GRACE_MS` |  | a window is closed when eval watermark >= window_end + grace (default 5000) | services/rule-engine/src/config.ts |
 | `RULE_FULL_RELOAD_MS` |  | full rule reload, the safety net for a lost config.changed (300000) | services/rule-engine/src/config.ts |
 | `RULE_GROUP_ID` |  | consumer group (default rule-engine) | services/rule-engine/src/config.ts |
+| `RULE_HEARTBEAT_INTERVAL_MS` |  | consumer heartbeat interval (default 3000) | services/rule-engine/src/config.ts |
 | `RULE_IDLE_PARTITION_MS` |  | an aggregates.out partition silent this long no longer holds the watermark (60000) | services/rule-engine/src/config.ts |
-| `RULE_LEADER_POLL_MS` |  | how often a standby tries the lock (default 1000) | services/rule-engine/src/config.ts |
-| `RULE_LOCK_NAME` |  | advisory lock of the single active engine (pg_try_advisory_lock(hashtext(name))) | services/rule-engine/src/config.ts |
 | `RULE_MAX_BATCH` |  | records per consumer batch (js.consumer.max.batch.size, default 500) | services/rule-engine/src/config.ts |
 | `RULE_MAX_GAP_WINDOWS` |  | at most this many windows per rule per tick (1440 = a day of 1m windows) | services/rule-engine/src/config.ts |
 | `RULE_MAX_OPEN_WINDOWS` |  | assembly bound (100000); beyond it new windows are dropped and counted | services/rule-engine/src/config.ts |
 | `RULE_MIRROR_REFRESH_MS` |  | copy every state from Postgres to the mirror again this often (60000; 0 = only at start) | services/rule-engine/src/config.ts |
+| `RULE_OWNER_ID` |  | this instance in rule_engine_owners and the config group (default <hostname>-<pid>) | services/rule-engine/src/config.ts |
 | `RULE_REDIS_MIRROR` |  | mirror alert states to Redis alert:{tenant}:{rule_id} (default true); REDIS_* | services/rule-engine/src/config.ts |
+| `RULE_SESSION_TIMEOUT_MS` |  | aggregates.out consumer session timeout (librdkafka default 45000): how long a stalled instance keeps its partitions before the group moves them (step 6c) | services/rule-engine/src/config.ts |
+| `RULE_START_RETRY_MS` |  | how often a failed start (registry, shard map, database) is retried (default 1000) | services/rule-engine/src/config.ts |
 | `RULE_TENANTS` |  | only these tenants' rules (comma list; tests). Empty = all | services/rule-engine/src/config.ts |
 | `RULE_TICK_MS` |  | evaluation without new records (idle partitions age out) (1000) | services/rule-engine/src/config.ts |
 | `RULE_TOPIC` |  | input topic (default aggregates.out) | services/rule-engine/src/config.ts |
+| `RULE_TX_IDLE_TIMEOUT_MS` |  | idle_in_transaction_session_timeout of the write transactions (default 10000; 0 = off): a stalled instance in the middle of a write cannot hold its claim rows for ever (a new owner's claim waits for them) | services/rule-engine/src/config.ts |
 | `SCHEMA_REGISTRY_URL` |  | Confluent Schema Registry (default http://localhost:8081); the services only look schema ids up, they never register (make schemas does) | convention |
 | `SHARDING` |  | Stage 6 (S6-F5, step 5c): tenant data on the shards (placement in the shard directory, DIRECTORY_URL). SHARDING=false keeps every tenant on the core database (DATABASE_URL). SHARD_MAP_POLL_MS: how often the map epoch is checked (5000; config.changed kind=shard_map is the fast path). | services/rule-engine/.env.example |
 | `SHARD_MAP_POLL_MS` |  | how often the map epoch is checked (default 5000; the event is the fast path) | packages/shard-router |

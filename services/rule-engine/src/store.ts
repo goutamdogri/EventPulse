@@ -1,5 +1,6 @@
 // S5-F7 (step 8b): the rule engine's Postgres side: rules (read), alerts + alert_transitions (the authoritative state
-// and history, written in one transaction per tick), rule_engine_offsets, and the leader lock.
+// and history, written in one transaction per tick), rule_engine_offsets, and (Stage 7 step 6c) the partition claims
+// that fence a zombie owner (rule_engine_owners, db/shard-migrations/0007). The global leader lock is gone.
 import pg from 'pg';
 import { parseRule } from '@eventpulse/rules';
 import type { AlertState } from '@eventpulse/rules';
@@ -25,6 +26,20 @@ export interface PersistResult {
 export class StateConflictError extends Error {
   readonly name = 'StateConflictError';
 }
+
+/**
+ * Step 6c: a partition this instance wrote for is claimed by another owner now (a rebalance moved it while this
+ * process was paused or slow): the transaction was rolled back; the caller drops those partitions.
+ */
+export class FencedError extends Error {
+  readonly name = 'FencedError';
+  constructor(readonly partitions: number[]) {
+    super(`fenced: partition(s) ${partitions.join(', ')} claimed by another owner`);
+  }
+}
+
+/** partition -> the claim token this instance holds for it (step 6c): `<owner id>#<random>`, new on every claim. */
+export type Fence = Map<number, string>;
 
 const ts = (ms: number | null) => (ms === null ? null : new Date(ms));
 const ms = (d: Date | null) => (d === null ? null : d.getTime());
@@ -71,6 +86,8 @@ export class RuleStore {
     readonly pool: pg.Pool,
     readonly topic: string,
     private readonly onBadRule: (id: string, why: string) => void = () => undefined,
+    /** step 6c: idle_in_transaction_session_timeout of the write transactions (0 = off) */
+    private readonly txIdleTimeoutMs = 0,
   ) {}
 
   /** Enabled, not deleted rules. `tenants` (tests): only these tenants' rules. */
@@ -103,12 +120,14 @@ export class RuleStore {
    *   offsets (S6-F5 step 5c): rule_engine_offsets of this database, IN this transaction
    *   beforeCommit()                                             -> crash point rule-engine:after-tx-before-commit
    */
-  async persist(transitions: TenantTransition[], writes: StateWrite[], actions: PlannedAction[] = [], out?: ActionOutbox, beforeCommit?: () => void, offsets?: Map<number, bigint>): Promise<PersistResult> {
+  async persist(transitions: TenantTransition[], writes: StateWrite[], actions: PlannedAction[] = [], out?: ActionOutbox, beforeCommit?: () => void, offsets?: Map<number, bigint>, fence?: Fence, evalWm?: number | null): Promise<PersistResult> {
     const result: PersistResult = { transitions: [], actions: { pending: [], suppressed: [], storm: [] } };
     if (transitions.length === 0 && writes.length === 0 && (!offsets || offsets.size === 0)) return result;
     const c = await this.pool.connect();
     try {
       await c.query('BEGIN');
+      if (this.txIdleTimeoutMs > 0) await c.query(`SET LOCAL idle_in_transaction_session_timeout = ${Math.floor(this.txIdleTimeoutMs)}`);
+      if (fence && fence.size > 0) await this.checkFence(c, fence);
       const inserted: TenantTransition[] = result.transitions;
       for (const t of transitions) {
         const r = await c.query(
@@ -169,7 +188,7 @@ export class RuleStore {
           if (await write(a)) result.actions.storm.push(a.record);
         }
       }
-      if (offsets && offsets.size > 0) await c.query(SAVE_OFFSETS_SQL, offsetParams(this.topic, offsets));
+      if (offsets && offsets.size > 0) await c.query(SAVE_OFFSETS_SQL, offsetParams(this.topic, offsets, evalWm));
       if (transitions.length > 0 || writes.length > 0) beforeCommit?.();
       await c.query('COMMIT');
       return result;
@@ -181,23 +200,75 @@ export class RuleStore {
     }
   }
 
+  /**
+   * Step 6c, first statement of every write transaction: the claim rows of the partitions written for, FOR SHARE (a
+   * claim waits for this transaction, and this one for a claim in flight). Another token on a row -> FencedError. A
+   * missing row (a shard added after the claim) is claimed with our token here.
+   */
+  private async checkFence(c: pg.PoolClient, fence: Fence): Promise<void> {
+    const parts = [...fence.keys()];
+    const read = async () => new Map((await c.query(CLAIMS_SQL, [this.topic, parts])).rows.map((r) => [Number(r.partition), String(r.claim_token)]));
+    let held = await read();
+    const missing = parts.filter((p) => !held.has(p));
+    if (missing.length > 0) {
+      await c.query(CLAIM_IF_MISSING_SQL, [this.topic, missing, missing.map((p) => fence.get(p)!)]);
+      held = await read();
+    }
+    const fenced = parts.filter((p) => held.get(p) !== fence.get(p));
+    if (fenced.length > 0) throw new FencedError(fenced);
+  }
+
+  /**
+   * Step 6c: claim partitions for this owner (on assignment): a new token, generation + 1. Atomic per row; returns the
+   * generation reached per partition.
+   */
+  async claim(partitions: number[], ownerId: string, token: string): Promise<Map<number, number>> {
+    if (partitions.length === 0) return new Map();
+    const r = await this.pool.query(
+      `INSERT INTO rule_engine_owners (topic, partition, owner_id, claim_token, generation)
+       SELECT $1, p, $3, $4, 1 FROM unnest($2::int[]) AS t(p)
+       ON CONFLICT (topic, partition) DO UPDATE
+         SET owner_id = EXCLUDED.owner_id, claim_token = EXCLUDED.claim_token, generation = rule_engine_owners.generation + 1, claimed_at = now()
+       RETURNING partition, generation`,
+      [this.topic, partitions, ownerId, token],
+    );
+    return new Map(r.rows.map((x) => [Number(x.partition), Number(x.generation)]));
+  }
+
+  /** The claims of this topic (debug / tests). */
+  async owners(): Promise<{ partition: number; owner_id: string; generation: number }[]> {
+    const r = await this.pool.query('SELECT partition, owner_id, generation FROM rule_engine_owners WHERE topic = $1 ORDER BY partition', [this.topic]);
+    return r.rows.map((x) => ({ partition: Number(x.partition), owner_id: x.owner_id, generation: Number(x.generation) }));
+  }
+
   async loadOffsets(): Promise<Map<number, string>> {
     const r = await this.pool.query('SELECT partition, next_offset FROM rule_engine_offsets WHERE topic = $1', [this.topic]);
     return new Map(r.rows.map((x) => [Number(x.partition), String(x.next_offset)]));
   }
 
-  async saveOffsets(offsets: Map<number, bigint>): Promise<void> {
+  async saveOffsets(offsets: Map<number, bigint>, evalWm?: number | null): Promise<void> {
     if (offsets.size === 0) return;
-    await this.pool.query(SAVE_OFFSETS_SQL, offsetParams(this.topic, offsets));
+    await this.pool.query(SAVE_OFFSETS_SQL, offsetParams(this.topic, offsets, evalWm));
+  }
+
+  /** Step 6c: per partition, the evaluation watermark its offset was saved at (null = unknown). */
+  async loadEvalWatermarks(): Promise<Map<number, number | null>> {
+    const r = await this.pool.query('SELECT partition, eval_watermark_ms FROM rule_engine_offsets WHERE topic = $1', [this.topic]);
+    return new Map(r.rows.map((x) => [Number(x.partition), x.eval_watermark_ms === null ? null : Number(x.eval_watermark_ms)]));
   }
 }
 
-const SAVE_OFFSETS_SQL = `INSERT INTO rule_engine_offsets (topic, partition, next_offset)
-       SELECT $1, p, o FROM unnest($2::int[], $3::bigint[]) AS t(p, o)
-       ON CONFLICT (topic, partition) DO UPDATE SET next_offset = EXCLUDED.next_offset, updated_at = now()`;
-const offsetParams = (topic: string, offsets: Map<number, bigint>) => {
+const CLAIMS_SQL = 'SELECT partition, claim_token FROM rule_engine_owners WHERE topic = $1 AND partition = ANY($2::int[]) FOR SHARE';
+const CLAIM_IF_MISSING_SQL = `INSERT INTO rule_engine_owners (topic, partition, owner_id, claim_token, generation)
+       SELECT $1, p, split_part(tok, '#', 1), tok, 1 FROM unnest($2::int[], $3::text[]) AS t(p, tok)
+       ON CONFLICT (topic, partition) DO NOTHING`;
+
+const SAVE_OFFSETS_SQL = `INSERT INTO rule_engine_offsets (topic, partition, next_offset, eval_watermark_ms)
+       SELECT $1, p, o, $4 FROM unnest($2::int[], $3::bigint[]) AS t(p, o)
+       ON CONFLICT (topic, partition) DO UPDATE SET next_offset = EXCLUDED.next_offset, eval_watermark_ms = EXCLUDED.eval_watermark_ms, updated_at = now()`;
+const offsetParams = (topic: string, offsets: Map<number, bigint>, evalWm?: number | null) => {
   const parts = [...offsets.keys()];
-  return [topic, parts, parts.map((p) => String(offsets.get(p)))];
+  return [topic, parts, parts.map((p) => String(offsets.get(p))), evalWm === undefined || evalWm === null ? null : String(Math.floor(evalWm))];
 };
 
 /** What the engine needs from its store: one database (RuleStore) or the shards (ShardedRuleStore). */
@@ -205,56 +276,13 @@ export interface EngineStore {
   loadRules(tenants?: string[]): Promise<RuleRow[]>;
   loadRule(ruleId: string): Promise<RuleRow | null>;
   loadStates(ruleIds?: string[]): Promise<Map<string, AlertState>>;
-  persist(transitions: TenantTransition[], writes: StateWrite[], actions?: PlannedAction[], out?: ActionOutbox, beforeCommit?: () => void, offsets?: Map<number, bigint>): Promise<PersistResult>;
+  /** `fence` (step 6c): the claims of the partitions written for, checked first in every transaction. */
+  persist(transitions: TenantTransition[], writes: StateWrite[], actions?: PlannedAction[], out?: ActionOutbox, beforeCommit?: () => void, offsets?: Map<number, bigint>, fence?: Fence, evalWm?: number | null): Promise<PersistResult>;
   /** Where to resume each partition (sharded: the minimum over the shards). */
   loadOffsets(): Promise<Map<number, string>>;
-  saveOffsets(offsets: Map<number, bigint>): Promise<void>;
-}
-
-/**
- * The single active engine: a session-level advisory lock on a dedicated connection. Losing it = exit.
- * S6-F3: databaseUrl must give a SESSION (PgBouncer <db>_session, or Postgres directly): under transaction pooling the
- * lock would be taken on a shared server connection and outlive (or never belong to) this client.
- */
-export class LeaderLock {
-  private client: pg.Client | null = null;
-  leader = false;
-
-  constructor(
-    private readonly databaseUrl: string,
-    readonly lockName: string,
-    private readonly onLost: (why: string) => void,
-  ) {}
-
-  /** Try once; true = we are the leader now. */
-  async tryAcquire(): Promise<boolean> {
-    if (this.leader) return true;
-    if (!this.client) {
-      const c = new pg.Client({ connectionString: this.databaseUrl, application_name: 'rule-engine-leader' });
-      c.on('error', (e) => this.lost(`leader connection error: ${e.message}`));
-      c.on('end', () => this.lost('leader connection closed'));
-      await c.connect();
-      this.client = c;
-    }
-    const r = await this.client.query('SELECT pg_try_advisory_lock(hashtext($1)) AS ok', [this.lockName]);
-    this.leader = r.rows[0].ok === true;
-    return this.leader;
-  }
-
-  private lost(why: string) {
-    const was = this.leader;
-    this.leader = false;
-    this.client = null;
-    if (was) this.onLost(why);
-  }
-
-  async release(): Promise<void> {
-    const c = this.client;
-    this.client = null;
-    this.leader = false;
-    if (!c) return;
-    c.removeAllListeners('end');
-    await c.query('SELECT pg_advisory_unlock_all()').catch(() => undefined);
-    await c.end().catch(() => undefined);
-  }
+  saveOffsets(offsets: Map<number, bigint>, evalWm?: number | null): Promise<void>;
+  /** Step 6c: the evaluation watermark each partition's offset was saved at (sharded: the minimum; null = unknown). */
+  loadEvalWatermarks(): Promise<Map<number, number | null>>;
+  /** Step 6c: claim partitions on assignment (sharded: on every shard). */
+  claim(partitions: number[], ownerId: string, token: string): Promise<void | Map<number, number>>;
 }

@@ -4,7 +4,12 @@
   "type": "object",
   "additionalProperties": false,
   "definitions": {
-    "quantity": { "type": ["string", "number"] },
+    "quantity": {
+      "type": [
+        "string",
+        "number"
+      ]
+    },
     "resources": {
       "type": "object",
       "additionalProperties": false,
@@ -12,136 +17,340 @@
         "requests": {
           "type": "object",
           "additionalProperties": false,
-          "properties": { "cpu": { "$ref": "#/definitions/quantity" }, "memory": { "$ref": "#/definitions/quantity" } }
+          "properties": {
+            "cpu": {
+              "$ref": "#/definitions/quantity"
+            },
+            "memory": {
+              "$ref": "#/definitions/quantity"
+            }
+          }
         },
         "limits": {
           "type": "object",
           "additionalProperties": false,
-          "properties": { "cpu": { "$ref": "#/definitions/quantity" }, "memory": { "$ref": "#/definitions/quantity" } }
+          "properties": {
+            "cpu": {
+              "$ref": "#/definitions/quantity"
+            },
+            "memory": {
+              "$ref": "#/definitions/quantity"
+            }
+          }
         }
       }
     },
     "env": {
       "type": "object",
-      "additionalProperties": { "type": ["string", "number", "boolean"] }
+      "additionalProperties": {
+        "type": [
+          "string",
+          "number",
+          "boolean"
+        ]
+      }
     },
     "secretEnv": {
       "type": "object",
       "additionalProperties": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["secret", "key"],
-        "properties": { "secret": { "type": "string" }, "key": { "type": "string" }, "optional": { "type": "boolean" } }
+        "required": [
+          "secret",
+          "key"
+        ],
+        "properties": {
+          "secret": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "optional": {
+            "type": "boolean"
+          }
+        }
       }
     },
     "probe": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enabled": { "type": "boolean" },
-        "path": { "type": "string", "pattern": "^/" },
-        "periodSeconds": { "type": "integer", "minimum": 1 },
-        "failureThreshold": { "type": "integer", "minimum": 1 },
-        "timeoutSeconds": { "type": "integer", "minimum": 1 }
+        "enabled": {
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^/"
+        },
+        "periodSeconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "failureThreshold": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 1
+        }
       }
     }
   },
   "properties": {
-    "global": { "type": "object" },
-    "ep-service": { "type": "object" },
-    "nameOverride": { "type": "string" },
+    "global": {
+      "type": "object"
+    },
+    "ep-service": {
+      "type": "object"
+    },
+    "nameOverride": {
+      "type": "string"
+    },
     "image": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "registry": { "type": "string" },
-        "repository": { "type": "string", "minLength": 1 },
-        "tag": { "type": "string", "minLength": 1 },
-        "pullPolicy": { "enum": ["Always", "IfNotPresent", "Never"] }
+        "registry": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tag": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pullPolicy": {
+          "enum": [
+            "Always",
+            "IfNotPresent",
+            "Never"
+          ]
+        }
       }
     },
-    "replicas": { "type": "integer", "minimum": 0 },
-    "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
-    "args": { "type": "array", "items": { "type": "string" } },
-    "globalEnv": { "$ref": "#/definitions/env" },
-    "env": { "$ref": "#/definitions/env" },
-    "secretEnv": { "$ref": "#/definitions/secretEnv" },
+    "replicas": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "args": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "globalEnv": {
+      "$ref": "#/definitions/env"
+    },
+    "env": {
+      "$ref": "#/definitions/env"
+    },
+    "secretEnv": {
+      "$ref": "#/definitions/secretEnv"
+    },
     "secretFiles": {
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["name", "secret", "mountPath"],
-        "properties": { "name": { "type": "string" }, "secret": { "type": "string" }, "mountPath": { "type": "string" } }
+        "required": [
+          "name",
+          "secret",
+          "mountPath"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "secret": {
+            "type": "string"
+          },
+          "mountPath": {
+            "type": "string"
+          }
+        }
       }
     },
-    "extraVolumes": { "type": "array" },
-    "extraVolumeMounts": { "type": "array" },
-    "podLabels": { "type": "object" },
-    "podAnnotations": { "type": "object" },
-    "heapPercent": { "type": "integer", "minimum": 10, "maximum": 90 },
-    "resources": { "$ref": "#/definitions/resources" },
+    "extraVolumes": {
+      "type": "array"
+    },
+    "extraVolumeMounts": {
+      "type": "array"
+    },
+    "podLabels": {
+      "type": "object"
+    },
+    "podAnnotations": {
+      "type": "object"
+    },
+    "heapPercent": {
+      "type": "integer",
+      "minimum": 10,
+      "maximum": 90
+    },
+    "resources": {
+      "$ref": "#/definitions/resources"
+    },
     "rollingUpdate": {
       "type": "object",
       "additionalProperties": false,
-      "properties": { "maxSurge": { "type": ["integer", "string"] }, "maxUnavailable": { "type": ["integer", "string"] } }
+      "properties": {
+        "maxSurge": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "maxUnavailable": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        }
+      }
     },
-    "terminationGracePeriodSeconds": { "type": "integer", "minimum": 1 },
+    "terminationGracePeriodSeconds": {
+      "type": "integer",
+      "minimum": 1
+    },
     "preStop": {
       "type": "object",
       "additionalProperties": false,
-      "properties": { "sleepSeconds": { "type": "integer", "minimum": 0 } }
+      "properties": {
+        "sleepSeconds": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
     },
     "probes": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "readiness": { "$ref": "#/definitions/probe" },
-        "liveness": { "$ref": "#/definitions/probe" },
-        "startup": { "$ref": "#/definitions/probe" }
+        "readiness": {
+          "$ref": "#/definitions/probe"
+        },
+        "liveness": {
+          "$ref": "#/definitions/probe"
+        },
+        "startup": {
+          "$ref": "#/definitions/probe"
+        }
       }
     },
     "service": {
       "type": "object",
       "additionalProperties": false,
-      "properties": { "enabled": { "type": "boolean" }, "headless": { "type": "boolean" } }
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "headless": {
+          "type": "boolean"
+        }
+      }
     },
     "pdb": {
       "type": "object",
       "additionalProperties": false,
-      "properties": { "enabled": { "type": "boolean" }, "maxUnavailable": { "type": ["integer", "string"] } }
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "maxUnavailable": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        }
+      }
     },
     "serviceMonitor": {
       "type": "object",
       "additionalProperties": false,
-      "properties": { "enabled": { "type": "boolean" }, "interval": { "type": "string" } }
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "interval": {
+          "type": "string"
+        }
+      }
     },
     "topologySpread": {
       "type": "object",
       "additionalProperties": false,
-      "properties": { "whenUnsatisfiable": { "enum": ["ScheduleAnyway", "DoNotSchedule"] } }
+      "properties": {
+        "whenUnsatisfiable": {
+          "enum": [
+            "ScheduleAnyway",
+            "DoNotSchedule"
+          ]
+        }
+      }
     },
-    "nodeSelector": { "type": "object" },
-    "nodeAffinity": { "type": "object" },
-    "tolerations": { "type": "array" },
-    "priorityClassName": { "type": "string" },
+    "nodeSelector": {
+      "type": "object"
+    },
+    "nodeAffinity": {
+      "type": "object"
+    },
+    "tolerations": {
+      "type": "array"
+    },
+    "priorityClassName": {
+      "type": "string"
+    },
     "networkPolicy": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enabled": { "type": "boolean" },
-        "dataNamespace": { "type": "string" },
-        "observabilityNamespace": { "type": "string" },
-        "fromEnvoy": { "type": "boolean" },
-        "from": { "type": "array", "items": { "type": "string" } },
-        "to": { "type": "array", "items": { "type": "string" } },
-        "extraEgress": { "type": "array" }
+        "enabled": {
+          "type": "boolean"
+        },
+        "dataNamespace": {
+          "type": "string"
+        },
+        "observabilityNamespace": {
+          "type": "string"
+        },
+        "fromEnvoy": {
+          "type": "boolean"
+        },
+        "from": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "to": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "extraEgress": {
+          "type": "array"
+        }
       }
     },
     "consumer": {
       "type": "object",
       "additionalProperties": false,
-      "properties": { "partitions": { "type": "integer", "minimum": 0 } }
+      "properties": {
+        "partitions": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
     },
     "autoscaling": {
       "type": "object",
@@ -151,26 +360,97 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "enabled": { "type": "boolean" },
-            "minReplicas": { "type": "integer", "minimum": 1 },
-            "maxReplicas": { "type": "integer", "minimum": 1 },
-            "targetCPUUtilization": { "type": "integer", "minimum": 1, "maximum": 100 },
-            "behavior": { "type": "object" }
+            "enabled": {
+              "type": "boolean"
+            },
+            "minReplicas": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "maxReplicas": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "targetCPUUtilization": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "behavior": {
+              "type": "object"
+            }
           }
         },
         "keda": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "enabled": { "type": "boolean" },
-            "minReplicas": { "type": "integer", "minimum": 0 },
-            "maxReplicas": { "type": "integer", "minimum": 1 },
-            "pollingInterval": { "type": "integer", "minimum": 1 },
-            "cooldownPeriod": { "type": "integer", "minimum": 1 },
-            "bootstrapServers": { "type": "string" },
-            "consumerGroup": { "type": "string" },
-            "topic": { "type": "string" },
-            "lagThreshold": { "type": ["integer", "string"] }
+            "enabled": {
+              "type": "boolean"
+            },
+            "pausedReplicas": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "minReplicas": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "maxReplicas": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "0 = the topic's partitions; more fails the render"
+            },
+            "pollingInterval": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "cooldownPeriod": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "bootstrapServers": {
+              "type": "string"
+            },
+            "consumerGroup": {
+              "type": "string"
+            },
+            "topic": {
+              "type": "string"
+            },
+            "lagThreshold": {
+              "type": [
+                "integer",
+                "string"
+              ]
+            },
+            "activationLagThreshold": {
+              "type": [
+                "integer",
+                "string"
+              ]
+            },
+            "offsetResetPolicy": {
+              "enum": [
+                "earliest",
+                "latest"
+              ]
+            },
+            "allowIdleConsumers": {
+              "type": "boolean"
+            },
+            "limitToPartitionsWithLag": {
+              "type": "boolean"
+            },
+            "authenticationRef": {
+              "type": "string"
+            },
+            "behavior": {
+              "type": "object"
+            }
           }
         }
       }
@@ -181,15 +461,126 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "enabled": { "type": "boolean" },
-          "replicas": { "type": "integer", "minimum": 0 },
-          "env": { "$ref": "#/definitions/env" },
-          "secretEnv": { "$ref": "#/definitions/secretEnv" },
-          "resources": { "$ref": "#/definitions/resources" },
-          "args": { "type": "array", "items": { "type": "string" } }
+          "enabled": {
+            "type": "boolean"
+          },
+          "replicas": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "env": {
+            "$ref": "#/definitions/env"
+          },
+          "secretEnv": {
+            "$ref": "#/definitions/secretEnv"
+          },
+          "resources": {
+            "$ref": "#/definitions/resources"
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "keda": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "pausedReplicas": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "minReplicas": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "maxReplicas": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "0 = the topic's partitions; more fails the render"
+              },
+              "pollingInterval": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "cooldownPeriod": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "bootstrapServers": {
+                "type": "string"
+              },
+              "consumerGroup": {
+                "type": "string"
+              },
+              "topic": {
+                "type": "string"
+              },
+              "lagThreshold": {
+                "type": [
+                  "integer",
+                  "string"
+                ]
+              },
+              "activationLagThreshold": {
+                "type": [
+                  "integer",
+                  "string"
+                ]
+              },
+              "offsetResetPolicy": {
+                "enum": [
+                  "earliest",
+                  "latest"
+                ]
+              },
+              "allowIdleConsumers": {
+                "type": "boolean"
+              },
+              "limitToPartitionsWithLag": {
+                "type": "boolean"
+              },
+              "authenticationRef": {
+                "type": "string"
+              },
+              "behavior": {
+                "type": "object"
+              }
+            }
+          }
         }
       }
     },
-    "prometheusRules": { "type": "array" }
+    "prometheusRules": {
+      "type": "array"
+    },
+    "kafka": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "topics": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "partitions": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "partitions"
+            ]
+          }
+        }
+      }
+    }
   }
 }

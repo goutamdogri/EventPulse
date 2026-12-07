@@ -1,11 +1,11 @@
 {
   "suite": "rules-e2e",
-  "generatedAt": "2026-12-05T16:33:07.960Z",
-  "commit": "dfc8a362",
+  "generatedAt": "2026-12-07T07:42:40.708Z",
+  "commit": "cb2953ef",
   "dirty": true,
-  "sourceHash": "20ce72b7f24ed59877db6f895112fa768304c38abd1b8982f95632ea2f4ce2fd",
+  "sourceHash": "984e4c9198fcf0220a23d176792a86af71e9767f2fbae7c4823c429247977f76",
   "success": true,
-  "numTotalTests": 25,
+  "numTotalTests": 30,
   "tests": [
     {
       "file": "tests/rules/test/notifier.e2e-spec.ts",
@@ -45,6 +45,31 @@
     {
       "file": "tests/rules/test/notifier.e2e-spec.ts",
       "title": "notifier (S5-F8) [G23.restart] restart after a crash at notifier:after-mark-before-commit: every action delivered, one effective delivery per key",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/partitioned.e2e-spec.ts",
+      "title": "partition-parallel rule engine (S7-F4, step 6c) [S7-F4.fence-cas] the claim CAS: a second claim bumps the generation; a write under the old claim is rolled back",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/partitioned.e2e-spec.ts",
+      "title": "partition-parallel rule engine (S7-F4, step 6c) [S7-F4.golden-1] golden with 1 engine(s) on 6 partitions: every transition and action exactly once",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/partitioned.e2e-spec.ts",
+      "title": "partition-parallel rule engine (S7-F4, step 6c) [S7-F4.golden-3] golden with 3 engine(s) on 6 partitions: every transition and action exactly once",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/partitioned.e2e-spec.ts",
+      "title": "partition-parallel rule engine (S7-F4, step 6c) [S7-F4.rebalance] 3 engines; one killed and one stopped mid-stream: no double fire, no missed fire",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/partitioned.e2e-spec.ts",
+      "title": "partition-parallel rule engine (S7-F4, step 6c) [S7-F4.zombie] a paused owner's held write is fenced after its partitions moved; no duplicate",
       "status": "passed"
     },
     {

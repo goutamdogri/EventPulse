@@ -48,8 +48,20 @@ options:
         nodeFilters: [server:*]
       - arg: --disable=servicelb
         nodeFilters: [server:*]
-      # the k3s defaults evict at 100Mi free; a laptop under load gets there: evict earlier, before the kernel OOM killer
-      - arg: --kubelet-arg=eviction-hard=memory.available<300Mi,nodefs.available<5%
+      # the k3s defaults evict at 100Mi free; a laptop under load gets there: evict earlier, before the kernel OOM killer.
+      # imagefs too: its default (15%) tainted every node with disk-pressure on a laptop disk 88% full (step 6a)
+      - arg: --kubelet-arg=eviction-hard=memory.available<300Mi,nodefs.available<5%,imagefs.available<5%
+        nodeFilters: [server:*, agent:*]
+      # and reclaim only 1Gi past the threshold once under pressure (the default 10% kept a node tainted for good
+      # when the disk sat between 5% and 15% free)
+      - arg: --kubelet-arg=eviction-minimum-reclaim=memory.available=0Mi,nodefs.available=1Gi,imagefs.available=1Gi
+        nodeFilters: [server:*, agent:*]
+      # image GC: the kubelet deletes every unused image once the disk passes 85% (to 80%). The seed import (k8s-up)
+      # pushed this laptop's disk to 86% on 2026-12-07 and GC removed all seeded images from every node: Grafana
+      # (1.4 GB) then had to come from Docker Hub and timed out. The node's disk is the host's: GC only near full.
+      - arg: --kubelet-arg=image-gc-high-threshold=95
+        nodeFilters: [server:*, agent:*]
+      - arg: --kubelet-arg=image-gc-low-threshold=90
         nodeFilters: [server:*, agent:*]
       # the kubelet pulls one image at a time by default: a first install on a laptop link took minutes per node
       - arg: --kubelet-arg=serialize-image-pulls=false

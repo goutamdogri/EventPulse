@@ -2,12 +2,20 @@
 //
 //   DATABASE_URL               rules (read), alerts / alert_transitions / rule_engine_offsets (written); through
 //                              PgBouncer (transaction mode) since S6-F3
-//   DATABASE_URL_SESSION       the leader lock's session (default: <db>_session when DATABASE_URL is PgBouncer)
 //   PORT                       HTTP: /healthz /readyz /metrics /debug/stats /debug/faults (default 8060)
-//   RULE_TOPIC / RULE_GROUP_ID aggregates.out / rule-engine (the leader holds every partition: one group member)
-//   CONFIG_TOPIC / RULE_CONFIG_GROUP_ID   config.changed / rule-engine-config (kind=rule -> reload that rule)
-//   RULE_LOCK_NAME             advisory lock of the single active engine (pg_try_advisory_lock(hashtext(name)))
-//   RULE_LEADER_POLL_MS        how often a standby tries the lock (default 1000)
+//   RULE_TOPIC / RULE_GROUP_ID aggregates.out / rule-engine (step 6c: every instance is a group member and owns the
+//                              partitions assigned to it; KEDA scales the instances up to the partitions)
+//   CONFIG_TOPIC / RULE_CONFIG_GROUP_ID   config.changed / rule-engine-config: the group PREFIX; each instance reads
+//                              every change in its own group <prefix>-<owner id> (kind=rule -> reload that rule)
+//   RULE_OWNER_ID              this instance in rule_engine_owners and the config group (default <hostname>-<pid>)
+//   RULE_START_RETRY_MS        how often a failed start (registry, shard map, database) is retried (default 1000)
+//   RULE_SESSION_TIMEOUT_MS    aggregates.out consumer session timeout (librdkafka default 45000): how long a stalled
+//                              instance keeps its partitions before the group moves them (step 6c)
+//   RULE_HEARTBEAT_INTERVAL_MS  consumer heartbeat interval (default 3000)
+//   HOSTNAME                   the pod name (Kubernetes sets it): the default owner id is <HOSTNAME>-<pid>
+//   RULE_TX_IDLE_TIMEOUT_MS    idle_in_transaction_session_timeout of the write transactions (default 10000; 0 = off):
+//                              a stalled instance in the middle of a write cannot hold its claim rows for ever (a new
+//                              owner's claim waits for them)
 //   RULE_EVAL_GRACE_MS         a window is closed when eval watermark >= window_end + grace (default 5000)
 //   RULE_IDLE_PARTITION_MS     an aggregates.out partition silent this long no longer holds the watermark (60000)
 //   RULE_MAX_OPEN_WINDOWS      assembly bound (100000); beyond it new windows are dropped and counted
@@ -26,6 +34,7 @@
 // Also read (Stage 7 config docs):
 //   RULE_TOPIC      input topic (default aggregates.out)
 //   RULE_GROUP_ID   consumer group (default rule-engine)
+import { hostname } from 'node:os';
 import { envBool, envInt, envList, loadKafkaClientConfig } from '@eventpulse/kafka-config';
 import type { KafkaClientConfig } from '@eventpulse/kafka-config';
 import { GROUP_RULE_ENGINE, GROUP_RULE_ENGINE_CONFIG, TOPIC_ACTIONS_PENDING, TOPIC_AGGREGATES_OUT } from '@eventpulse/kafka-config';
@@ -42,15 +51,17 @@ import type { RedisConfig } from '@eventpulse/redis';
 
 export interface EngineConfig {
   databaseUrl: string;
-  /** S6-F3: the leader advisory lock needs a session (PgBouncer <db>_session or Postgres directly). */
-  databaseUrlSession: string;
   port: number;
   topic: string;
   groupId: string;
   configTopic: string;
   configGroupId: string;
-  lockName: string;
-  leaderPollMs: number;
+  /** Step 6c: this instance (partition claims, config group). */
+  ownerId: string;
+  startRetryMs: number;
+  sessionTimeoutMs: number;
+  heartbeatIntervalMs: number;
+  txIdleTimeoutMs: number;
   graceMs: number;
   idlePartitionMs: number;
   maxOpenWindows: number;
@@ -78,17 +89,20 @@ export interface EngineConfig {
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): EngineConfig {
-  const { url: databaseUrl, sessionUrl: databaseUrlSession } = pgUrlsFromEnv(env as NodeJS.ProcessEnv);
+  const { url: databaseUrl } = pgUrlsFromEnv(env as NodeJS.ProcessEnv);
+  const ownerId = (env.RULE_OWNER_ID || `${env.HOSTNAME || hostname()}-${process.pid}`).replace(/[^A-Za-z0-9._-]/g, '_');
   return {
     databaseUrl,
-    databaseUrlSession,
     port: envInt(env, 'PORT', 8060, 0),
     topic: env.RULE_TOPIC || TOPIC_AGGREGATES_OUT,
     groupId: env.RULE_GROUP_ID || GROUP_RULE_ENGINE,
     configTopic: env.CONFIG_TOPIC || TOPIC_CONFIG_CHANGED,
-    configGroupId: env.RULE_CONFIG_GROUP_ID || GROUP_RULE_ENGINE_CONFIG,
-    lockName: env.RULE_LOCK_NAME || 'rule-engine',
-    leaderPollMs: envInt(env, 'RULE_LEADER_POLL_MS', 1_000, 10),
+    configGroupId: `${env.RULE_CONFIG_GROUP_ID || GROUP_RULE_ENGINE_CONFIG}-${ownerId}`,
+    ownerId,
+    startRetryMs: envInt(env, 'RULE_START_RETRY_MS', 1_000, 10),
+    sessionTimeoutMs: envInt(env, 'RULE_SESSION_TIMEOUT_MS', 45_000, 1_000),
+    heartbeatIntervalMs: envInt(env, 'RULE_HEARTBEAT_INTERVAL_MS', 3_000, 100),
+    txIdleTimeoutMs: envInt(env, 'RULE_TX_IDLE_TIMEOUT_MS', 10_000, 0),
     graceMs: envInt(env, 'RULE_EVAL_GRACE_MS', 5_000, 0),
     idlePartitionMs: envInt(env, 'RULE_IDLE_PARTITION_MS', 60_000, 100),
     maxOpenWindows: envInt(env, 'RULE_MAX_OPEN_WINDOWS', 100_000, 1),

@@ -417,6 +417,21 @@ k8s-pg-failover: ## S6-F2 on k8s: core Postgres failover [ARGS="status | promote
 k8s-pg-failover-drill: ## S6-F2 on k8s: promote, fence, rebuild, fail back, with checks
 	scripts/k8s/pg-failover.sh drill
 
+# S7 steps 6a-6c (S7-F4): autoscaling. HPA / KEDA tests need the k3d cluster (make k8s-up); io-bound needs compose.
+.PHONY: autoscaling-int autoscaling-hpa autoscaling-keda autoscaling-calibrate autoscaling-io-bound rules-partitioned-e2e
+autoscaling-int: autoscaling-hpa autoscaling-keda ## S7-F4 (k3d): HPA scale-up / scale-down, KEDA lag injection, drain, audit, rule engine scale-out (~40 min)
+autoscaling-hpa: ## S7-F4 (k3d): ingest-api HPA: a load step scales up (< 90 s), back down one pod a minute, no flap, zero failed requests
+	pnpm --filter @eventpulse/autoscaling-tests exec vitest run --config ./vitest.config.int.ts test/hpa.int-spec.ts
+autoscaling-keda: ## S7-F4 (k3d): KEDA render guard, lag injection (sink raw + processor), drain without flapping, audit, rule-engine scale-out
+	pnpm --filter @eventpulse/autoscaling-tests exec vitest run --config ./vitest.config.int.ts test/keda.int-spec.ts
+autoscaling-calibrate: ## S7-F4 (k3d): one ingest pod, rate stepped up: per-pod CPU vs server p99 (sets the HPA target)
+	AUTOSCALING_CALIBRATE=1 pnpm --filter @eventpulse/autoscaling-tests exec vitest run --config ./vitest.config.int.ts test/hpa.int-spec.ts -t calibrate
+autoscaling-io-bound: ## S7-F4 (compose: make infra-up kafka-up toxiproxy): CPU-based HPA vs an I/O-bound slowdown (Redis latency) -> docs/generated/autoscaling-io-bound.json
+	scripts/autoscaling/io-bound.sh
+rules-partitioned-e2e: migrate-test migrate-shards-test ## S7-F4 step 6c (compose): partition-parallel rule engine: claim CAS, golden with 1 / 3 engines, rebalance, zombie fenced
+	pnpm --filter @eventpulse/rules-tests pretest:e2e >/dev/null
+	pnpm --filter @eventpulse/rules-tests exec vitest run --config ./vitest.config.e2e.ts test/partitioned.e2e-spec.ts
+
 # --- Schemas (S3-F7: schemas/, tools/schema-check, Schema Registry on :8081) ---
 .PHONY: schemas schema-check schema-check-against schema-fixtures
 schemas: ## Register every schema version in order (idempotent deploy step; services never register at runtime)

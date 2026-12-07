@@ -129,6 +129,10 @@ spec:
       resource:
         name: cpu
         target: { type: Utilization, averageUtilization: {{ $v.autoscaling.targetCPUUtilization }} }
+  {{- with $v.autoscaling.behavior }}
+  behavior:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 {{- end }}
 ---
 # the edge: client traffic from anywhere on 8080, metrics from the monitoring namespace; out to the three APIs,

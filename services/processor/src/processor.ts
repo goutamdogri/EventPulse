@@ -108,7 +108,7 @@ export interface ProcessorDeps {
   serde: Pick<EventSerde, 'prefetch' | 'decode'>;
   dlq?: { sink: DlqSink; recorder: DlqRecorder };
   late: Pick<LatePublisher, 'publish'>;
-  agg: Pick<AggregatePublisher, 'publish'>;
+  agg: Pick<AggregatePublisher, 'publish'> & Partial<Pick<AggregatePublisher, 'punctuate'>>;
   metrics: ProcessorMetrics;
   log: (s: string) => void;
   now?: () => number;
@@ -132,6 +132,10 @@ export class Processor {
   private readonly now: () => number;
   private admin?: Admin;
   private tickTimer?: NodeJS.Timeout;
+  private punctuationTimer?: NodeJS.Timeout;
+  /** the last watermark sent as punctuation (AGG_PUNCTUATION_MS) */
+  private punctuated = Number.NEGATIVE_INFINITY;
+  private punctuating = false;
   private ticking = false;
   private topicPartitions?: number;
   private lastEarlyAt = 0;
@@ -256,6 +260,7 @@ export class Processor {
     });
     this.running = true;
     this.tickTimer = setInterval(() => void this.tick(), this.cfg.timerTickMs);
+    if (this.cfg.emit.punctuationMs > 0 && this.d.agg.punctuate) this.punctuationTimer = setInterval(() => void this.punctuate(), this.cfg.emit.punctuationMs);
     this.log(
       `[processor] ${this.cfg.processorId}: joined group ${this.cfg.consumer.groupId} on ${this.topic}, windows ${this.cfg.windows.map((w) => w.name).join(',')}, out-of-orderness ${this.cfg.watermark.outOfOrdernessMs} ms, lateness ${this.cfg.allowedLatenessMs} ms, idle ${this.cfg.watermark.idleDetection ? `${this.cfg.watermark.idleTimeoutMs} ms` : 'off'}`,
     );
@@ -265,6 +270,7 @@ export class Processor {
     if (!this.running) return;
     this.running = false;
     if (this.tickTimer) clearInterval(this.tickTimer);
+    if (this.punctuationTimer) clearInterval(this.punctuationTimer);
     for (const t of this.pauseTimers) clearTimeout(t);
     await this.consumer.disconnect();
     await this.admin?.disconnect().catch(() => undefined);
@@ -494,6 +500,25 @@ export class Processor {
    * progress: a later message of the same send could carry a partial the stamp claims). Non-finite = null.
    * Several processor instances: this covers this instance's lanes only; RULE_EVAL_GRACE_MS covers the rest.
    */
+  /**
+   * Watermark punctuation (AGG_PUNCTUATION_MS): the published watermark, when it advanced, to every aggregates.out
+   * partition. A failed send is retried at the next interval (nothing depends on one punctuation).
+   */
+  async punctuate(): Promise<void> {
+    const wm = this.publishedWatermark();
+    if (this.punctuating || !this.running || wm === null || wm <= this.punctuated || !this.d.agg.punctuate) return;
+    this.punctuating = true;
+    try {
+      await this.d.agg.punctuate(wm, this.now());
+      this.punctuated = wm;
+      this.d.metrics.punctuations.inc();
+    } catch (e) {
+      this.log(`[processor] watermark punctuation failed (retried in ${this.cfg.emit.punctuationMs} ms): ${(e as Error).message}`);
+    } finally {
+      this.punctuating = false;
+    }
+  }
+
   private publishedWatermark(): number | null {
     let min = Number.POSITIVE_INFINITY;
     for (const l of this.lanes.values()) if (!l.fenced && l.publishedWm < min) min = l.publishedWm;
@@ -684,7 +709,7 @@ export class Processor {
   }
 
   private freshEngine(p: number) {
-    return new WindowEngine(p, this.cfg.windows, { maxKeys: this.cfg.maxKeysPerPartition, allowedLatenessMs: this.cfg.allowedLatenessMs, dedup: this.cfg.dedup });
+    return new WindowEngine(p, this.cfg.windows, { maxKeys: this.cfg.maxKeysPerPartition, allowedLatenessMs: this.cfg.allowedLatenessMs, dedup: this.cfg.dedup, dedupHorizonMs: this.cfg.dedupHorizonMs, dedupMaxIds: this.cfg.dedupMaxIds });
   }
 
   private fail(message: string) {

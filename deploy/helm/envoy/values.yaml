@@ -9,11 +9,24 @@ service:
   # k3d maps host :18080 to this NodePort (deploy/k3d/cluster.yaml); cloud values: decided in 8a
   type: NodePort
   nodePort: 30080
+# step 6a: the same behavior as the APIs (ep-service): up fast, down slow (docs/design/autoscaling.md)
 autoscaling:
   enabled: true
   minReplicas: 2
   maxReplicas: 4
   targetCPUUtilization: 70
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      selectPolicy: Max
+      policies:
+        - { type: Percent, value: 100, periodSeconds: 15 }
+        - { type: Pods, value: 4, periodSeconds: 15 }
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      selectPolicy: Min
+      policies:
+        - { type: Pods, value: 1, periodSeconds: 60 }
 # Envoy drains its listeners on SIGTERM; the preStop sleep lets the endpoint removal reach kube-proxy first
 terminationGracePeriodSeconds: 30
 preStopSleepSeconds: 8
@@ -42,6 +55,8 @@ timeouts:
   maxConnectionDuration: 600s
 # below Node's keepAliveTimeout (65 s)
 upstreamIdleTimeout: 60s
+# a host that joins (scale-up, rollout) gets its share of requests ramped up over this window, not all at once
+slowStartWindow: 30s
 breakers:
   maxConnections: 1024
   maxPending: 1024

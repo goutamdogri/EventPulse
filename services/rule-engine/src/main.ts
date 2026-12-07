@@ -2,16 +2,18 @@
 // Plain node:http, like outbox-relay.
 //
 //   GET  /healthz        process alive (packages/lifecycle: no check, no I/O)
-//   GET  /readyz         Postgres answers (background SELECT 1 every 2 s); the leader also has its rules loaded and
-//                        its consumer running (a standby is ready too: it can take over); 503 once shutdown begins
+//   GET  /readyz         Postgres answers (background SELECT 1 every 2 s); rules loaded, the consumers running;
+//                        503 once shutdown begins
 //   Shutdown (packages/lifecycle): readiness false -> stop_engine (stop fetching, finish the in-flight evaluation,
-//   commit, leave the group) -> release_lock -> close_clients -> drain_http, time-boxed.
+//   commit, leave the group: its partitions go to the others) -> close_clients -> drain_http, time-boxed.
 //   GET  /metrics        ep_rule_* + process metrics
-//   GET  /debug/stats    leader, open windows, watermark per partition, rules, offsets
+//   GET  /debug/stats    owned partitions and claims, open windows, watermark per partition, rules, offsets
 //   GET|POST|DELETE /debug/faults   fault injector (only with DEBUG_FAULTS=true)
+//   POST /debug/hold     {"ms": n}: the next write with transitions waits n ms first (DEBUG_FAULTS=true; the zombie test)
 //
-// One active engine: a standby polls the advisory lock every RULE_LEADER_POLL_MS. Losing the lock's connection
-// exits the process (a supervisor restarts it as a standby; the new leader re-reads from the saved offsets).
+// Stage 7 step 6c (ADR 0032): every instance is active. The consumer group spreads the aggregates.out partitions; an
+// instance evaluates the rules of the tenants of its partitions, and its writes are fenced by its partition claims.
+// KEDA scales the Deployment on the group's lag, up to the topic's partitions.
 import { debugLog, logger, pinoLogger } from './log.js';
 import { createServer } from 'node:http';
 import { Lifecycle, drainHttpServer, hardenHttpServer, loadConfigOrExit, logHeap } from '@eventpulse/lifecycle';
@@ -32,7 +34,7 @@ import type { AggregateRecord } from './assembler.js';
 import { loadConfig } from './config.js';
 import { RuleEngine } from './engine.js';
 import { EngineMetrics } from './metrics.js';
-import { LeaderLock, RuleStore } from './store.js';
+import { RuleStore } from './store.js';
 import type { EngineStore } from './store.js';
 import { ShardedRuleStore } from './sharded-store.js';
 import { routeMatcher, standardMetrics } from '@eventpulse/metrics';
@@ -49,16 +51,16 @@ const life = new Lifecycle({ service: 'rule-engine', registry: metrics.registry 
 // standard consumer / producer metrics (packages/metrics, packages/kafka-config instrumentKafkaClients)
 const std = standardMetrics(metrics.registry, 'rule-engine');
 instrumentKafkaClients(metrics.registry, std.identity.service);
-const routeOf = routeMatcher(["/debug/stats", "/debug/faults"]);
+const routeOf = routeMatcher(["/debug/stats", "/debug/faults", "/debug/hold"]);
 const pool = createPool({ url: cfg.databaseUrl, name: 'rule-engine', max: 4 }); // S6-F3: PgBouncer, transaction pool
 const onBadRule = (id: string, why: string) => logger.error(`[rule-engine] rule ${id} does not parse (${why}): not evaluated`);
 // S6-F5 (step 5c): rules, alerts, transitions, actions and offsets on the tenants' shards (directory placement);
-// SHARDING=off or no directory = the core database (Stage 5). The leader lock stays on the core database.
+// SHARDING=off or no directory = the core database (Stage 5).
 const shardDirectoryUrl = cfg.sharding ? directoryUrlFromEnv(process.env) : undefined;
 const shardDirectory = shardDirectoryUrl ? openDirectory({ url: shardDirectoryUrl, name: 'rule-engine-shards', max: 2 }) : undefined;
 const shardRouter = shardDirectory ? new ShardRouter({ directory: shardDirectory, service: 'rule-engine', credentialsFrom: cfg.databaseUrl, pollMs: cfg.shardMapPollMs, registry: metrics.registry, log }) : undefined;
 const tenantDb: TenantDb = shardRouter ? new ShardedTenantDb(shardRouter) : new SingleTenantDb(pool);
-const store: EngineStore = shardRouter ? new ShardedRuleStore(tenantDb, cfg.topic, onBadRule, () => faults.hit('rule-engine:between-shard-commits')) : new RuleStore(pool, cfg.topic, onBadRule);
+const store: EngineStore = shardRouter ? new ShardedRuleStore(tenantDb, cfg.topic, onBadRule, () => faults.hit('rule-engine:between-shard-commits'), undefined, undefined, cfg.txIdleTimeoutMs) : new RuleStore(pool, cfg.topic, onBadRule, cfg.txIdleTimeoutMs);
 const registry = new RegistryClient({ url: cfg.registryUrl, timeoutMs: 3_000 });
 const serde = new RecordSerde<AggregateRecord>(registry, { subject: SUBJECT_AGGREGATES_OUT, schema: latestSchema(SUBJECT_AGGREGATES_OUT).parsed });
 const configSerde = new ConfigChangedSerde(registry);
@@ -93,6 +95,7 @@ const actionLimiter = limiterBackend
     )
   : null;
 const engine = new RuleEngine(cfg, {
+  ownerId: cfg.ownerId,
   store,
   metrics,
   faults,
@@ -104,11 +107,8 @@ const engine = new RuleEngine(cfg, {
   onRingChanged: () => void limiterRing?.poll(true),
   onShardMapChanged: (epoch) => void shardRouter?.onEvent(epoch).catch(() => undefined),
 });
-const lock = new LeaderLock(cfg.databaseUrlSession, cfg.lockName, (why) => {
-  logger.error(`[rule-engine] lost leadership (${why}): exiting`);
-  process.exit(1);
-});
 metrics.isLeader.set(0);
+metrics.assignedPartitions.set(0);
 
 function json(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'content-type': 'application/json' });
@@ -132,7 +132,14 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return res.end(await metrics.registry.metrics());
   }
   if (req.method === 'GET' && path === '/debug/stats') {
-    return json(res, 200, { is_leader: lock.leader, lock: cfg.lockName, topic: cfg.topic, group: cfg.groupId, ...(lock.leader ? engine.stats() : {}), faults: faults.describe() });
+    // is_leader: kept until the Stage 7 close-out (old tests and dashboards): true when this instance owns a partition
+    return json(res, 200, { is_leader: engine.ownedPartitions > 0, topic: cfg.topic, group: cfg.groupId, ...engine.stats(), faults: faults.describe() });
+  }
+  if (path === '/debug/hold' && req.method === 'POST') {
+    if (!faults.enabled) return json(res, 404, { message: 'fault injection is disabled' });
+    const b = await readBody(req);
+    engine.holdUntil = Date.now() + Math.max(0, Math.min(Number(b.ms) || 0, 120_000));
+    return json(res, 200, { hold_until: engine.holdUntil });
   }
   if (path === '/debug/faults') {
     if (!faults.enabled) return json(res, 404, { message: 'fault injection is disabled' });
@@ -158,31 +165,28 @@ std.http.instrument(server, (req) => routeOf((req.url ?? '/').split('?')[0]), { 
 life
   .check('postgres', () => pool.query('SELECT 1').then(() => true), { refreshMs: 2_000, timeoutMs: 1_500 })
   .check('engine', () => {
-    const ok = !lock.leader || (engine.running && engine.rulesReady && engine.configReady);
-    return { ok, detail: lock.leader ? (ok ? 'leader: rules loaded, consumer running' : 'leader: starting the engine') : 'standby' };
+    const ok = engine.running && engine.rulesReady && engine.configReady;
+    return { ok, detail: ok ? `rules loaded, consumers running, ${engine.ownedPartitions} partition(s) owned` : 'starting the engine' };
   });
 
-async function becomeLeader() {
+/** Start the engine; a failure before it runs is retried (the registry or a database not there yet). */
+async function startEngine() {
   while (!life.draining) {
     try {
-      if (await lock.tryAcquire()) {
-        metrics.isLeader.set(1);
-        log(`[rule-engine] acquired the lock "${cfg.lockName}"`);
-        await actionSerde.init(); // the writer schema id of actions.pending-value (throws if not registered)
-        await shardRouter?.start(); // S6-F5: the shard map before the first rule load (retried by its poll)
-        await engine.start();
-        return;
-      }
+      await actionSerde.init(); // the writer schema id of actions.pending-value (throws if not registered)
+      await shardRouter?.start(); // S6-F5: the shard map before the first rule load (retried by its poll)
+      await engine.start();
+      return;
     } catch (e) {
-      logger.error(`[rule-engine] leader attempt failed: ${(e as Error).message}`);
+      logger.error(`[rule-engine] start failed: ${(e as Error).message}`);
+      if (engine.running) throw e; // half started: let the supervisor restart the process
     }
-    await new Promise((r) => setTimeout(r, cfg.leaderPollMs));
+    await new Promise((r) => setTimeout(r, cfg.startRetryMs));
   }
 }
 
 life
   .onShutdown('stop_engine', () => engine.stop(), { timeoutMs: 15_000 })
-  .onShutdown('release_lock', () => lock.release(), { timeoutMs: 3_000 })
   .onShutdown('close_clients', async () => {
     if (redis) await closeRedis(redis).catch(() => undefined);
     if (limiterRedis) await closeRedis(limiterRedis).catch(() => undefined);
@@ -197,11 +201,11 @@ life
   .installSignalHandlers();
 
 server.listen(cfg.port, '0.0.0.0', () => {
-  life.started(); // leader or standby: both ready (the checks decide)
-  logger.info(`rule-engine listening on :${cfg.port} pid=${process.pid} topic=${cfg.topic} lock=${cfg.lockName} grace=${cfg.graceMs}ms`);
+  life.started(); // the checks decide readiness
+  logger.info(`rule-engine listening on :${cfg.port} pid=${process.pid} topic=${cfg.topic} group=${cfg.groupId} owner=${engine.ownerId} grace=${cfg.graceMs}ms`);
   if (cfg.faults.crashes.length > 0) logger.warn(`DEBUG FAULTS ARMED: ${cfg.faults.crashes.map(describeCrash).join(', ')}`);
 });
-void becomeLeader().catch((e) => {
+void startEngine().catch((e) => {
   logger.error(`[rule-engine] cannot start: ${(e as Error).stack ?? e}`);
   process.exit(1);
 });

@@ -46,6 +46,13 @@
 //   LATE_TOPIC                     events.late: the side output (Avro events.late-value)
 //   --- emission (S4-F4) ---
 //   AGG_TOPIC                      aggregates.out: early / final / late-update records, key = the window key
+//   AGG_PARTITIONING               tenant (default, step 6c): partition = murmur2(tenant_id) mod partitions (Kafka's
+//                                  default hash of the tenant string), header ep-agg-partitioning: tenant, so one
+//                                  rule-engine instance owns all of a tenant's partials. key = the window key's
+//                                  partition (before step 6c; only for the migration runbook)
+//   AGG_PUNCTUATION_MS             1000: with tenant partitioning, a watermark-only record (kind watermark) to every
+//                                  aggregates.out partition at most this often, when the published watermark advanced,
+//                                  so a partition of quiet tenants still closes its windows in the rule engine. 0 = off
 //   EARLY_EMIT                     true: throttled early updates of open windows. false = finals and late updates only
 //   EARLY_EMIT_INTERVAL_MS         1000: at most one early record per window per interval (coalescing)
 //   MAX_PENDING_EMITS              100000: unacknowledged records (+ side output + dead letters) of a partition above
@@ -58,6 +65,12 @@
 //                                  index forgets an id once occurred_at + largest window + ALLOWED_LATENESS_MS <= the
 //                                  watermark (bounded like the state); a copy after that goes to the side output with
 //                                  possible_duplicate. false = duplicates in the topic are double counted (W8, W12)
+//   PROCESSOR_DEDUP_HORIZON_MS     max(600000, smallest window + ALLOWED_LATENESS_MS): ids are kept at most this long
+//                                  behind the watermark (capped at the Stage 4 horizon above). An event further behind is refused from every window (side output,
+//                                  possible_duplicate): never counted twice. Bounds the index's memory (Stage 7 step 6b)
+//   PROCESSOR_DEDUP_MAX_IDS        30000: at most this many ids per partition; past it the oldest are forgotten and an
+//                                  event at or before them is refused the same way (the horizon shrinks under load).
+//                                  ~600 B an id measured on k3d: 6 partitions x 30000 = ~110 MiB of heap at most
 //   AGG_TOPIC value is Avro aggregates.out-value (schemas/aggregates/v1.avsc), looked up at start (make schemas)
 //   DEBUG_FLUSH                    false: true enables POST /debug/flush (fire and emit everything: end of input)
 //   DEBUG_STATE                    false: true enables GET /debug/state (a read-only snapshot of the state)
@@ -123,7 +136,9 @@ export interface ProcessorConfig {
   late: { topic: string; subject: string };
   /** S4-F6: skip events already merged (tenant|event_id per partition, bounded by the lateness horizon). */
   dedup: boolean;
-  emit: { topic: string; subject: string; early: boolean; earlyIntervalMs: number; maxPending: number; batchMax: number; sendTimeoutMs: number };
+  dedupHorizonMs: number;
+  dedupMaxIds: number;
+  emit: { topic: string; subject: string; partitioning: 'tenant' | 'key'; punctuationMs: number; early: boolean; earlyIntervalMs: number; maxPending: number; batchMax: number; sendTimeoutMs: number };
   debugFlush: boolean;
   start: (typeof START_MODES)[number];
   /** PROCESSOR_START=timestamp: epoch ms to start every partition at. */
@@ -191,9 +206,15 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     watermarkShareIntervalMs: envInt(env, 'WATERMARK_SHARE_INTERVAL_MS', 2_000, 10),
     late: { topic: env.LATE_TOPIC || TOPIC_EVENTS_LATE, subject: SUBJECT_EVENTS_LATE },
     dedup: envBool(env, 'PROCESSOR_DEDUP', true),
+    // default: 10 min, but never shorter than the lateness policy promises (smallest window + ALLOWED_LATENESS_MS): a
+    // configuration that raises the lateness keeps the Stage 4 horizon (the golden tests accept everything)
+    dedupHorizonMs: envInt(env, 'PROCESSOR_DEDUP_HORIZON_MS', Math.max(600_000, Math.min(...windows.map((w) => w.sizeMs)) + allowedLatenessMs), 1),
+    dedupMaxIds: envInt(env, 'PROCESSOR_DEDUP_MAX_IDS', 30_000, 1),
     emit: {
       topic: env.AGG_TOPIC || TOPIC_AGGREGATES_OUT,
       subject: SUBJECT_AGGREGATES_OUT,
+      partitioning: envEnum(env, 'AGG_PARTITIONING', ['tenant', 'key'] as const, 'tenant'),
+      punctuationMs: envInt(env, 'AGG_PUNCTUATION_MS', 1_000, 0),
       early: envBool(env, 'EARLY_EMIT', true),
       earlyIntervalMs: envInt(env, 'EARLY_EMIT_INTERVAL_MS', 1_000, 1),
       maxPending: envInt(env, 'MAX_PENDING_EMITS', 100_000, 1),

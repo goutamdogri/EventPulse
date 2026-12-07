@@ -1,33 +1,33 @@
 {
-  "generatedAt": "2026-12-05T15:55:00.709Z",
+  "generatedAt": "2026-12-07T08:14:36.248Z",
   "note": "tests/stream/test/freshness.e2e-spec.ts: 60 s, one marker per second, one machine (docker compose); seconds from the POST to ingest-api until the marker is counted",
   "target_p99_s": 5,
-  "rounds": 30,
+  "rounds": 31,
   "paths": {
     "processor": {
-      "samples": 30,
-      "p50_s": 2.046,
-      "p99_s": 2.482,
-      "max_s": 2.482,
-      "last_s": 1.951,
+      "samples": 31,
+      "p50_s": 2.056,
+      "p99_s": 2.343,
+      "max_s": 2.343,
+      "last_s": 1.943,
       "timeouts": 0,
       "meets_target": true
     },
     "mv": {
-      "samples": 30,
-      "p50_s": 1.102,
-      "p99_s": 1.389,
-      "max_s": 1.389,
-      "last_s": 1.1,
+      "samples": 31,
+      "p50_s": 1.124,
+      "p99_s": 1.378,
+      "max_s": 1.378,
+      "last_s": 1.092,
       "timeouts": 0,
       "meets_target": true
     },
     "raw": {
-      "samples": 30,
-      "p50_s": 1.099,
-      "p99_s": 1.387,
-      "max_s": 1.387,
-      "last_s": 1.098,
+      "samples": 31,
+      "p50_s": 1.123,
+      "p99_s": 1.374,
+      "max_s": 1.374,
+      "last_s": 1.09,
       "timeouts": 0,
       "meets_target": true
     }

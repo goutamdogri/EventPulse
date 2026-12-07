@@ -2,6 +2,7 @@
 # plane and the collector, the ring seed, and the environment's appEnv. Per-service and per-environment overrides:
 # <env>/<service>.yaml.
 {{- $ns := .Values.dataNamespace }}
+{{- $raw := .Values | get "kafka.rawPartitions" 6 }}
 image:
   registry: {{ .Values.imageRegistry | quote }}
   tag: {{ .Values.imageTag | quote }}
@@ -24,6 +25,19 @@ globalEnv:
   {{- end }}
 networkPolicy:
   dataNamespace: {{ $ns }}
+# Step 6b: every topic's partitions (ep-data creates them with the same numbers: rawPartitions there) and the brokers
+# KEDA's Kafka scaler reads the lag from. A ScaledObject may not exceed its topic's partitions (render-time guard).
+kafka:
+  topics:
+    events.raw: { partitions: {{ $raw }} }
+    events.late: { partitions: {{ $raw }} }
+    aggregates.out: { partitions: {{ $raw }} }
+    events.retry.1: { partitions: {{ $raw }} }
+    actions.pending: { partitions: 6 }
+    config.changed: { partitions: 3 }
+autoscaling:
+  keda:
+    bootstrapServers: eventpulse-kafka-bootstrap.{{ $ns }}.svc:9092
 extraVolumes:
   - name: rings
     configMap: { name: ep-rings }

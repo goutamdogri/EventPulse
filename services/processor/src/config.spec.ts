@@ -3,6 +3,13 @@ import { loadConfig } from './config.js';
 const base = { DATABASE_URL: 'postgres://x/y' };
 
 describe('loadConfig', () => {
+  it('dedup bounds (step 6b): 10 min and 30 000 ids by default; never shorter than the smallest window + lateness', () => {
+    const base = { KAFKA_BROKERS: 'localhost:9092', DATABASE_URL: 'postgres://x' };
+    expect([loadConfig(base).dedupHorizonMs, loadConfig(base).dedupMaxIds]).toEqual([600_000, 30_000]);
+    expect(loadConfig({ ...base, ALLOWED_LATENESS_MS: '3600000' }).dedupHorizonMs).toBe(3_660_000);
+    expect(loadConfig({ ...base, PROCESSOR_DEDUP_HORIZON_MS: '120000' }).dedupHorizonMs).toBe(120_000);
+  });
+
   it('defaults: id processor-1, the three windows, group processor on events.raw, rebuild from earliest', () => {
     const c = loadConfig(base);
     expect(c.processorId).toBe('processor-1');
@@ -11,7 +18,7 @@ describe('loadConfig', () => {
     expect(c).toMatchObject({ start: 'earliest', debugState: false, port: 8040, maxKeysPerPartition: 1_000_000, valuePath: ['value'] });
     expect(c.watermark).toEqual({ outOfOrdernessMs: 10_000, idleTimeoutMs: 30_000, idleDetection: true, idleAdvance: 'off' });
     expect(c).toMatchObject({ allowedLatenessMs: 120_000, timerTickMs: 1_000, late: { topic: 'events.late', subject: 'events.late-value' } });
-    expect(c.emit).toEqual({ topic: 'aggregates.out', subject: 'aggregates.out-value', early: true, earlyIntervalMs: 1_000, maxPending: 100_000, batchMax: 5_000, sendTimeoutMs: 30_000 });
+    expect(c.emit).toEqual({ topic: 'aggregates.out', subject: 'aggregates.out-value', partitioning: 'tenant', punctuationMs: 1_000, early: true, earlyIntervalMs: 1_000, maxPending: 100_000, batchMax: 5_000, sendTimeoutMs: 30_000 });
     expect(c.debugFlush).toBe(false);
   });
 

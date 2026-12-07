@@ -43,6 +43,7 @@ export class ProcessorMetrics {
   readonly earlyCoalesced: Counter;
   readonly emitErrors: Counter;
   readonly backpressured: Counter;
+  readonly punctuations: Counter;
 
   constructor() {
     collectDefaultMetrics({ register: this.registry });
@@ -98,6 +99,7 @@ export class ProcessorMetrics {
     this.pendingEmits = new Gauge({ name: 'ep_processor_pending_emits', help: 'Records of a partition waiting to be published (aggregates + side output + dead letters).', labelNames: ['partition'], registers });
     this.earlyCoalesced = new Counter({ name: 'ep_processor_early_emit_coalesced_total', help: 'Events merged into an open window that was already waiting for its early record (no record of their own).', registers });
     this.emitErrors = new Counter({ name: 'ep_processor_emit_errors_total', help: 'Output flushes that failed (kept and retried on the next tick).', registers });
+    this.punctuations = new Counter({ name: 'ep_processor_watermark_punctuations_total', help: 'Watermark-only records sent to every aggregates.out partition (AGG_PUNCTUATION_MS).', registers });
     this.backpressured = new Counter({ name: 'ep_processor_backpressure_pauses_total', help: 'Times a partition was paused because its outbox exceeded MAX_PENDING_EMITS.', registers });
     this.dedupEntries = new Gauge({ name: 'ep_processor_dedup_entries', help: 'Event ids held by the dedup index, per partition (bounded by largest window + ALLOWED_LATENESS_MS of event time).', labelNames: ['partition'], registers });
     this.duplicates = new Counter({ name: 'ep_processor_duplicates_total', help: 'Events skipped because their tenant|event_id was already merged in the partition (PROCESSOR_DEDUP).', labelNames: ['partition'], registers });

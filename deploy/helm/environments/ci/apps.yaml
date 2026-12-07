@@ -1,0 +1,4 @@
+# ci, every service: no autoscaling (one replica of everything; the HPA and KEDA tests of steps 6a-6c run in local).
+autoscaling:
+  hpa: { enabled: false }
+  keda: { enabled: false }

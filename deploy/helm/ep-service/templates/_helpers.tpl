@@ -61,11 +61,14 @@ Render-time guardrails: a values mistake fails `helm template` / `helm lint`, no
 {{- if le (int $v.terminationGracePeriodSeconds) (int $needS) -}}
 {{- fail (printf "%s: terminationGracePeriodSeconds (%d) must exceed preStop.sleepSeconds (%d) + SHUTDOWN_DEADLINE_MS (%d ms): Kubernetes would SIGKILL a pod still draining" $name (int $v.terminationGracePeriodSeconds) (int $v.preStop.sleepSeconds) $deadlineMs) -}}
 {{- end -}}
-{{- if and $v.consumer.partitions (or $v.autoscaling.hpa.enabled $v.autoscaling.keda.enabled) -}}
-{{- $max := int (ternary $v.autoscaling.keda.maxReplicas $v.autoscaling.hpa.maxReplicas $v.autoscaling.keda.enabled) -}}
-{{- if gt $max (int $v.consumer.partitions) -}}
-{{- fail (printf "%s: maxReplicas (%d) exceeds the partitions it consumes (%d): the extra replicas would sit idle" $name $max (int $v.consumer.partitions)) -}}
+{{- /* a consumer under an HPA: bounded by its partitions too (KEDA's bound is checked per ScaledObject) */ -}}
+{{- if and $v.consumer.partitions $v.autoscaling.hpa.enabled -}}
+{{- if gt (int $v.autoscaling.hpa.maxReplicas) (int $v.consumer.partitions) -}}
+{{- fail (printf "%s: maxReplicas (%d) exceeds the partitions it consumes (%d): the extra replicas would sit idle" $name (int $v.autoscaling.hpa.maxReplicas) (int $v.consumer.partitions)) -}}
 {{- end -}}
+{{- end -}}
+{{- if and $v.autoscaling.hpa.enabled $v.autoscaling.keda.enabled -}}
+{{- fail (printf "%s: autoscaling.hpa and autoscaling.keda are both enabled: KEDA owns the HPA of a scaled consumer" $name) -}}
 {{- end -}}
 {{- if and $v.pdb.enabled (eq (toString $v.pdb.maxUnavailable) "0") -}}
 {{- fail (printf "%s: pdb.maxUnavailable 0 blocks every node drain; use 1 (ADR 0029 / the drain runbook)" $name) -}}

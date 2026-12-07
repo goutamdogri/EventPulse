@@ -48,7 +48,7 @@ const dlqPublisher = cfg.dlq.enabled ? new DlqPublisher(cfg.kafka, cfg.dlq.topic
 const reader = latestSchema(cfg.schema.subject);
 const serde = new EventSerde(new RegistryClient({ url: cfg.schema.registryUrl, timeoutMs: cfg.schema.registryTimeoutMs }), { subject: cfg.schema.subject, schema: reader.parsed });
 const late = new LatePublisher(cfg.kafka, cfg.late.topic, cfg.late.subject, cfg.schema.registryUrl, cfg.schema.registryTimeoutMs);
-const agg = new AggregatePublisher(cfg.kafka, cfg.emit.topic, cfg.emit.subject, cfg.schema.registryUrl, cfg.schema.registryTimeoutMs, cfg.processorId, cfg.emit.sendTimeoutMs);
+const agg = new AggregatePublisher(cfg.kafka, cfg.emit.topic, cfg.emit.subject, cfg.schema.registryUrl, cfg.schema.registryTimeoutMs, cfg.processorId, cfg.emit.sendTimeoutMs, cfg.emit.partitioning);
 const faults = new FaultInjector(cfg.faults);
 const store =
   cfg.checkpoint.enabled && pool
@@ -119,7 +119,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return json(res, 200, {
       ...processor.stats(),
       lag: lastLag,
-      config: { windows: cfg.windows, value_field: cfg.valueField, max_keys_per_partition: cfg.maxKeysPerPartition, watermark: cfg.watermark, allowed_lateness_ms: cfg.allowedLatenessMs, timer_tick_ms: cfg.timerTickMs, late: cfg.late, emit: cfg.emit, checkpoint: cfg.checkpoint, start: cfg.start, start_at_ms: cfg.startAtMs, backfill: cfg.backfill, dedup: cfg.dedup, consumer: cfg.consumer, dlq: cfg.dlq },
+      config: { windows: cfg.windows, value_field: cfg.valueField, max_keys_per_partition: cfg.maxKeysPerPartition, watermark: cfg.watermark, allowed_lateness_ms: cfg.allowedLatenessMs, timer_tick_ms: cfg.timerTickMs, late: cfg.late, emit: cfg.emit, checkpoint: cfg.checkpoint, start: cfg.start, start_at_ms: cfg.startAtMs, backfill: cfg.backfill, dedup: cfg.dedup, dedup_horizon_ms: cfg.dedupHorizonMs, dedup_max_ids: cfg.dedupMaxIds, consumer: cfg.consumer, dlq: cfg.dlq },
     });
   }
   if (url.pathname === '/debug/state') {

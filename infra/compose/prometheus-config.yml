@@ -64,7 +64,7 @@ scrape_configs:
     static_configs:
       - targets: ["host.docker.internal:8070"]
 
-  # Stage 5 (S5-F7): the rule engine (ep_rule_*, ep_rule_engine_is_leader); 8061 = a standby.
+  # Stage 5 (S5-F7): the rule engine (ep_rule_*); 8061 = a second instance (Stage 7 step 6c: both active, each owns partitions).
   # Stage 6 (S6-F1, step 3b): partition-maint
   - job_name: eventpulse-partition-maint
     scrape_interval: 15s

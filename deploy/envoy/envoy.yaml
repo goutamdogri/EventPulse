@@ -229,11 +229,22 @@ static_resources:
           respect_dns_ttl: true
           dns_lookup_family: V4_ONLY
       lb_policy: LEAST_REQUEST
+      # slow start: a new host's weight ramps up over the window. Least-request alone sends a host that just joined (0
+      # requests in flight) nearly every new request: in the HPA scale-up (step 6a, 2026-12-07) a cold ingest pod got
+      # ~450 requests/s 4 s after turning ready and 34 timed out at 2 s (504).
+      least_request_lb_config:
+        slow_start_config:
+          slow_start_window: {{ $v.slowStartWindow }}
       # never send to a host known to be unhealthy. Envoy's default (panic below 50% healthy hosts: balance over ALL hosts,
       # dead ones included) turned one healthy instance of three into two thirds connection-refused 503s in the edge
       # test. Below the threshold Envoy now answers 503 at once; in Kubernetes DNS lists only ready pods anyway.
       common_lb_config:
         healthy_panic_threshold: { value: 0 }
+      # a host DNS no longer returns leaves at once. Envoy's default keeps it while it still passes the active health
+      # check, and during a pod's preStop sleep /readyz still answers 200: Envoy kept sending to it until SIGTERM closed
+      # the listener, then needed ~5 s of failed checks to drop it (HPA scale-down, step 6a, 2026-12-07: 11 connect
+      # failures, 23 503s). DNS drops the pod when it turns Terminating, inside the 8 s preStop.
+      ignore_health_on_host_removal: true
       connect_timeout: {{ $v.timeouts.connect }}
       load_assignment:
         cluster_name: {{ $name }}

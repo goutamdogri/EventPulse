@@ -18,10 +18,64 @@ tests:
     set: { resources.limits.memory: "" }
     asserts:
       - failedTemplate: { errorPattern: "resources.limits.memory is required" }
-  - it: refuses maxReplicas above the partitions a consumer reads
-    set: { consumer.partitions: 6, autoscaling.keda.enabled: true, autoscaling.keda.maxReplicas: 8 }
+  - it: refuses an HPA maxReplicas above the partitions a consumer reads
+    set: { consumer.partitions: 6, autoscaling.hpa.maxReplicas: 8 }
     asserts:
       - failedTemplate: { errorPattern: "maxReplicas \\(8\\) exceeds the partitions it consumes \\(6\\)" }
+  # step 6b: the KEDA bound comes from the topic's partitions (kafka.topics, what helmfile passes from the environment)
+  - it: refuses a ScaledObject maxReplicaCount of 12 for a 6-partition topic, with a clear message
+    set:
+      autoscaling: { hpa: { enabled: false }, keda: { enabled: true, topic: events.raw, consumerGroup: g, maxReplicas: 12 } }
+      kafka: { topics: { events.raw: { partitions: 6 } } }
+    asserts:
+      - failedTemplate: { errorPattern: "maxReplicaCount 12 exceeds the 6 partitions of events.raw" }
+  - it: a ScaledObject without a known partition count is refused (it could not be bounded)
+    set:
+      consumer.partitions: 0
+      autoscaling: { hpa: { enabled: false }, keda: { enabled: true, topic: events.unknown, consumerGroup: g } }
+    asserts:
+      - failedTemplate: { errorPattern: "the partitions of events.unknown are unknown" }
+  - it: HPA and KEDA on one Deployment are refused (KEDA owns the HPA)
+    set: { autoscaling.keda.enabled: true, autoscaling.keda.topic: events.raw, autoscaling.keda.consumerGroup: g }
+    asserts:
+      - failedTemplate: { errorPattern: "autoscaling.hpa and autoscaling.keda are both enabled" }
+  - it: a ScaledObject on Kafka lag, maxReplicaCount = the topic's partitions, scale-down slow, no replicas in the Deployment
+    set:
+      autoscaling: { hpa: { enabled: false }, keda: { enabled: true, topic: aggregates.out, consumerGroup: rule-engine, lagThreshold: 2000 } }
+      kafka: { topics: { aggregates.out: { partitions: 4 } } }
+    asserts:
+      - containsDocument: { kind: ScaledObject, apiVersion: keda.sh/v1alpha1, name: ingest-api, any: true }
+      - equal: { path: spec.maxReplicaCount, value: 4 }
+        documentSelector: { path: kind, value: ScaledObject }
+      - equal: { path: spec.minReplicaCount, value: 1 }
+        documentSelector: { path: kind, value: ScaledObject }
+      - equal:
+          path: spec.triggers[0].metadata
+          value: { bootstrapServers: "eventpulse-kafka-bootstrap.ep-data.svc:9092", consumerGroup: rule-engine, topic: aggregates.out, lagThreshold: "2000", activationLagThreshold: "0", offsetResetPolicy: earliest, allowIdleConsumers: "false", limitToPartitionsWithLag: "true" }
+        documentSelector: { path: kind, value: ScaledObject }
+      - equal: { path: spec.advanced.horizontalPodAutoscalerConfig.behavior.scaleDown.stabilizationWindowSeconds, value: 300 }
+        documentSelector: { path: kind, value: ScaledObject }
+      - isNull: { path: spec.replicas }
+        documentSelector: { path: kind, value: Deployment }
+  - it: a paused ScaledObject carries KEDA's paused-replicas annotation (lag tests, drains)
+    set:
+      autoscaling: { hpa: { enabled: false }, keda: { enabled: true, topic: events.raw, consumerGroup: g, pausedReplicas: 0 } }
+      consumer.partitions: 6
+    documentSelector: { path: kind, value: ScaledObject }
+    asserts:
+      - equal: { path: "metadata.annotations[\"autoscaling.keda.sh/paused-replicas\"]", value: "0" }
+  - it: each role gets its own ScaledObject with its own topic and group (sink-clickhouse, step 6b)
+    set:
+      autoscaling: { hpa: { enabled: false }, keda: { enabled: true } }
+      kafka: { topics: { events.raw: { partitions: 6 }, events.late: { partitions: 3 } } }
+      roles:
+        raw: { env: { SINK_ROLES: raw }, keda: { topic: events.raw, consumerGroup: sink-clickhouse } }
+        late: { env: { SINK_ROLES: late }, keda: { topic: events.late, consumerGroup: sink-clickhouse-late, maxReplicas: 2 } }
+    documentSelector: { path: spec.scaleTargetRef.name, value: ingest-api-late }
+    asserts:
+      - isKind: { of: ScaledObject }
+      - equal: { path: spec.maxReplicaCount, value: 2 }
+      - equal: { path: "spec.triggers[0].metadata.topic", value: events.late }
   - it: refuses a PDB that blocks drains
     set: { pdb.maxUnavailable: 0 }
     asserts:
@@ -30,7 +84,7 @@ tests:
     set: { pdb.enabled: false }
     asserts:
       - notFailedTemplate: {}
-      - hasDocuments: { count: 6 }
+      - hasDocuments: { count: 7 }
   - it: no CPU limit by default; a value turns it on
     set: { resources.limits.cpu: 500m }
     documentSelector: { path: kind, value: Deployment }
@@ -43,10 +97,18 @@ tests:
       - contains:
           path: "spec.template.spec.containers[0].env"
           content: { name: NODE_OPTIONS, value: "--max-old-space-size=768" }
-  - it: replicas come from the HPA when autoscaling is on
+  - it: replicas come from the HPA when autoscaling is on; behavior up fast, down slow (step 6a)
     set: { autoscaling.hpa.enabled: true }
     asserts:
       - containsDocument: { kind: HorizontalPodAutoscaler, apiVersion: autoscaling/v2, name: ingest-api, any: true }
+      - equal: { path: "spec.metrics[0].resource.target", value: { type: Utilization, averageUtilization: 90 } }
+        documentSelector: { path: kind, value: HorizontalPodAutoscaler }
+      - equal: { path: spec.behavior.scaleUp.stabilizationWindowSeconds, value: 0 }
+        documentSelector: { path: kind, value: HorizontalPodAutoscaler }
+      - equal: { path: spec.behavior.scaleDown, value: { stabilizationWindowSeconds: 300, selectPolicy: Min, policies: [{ type: Pods, value: 1, periodSeconds: 60 }] } }
+        documentSelector: { path: kind, value: HorizontalPodAutoscaler }
+      - isNull: { path: spec.replicas }
+        documentSelector: { path: kind, value: Deployment }
   - it: roles render one Deployment each (sink-clickhouse, step 6b)
     set:
       roles:
@@ -57,6 +119,7 @@ tests:
       - containsDocument: { kind: Deployment, apiVersion: apps/v1, name: ingest-api-agg, any: true }
   - it: a role's replicas override the chart's
     set:
+      autoscaling.hpa.enabled: false
       roles:
         agg: { replicas: 3 }
     documentSelector: { path: spec.replicas, value: 3 }

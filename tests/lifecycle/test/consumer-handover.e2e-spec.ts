@@ -4,7 +4,7 @@
 //   sink-clickhouse   two instances, one group: every produced event stored exactly once (FINAL and as stored),
 //                     the group fully committed
 //   processor         two instances, one group: the survivor owns every partition, the group fully committed
-//   rule-engine       leader + standby on one lock (today's model, step 6c changes it): the standby takes over
+//   rule-engine       two instances, one group (step 6c: no leader): the survivor owns every partition
 //   notifier          two instances, one group: the survivor keeps consuming
 import { randomUUID } from 'node:crypto';
 import { ChProbe, createTopicNamed, deleteTopic, fixedEvents, fullyCommitted, produceFixed } from '../../../services/sink-clickhouse/test/helpers.js';
@@ -103,26 +103,25 @@ describe('consumer handover on SIGTERM (S7-F1)', () => {
     expect(b.alive()).toBe(true);
   });
 
-  it('[S7-F1.handover-rule-engine] rule-engine: SIGTERM the leader: it stops, releases the lock, exits 0; the standby becomes leader', async () => {
+  it('[S7-F1.handover-rule-engine] rule-engine: SIGTERM one of two (step 6c: both active): it stops, leaves the group, exits 0; the survivor owns every partition', async () => {
     const lane = await RulesLane.create();
     try {
-      const lock = `lifecycle-lock-${randomUUID().slice(0, 8)}`;
-      const e1 = lane.engine(lock);
-      await waitFor(async () => (await e1.json('/debug/stats')).is_leader === true, 60_000, () => 'the first engine to lead');
-      const e2 = lane.engine(lock);
-      await waitFor(async () => (await e2.json('/readyz').catch(() => null))?.status === 'ready', 60_000, () => 'the standby to be ready');
-      expect((await e2.json('/debug/stats')).is_leader).toBe(false);
+      const group = `lifecycle-group-${randomUUID().slice(0, 8)}`;
+      const e1 = lane.engine(group, { RULE_OWNER_ID: `${group}-1` });
+      const e2 = lane.engine(group, { RULE_OWNER_ID: `${group}-2` });
+      const owned = async (e: typeof e1) => ((await e.json('/debug/stats').catch(() => null))?.assigned ?? []).length;
+      await waitFor(async () => (await owned(e1)) + (await owned(e2)) === 3 && (await owned(e1)) > 0 && (await owned(e2)) > 0, 90_000, () => 'both engines to own partitions');
+      for (const e of [e1, e2]) await waitFor(async () => (await e.json('/readyz').catch(() => null))?.status === 'ready', 60_000, () => 'both engines ready');
 
       const t0 = Date.now();
       e1.proc.kill('SIGTERM');
       const exit = await e1.exited;
       expect(exit).toEqual({ code: 0, signal: null });
       expect(Date.now() - t0).toBeLessThan(25_000);
-      const log = e1.log.join('');
-      expect(log).toMatch(/shutdown phase stop_engine: done/);
-      expect(log).toMatch(/shutdown phase release_lock: done/);
-      await waitFor(async () => (await e2.json('/debug/stats')).is_leader === true, 15_000, () => 'the standby to take the lock');
-      await waitFor(async () => (await e2.json('/readyz').catch(() => null))?.status === 'ready', 30_000, () => 'the new leader to be ready');
+      expect(e1.log.join('')).toMatch(/shutdown phase stop_engine: done/);
+      await waitFor(async () => (await owned(e2)) === 3, 60_000, () => 'the survivor to own all 3 partitions');
+      expect((await e2.json('/debug/stats')).is_leader).toBe(true); // deprecated field, kept until the close-out
+      await waitFor(async () => (await e2.json('/readyz').catch(() => null))?.status === 'ready', 30_000, () => 'the survivor to be ready');
     } finally {
       await lane.cleanup();
     }

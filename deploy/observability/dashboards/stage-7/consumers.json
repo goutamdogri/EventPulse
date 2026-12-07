@@ -364,8 +364,8 @@
     },
     {
       "type": "timeseries",
-      "title": "Consumer replicas (KEDA)",
-      "description": "[no data until: step-6b] Filled by step 6b (KEDA on Kafka lag).",
+      "title": "Consumer replicas and the lag KEDA reads",
+      "description": "[no data until: k8s] KEDA on Kafka lag (step 6b); the detail is on the Autoscaling dashboard.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -390,8 +390,17 @@
             "uid": "prometheus"
           },
           "refId": "A",
+          "expr": "sum by (deployment) (kube_deployment_status_replicas_ready{namespace=\"ep-app\"})",
+          "legendFormat": "replicas {{deployment}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
           "expr": "sum by (scaledObject) (keda_scaler_metrics_value)",
-          "legendFormat": "{{scaledObject}}"
+          "legendFormat": "lag {{scaledObject}}"
         }
       ],
       "options": {
@@ -408,7 +417,7 @@
         }
       },
       "ep": {
-        "expect": "step-6b"
+        "expect": "k8s"
       }
     }
   ]

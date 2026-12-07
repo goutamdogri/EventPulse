@@ -1,0 +1,3 @@
+# local: the RAM budget (docs/design/deployment.md) leaves room for 4 ingest pods at most
+autoscaling:
+  hpa: { minReplicas: 2, maxReplicas: 4 }

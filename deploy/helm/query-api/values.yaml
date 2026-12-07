@@ -25,9 +25,11 @@ secretEnv:
   PROBE_API_KEY:
     secret: ep-app
     key: PROBE_API_KEY
+# cpu: an idle pod uses ~30m on k3d (2026-12-07): with 50m the 70% target sat at the idle level and the HPA stayed at
+# max. 100m puts idle at ~30%. Not calibrated under query load (step 6a calibrated ingest only).
 resources:
   requests:
-    cpu: 50m
+    cpu: 100m
     memory: 160Mi
   limits:
     memory: 320Mi
@@ -37,3 +39,10 @@ networkPolicy:
   fromEnvoy: true
   to:
   - ingest-api
+# Step 6a (S7-F4): HPA on CPU; reads are bursty, the 5-minute scale-down window keeps it from flapping
+autoscaling:
+  hpa:
+    enabled: true
+    minReplicas: 1
+    maxReplicas: 3
+    targetCPUUtilization: 70

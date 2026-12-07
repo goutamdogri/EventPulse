@@ -29,8 +29,27 @@ resources:
     memory: 512Mi
 consumer:
   partitions: 6
-# Step 6b splits the roles into Deployments that scale on their own lag (one process runs all three until then):
-# roles:
-#   raw:  { env: { SINK_ROLES: raw } }
-#   agg:  { env: { SINK_ROLES: agg } }
-#   late: { env: { SINK_ROLES: late } }
+# Step 6b (S7-F4): one Deployment per role (one image, SINK_ROLES), each its own consumer group and its own
+# ScaledObject on that group's lag, bounded by its topic's partitions (kafka.topics, render-time guard). lagThreshold =
+# the lag one pod clears in ~20 s, the time new pods take to arrive (KEDA's 15 s poll + start): a smaller backlog is
+# gone before they help. raw: one pod drained 4 460 events/s on k3d (make autoscaling-keda, 2026-12-07) -> 90 000.
+# agg / late: not measured (their lag is a small share of raw's), kept as starting values.
+autoscaling:
+  keda:
+    enabled: true
+roles:
+  raw:
+    env: { SINK_ROLES: raw }
+    keda: { topic: events.raw, consumerGroup: sink-clickhouse, lagThreshold: 90000 }
+  agg:
+    env: { SINK_ROLES: agg }
+    resources:
+      requests: { cpu: 50m, memory: 192Mi }
+      limits: { memory: 384Mi }
+    keda: { topic: aggregates.out, consumerGroup: sink-clickhouse-agg, lagThreshold: 3000 }
+  late:
+    env: { SINK_ROLES: late }
+    resources:
+      requests: { cpu: 25m, memory: 160Mi }
+      limits: { memory: 320Mi }
+    keda: { topic: events.late, consumerGroup: sink-clickhouse-late, lagThreshold: 3000 }

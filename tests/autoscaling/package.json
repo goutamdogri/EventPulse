@@ -1,0 +1,17 @@
+{
+  "name": "@eventpulse/autoscaling-tests",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 7 steps 6a-6c (S7-F4): HPA on the APIs and KEDA on Kafka lag, against the local k3d cluster (make k8s-up): scale-up time, scale-down without flapping, zero failed requests while scaling, lag injection, the audit through scaling.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "test:int": "vitest run --config ./vitest.config.int.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

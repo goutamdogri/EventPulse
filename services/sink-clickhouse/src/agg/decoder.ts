@@ -3,6 +3,7 @@
 // so the sink never adds anything up: duplicates, out-of-order versions and replays are absorbed by the table.
 // A record whose window has no table here, or that is not Avro, is dead-lettered.
 
+import { AGG_KIND_WATERMARK } from '@eventpulse/kafka-config';
 import { assertIdentifier, chDateTime64 } from '@eventpulse/clickhouse';
 import { classifyParseCode } from '@eventpulse/retry';
 import { AvroDecodeError, IncompatibleWriterError, NotAvroError, UnknownSchemaIdError } from '@eventpulse/schema';
@@ -112,6 +113,7 @@ export function aggDecoder(serde: Pick<RecordSerde<AggregateRecordV1>, 'prefetch
         if (!(e instanceof UnknownSchemaIdError || e instanceof IncompatibleWriterError || e instanceof NotAvroError || e instanceof AvroDecodeError)) throw e;
         return letter(m, avroErrorCode(e), (e as Error).message);
       }
+      if (rec.kind === AGG_KIND_WATERMARK) return { ok: false, skip: true }; // the processor's punctuation: no row
       const table = tables[rec.window];
       if (!table) return letter(m, 'unknown_window', `window "${rec.window}" has no Path B table (AGG_TABLES: ${Object.keys(tables).join(', ')})`, { tenantId: rec.tenant_id });
       const row = toAggRow(rec);

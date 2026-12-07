@@ -1,5 +1,5 @@
 import { SUBJECT_AGGREGATES_OUT } from '@eventpulse/schema';
-import { aggregateSerde, toMessage } from './emit.js';
+import { aggregateSerde, toMessage, watermarkMessage } from './emit.js';
 
 describe('aggregate message', () => {
   it('maps a built record to the aggregates.out field names, null min / max kept', () => {
@@ -34,6 +34,14 @@ describe('aggregates.out-value Avro contract', () => {
     cnt: 3, valueCnt: 2, sum: 1.5, min: -2, max: 3.5, maxReceivedAt: 1764288001000, contributions: 3, version: 7, isFinal: true, kind: 'late_update' as const, watermarkMs: null, dirtySince: 0,
   };
 
+  it('a watermark punctuation record is a valid aggregates.out-value (empty fields, kind watermark)', async () => {
+    const m = watermarkMessage(1764288060000, 'p1', 99);
+    const buf = serde.encode(m);
+    await serde.prefetch([buf]);
+    expect(serde.decode(buf)).toEqual(m);
+    expect(m).toMatchObject({ kind: 'watermark', tenant_id: '', window: '', watermark_ms: 1764288060000, processor_id: 'p1' });
+  });
+
   it('round trips every field (nullable min / max / watermark included)', async () => {
     for (const r of [base, { ...base, min: null, max: null, maxReceivedAt: null, kind: 'early' as const, isFinal: false, version: 6 }]) {
       const m = toMessage(r, 'p1', 99);
@@ -45,5 +53,21 @@ describe('aggregates.out-value Avro contract', () => {
 
   it('rejects a value that does not fit the contract', () => {
     expect(() => serde.encode({ ...toMessage(base, 'p1', 1), cnt: 'x' } as any)).toThrow(/does not fit/);
+  });
+});
+
+describe('placement on aggregates.out (step 6c)', () => {
+  it('tenant: an explicit partition = Kafka\'s murmur2 of the tenant, the same for every window of the tenant, plus the header', async () => {
+    const { tenantPartition } = await import('@eventpulse/kafka-config');
+    const { placement } = await import('./emit.js');
+    const a = placement({ tenantId: 'acme' }, 'tenant', 6);
+    expect(a.partition).toBe(tenantPartition('acme', 6));
+    expect(a.headers).toEqual({ 'ep-agg-partitioning': 'tenant' });
+    const ps = new Set(['acme', 'acme', 'acme'].map((t) => placement({ tenantId: t }, 'tenant', 6).partition));
+    expect(ps.size).toBe(1);
+  });
+  it('key: no explicit partition (the client hashes the window key), no header', async () => {
+    const { placement } = await import('./emit.js');
+    expect(placement({ tenantId: 'acme' }, 'key', 6)).toEqual({ headers: {} });
   });
 });
