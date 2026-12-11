@@ -7,7 +7,8 @@ Each section is filled by the build step that implements it ([plan](plans/stage-
 close-out step checks this document against the package.*
 
 Status: **step 2**. Endpoints, authentication, limits, close codes, and the data frames (`snapshot` then `update`,
-over WebSocket and SSE from one core). Throttling (step 3), backpressure (4) and sequencing / resume (5) come next.
+over WebSocket and SSE from one core), throttling and per-key conflation (§7). Backpressure (4) and sequencing /
+resume (5) come next.
 
 ## 1. Endpoints
 
@@ -128,7 +129,7 @@ strictly by `parseClientFrame`: an unknown type or field, or a wrong value type,
 oldest first, types in name order.
 
 ```json
-{ "type": "snapshot", "sub": "s1", "seq": 1, "window": "1m", "metric": "count", "truncated": false,
+{ "type": "snapshot", "sub": "s1", "seq": 1, "window": "1m", "metric": "count", "rate_hz": 4, "truncated": false,
   "data": [ { "key": "order.created|1765447200000", "t": "order.created", "ws": 1765447200000, "v": 42, "f": true } ] }
 ```
 
@@ -180,7 +181,7 @@ server ends the stream (EventSource has no close code).
 | `metric` | `count`, `value_count`, `sum`, `avg`, `min`, `max` |
 | `window` | one of the gateway's window specs (`GW_WINDOWS`: `1m`, `5m_s1m`, `1h`) |
 | `types` | 1-50 distinct event types, each 1-100 characters (`"*"` in step 7) |
-| `max_hz` | optional, > 0; clamped to the server's `max_hz` (step 3) |
+| `max_hz` | optional, > 0: the most update frames per second this subscription wants. Clamped to `[0.2, hello.max_hz]`; the result is `rate_hz` in the snapshot (§7) |
 
 The answer is the subscription's `snapshot` (or an `error` naming the subscription).
 
@@ -197,7 +198,8 @@ The answer is the subscription's `snapshot` (or an `error` naming the subscripti
   `GET /v1/aggregates?source=processor` for the same window (tested end to end).
 - Replayed, duplicated or reordered partials never move a value backwards (a partial is replaced only by a higher
   version).
-- In step 2 every change is one update (no throttling yet); step 3 caps the rate per subscription and conflates per key.
+- Updates are throttled and conflated per key (§7): an update carries the **latest** value of every cell that changed
+  since the previous update, not every intermediate value.
 - A gateway answers subscriptions only after its start replay (readiness `warmup`), so a snapshot is never half built.
 
 ### 4.4 SSE mapping
@@ -237,7 +239,32 @@ The client action per close code is one function, `closeAction(code)`, in the pa
 
 ## 7. Throttling and conflation
 
-*(step 3)*
+**Rate.** A subscription gets at most `rate_hz` update frames per second. `rate_hz` is in its `snapshot`: the
+client's `max_hz` clamped to `[0.2, hello.max_hz]`, or `hello.max_hz` (default **4**) without one. A request above the
+server maximum is not an error; the snapshot says what was granted. `rate_hz: 0` means an unthrottled gateway (dev
+and experiments only; refused in production): one update per change.
+
+**Conflation.** Between two frames the gateway keeps, per cell key, only the newest value. A window that changed 50
+times in 250 ms is sent once, with its value at the moment the frame is built. Cells never go backwards: a cell is
+only ever replaced by a higher version. Keys that fall out of retention in the meantime are in `remove`; a key that
+comes back before the frame is sent is only in `data`.
+
+**Guarantee (frontend hand-off).** At most `rate_hz` update frames per subscription per second, each carrying the
+latest state of every key changed since the previous frame; nothing is lost: once changes stop, the next frame (at
+most `1 / rate_hz` s later) brings every key to the gateway's current state. Frames are spread over the period (each
+subscription group has a random phase), so a page with many subscriptions does not get them all on the same tick.
+
+**Why this is right for a dashboard and wrong for an audit log.** A chart shows the current value of each window;
+the 49 intermediate values of a busy window would be drawn and immediately overdrawn, costing bytes, parse time and
+render frames for nothing a person can see. An audit log needs every transition, and conflation would silently drop
+them. That is why the alerts channel (step 7) conflates per **alert** (the latest state of each alert, never merged
+with another alert), and why history (every transition, every window) comes from the Query API, not from the stream.
+
+**Sharing.** Subscriptions of one tenant with the same window spec, metric, set of types and rate share their pending
+changes and get the same frames (each with its own `seq`). This is invisible to clients, except that two such
+subscriptions always receive identical data.
+
+See [ADR 0029](adr/0029-throttle-rate-and-conflation.md) for the 4 Hz default and the scheduler design.
 
 ## 8. Backpressure
 

@@ -98,6 +98,11 @@ export class AggregatesSource {
     // The client emits partition.eof synchronously while walking a batch, BEFORE the consume callback gets the
     // batch's messages. Handling it right away would mark a partition warm (readiness true) while its last records are
     // still unapplied: a client could get a partial snapshot. Queue it; run() applies it after the batch.
+    // consume(n) would otherwise wait up to its timeout (1 s by default) for n records: at a moderate input rate live
+    // changes would reach clients in bursts, up to a second late (found by the step 3 throttle test). Wait only for
+    // the first record, then take what is there.
+    this.consumer.setDefaultIsTimeoutOnlyForFirstMessage(true);
+    this.consumer.setDefaultConsumeTimeout(250);
     this.consumer.on('partition.eof', (e: { partition: number; offset: number }) => this.pendingEof.push({ partition: e.partition, offset: Number(e.offset) }));
     await call((cb) => this.consumer.connect({ timeout: k.connectionTimeoutMs * 3 }, cb));
     const md: any = await call((cb) => this.consumer.getMetadata({ topic: this.o.topic, timeout: k.requestTimeoutMs }, cb));

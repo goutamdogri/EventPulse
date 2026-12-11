@@ -90,6 +90,8 @@ export interface SnapshotFrame {
   seq: number;
   window: string;
   metric: Metric;
+  /** Update frames per second at most for this subscription: max_hz clamped to [0.2, hello.max_hz]; 0 = every change. */
+  rate_hz: number;
   data: WireCell[];
   /** The tenant has more types than the gateway keeps for this window spec (GW_MAX_TYPES_PER_TENANT). */
   truncated: boolean;

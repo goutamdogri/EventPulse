@@ -409,7 +409,12 @@ describe('data path in-process (step 2)', () => {
     });
     req.end();
     while (!events.some((e) => e.event === 'snapshot')) await new Promise((r) => setTimeout(r, 10));
-    for (const r of script.slice(1)) gw.store.apply(r as any);
+    // Step 3: frames are throttled (4/s); one record per period gives one frame each. Both subscriptions are in the
+    // same group (same tenant, spec, metric, types, rate), so they get the very same frames.
+    for (const r of script.slice(1)) {
+      gw.store.apply(r as any);
+      await new Promise((r) => setTimeout(r, 300));
+    }
     await pingPong(ws, 99);
     await new Promise((r) => setTimeout(r, 100));
     req.destroy();

@@ -6,7 +6,8 @@ Streams throttled, conflated tenant aggregates and alerts to browsers over WebSo
 [docs/realtime-protocol.md](../../docs/realtime-protocol.md).
 
 Status: **step 2** (lifecycle, config, metrics, image; tickets, handshake, limits, revocation; the data path:
-aggregates.out -> state -> snapshot and updates over WS and SSE). Each later step adds a section below.
+aggregates.out -> state -> snapshot and updates over WS and SSE; throttling and per-key conflation). Each later
+step adds a section below.
 
 ## Run
 
@@ -17,7 +18,7 @@ cp .env.example .env      # every variable is documented in src/config.ts
 make gw-up                # :8120 in the background (make up starts it too; GW=0 skips it); make gw-down
 make gw-stats             # /debug/stats
 make realtime-test        # unit tests (protocol, ticket, gateway, test helpers)
-make realtime-int-test    # against make up: tickets, handshake checks, limits, revocation, data path (own topic + process)
+make realtime-int-test    # against make up: tickets, handshake checks, limits, revocation, data path, throttling (own topics + processes)
 make realtime-e2e         # against make up: ingest -> processor -> gateway -> WS, and consistency with the Query API
 ```
 
@@ -56,7 +57,7 @@ Dependencies: the main Redis (`REDIS_*`, single use) and Kafka + the schema regi
 aggregates.out (every partition, manual assign, no group)          src/source/aggregates.ts
    -> SeriesStore: (tenant, spec) -> type -> ring of cells          src/state/series-store.ts
    -> SubscriptionIndex: (tenant, spec) -> subscriptions            src/core/subscriptions.ts
-   -> Scheduler (ImmediateScheduler now; throttled in step 3)
+   -> GroupScheduler: groups, dirty maps, timing wheel             src/core/scheduler.ts
    -> Session.send -> Transport (ws.ts | sse.ts)
 ```
 
@@ -72,6 +73,20 @@ aggregates.out (every partition, manual assign, no group)          src/source/ag
   to the high watermark of the start; `/readyz` stays 503 (`warmup: false`) until then. Measured locally on the dev
   stack: about 1,000 records in 0.6 s (the topic is `compact,delete`, so the replay is bounded by the distinct window
   keys inside the horizon, not by traffic). Step 9 measures it at load.
+
+## Throttling and conflation (step 3)
+
+- **Rate.** At most `GW_RATE_HZ` (4) update frames per second per subscription; a client asks for less with `max_hz`
+  (0.2 minimum), and the snapshot reports the granted `rate_hz`. `GW_RATE_HZ=0` sends every change (dev only).
+- **Groups.** Subscriptions with the same (tenant, spec, metric, types, rate) share a group: one dirty map
+  (latest value per cell key) and one schedule. Members get the same frame, each with its own `seq`.
+- **Wheel.** One timer (`GW_TICK_MS`, 25 ms). Only dirty groups are scheduled, on a random phase per group, so frames
+  are spread over the period. A late tick never makes a group send twice.
+- **Watch.** `ep_gw:conflation_ratio:rate1m` (changes in / cells sent; 1 = nothing merged), `ep_gw_tick_seconds` and
+  `ep_gw_tick_overruns_total` (the wheel keeps up), `ep_gw_sub_send_interval_seconds` (effective rates),
+  `ep_gw_sub_groups`. `/debug/stats` shows `state.groups` and `state.rate_hz`.
+- **Measured** (`make realtime-int-test`, throttle suite): 2,000 records/s for 10 s over 40 cells: 40 frames per 4 Hz
+  subscriber, 11 at 1 Hz, conflation ratio 6.6, no tick overruns. Design and trade-offs: [ADR 0029](../../docs/adr/0029-throttle-rate-and-conflation.md).
 
 ### State and memory
 

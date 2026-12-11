@@ -498,13 +498,38 @@ What was built, and where it differs from the plan above:
 
 ### 3.8 Implementation notes
 
-*(fill in while building)*
+What was built, and where it differs from the plan above:
+
+- **Where things live.** `src/core/scheduler.ts` (`GroupScheduler`, `Group`, `groupKey`, `effectiveRate`, `toWire`);
+  `SubscriptionIndex` (`src/core/subscriptions.ts`) now keeps sessions and snapshots and hands routing to the
+  scheduler. The step 2 `Scheduler` interface and `ImmediateScheduler` are gone: rate 0 is a group mode
+  ("flush on every change"), so both paths share one code path.
+- **Routing moved into the scheduler:** `(tenant, spec) -> groups`, not subscriptions, so a change is written once
+  per group however many members it has. The canonical key has no `top` yet (step 7 adds it).
+- **Only dirty groups are scheduled.** Instead of every group having a `nextDueAt` checked on every tick, a group
+  enters the wheel (`Map<tickNumber, Set<Group>>`) when it becomes dirty, at the first slot of its phase grid not
+  before now and after its last slot. Idle groups cost nothing per tick.
+- **Removes and data share a frame.** Step 2 sent an eviction as its own update before the new window; now both go in
+  one frame (`remove` and `data`), and a key that comes back before the frame is only in `data`.
+- **max_hz below 0.2** is clamped up rather than refused (the snapshot says what was granted). `GW_RATE_HZ` between
+  0 and 0.2 is a config error.
+- **Extra metric:** `ep_gw_sub_groups` (gauge, set on scrape).
+- **Bug found in the step 2 source:** `consume(500)` waited up to 1 s to fill its batch, so live records came in
+  bursts and a 4 Hz subscriber got 23 to 39 frames in 10 s instead of 40. Fixed with
+  `setDefaultIsTimeoutOnlyForFirstMessage(true)` and a 250 ms consume timeout. The throttle test now also has a lower
+  bound (>= 3 x seconds frames) so this cannot come back silently.
+- **Tests changed with the semantics:** the step 2 WS = SSE tests (in-process and real Kafka) now space their records
+  by one period and compare whatever frames came, instead of expecting one frame per record.
+- **Measured** (integration, dev stack): 2,000 records/s for 10 s: 40 frames per 4 Hz subscriber, 11 at 1 Hz,
+  conflation ratio 6.6; tick time about 4 µs on average, no overruns.
+- **Not related to this step:** twice during step 2 and 3 testing a service started by `make up` (the processor, then
+  sink-clickhouse) exited without any log line or kernel OOM entry; restarting it fixed the run. Not yet explained.
 
 ### Done when
 
-- [ ] Throttled, conflating scheduler replaces the immediate one; default 4/s, configurable, clamped.
-- [ ] Bounded frame rate proven at a high input rate; conflation ratio exported.
-- [ ] ADR 0029 written.
+- [x] Throttled, conflating scheduler replaces the immediate one; default 4/s, configurable, clamped.
+- [x] Bounded frame rate proven at a high input rate; conflation ratio exported (`ep_gw:conflation_ratio:rate1m`, promtool-tested).
+- [x] ADR 0029 written.
 
 ---
 

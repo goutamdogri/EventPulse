@@ -80,6 +80,14 @@ export class GatewayMetrics {
   readonly bytesOut: Counter<'transport'>;
   readonly snapshotCells: Histogram;
   readonly snapshotSeconds: Histogram;
+  readonly updatesIn: Counter;
+  readonly cellsSent: Counter;
+  readonly updatesSent: Counter;
+  readonly conflated: Counter;
+  readonly tickSeconds: Histogram;
+  readonly tickOverruns: Counter;
+  readonly subSendInterval: Histogram;
+  readonly groups: Gauge;
   readonly eventLoopDelay: Gauge<'quantile'>;
   readonly tenants: TenantLabels;
 
@@ -113,6 +121,16 @@ export class GatewayMetrics {
     this.bytesOut = new Counter({ name: 'ep_gw_bytes_out_total', help: 'Bytes of frames sent to clients by transport.', labelNames: ['transport'], registers });
     this.snapshotCells = new Histogram({ name: 'ep_gw_snapshot_cells', help: 'Cells per snapshot.', buckets: [0, 1, 10, 60, 120, 300, 600, 1500, 3000], registers });
     this.snapshotSeconds = new Histogram({ name: 'ep_gw_snapshot_seconds', help: 'Time to build and send one snapshot.', buckets: [0.0001, 0.0005, 0.001, 0.005, 0.01, 0.05, 0.1], registers });
+    // Step 3: throttling and conflation. Conflation ratio = rate(updates_in) / rate(cells_sent) (recording rule
+    // ep_gw:conflation_ratio:rate1m); above 1 means changes were merged before they were sent.
+    this.updatesIn = new Counter({ name: 'ep_gw_updates_in_total', help: 'Cell changes routed to subscription groups (one per matching group).', registers });
+    this.cellsSent = new Counter({ name: 'ep_gw_cells_sent_total', help: 'Cells sent in update frames (per member).', registers });
+    this.updatesSent = new Counter({ name: 'ep_gw_updates_sent_total', help: 'Update frames handed to subscriptions.', registers });
+    this.conflated = new Counter({ name: 'ep_gw_conflated_total', help: 'Dirty cells overwritten by a newer change before they were sent (per group).', registers });
+    this.tickSeconds = new Histogram({ name: 'ep_gw_tick_seconds', help: 'Time of one scheduler tick (flushing every due group).', buckets: [0.0001, 0.0005, 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25], registers });
+    this.tickOverruns = new Counter({ name: 'ep_gw_tick_overruns_total', help: 'Scheduler ticks that took longer than GW_TICK_MS.', registers });
+    this.subSendInterval = new Histogram({ name: 'ep_gw_sub_send_interval_seconds', help: 'Time between two update frames of one subscription (its effective rate).', buckets: [0.01, 0.05, 0.1, 0.2, 0.25, 0.3, 0.5, 1, 2, 5, 10], registers });
+    this.groups = new Gauge({ name: 'ep_gw_sub_groups', help: 'Subscription groups (subscriptions sharing tenant, spec, metric, types and rate).', registers });
     const loop = monitorEventLoopDelay({ resolution: 10 });
     loop.enable();
     this.eventLoopDelay = new Gauge({

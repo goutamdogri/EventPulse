@@ -36,7 +36,7 @@ describe('SubscriptionIndex', () => {
     const { s, out } = session('acme');
     index.subscribe(s, sub('s1', { types: ['b', 'a', 'missing'] }));
     expect(out[0]).toEqual({
-      type: 'snapshot', sub: 's1', seq: 1, window: '1m', metric: 'count', truncated: false,
+      type: 'snapshot', sub: 's1', seq: 1, window: '1m', metric: 'count', rate_hz: 0, truncated: false,
       data: [
         { key: `a|${T0}`, t: 'a', ws: T0, v: 1, f: true },
         { key: `a|${T0 + M}`, t: 'a', ws: T0 + M, v: 2, f: false },
@@ -64,16 +64,15 @@ describe('SubscriptionIndex', () => {
     expect(b.out.filter((f) => f.type === 'update')).toEqual([]);
   });
 
-  it('evictions go out as remove keys, before the new window', () => {
+  it('evictions go out as remove keys, in the frame of the new window', () => {
     const { store, index } = setup();
     const a = session('acme');
     store.apply(rec({ window_start: T0 }));
     index.subscribe(a.s, sub('s1'));
     store.apply(rec({ window_start: T0 + 3 * M, window_end: T0 + 4 * M }));
     const ups = a.out.filter((f) => f.type === 'update');
-    expect(ups[0]).toEqual({ type: 'update', sub: 's1', seq: 2, data: [], remove: [`a|${T0}`] });
-    expect(ups[1]).toMatchObject({ seq: 3, data: [{ ws: T0 + 3 * M }] });
-    expect(ups[1].remove).toBeUndefined();
+    expect(ups).toHaveLength(1);
+    expect(ups[0]).toMatchObject({ type: 'update', sub: 's1', seq: 2, data: [{ ws: T0 + 3 * M }], remove: [`a|${T0}`] });
   });
 
   it('the metric projection is per subscription', () => {

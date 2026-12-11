@@ -2,4 +2,11 @@
 # Filled step by step (docs/plans/stage-9-server-build-plan.md): conflation ratio (3), backpressure (4), pipeline
 # status (6), edge and fan-out (8), budget (9).
 # Check: make prom-rules-check (syntax), make prom-rules-test (promtool unit tests in ../tests/).
-groups: []
+groups:
+  # Step 3 (S9-F2): conflation ratio = cell changes routed to subscription groups / cells sent. 1 = every change was
+  # sent; 10 = nine of ten changes were overwritten by a newer one of the same window before the next frame. Per
+  # instance; the fleet view is sum(rate(...)) / sum(rate(...)).
+  - name: realtime-gateway-throttling
+    rules:
+      - record: ep_gw:conflation_ratio:rate1m
+        expr: sum by (instance) (rate(ep_gw_updates_in_total[1m])) / sum by (instance) (rate(ep_gw_cells_sent_total[1m]))

@@ -23,7 +23,11 @@
 //   CORS_ORIGINS             browser origins allowed to connect (http://localhost:5173,http://localhost:8080). A
 //                            request without Origin (non-browser client) is allowed; "*" allows any (dev only)
 //   GW_WINDOWS               window specs a subscription may name (1m,5m_s1m,1h)
-//   GW_RATE_HZ               server maximum updates per second per subscription, sent in hello (4; step 3 uses it)
+//   GW_RATE_HZ               server maximum update frames per second per subscription, sent in hello (4). A client
+//                            asks for less with max_hz (clamped to [0.2, GW_RATE_HZ]). 0 = no throttle: every
+//                            change sent at once (dev / experiment U1 only, refused with NODE_ENV=production)
+//   GW_TICK_MS               scheduler tick (25): due groups are flushed on the next tick, so frames are up to one
+//                            tick late and spread over the period (1 to 1000)
 //   GW_HEARTBEAT_MS          WS ping / SSE comment interval; no pong for 2x -> the connection is dead (15000)
 //   GW_MAX_SESSION_AGE_MS    a session is closed with 4012 reauth after this (3600000)
 //   GW_MAX_CONNECTIONS       per node (5000): beyond it the handshake is 503 node_full
@@ -90,6 +94,7 @@ export interface GatewayConfig {
   windowSpecs: WindowConfig[];
   source: { topic: string; horizonMs: number; batch: number; maxTypesPerTenant: number };
   rateHz: number;
+  tickMs: number;
   heartbeatMs: number;
   maxSessionAgeMs: number;
   limits: {
@@ -143,6 +148,10 @@ export function loadConfig(env: Env = process.env): GatewayConfig {
   if (maxClientFrameBytes > MAX_CLIENT_FRAME_BYTES) throw new Error(`GW_MAX_CLIENT_FRAME_BYTES must be <= ${MAX_CLIENT_FRAME_BYTES} (the protocol limit), got ${maxClientFrameBytes}`);
   const rateHz = envNum(env, 'GW_RATE_HZ', DEFAULT_RATE_HZ);
   if (!(rateHz >= 0)) throw new Error(`GW_RATE_HZ must be >= 0, got ${rateHz}`);
+  if (rateHz > 0 && rateHz < 0.2) throw new Error(`GW_RATE_HZ must be 0 (no throttle) or >= 0.2, got ${rateHz}`);
+  if (rateHz === 0 && production) throw new Error('GW_RATE_HZ=0 (no throttle) is a dev-only knob (experiment U1), refused with NODE_ENV=production');
+  const tickMs = envInt(env, 'GW_TICK_MS', 25, 1);
+  if (tickMs > 1000) throw new Error(`GW_TICK_MS must be <= 1000, got ${tickMs}`);
 
   return {
     port,
@@ -162,6 +171,7 @@ export function loadConfig(env: Env = process.env): GatewayConfig {
       maxTypesPerTenant: envInt(env, 'GW_MAX_TYPES_PER_TENANT', 200, 1),
     },
     rateHz,
+    tickMs,
     heartbeatMs: envInt(env, 'GW_HEARTBEAT_MS', DEFAULT_HEARTBEAT_MS, 100),
     maxSessionAgeMs: envInt(env, 'GW_MAX_SESSION_AGE_MS', 3_600_000, 1_000),
     limits: {

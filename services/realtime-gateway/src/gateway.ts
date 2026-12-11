@@ -89,7 +89,25 @@ export class Gateway {
     this.sessions = new SessionRegistry(this.metrics);
     this.handshake = new Handshake(cfg, this.replay, this.sessions, () => this.draining, this.now);
     this.store = new SeriesStore(cfg.windowSpecs, cfg.source.maxTypesPerTenant, this.now);
-    this.index = new SubscriptionIndex(this.store, null, {
+    const m = this.metrics;
+    this.index = new SubscriptionIndex(this.store, {
+      rateHz: cfg.rateHz,
+      tickMs: cfg.tickMs,
+      now: this.now,
+      hooks: {
+        onIn: () => m.updatesIn.inc(),
+        onConflated: () => m.conflated.inc(),
+        onSent: (cells, since) => {
+          m.updatesSent.inc();
+          m.cellsSent.inc(cells);
+          if (since !== null) m.subSendInterval.observe(since / 1000);
+        },
+        onTick: (ms, overrun) => {
+          m.tickSeconds.observe(ms / 1000);
+          if (overrun) m.tickOverruns.inc();
+        },
+      },
+    }, {
       onSnapshot: (x) => {
         this.metrics.snapshotCells.observe(x.cells);
         this.metrics.snapshotSeconds.observe(x.ms / 1000);
@@ -129,6 +147,7 @@ export class Gateway {
         this.log.info('listening', { port, pid: process.pid, boot: this.boot });
         this.sweepTimer = setInterval(() => this.sweep(), Math.min(this.cfg.heartbeatMs, 1_000));
         this.sweepTimer.unref();
+        this.index.start();
         resolve(port);
       });
     });
@@ -160,6 +179,7 @@ export class Gateway {
     this.metrics.ready.set(0);
     this.log.info('draining', { signal, timeout_ms: this.cfg.shutdownTimeoutMs, sessions: this.sessions.size });
     if (this.sweepTimer) clearInterval(this.sweepTimer);
+    this.index.stop();
     const sourceStopped = this.source?.stop().catch((e) => this.log.warn('source stop failed', { error: (e as Error).message }));
     // Step 1: close the sessions now (1001 going away); step 8 replaces this with goaway + spread-out closes.
     for (const s of [...this.sessions.all()]) this.closeSession(s, CloseCode.GOING_AWAY, 'server shutting down');
@@ -335,6 +355,7 @@ export class Gateway {
         return json(res, r.ready ? 200 : 503, { status: r.ready ? 'ready' : 'not_ready', ...r });
       }
       case '/metrics':
+        this.metrics.groups.set(this.index.scheduler.groupCount);
         res.writeHead(200, { 'content-type': this.metrics.registry.contentType });
         res.end(await this.metrics.registry.metrics());
         return;
@@ -347,7 +368,7 @@ export class Gateway {
           uptime_s: Math.round((Date.now() - this.startedAt) / 1000),
           readiness: await this.readiness.evaluate(),
           sessions: this.sessions.stats(),
-          state: { cells: this.store.cells, tenants: this.store.tenantCount, approx_bytes: this.store.approxBytes(), subscriptions: this.index.size },
+          state: { cells: this.store.cells, tenants: this.store.tenantCount, approx_bytes: this.store.approxBytes(), subscriptions: this.index.size, groups: this.index.scheduler.groupCount, rate_hz: this.cfg.rateHz },
           source: this.source?.stats() ?? null,
           handshake: this.handshake.stats(),
           memory: { rss: mem.rss, heap_used: mem.heapUsed, heap_total: mem.heapTotal, external: mem.external },

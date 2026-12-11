@@ -1,0 +1,18 @@
+# promtool unit tests for rules/stage-9.yml (make prom-rules-test).
+rule_files:
+  - ../rules/stage-9.yml
+evaluation_interval: 15s
+tests:
+  # Step 3: 2,000 changes/s routed, 8 cells/s sent: conflation ratio 250.
+  - interval: 15s
+    input_series:
+      - series: 'ep_gw_updates_in_total{instance="gw-1"}'
+        values: '0+30000x10'
+      - series: 'ep_gw_cells_sent_total{instance="gw-1"}'
+        values: '0+120x10'
+    promql_expr_test:
+      - expr: ep_gw:conflation_ratio:rate1m
+        eval_time: 2m
+        exp_samples:
+          - labels: 'ep_gw:conflation_ratio:rate1m{instance="gw-1"}'
+            value: 250

@@ -118,6 +118,15 @@ describe('realtime-gateway config', () => {
     }
   });
 
+  it('step 3 variables: rate and tick', () => {
+    expect(loadConfig(K)).toMatchObject({ rateHz: 4, tickMs: 25 });
+    expect(loadConfig({ ...K, GW_RATE_HZ: '0.5', GW_TICK_MS: '10' })).toMatchObject({ rateHz: 0.5, tickMs: 10 });
+    expect(loadConfig({ ...K, GW_RATE_HZ: '0' }).rateHz).toBe(0);
+    expect(() => loadConfig({ ...K, GW_RATE_HZ: '0.1' })).toThrow(/0 \(no throttle\) or >= 0.2/);
+    expect(() => loadConfig({ ...K, GW_RATE_HZ: '0', NODE_ENV: 'production' })).toThrow(/dev-only knob \(experiment U1\)/);
+    expect(() => loadConfig({ ...K, GW_TICK_MS: '5000' })).toThrow(/GW_TICK_MS must be <= 1000/);
+  });
+
   it('dev-only knobs are accepted outside production', () => {
     expect(loadConfig({ ...K, TICKET_SINGLE_USE: 'false', CORS_ORIGINS: '*' })).toMatchObject({ tickets: { singleUse: false }, corsOrigins: ['*'] });
   });

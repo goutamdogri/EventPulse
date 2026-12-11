@@ -107,16 +107,24 @@ describe('data path (real Kafka)', () => {
       agg({ type: 'pay.ok', cnt: 6, version: 13, is_final: true }),
       agg({ type: 'pay.fail', cnt: 1, version: 1 }), // stale
     ];
-    for (const r of script) await producer.publish([r]);
-    const expectedUpdates = 4;
-    await ws.next((f) => f.type === 'update' && f.seq === 1 + expectedUpdates);
-    await sse.next((e) => e.event === 'update' && JSON.parse(e.data).seq === 1 + expectedUpdates);
-    await sleep(300);
+    // Throttled at 4/s (step 3): how many frames the script makes depends on Kafka timing (records arriving within one
+    // period share a frame), but both subscriptions are in one group, so whatever the frames are, they are the same.
+    for (const r of script) {
+      await producer.publish([r]);
+      await sleep(400);
+    }
+    // Last change of the script: pay.ok T0 = 6 (partition 0, final) + 2 (partition 1, not final) = 8.
+    const isFinal = (f: any) => f.type === 'update' && f.data.some((d: any) => d.key === `pay.ok|${T0}` && d.v === 8);
+    await ws.next(isFinal);
+    await sse.next((e) => e.event === 'update' && isFinal(JSON.parse(e.data)));
+    await sleep(600);
     const norm = (frames: any[]) => frames.filter((f) => f.type === 'snapshot' || f.type === 'update').map(({ type, seq, data, remove, truncated }) => ({ type, seq, data, remove, truncated }));
     const viaWs = norm(ws.frames);
     const viaSse = norm(sse.events.map((e) => JSON.parse(e.data)));
-    expect(viaWs).toHaveLength(1 + expectedUpdates);
+    expect(viaWs.length).toBeGreaterThanOrEqual(2);
     expect(viaSse).toEqual(viaWs);
+    // The stale record changed nothing: pay.fail stays 1.
+    expect(viaWs.flatMap((f) => f.data).filter((d: any) => d.t === 'pay.fail').map((d: any) => d.v)).toEqual([1]);
     ws.close();
     sse.close();
   });
