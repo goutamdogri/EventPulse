@@ -1,0 +1,26 @@
+{
+  "name": "@eventpulse/realtime-tests",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 9: realtime gateway integration, security and end-to-end tests (WebSocket and SSE clients, ticket issuance, aggregates.out producer).",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "test:int": "node --env-file-if-exists=../../infra/compose/.env node_modules/vitest/vitest.mjs run --config ./vitest.config.int.ts",
+    "test:e2e": "node --env-file-if-exists=../../infra/compose/.env node_modules/vitest/vitest.mjs run --config ./vitest.config.e2e.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@eventpulse/kafka-config": "workspace:*",
+    "@eventpulse/realtime-protocol": "workspace:*",
+    "@eventpulse/schema": "workspace:*",
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "@types/ws": "^8.18.1",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

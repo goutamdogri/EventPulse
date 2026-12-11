@@ -1,0 +1,29 @@
+{
+  "name": "@eventpulse/realtime-protocol",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 9: the realtime gateway's wire protocol (frames, close codes, error codes, limits). Browser-safe: no Node APIs, shared by services/realtime-gateway and the dashboard.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

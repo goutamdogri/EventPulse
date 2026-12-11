@@ -141,13 +141,45 @@ Stage 7 will run this in Kubernetes. Everything built here must already satisfy:
 
 ### 0.5 Implementation notes
 
-*(fill in while building)*
+- **No zod.** The repo has no zod dependency; `packages/realtime-protocol` will validate frames with hand-written
+  validators (step 1) to keep it dependency-free and browser-safe. Step 0 holds the codes, limits and paths only.
+- **`realtime-ticket` in step 0:** claim types and the key-ring parser (both services validate `REALTIME_TICKET_KEYS`
+  at startup, secrets >= 32 bytes, never echoed in errors); sign/verify come in step 1.
+- **Close-code helper:** `closeAction(code)` in the protocol package maps every close code to one client action
+  (`reconnect`, `reconnect_new_ticket`, `backoff_then_reconnect`, `stop`), so the dashboard and the test clients
+  share one table.
+- **Image base:** `node:24-bookworm-slim`, not Alpine. The Kafka client ships a prebuilt librdkafka binding for glibc;
+  on musl it would compile from source. `tini` from apt, runs as `node`, about 270 MB.
+- **`pnpm deploy` and `.gitignore`:** deploy packs workspace dependencies with npm's packlist rules, and
+  `packages/kafka-config/.gitignore` (`dist/`) dropped every file except `main`: the container failed with
+  `ERR_MODULE_NOT_FOUND .../kafka-config/dist/topics.js`. Fixed by `"files": ["dist"]` in `hashring`, `kafka-config`,
+  `realtime-protocol` and `realtime-ticket` (no effect on workspace links). `--legacy` deploy (pnpm 12 otherwise wants
+  `inject-workspace-packages`). Build context filtered by `services/realtime-gateway/Dockerfile.dockerignore`, so the
+  root context needs no `.dockerignore`.
+- **Metric label `gateway`, not `instance`:** `ep_gw_build_info{instance=...}` collided with Prometheus' target label
+  and was renamed `exported_instance` on scrape; the label is `gateway` (= `GW_INSTANCE_ID`). Same rule for every later
+  `ep_gw_*` metric that needs the instance id.
+- **Shutdown in step 0:** readiness 503 at once, `server.close()` + `closeIdleConnections()`, and
+  `closeAllConnections()` when `GW_SHUTDOWN_TIMEOUT_MS` (min 1 s, default 25 s) passes; exit 0 either way. Tested with
+  a connection held busy (exits after the timeout) and through `docker stop` (tini -> SIGTERM, exit 0 in ~0.2 s).
+- **`/readyz` during drain** answers 503 with `connection: close`.
+- **Test helpers (`tests/realtime/src`):** `wsConnect` (resolves with the HTTP status when an upgrade is refused, so
+  security tests can assert 401/403/429), `sseConnect` (fetch-stream SSE client: custom headers such as `Cookie` and
+  `Last-Event-ID`, `pause()` for stalled-reader tests; parser unit-tested incl. `\r\n` split at every position),
+  `issueTicket`, `AggregateProducer` (Avro `aggregates.out-value`, processor key format). The integration config has
+  `passWithNoTests` until step 1 adds the first suite (remove it then).
+- **`make up`** builds and starts the gateway after the query API when `services/realtime-gateway/.env` exists;
+  `GW=0` skips it. `make down` stops it first.
+- **Grafana:** `infra/observability/dashboards/stage-9/generate.py` (Stage 5 helpers, like Stage 6) -> `gateway.json`,
+  imported by hand like the other stage JSONs.
+- Make targets added: `gw-up`, `gw-down`, `gw-logs`, `gw-stats`, `gw-image`, `realtime-test`, `realtime-int-test`,
+  `realtime-e2e`.
 
 ### Done when
 
-- [ ] Gateway scaffold, protocol and ticket packages, test package exist and build in the workspace.
-- [ ] `make up` starts the gateway; Prometheus scrapes it; the Stage 9 rule file loads.
-- [ ] Docker image builds and runs; SIGTERM test passes.
+- [x] Gateway scaffold, protocol and ticket packages, test package exist and build in the workspace (unit tests: protocol 5, ticket 9, gateway 16, helpers 4).
+- [x] The gateway starts on the host (`make gw-up`; `scripts/up.sh` / `down.sh` wired, syntax-checked, full `make up` not run in step 0); Prometheus scrapes it (`ep_gw_build_info{gateway="gw-1"}` queried; `:8121` down until step 8); the Stage 9 rule file loads (`make prom-rules-check`).
+- [x] Docker image builds and runs (healthy, user `node`); SIGTERM test passes (in-process and `docker stop`, exit 0); e2e smoke `make realtime-e2e` 2 passed.
 
 ---
 

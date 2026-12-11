@@ -1,0 +1,18 @@
+# Build context filter for services/realtime-gateway/Dockerfile (BuildKit reads <Dockerfile>.dockerignore).
+# Everything is excluded except what the image needs.
+*
+!pnpm-workspace.yaml
+!pnpm-lock.yaml
+!package.json
+!packages/hashring
+!packages/kafka-config
+!packages/realtime-protocol
+!packages/realtime-ticket
+!services/realtime-gateway
+**/node_modules
+**/dist
+**/.env
+**/.env.*
+!**/.env.example
+**/*.spec.ts
+**/*.tsbuildinfo

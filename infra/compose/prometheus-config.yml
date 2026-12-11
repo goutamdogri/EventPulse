@@ -196,3 +196,9 @@ scrape_configs:
     scrape_timeout: 1s
     static_configs:
       - targets: ["host.docker.internal:9308"]
+
+  # Stage 9: the realtime gateway (ep_gw_*). gw-1 :8120; gw-2 :8121 from step 8 (down until then, which is expected).
+  - job_name: eventpulse-realtime-gateway
+    scrape_interval: 5s
+    static_configs:
+      - targets: ["host.docker.internal:8120", "host.docker.internal:8121"]

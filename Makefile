@@ -321,6 +321,36 @@ pg-failover-rebuild: ## Rejoin the fenced old primary as a standby of the new on
 pg-failover-drill: ## Scripted drill: promote, writes through PgBouncer, old primary refuses to start, rewind, failback, rewind
 	scripts/pg-failover.sh drill
 
+# --- Stage 9 realtime (docs/plans/stage-9-server-build-plan.md; services/realtime-gateway :8120) ---
+GW       := pnpm --filter @eventpulse/realtime-gateway
+RT_TESTS := pnpm --filter @eventpulse/realtime-tests
+.PHONY: gw-up gw-down gw-logs gw-stats gw-image realtime-test realtime-int-test realtime-e2e
+gw-up: ## Build and start the realtime gateway gw-1 on :8120 in the background (services/realtime-gateway/.env); make up does it too
+	@[ -f services/realtime-gateway/.env ] || { echo "services/realtime-gateway/.env missing (copy .env.example)"; exit 1; }
+	@if [ -f .run/realtime-gateway.pid ] && kill -0 $$(cat .run/realtime-gateway.pid) 2>/dev/null; then echo "realtime-gateway already running (make gw-down)"; exit 1; fi
+	@mkdir -p .run
+	$(GW) build >/dev/null
+	@(cd services/realtime-gateway && exec node --env-file=.env dist/main.js) > .run/realtime-gateway.log 2>&1 & echo $$! > .run/realtime-gateway.pid
+	@for i in $$(seq 1 30); do curl -sf localhost:8120/readyz >/dev/null && { echo "realtime-gateway ready on :8120 (log .run/realtime-gateway.log)"; exit 0; }; sleep 1; done; echo "not ready after 30 s, see .run/realtime-gateway.log"; exit 1
+gw-down: ## Stop the realtime gateway (SIGTERM: drain, exit within GW_SHUTDOWN_TIMEOUT_MS)
+	@[ -f .run/realtime-gateway.pid ] || { echo "realtime-gateway: not started"; exit 0; }; \
+	  pid=$$(cat .run/realtime-gateway.pid); kill -TERM $$pid 2>/dev/null; for i in $$(seq 1 60); do kill -0 $$pid 2>/dev/null || break; sleep 0.5; done; \
+	  kill -0 $$pid 2>/dev/null && { echo "still running after 30 s, SIGKILL"; kill -KILL $$pid; }; rm -f .run/realtime-gateway.pid; echo "realtime-gateway stopped"
+gw-logs: ## Follow the gateway log (JSON lines)
+	tail -f .run/realtime-gateway.log
+gw-stats: ## The gateway's /debug/stats (PORT=8121 for the second instance)
+	@curl -s localhost:$(or $(PORT),8120)/debug/stats; echo
+gw-image: ## Build the gateway container image eventpulse/realtime-gateway:dev (cloud-readiness check)
+	docker build -f services/realtime-gateway/Dockerfile -t eventpulse/realtime-gateway:dev .
+realtime-test: ## Unit tests: realtime protocol, ticket, gateway, test helpers
+	pnpm --filter @eventpulse/realtime-protocol --filter @eventpulse/realtime-ticket --filter @eventpulse/realtime-gateway --filter @eventpulse/realtime-tests test
+realtime-int-test: ## Realtime integration suites (Kafka, registry, Redis, query-api; tests/realtime/test/*.int-spec.ts)
+	pnpm --filter @eventpulse/kafka-config --filter @eventpulse/schema --filter @eventpulse/realtime-protocol build >/dev/null
+	$(RT_TESTS) test:int
+realtime-e2e: ## Realtime end-to-end suites against the running pipeline (make up; tests/realtime/test/*.e2e-spec.ts)
+	pnpm --filter @eventpulse/kafka-config --filter @eventpulse/schema --filter @eventpulse/realtime-protocol build >/dev/null
+	$(RT_TESTS) test:e2e
+
 # --- Schemas (S3-F7: schemas/, tools/schema-check, Schema Registry on :8081) ---
 .PHONY: schemas schema-check schema-check-against schema-fixtures
 schemas: ## Register every schema version in order (idempotent deploy step; services never register at runtime)

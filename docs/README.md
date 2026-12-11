@@ -86,3 +86,4 @@ Also indexed in [adr/README.md](adr/README.md).
 - [Stage 4 server build plan](plans/stage-4-server-build-plan.md)
 - [Stage 5 server build plan](plans/stage-5-server-build-plan.md)
 - [Stage 6 server build plan](plans/stage-6-server-build-plan.md)
+- [Stage 9 server build plan](plans/stage-9-server-build-plan.md) (Stage 7 and 8 come later); [realtime protocol](realtime-protocol.md)

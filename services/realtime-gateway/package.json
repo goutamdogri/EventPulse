@@ -1,0 +1,25 @@
+{
+  "name": "@eventpulse/realtime-gateway",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 9 (S9-F1 to S9-F6, S9-F8): the realtime gateway. Streams throttled, conflated aggregates and alerts to browsers over WebSocket and SSE, with ticket auth, backpressure, sequencing and resync.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "build": "pnpm --filter @eventpulse/hashring --filter @eventpulse/kafka-config --filter @eventpulse/realtime-protocol --filter @eventpulse/realtime-ticket build && tsc -p tsconfig.json",
+    "start:prod": "node --env-file=.env dist/main.js",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@eventpulse/kafka-config": "workspace:*",
+    "@eventpulse/realtime-protocol": "workspace:*",
+    "@eventpulse/realtime-ticket": "workspace:*",
+    "@prometheus-io/client": "^0.16.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

@@ -5,7 +5,7 @@
 #   ClickHouse events_raw: the only events sink since S4-F9), ingest-api, and, when their .env exists, admin-api +
 #   outbox-relay (S3-F4), the processor (S4-F2) and the query API (S4-F8), the rule engine (S5-F7) and the notifier
 #   (S5-F8). ClickHouse is migrated (make ch-migrate). In dev the webhook simulator runs on :8090 too (WEBHOOK_SIM=0
-#   skips it).
+#   skips it). Stage 9: the realtime gateway (:8120) after the query API (GW=0 skips it).
 # The Node processes run in the background; pids and logs go to .run/. Stop them with make down (scripts/down.sh).
 # Uses each service's .env (services/<name>/.env).
 set -euo pipefail
@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."
 RUN=.run; mkdir -p "$RUN"
 
 running() { [ -f "$RUN/$1.pid" ] && kill -0 "$(cat "$RUN/$1.pid")" 2>/dev/null; }
-if running ingest-api || running admin-api || running outbox-relay || running sink-clickhouse || running processor || running query-api || running rule-engine || running notifier || running webhook-sim; then echo "already running (make down to stop)"; exit 1; fi
+if running ingest-api || running admin-api || running outbox-relay || running sink-clickhouse || running processor || running query-api || running rule-engine || running notifier || running webhook-sim || running realtime-gateway; then echo "already running (make down to stop)"; exit 1; fi
 
 echo "[1/6] Postgres + ClickHouse + observability"
 docker compose -f infra/compose/docker-compose.yml up -d >/dev/null   # runtime + monitoring + test groups (one project)
@@ -52,6 +52,7 @@ pnpm --filter @eventpulse/sink-clickhouse --filter @eventpulse/processor --filte
 pnpm --filter @eventpulse/rule-engine --filter @eventpulse/notifier --filter @eventpulse/webhook-signing build >/dev/null
 pnpm --filter @eventpulse/partition-maint build >/dev/null   # S6-F1
 pnpm --filter @eventpulse/tenant-migrator build >/dev/null   # S6-F6
+[ "${GW:-1}" = 0 ] || pnpm --filter @eventpulse/realtime-gateway build >/dev/null   # Stage 9
 
 start() { # name dir port
   (cd "services/$2" && exec node --env-file=.env dist/main.js) >"$RUN/$1.log" 2>&1 &
@@ -70,6 +71,10 @@ for svc in "admin-api 8020" "outbox-relay 8021" "processor 8040" "query-api 8050
   set -- $svc
   if [ -f "services/$1/.env" ]; then echo "[+] $1 (:$2)"; start "$1" "$1" "$2"; else echo "[skip] $1: no services/$1/.env (copy .env.example)"; fi
 done
+# Stage 9: the realtime gateway, after the query API (it issues the tickets). GW=0 skips it. Step 8 adds gw-2 (:8121).
+if [ "${GW:-1}" = 0 ]; then echo "[skip] realtime-gateway: GW=0"
+elif [ -f services/realtime-gateway/.env ]; then echo "[+] realtime-gateway gw-1 (:8120)"; start realtime-gateway realtime-gateway 8120
+else echo "[skip] realtime-gateway: no services/realtime-gateway/.env (copy .env.example)"; fi
 # S6-F5 (step 5c): outbox-relay relays the directory and every shard itself (RELAY_SOURCES=directory, one leader per
 # database); the separate directory-relay of step 5b is gone.
 # S5-F8: the webhook simulator for local endpoints (dev only; the notifier needs the dev SSRF settings to reach it)

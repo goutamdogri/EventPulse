@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Stop the services started by make up (ingest-api, admin-api, outbox-relay, sink-clickhouse, processor, query-api, rule-engine, notifier, webhook-sim) (scripts/up.sh) (SIGTERM: graceful drain and commit).
+# Stop the services started by make up (ingest-api, admin-api, outbox-relay, sink-clickhouse, processor, query-api, rule-engine, notifier, webhook-sim, realtime-gateway) (scripts/up.sh) (SIGTERM: graceful drain and commit).
 # Containers keep running (they are shared with other stages): make kafka-down stops the brokers.
 set -uo pipefail
 cd "$(dirname "$0")/.."
-for name in tenant-migrator partition-maint directory-relay webhook-sim notifier rule-engine query-api outbox-relay admin-api ingest-api processor sink-clickhouse; do
+for name in realtime-gateway tenant-migrator partition-maint directory-relay webhook-sim notifier rule-engine query-api outbox-relay admin-api ingest-api processor sink-clickhouse; do
   f=".run/$name.pid"
   [ -f "$f" ] || { echo "$name: not started by make up"; continue; }
   pid=$(cat "$f")

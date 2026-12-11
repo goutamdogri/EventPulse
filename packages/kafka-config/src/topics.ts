@@ -49,3 +49,16 @@ export const configInvalidationGroup = (service: string, host: string, pid: numb
 export const HEADER_SALT = 'ep-salt';
 /** The record's bucket: murmur3(event_id) mod K. */
 export const HEADER_BUCKET = 'ep-bucket';
+
+// Stage 9 (docs/plans/stage-9-server-build-plan.md): names reserved in step 0; each topic is created by kafka-init in
+// the step that first uses it.
+/** S9-F7 (step 7): alert transitions (rule-engine outbox, same transaction), compacted, key = tenant|rule_id. */
+export const TOPIC_ALERTS_CHANGED = 'alerts.changed';
+/** S9-F9 (step 9): synthetic aggregates from tools/agg-flood (dev only; the gateway reads it only for synthetic-* tenants). */
+export const TOPIC_AGGREGATES_SYNTHETIC = 'aggregates.synthetic';
+/**
+ * S9-F6: the realtime gateway's Kafka identity is `${GATEWAY_IDENTITY_PREFIX}<GW_INSTANCE_ID>` (client id). Every
+ * instance reads every partition itself (manual assignment, no committed offsets): fan-out by "own reader per
+ * instance" (ADR 0030, step 8).
+ */
+export const GATEWAY_IDENTITY_PREFIX = 'gw-';

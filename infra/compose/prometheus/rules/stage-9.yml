@@ -1,0 +1,5 @@
+# Stage 9 recording rules and alerts (loaded by Prometheus: rule_files in prometheus-config.yml).
+# Filled step by step (docs/plans/stage-9-server-build-plan.md): conflation ratio (3), backpressure (4), pipeline
+# status (6), edge and fan-out (8), budget (9).
+# Check: make prom-rules-check (syntax), make prom-rules-test (promtool unit tests in ../tests/).
+groups: []
