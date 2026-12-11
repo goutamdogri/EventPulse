@@ -6,7 +6,7 @@
   "license": "UNLICENSED",
   "type": "module",
   "scripts": {
-    "build": "pnpm --filter @eventpulse/hashring --filter @eventpulse/kafka-config --filter @eventpulse/realtime-protocol --filter @eventpulse/realtime-ticket build && tsc -p tsconfig.json",
+    "build": "pnpm --filter @eventpulse/hashring --filter @eventpulse/kafka-config --filter @eventpulse/schema --filter @eventpulse/redis --filter @eventpulse/realtime-protocol --filter @eventpulse/realtime-ticket build && tsc -p tsconfig.json",
     "start:prod": "node --env-file=.env dist/main.js",
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.json"
@@ -15,10 +15,15 @@
     "@eventpulse/kafka-config": "workspace:*",
     "@eventpulse/realtime-protocol": "workspace:*",
     "@eventpulse/realtime-ticket": "workspace:*",
-    "@prometheus-io/client": "^0.16.1"
+    "@eventpulse/redis": "workspace:*",
+    "@eventpulse/schema": "workspace:*",
+    "@prometheus-io/client": "^0.16.1",
+    "ws": "^8.18.3"
   },
   "devDependencies": {
+    "@eventpulse/tenant-auth": "workspace:*",
     "@types/node": "^24.19.2",
+    "@types/ws": "^8.18.1",
     "typescript": "^6.0.3",
     "vitest": "^4.1.12"
   }

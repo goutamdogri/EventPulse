@@ -3,20 +3,58 @@
 // the variable's name (cloud-readiness rule 1). Secrets are never logged.
 //
 // Step 0 (lifecycle):
-//   PORT                     HTTP: /healthz /readyz /metrics /debug/stats, later the WS and SSE routes (8120)
+//   PORT                     HTTP: /healthz /readyz /metrics /debug/stats, /v1/realtime/ws, /v1/realtime/sse (8120)
 //   GW_INSTANCE_ID           instance identity in logs, metrics and the Kafka client id (default: the hostname; a pod
 //                            name in Kubernetes)
 //   GW_SHUTDOWN_TIMEOUT_MS   SIGTERM -> exit within this, connections or not (25000; keep it below the pod's
 //                            terminationGracePeriodSeconds)
 //   LOG_LEVEL                debug | info | warn | error (info)
-//   NODE_ENV                 production refuses the dev-only knobs added in later steps
+//   NODE_ENV                 production refuses the dev-only knobs (TICKET_SINGLE_USE=false, CORS_ORIGINS=*)
+//
+// Step 1 (S9-F5: tickets, authorization, limits):
+//   REALTIME_TICKET_KEYS     REQUIRED. kid:<base64 secret>[,kid:<base64 secret>...]: the same ring as query-api's
+//                            (it signs, we verify); the first key also signs the SSE session cookie (step 5)
+//   TICKET_SKEW_S            allowed clock skew on the ticket's iat (5)
+//   TICKET_SINGLE_USE        true: a ticket opens ONE connection (SET NX rt:jti:{jti} on the main Redis). false is a
+//                            dev-only knob for experiment U9 (refused in production)
+//   TICKET_REPLAY_POLICY     closed (default): Redis down -> new connections 503 (open ones are unaffected) | open:
+//                            accept without the single-use check (counted)
+//   REDIS_*                  the main Redis ("ep-main"), packages/redis redisConfigFromEnv
+//   CORS_ORIGINS             browser origins allowed to connect (http://localhost:5173,http://localhost:8080). A
+//                            request without Origin (non-browser client) is allowed; "*" allows any (dev only)
+//   GW_WINDOWS               window specs a subscription may name (1m,5m_s1m,1h)
+//   GW_RATE_HZ               server maximum updates per second per subscription, sent in hello (4; step 3 uses it)
+//   GW_HEARTBEAT_MS          WS ping / SSE comment interval; no pong for 2x -> the connection is dead (15000)
+//   GW_MAX_SESSION_AGE_MS    a session is closed with 4012 reauth after this (3600000)
+//   GW_MAX_CONNECTIONS       per node (5000): beyond it the handshake is 503 node_full
+//   GW_MAX_CONN_PER_TENANT   per tenant per node (50): 429 tenant_connections
+//   GW_CONNECT_RATE_PER_TENANT / GW_CONNECT_BURST_PER_TENANT   handshakes per tenant per node (5/s, burst 20): 429
+//   GW_CONNECT_RATE_PER_IP / GW_CONNECT_BURST_PER_IP           handshakes per client IP per node (10/s, burst 30): 429
+//   GW_MAX_SUBS_PER_CONN     subscriptions per connection (20): error limit
+//   GW_MAX_CLIENT_FRAME_BYTES  largest client frame (4096, never above the protocol's): close 1009
+//   GW_CLIENT_MSG_RATE / GW_CLIENT_MSG_BURST   client frames per connection (20/s, burst 40): error limit; 3 breaches
+//                            in 10 s -> close 4008
+//   TENANT_LABEL_MAX         distinct tenant label values on per-tenant metrics before "__other__" (100)
+//   GW_REVOCATION            on (default) | off: consume config.changed (own group per node) and close the connections
+//                            of a revoked API key with 4010
+//   CONFIG_TOPIC / KAFKA_* / SCHEMA_REGISTRY_URL   that consumer (config.changed, localhost brokers, :8081)
 
 import { hostname } from 'node:os';
-import { envEnum, envInt } from '@eventpulse/kafka-config';
-import type { Env } from '@eventpulse/kafka-config';
+import { envBool, envEnum, envInt, envList, envNum, loadKafkaClientConfig } from '@eventpulse/kafka-config';
+import type { Env, KafkaClientConfig } from '@eventpulse/kafka-config';
+import { DEFAULT_HEARTBEAT_MS, DEFAULT_RATE_HZ, MAX_CLIENT_FRAME_BYTES } from '@eventpulse/realtime-protocol';
+import { parseKeyRing } from '@eventpulse/realtime-ticket';
+import type { KeyRing } from '@eventpulse/realtime-ticket';
+import { redisConfigFromEnv } from '@eventpulse/redis';
+import type { RedisConfig } from '@eventpulse/redis';
 
 export const LOG_LEVELS = ['debug', 'info', 'warn', 'error'] as const;
 export type LogLevel = (typeof LOG_LEVELS)[number];
+
+export interface Rate {
+  ratePerS: number;
+  burst: number;
+}
 
 export interface GatewayConfig {
   port: number;
@@ -24,20 +62,83 @@ export interface GatewayConfig {
   shutdownTimeoutMs: number;
   logLevel: LogLevel;
   production: boolean;
+  tickets: { keys: KeyRing; skewS: number; singleUse: boolean; replayPolicy: 'closed' | 'open' };
+  redis: RedisConfig;
+  /** Lowercased; ['*'] = any. */
+  corsOrigins: string[];
+  windows: string[];
+  rateHz: number;
+  heartbeatMs: number;
+  maxSessionAgeMs: number;
+  limits: {
+    maxConnections: number;
+    maxConnPerTenant: number;
+    connectPerTenant: Rate;
+    connectPerIp: Rate;
+    maxSubsPerConn: number;
+    maxClientFrameBytes: number;
+    clientMsg: Rate;
+  };
+  tenantLabelMax: number;
+  revocation: { enabled: boolean; topic: string; kafka: KafkaClientConfig; registry: { url: string; timeoutMs: number } };
 }
 
 const INSTANCE_ID = /^[A-Za-z0-9._-]{1,64}$/;
+
+function rate(env: Env, rateKey: string, burstKey: string, defRate: number, defBurst: number): Rate {
+  const ratePerS = envNum(env, rateKey, defRate);
+  if (!(ratePerS > 0)) throw new Error(`${rateKey} must be > 0, got ${ratePerS}`);
+  return { ratePerS, burst: envInt(env, burstKey, defBurst, 1) };
+}
 
 export function loadConfig(env: Env = process.env): GatewayConfig {
   const instanceId = env.GW_INSTANCE_ID || hostname();
   if (!INSTANCE_ID.test(instanceId)) throw new Error(`GW_INSTANCE_ID must be 1-64 of A-Z a-z 0-9 . _ -, got "${instanceId}"`);
   const port = envInt(env, 'PORT', 8120, 0);
   if (port > 65535) throw new Error(`PORT must be <= 65535, got ${port}`);
+  const production = env.NODE_ENV === 'production';
+
+  if (!env.REALTIME_TICKET_KEYS) throw new Error('REALTIME_TICKET_KEYS is required (the same key ring as query-api)');
+  const keys = parseKeyRing(env.REALTIME_TICKET_KEYS);
+  const singleUse = envBool(env, 'TICKET_SINGLE_USE', true);
+  if (!singleUse && production) throw new Error('TICKET_SINGLE_USE=false is a dev-only knob (experiment U9), refused with NODE_ENV=production');
+
+  const corsOrigins = envList(env, 'CORS_ORIGINS', ['http://localhost:5173', 'http://localhost:8080']).map((o) => o.toLowerCase().replace(/\/$/, ''));
+  if (corsOrigins.includes('*') && production) throw new Error('CORS_ORIGINS=* is dev only, refused with NODE_ENV=production');
+
+  const maxClientFrameBytes = envInt(env, 'GW_MAX_CLIENT_FRAME_BYTES', MAX_CLIENT_FRAME_BYTES, 256);
+  if (maxClientFrameBytes > MAX_CLIENT_FRAME_BYTES) throw new Error(`GW_MAX_CLIENT_FRAME_BYTES must be <= ${MAX_CLIENT_FRAME_BYTES} (the protocol limit), got ${maxClientFrameBytes}`);
+  const rateHz = envNum(env, 'GW_RATE_HZ', DEFAULT_RATE_HZ);
+  if (!(rateHz >= 0)) throw new Error(`GW_RATE_HZ must be >= 0, got ${rateHz}`);
+
   return {
     port,
     instanceId,
     shutdownTimeoutMs: envInt(env, 'GW_SHUTDOWN_TIMEOUT_MS', 25_000, 1_000),
     logLevel: envEnum(env, 'LOG_LEVEL', LOG_LEVELS, 'info'),
-    production: env.NODE_ENV === 'production',
+    production,
+    tickets: { keys, skewS: envInt(env, 'TICKET_SKEW_S', 5, 0), singleUse, replayPolicy: envEnum(env, 'TICKET_REPLAY_POLICY', ['closed', 'open'] as const, 'closed') },
+    redis: redisConfigFromEnv(env, 'REDIS'),
+    corsOrigins,
+    windows: envList(env, 'GW_WINDOWS', ['1m', '5m_s1m', '1h']),
+    rateHz,
+    heartbeatMs: envInt(env, 'GW_HEARTBEAT_MS', DEFAULT_HEARTBEAT_MS, 100),
+    maxSessionAgeMs: envInt(env, 'GW_MAX_SESSION_AGE_MS', 3_600_000, 1_000),
+    limits: {
+      maxConnections: envInt(env, 'GW_MAX_CONNECTIONS', 5_000, 1),
+      maxConnPerTenant: envInt(env, 'GW_MAX_CONN_PER_TENANT', 50, 1),
+      connectPerTenant: rate(env, 'GW_CONNECT_RATE_PER_TENANT', 'GW_CONNECT_BURST_PER_TENANT', 5, 20),
+      connectPerIp: rate(env, 'GW_CONNECT_RATE_PER_IP', 'GW_CONNECT_BURST_PER_IP', 10, 30),
+      maxSubsPerConn: envInt(env, 'GW_MAX_SUBS_PER_CONN', 20, 1),
+      maxClientFrameBytes,
+      clientMsg: rate(env, 'GW_CLIENT_MSG_RATE', 'GW_CLIENT_MSG_BURST', 20, 40),
+    },
+    tenantLabelMax: envInt(env, 'TENANT_LABEL_MAX', 100, 0),
+    revocation: {
+      enabled: envEnum(env, 'GW_REVOCATION', ['on', 'off'] as const, 'on') === 'on',
+      topic: env.CONFIG_TOPIC || 'config.changed',
+      kafka: loadKafkaClientConfig(env, `realtime-gateway-${instanceId}`),
+      registry: { url: env.SCHEMA_REGISTRY_URL || 'http://localhost:8081', timeoutMs: envInt(env, 'SCHEMA_REGISTRY_TIMEOUT_MS', 2_000, 1) },
+    },
   };
 }

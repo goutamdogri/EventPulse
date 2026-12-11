@@ -21,6 +21,17 @@
 //   AUTH_NEG_TTL_MS / AUTH_CACHE_JITTER                      5000 / 0.2
 //   CFG_INVALIDATION / CONFIG_TOPIC / CFG_INVAL_MAX_GAP_MS   on / config.changed / 30000
 //   KAFKA_BROKERS / SCHEMA_REGISTRY_URL                      the config.changed consumer
+//   --- realtime tickets (Stage 9, S9-F5): POST /v1/realtime/ticket, src/realtime ---
+//   REALTIME_TICKET_KEYS     kid:<base64 secret>[,kid:<base64 secret>...]; first signs (>= 32-byte secrets). The SAME
+//                            ring as the realtime gateway's. Unset = the endpoint answers 503 realtime_not_configured
+//   TICKET_TTL_S             ticket lifetime (30; 5-300). Single use is enforced by the gateway
+//   TICKET_RATE_PER_S / TICKET_BURST   per-tenant issuance limit (2 / 10), token bucket on the main Redis (REDIS_*)
+//                            key rl:tb:{ticket:<tenant>}; TICKET_LIMITER=false disables it
+//   TICKET_LIMITER_FAILURE_POLICY      local (default) | open | closed: when that Redis does not answer
+//                            (packages/ratelimit ResilientLimiter; LIMITER_TIMEOUT_MS etc. tune it)
+//   GW_PUBLIC_WS_URL / GW_PUBLIC_SSE_URL   returned with the ticket (ws://localhost:8120/v1/realtime/ws,
+//                            http://localhost:8120/v1/realtime/sse; the edge URL from step 8)
+//   GW_HEARTBEAT_MS          returned with the ticket (15000), informational
 
 import { ringsConfigFromEnv } from '@eventpulse/redis-ring';
 import type { RingsEnvConfig } from '@eventpulse/redis-ring';
@@ -39,6 +50,46 @@ import type { KafkaClientConfig } from '@eventpulse/kafka-config';
 import { AUTH_SOURCES, apiKeyCacheConfigFromEnv, parseApiKeys } from '@eventpulse/tenant-auth';
 import type { ApiKeyCacheConfig, AuthSource } from '@eventpulse/tenant-auth';
 import type { Limits } from './query/range.js';
+import { parseKeyRing } from '@eventpulse/realtime-ticket';
+import type { KeyRing } from '@eventpulse/realtime-ticket';
+import { redisConfigFromEnv } from '@eventpulse/redis';
+import type { RedisConfig } from '@eventpulse/redis';
+import { FAILURE_POLICIES, resilientConfigFromEnv } from '@eventpulse/ratelimit';
+import type { ResilientConfig } from '@eventpulse/ratelimit';
+
+/** Stage 9 (S9-F5): ticket issuance. */
+export interface RealtimeConfig {
+  /** null: REALTIME_TICKET_KEYS unset, the endpoint answers 503. */
+  keys: KeyRing | null;
+  ttlS: number;
+  limiter: { enabled: boolean; ratePerS: number; burst: number; failure: ResilientConfig; redis: RedisConfig };
+  wsUrl: string;
+  sseUrl: string;
+  heartbeatMs: number;
+}
+
+export function realtimeConfigFromEnv(env: Record<string, string | undefined>): RealtimeConfig {
+  const ttlS = envInt(env, 'TICKET_TTL_S', 30, 5);
+  if (ttlS > 300) throw new Error(`TICKET_TTL_S must be <= 300, got ${ttlS}`);
+  const failure = { ...resilientConfigFromEnv(env, 'local'), policy: envEnum(env, 'TICKET_LIMITER_FAILURE_POLICY', FAILURE_POLICIES, 'local') };
+  const ratePerS = Number(env.TICKET_RATE_PER_S || 2);
+  if (!(ratePerS > 0)) throw new Error(`TICKET_RATE_PER_S must be > 0, got "${env.TICKET_RATE_PER_S}"`);
+  return {
+    keys: env.REALTIME_TICKET_KEYS ? parseKeyRing(env.REALTIME_TICKET_KEYS) : null,
+    ttlS,
+    limiter: {
+      enabled: envBool(env, 'TICKET_LIMITER', true),
+      ratePerS,
+      burst: envInt(env, 'TICKET_BURST', 10, 1),
+      failure,
+      // The limiter's command budget is its Redis client's commandTimeout (hot profile).
+      redis: { ...redisConfigFromEnv(env, 'REDIS'), commandTimeoutMs: failure.timeoutMs },
+    },
+    wsUrl: env.GW_PUBLIC_WS_URL || 'ws://localhost:8120/v1/realtime/ws',
+    sseUrl: env.GW_PUBLIC_SSE_URL || 'http://localhost:8120/v1/realtime/sse',
+    heartbeatMs: envInt(env, 'GW_HEARTBEAT_MS', 15_000, 1_000),
+  };
+}
 
 export const CONFIG = Symbol('CONFIG');
 
@@ -57,6 +108,7 @@ export interface AppConfig {
   cursorSecret: string;
   cursorSecretGenerated: boolean;
   probe: { enabled: boolean; intervalMs: number; timeoutMs: number; pollMs: number; samples: number; ingestUrl: string; apiKey?: string };
+  realtime: RealtimeConfig;
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
@@ -103,6 +155,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       ingestUrl: env.PROBE_INGEST_URL || 'http://localhost:8000',
       apiKey: env.PROBE_API_KEY || undefined,
     },
+    realtime: realtimeConfigFromEnv(env),
   };
 }
 

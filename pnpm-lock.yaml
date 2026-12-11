@@ -1155,6 +1155,15 @@ importers:
       '@eventpulse/pg':
         specifier: workspace:*
         version: link:../../packages/pg
+      '@eventpulse/ratelimit':
+        specifier: workspace:*
+        version: link:../../packages/ratelimit
+      '@eventpulse/realtime-ticket':
+        specifier: workspace:*
+        version: link:../../packages/realtime-ticket
+      '@eventpulse/redis':
+        specifier: workspace:*
+        version: link:../../packages/redis
       '@eventpulse/redis-ring':
         specifier: workspace:*
         version: link:../../packages/redis-ring
@@ -1228,13 +1237,28 @@ importers:
       '@eventpulse/realtime-ticket':
         specifier: workspace:*
         version: link:../../packages/realtime-ticket
+      '@eventpulse/redis':
+        specifier: workspace:*
+        version: link:../../packages/redis
+      '@eventpulse/schema':
+        specifier: workspace:*
+        version: link:../../packages/schema
       '@prometheus-io/client':
         specifier: ^0.16.1
         version: 0.16.1
+      ws:
+        specifier: ^8.18.3
+        version: 8.23.2
     devDependencies:
+      '@eventpulse/tenant-auth':
+        specifier: workspace:*
+        version: link:../../packages/tenant-auth
       '@types/node':
         specifier: ^24.19.2
         version: 24.19.2
+      '@types/ws':
+        specifier: ^8.18.1
+        version: 8.18.2
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -1526,6 +1550,9 @@ importers:
       '@eventpulse/realtime-protocol':
         specifier: workspace:*
         version: link:../../packages/realtime-protocol
+      '@eventpulse/realtime-ticket':
+        specifier: workspace:*
+        version: link:../../packages/realtime-ticket
       '@eventpulse/schema':
         specifier: workspace:*
         version: link:../../packages/schema

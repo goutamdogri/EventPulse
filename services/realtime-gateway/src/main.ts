@@ -1,6 +1,10 @@
-// services/realtime-gateway (Stage 9): entry point. Config, logger, the Gateway, and the signals.
-// Design: docs/plans/stage-9-server-build-plan.md; protocol: docs/realtime-protocol.md; HTTP :8120.
+// services/realtime-gateway (Stage 9): entry point. Config, logger, Redis (single-use tickets), the revocation
+// listener, the Gateway, and the signals. Design: docs/plans/stage-9-server-build-plan.md; protocol:
+// docs/realtime-protocol.md; HTTP :8120.
 
+import { RedisMetrics, createRedis, describeRedis } from '@eventpulse/redis';
+import { RedisReplayGuard } from './auth/replay-guard.js';
+import { RevocationListener } from './auth/revocation.js';
 import { loadConfig } from './config.js';
 import { Gateway } from './gateway.js';
 import { createLogger } from './log.js';
@@ -9,14 +13,45 @@ let cfg;
 try {
   cfg = loadConfig();
 } catch (e) {
+  // The message names the variable, never its value (secrets).
   console.error(`realtime-gateway: bad configuration: ${(e as Error).message}`);
   process.exit(2);
 }
 const log = createLogger(cfg.instanceId, cfg.logLevel);
-const gw = new Gateway(cfg, log);
+
+// Hot profile: a handshake waits for this SET NX, so it fails fast (REDIS_COMMAND_TIMEOUT_MS) instead of queueing.
+const redisLog = { log: (m: string) => log.info(m), warn: (m: string) => log.warn(m) };
+const gw = new Gateway(cfg, log, {
+  replay: (m) => {
+    // Redis client metrics (ep_redis_*{client="ticket-store"}) on the gateway's registry.
+    const redis = createRedis(cfg.redis, { profile: 'hot', name: 'ticket-store', metrics: new RedisMetrics(m.registry), log: redisLog });
+    return new RedisReplayGuard(redis);
+  },
+});
+log.info('ticket store', { redis: describeRedis(cfg.redis), single_use: cfg.tickets.singleUse, policy: cfg.tickets.replayPolicy });
+
+let revocation: RevocationListener | null = null;
+if (cfg.revocation.enabled) {
+  revocation = new RevocationListener({
+    instance: cfg.instanceId,
+    topic: cfg.revocation.topic,
+    kafka: cfg.revocation.kafka,
+    registry: cfg.revocation.registry,
+    onRevoke: (r) => gw.revoke(r),
+    log,
+  });
+  const listener = revocation;
+  gw.readiness.register('revocation', () => listener.ready);
+} else {
+  log.warn('GW_REVOCATION=off: revoked API keys keep their open connections until GW_MAX_SESSION_AGE_MS');
+}
 
 const onSignal = (signal: string) => {
-  void gw.stop(signal).then(
+  void (async () => {
+    await gw.stop(signal);
+    // gw.stop() closed the replay guard, and with it the Redis client.
+    await revocation?.stop();
+  })().then(
     () => process.exit(0),
     (e) => {
       log.error('shutdown failed', { error: (e as Error).message });
@@ -30,7 +65,10 @@ process.on('unhandledRejection', (e) => log.error('unhandled rejection', { error
 
 gw.start().then(
   async () => {
-    // Step 0: ready as soon as it listens (warm-up is a no-op until step 2).
+    if (revocation) {
+      // Not fatal: readiness stays 503 until the consumer has its partitions, and the client retries.
+      revocation.start().catch((e) => log.error('revocation listener failed to start', { error: (e as Error).message }));
+    }
     const r = await gw.readiness.evaluate();
     gw.metrics.ready.set(r.ready ? 1 : 0);
   },

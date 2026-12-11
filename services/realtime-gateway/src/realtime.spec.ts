@@ -1,0 +1,344 @@
+// In-process WS and SSE through the real HTTP server (step 1): handshake over the wire, frames, limits, session age,
+// revocation, shutdown. The cross-process version against Redis, Kafka and query-api is tests/realtime.
+import { request } from 'node:http';
+import WebSocket from 'ws';
+import type { Gateway } from './gateway.js';
+import { testGateway, ticketFor } from './testing.js';
+
+interface Client {
+  ws: WebSocket;
+  frames: any[];
+  next(pred?: (f: any) => boolean, ms?: number): Promise<any>;
+  closed: Promise<{ code: number; reason: string }>;
+  send(v: unknown): void;
+}
+
+function connect(port: number, ticket: string | null, headers: Record<string, string> = {}): Promise<Client | { status: number; body: any }> {
+  return new Promise((resolve) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/v1/realtime/ws${ticket === null ? '' : `?ticket=${encodeURIComponent(ticket)}`}`, { headers });
+    const frames: any[] = [];
+    const waiters: { pred: (f: any) => boolean; resolve: (f: any) => void }[] = [];
+    ws.on('unexpected-response', (_req, res) => {
+      let body = '';
+      res.on('data', (c) => (body += c));
+      res.on('end', () => resolve({ status: res.statusCode!, body: JSON.parse(body || 'null'), ...(res.headers['retry-after'] ? { retryAfter: res.headers['retry-after'] } : {}) }));
+    });
+    ws.on('message', (d) => {
+      const f = JSON.parse(d.toString());
+      frames.push(f);
+      for (const w of [...waiters]) if (w.pred(f)) {
+        waiters.splice(waiters.indexOf(w), 1);
+        w.resolve(f);
+      }
+    });
+    const closed = new Promise<{ code: number; reason: string }>((r) => ws.on('close', (code, reason) => r({ code, reason: reason.toString() })));
+    ws.on('error', () => undefined);
+    ws.on('open', () =>
+      resolve({
+        ws,
+        frames,
+        closed,
+        send: (v) => ws.send(typeof v === 'string' ? v : JSON.stringify(v)),
+        next: (pred = () => true, ms = 2000) =>
+          new Promise((res, rej) => {
+            const hit = frames.find(pred);
+            if (hit) {
+              frames.splice(frames.indexOf(hit), 1);
+              return res(hit);
+            }
+            const t = setTimeout(() => rej(new Error('timeout waiting for a frame')), ms);
+            waiters.push({ pred, resolve: (f) => (clearTimeout(t), frames.splice(frames.indexOf(f), 1), res(f)) });
+          }),
+      }),
+    );
+  });
+}
+
+const isClient = (c: Client | { status: number }): c is Client => 'ws' in c;
+async function open(port: number, tenant = 'acme', headers: Record<string, string> = {}): Promise<Client> {
+  const c = await connect(port, ticketFor(tenant), headers);
+  if (!isClient(c)) throw new Error(`refused: ${JSON.stringify(c)}`);
+  await c.next((f) => f.type === 'hello');
+  return c;
+}
+const sub = (id: string, o: Record<string, unknown> = {}) => ({ type: 'subscribe', id, metric: 'count', window: '1m', types: ['order.created'], ...o });
+const pingPong = async (c: Client, ts: number) => {
+  c.send({ type: 'ping', ts });
+  return c.next((f) => f.type === 'pong' && f.ts === ts);
+};
+const metric = async (port: number, re: RegExp) => {
+  const text = await (await fetch(`http://127.0.0.1:${port}/metrics`)).text();
+  const m = text.split('\n').find((l) => re.test(l));
+  return m ? Number(m.split(' ').pop()) : 0;
+};
+
+describe('WebSocket (step 1)', () => {
+  let gw: Gateway;
+  let port: number;
+  let lines: string[];
+  const start = async (env: Record<string, string> = {}) => {
+    ({ gw, lines } = testGateway(env));
+    port = await gw.start();
+  };
+  afterEach(async () => {
+    await gw.stop('test');
+  });
+
+  it('valid ticket: hello with session, boot, limits; ping -> pong with server_time', async () => {
+    await start();
+    const c = await connect(port, ticketFor());
+    if (!isClient(c)) throw new Error('refused');
+    const hello = await c.next((f) => f.type === 'hello');
+    expect(hello).toMatchObject({ protocol: 1, boot: gw.boot, instance: 'gw-test', heartbeat_ms: 15000, max_hz: 4, limits: { max_subs: 20, max_types_per_sub: 50, max_frame_bytes: 4096, client_msg_rate: 20 } });
+    expect(hello.session).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    const pong = await pingPong(c, 42);
+    expect(pong.server_time).toBeGreaterThan(0);
+    expect(gw.sessions.size).toBe(1);
+    expect(await metric(port, /^ep_gw_connections\{transport="ws"\}/)).toBe(1);
+    expect(await metric(port, /^ep_gw_handshakes_total\{transport="ws",result="ok"\}/)).toBe(1);
+    c.ws.close();
+    await c.closed;
+    await new Promise((r) => setTimeout(r, 50));
+    expect(gw.sessions.size).toBe(0);
+  });
+
+  it('refusals are plain HTTP before the upgrade: replayed 401, no ticket 401, bad origin 403, __probe 403', async () => {
+    await start();
+    const t = ticketFor();
+    expect(isClient(await connect(port, t))).toBe(true);
+    expect(await connect(port, t)).toMatchObject({ status: 401, body: { reason: 'replayed' } });
+    expect(await connect(port, null)).toMatchObject({ status: 401, body: { reason: 'bad_ticket' } });
+    expect(await connect(port, ticketFor(), { origin: 'https://evil.example' })).toMatchObject({ status: 403, body: { reason: 'origin' } });
+    expect(await connect(port, ticketFor('__probe'))).toMatchObject({ status: 403, body: { reason: 'forbidden' } });
+    expect(await metric(port, /^ep_gw_handshakes_total\{transport="ws",result="replayed"\}/)).toBe(1);
+  });
+
+  it('the ticket never reaches the log', async () => {
+    await start();
+    const t = ticketFor();
+    await connect(port, t);
+    await connect(port, t); // refused: logged as debug
+    expect(lines.join('\n')).not.toContain(t.split('.')[2]);
+    expect(lines.join('\n')).not.toContain(t.split('.')[1]);
+  });
+
+  it('a tenant field in a frame -> error forbidden, counted, connection kept', async () => {
+    await start();
+    const c = await open(port);
+    c.send({ ...sub('s1'), tenant: 'globex' });
+    expect(await c.next((f) => f.type === 'error')).toMatchObject({ code: 'forbidden', sub: 's1' });
+    c.send({ type: 'ping', tenant_id: 'globex' });
+    expect(await c.next((f) => f.type === 'error')).toMatchObject({ code: 'forbidden' });
+    await pingPong(c, 1); // still open
+    expect(await metric(port, /^ep_gw_forbidden_total\{reason="client_tenant"\}/)).toBe(2);
+  });
+
+  it('subscribe: no reply in step 1 (snapshot is step 2); duplicate id bad_request; the 21st -> error limit', async () => {
+    await start();
+    const c = await open(port);
+    for (let i = 1; i <= 20; i++) c.send(sub(`s${i}`));
+    await pingPong(c, 1); // frames are processed in order: every subscribe before this was accepted
+    expect(c.frames.filter((f) => f.type === 'error')).toEqual([]);
+    expect(await metric(port, /^ep_gw_subscriptions\{channel="aggregates"\}/)).toBe(20);
+    c.send(sub('s21'));
+    expect(await c.next((f) => f.type === 'error')).toMatchObject({ code: 'limit', sub: 's21' });
+    c.send(sub('s1'));
+    expect(await c.next((f) => f.type === 'error')).toMatchObject({ code: 'bad_request', sub: 's1' });
+    c.send({ type: 'unsubscribe', id: 's1' });
+    c.send({ type: 'unsubscribe', id: 'nope' });
+    expect(await c.next((f) => f.type === 'error')).toMatchObject({ code: 'bad_request', sub: 'nope' });
+    expect(await metric(port, /^ep_gw_subscriptions\{channel="aggregates"\}/)).toBe(19);
+    c.ws.close();
+    await c.closed;
+    await new Promise((r) => setTimeout(r, 50));
+    expect(await metric(port, /^ep_gw_subscriptions\{channel="aggregates"\}/)).toBe(0);
+  });
+
+  it('a frame over GW_MAX_CLIENT_FRAME_BYTES -> close 1009', async () => {
+    await start();
+    const c = await open(port);
+    c.send(JSON.stringify({ type: 'ping', pad: 'x'.repeat(5 * 1024) }));
+    expect((await c.closed).code).toBe(1009);
+  });
+
+  it('5 invalid frames -> close 4400', async () => {
+    await start();
+    const c = await open(port);
+    for (let i = 0; i < 5; i++) c.send('{nope');
+    expect((await c.closed).code).toBe(4400);
+    expect(c.frames.filter((f) => f.type === 'error' && f.code === 'bad_request')).toHaveLength(5);
+  });
+
+  it('frame flood: error limit, then 3 breaches in 10 s -> close 4008', async () => {
+    await start({ GW_CLIENT_MSG_RATE: '1', GW_CLIENT_MSG_BURST: '2' });
+    const c = await open(port);
+    for (let i = 0; i < 10; i++) c.send({ type: 'ping', ts: i });
+    expect((await c.closed).code).toBe(4008);
+    expect(c.frames.filter((f) => f.type === 'error' && f.code === 'limit').length).toBeGreaterThanOrEqual(1);
+    expect(await metric(port, /^ep_gw_closes_total\{code="4008"\}/)).toBe(1);
+  });
+
+  it('per-tenant connection cap: the next one is 429, another tenant still connects', async () => {
+    await start({ GW_MAX_CONN_PER_TENANT: '2' });
+    await open(port);
+    await open(port);
+    expect(await connect(port, ticketFor())).toMatchObject({ status: 429, body: { reason: 'tenant_connections' } });
+    await open(port, 'globex');
+  });
+
+  it('IP connect flood -> 429 rate_ip with Retry-After', async () => {
+    await start({ GW_CONNECT_RATE_PER_IP: '1', GW_CONNECT_BURST_PER_IP: '3' });
+    for (let i = 0; i < 3; i++) await open(port);
+    expect(await connect(port, ticketFor())).toMatchObject({ status: 429, body: { reason: 'rate_ip' }, retryAfter: '1' });
+  });
+
+  it('node cap -> 503 node_full', async () => {
+    await start({ GW_MAX_CONNECTIONS: '1' });
+    await open(port);
+    expect(await connect(port, ticketFor('globex'))).toMatchObject({ status: 503, body: { reason: 'node_full' } });
+  });
+
+  it('Redis down (closed policy): new connections 503 and readyz 503; open sessions keep working', async () => {
+    const t = testGateway();
+    gw = t.gw;
+    port = await gw.start();
+    const c = await open(port);
+    t.replay.down = true;
+    expect(await connect(port, ticketFor())).toMatchObject({ status: 503, body: { reason: 'redis_down' } });
+    expect((await fetch(`http://127.0.0.1:${port}/readyz`)).status).toBe(503);
+    await pingPong(c, 7);
+    t.replay.down = false;
+    expect(isClient(await connect(port, ticketFor()))).toBe(true);
+  });
+
+  it('revocation closes the sessions of that key only, with 4010', async () => {
+    await start();
+    const a = await open(port);
+    const b = await connect(port, ticketFor('acme', { kh: 'fedcba9876543210' }));
+    if (!isClient(b)) throw new Error('refused');
+    expect(gw.revoke({ keyHash: '0123456789abcdef' + '0'.repeat(48), tenant: 'acme' })).toBe(1);
+    expect((await a.closed).code).toBe(4010);
+    await pingPong(b, 3);
+    expect(gw.revoke({ keyHash: 'f'.repeat(64), tenant: 'acme' })).toBe(0);
+    expect(await metric(port, /^ep_gw_revocations_total\{result="closed"\}/)).toBe(1);
+    expect(await metric(port, /^ep_gw_revocations_total\{result="none"\}/)).toBe(1);
+  });
+
+  it('session age: error reauth then close 4012', async () => {
+    await start({ GW_MAX_SESSION_AGE_MS: '1000' });
+    const c = await open(port);
+    const closed = await c.closed;
+    expect(closed.code).toBe(4012);
+    expect(c.frames.find((f) => f.type === 'error')).toMatchObject({ code: 'reauth' });
+  });
+
+  it('a peer that stops answering pings is terminated after 2 heartbeats', async () => {
+    await start({ GW_HEARTBEAT_MS: '200' });
+    const c = await open(port);
+    // Stop the client's automatic pong replies.
+    (c.ws as any)._receiver.removeAllListeners('ping');
+    (c.ws as any).pong = () => undefined;
+    const t0 = Date.now();
+    const closed = await c.closed;
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(closed.code).toBe(1006); // terminated, no close frame
+  });
+
+  it('shutdown closes open sessions with 1001', async () => {
+    await start();
+    const c = await open(port);
+    await gw.stop('SIGTERM');
+    expect((await c.closed).code).toBe(1001);
+  });
+
+  it('GET on the WS path without upgrade -> 426', async () => {
+    await start();
+    expect((await fetch(`http://127.0.0.1:${port}/v1/realtime/ws`)).status).toBe(426);
+  });
+});
+
+describe('SSE (step 1)', () => {
+  let gw: Gateway;
+  let port: number;
+  beforeEach(async () => {
+    ({ gw } = testGateway());
+    port = await gw.start();
+  });
+  afterEach(async () => {
+    await gw.stop('test');
+  });
+
+  /** Reads events until `count` events or the stream ends. */
+  function sse(path: string, headers: Record<string, string> = {}, count = 1): Promise<{ status: number; headers: any; events: { event: string; data: any }[]; body?: any }> {
+    return new Promise((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port, path, headers }, (res) => {
+        if (res.statusCode !== 200) {
+          let b = '';
+          res.on('data', (c) => (b += c));
+          res.on('end', () => resolve({ status: res.statusCode!, headers: res.headers, events: [], body: JSON.parse(b) }));
+          return;
+        }
+        let buf = '';
+        const events: { event: string; data: any }[] = [];
+        const done = () => {
+          req.destroy();
+          resolve({ status: 200, headers: res.headers, events });
+        };
+        res.on('data', (c) => {
+          buf += c;
+          let i;
+          while ((i = buf.indexOf('\n\n')) >= 0) {
+            const block = buf.slice(0, i);
+            buf = buf.slice(i + 2);
+            const ev = /^event: (.+)$/m.exec(block)?.[1];
+            const data = /^data: (.+)$/m.exec(block)?.[1];
+            if (ev && data) events.push({ event: ev, data: JSON.parse(data) });
+            if (events.length >= count) return done();
+          }
+        });
+        res.on('end', done);
+      });
+      req.on('error', reject);
+      req.end();
+    });
+  }
+  const subs = (v: unknown) => encodeURIComponent(JSON.stringify(v));
+  const spec = { id: 's1', metric: 'count', window: '1m', types: ['order.created'] };
+
+  it('valid ticket + subs: event-stream headers, hello event, subscriptions registered', async () => {
+    const r = await sse(`/v1/realtime/sse?ticket=${encodeURIComponent(ticketFor())}&subs=${subs([spec, { ...spec, id: 's2' }])}`, { origin: 'http://localhost:5173' });
+    expect(r.status).toBe(200);
+    expect(r.headers['content-type']).toContain('text/event-stream');
+    expect(r.headers['cache-control']).toBe('no-cache, no-transform');
+    expect(r.headers['x-accel-buffering']).toBe('no');
+    expect(r.headers['access-control-allow-origin']).toBe('http://localhost:5173');
+    expect(r.events[0]).toMatchObject({ event: 'hello', data: { type: 'hello', boot: gw.boot } });
+  });
+
+  it('same checks as WS: replayed 401, bad origin 403', async () => {
+    const t = encodeURIComponent(ticketFor());
+    expect((await sse(`/v1/realtime/sse?ticket=${t}&subs=${subs([spec])}`)).status).toBe(200);
+    expect(await sse(`/v1/realtime/sse?ticket=${t}&subs=${subs([spec])}`)).toMatchObject({ status: 401, body: { reason: 'replayed' } });
+    expect(await sse(`/v1/realtime/sse?ticket=${encodeURIComponent(ticketFor())}&subs=${subs([spec])}`, { origin: 'https://evil.example' })).toMatchObject({ status: 403, body: { reason: 'origin' } });
+  });
+
+  it('subs are validated like WS frames, before the ticket is spent; a tenant field is 403', async () => {
+    const t = encodeURIComponent(ticketFor());
+    expect(await sse(`/v1/realtime/sse?ticket=${t}`)).toMatchObject({ status: 400, body: { reason: 'bad_request' } });
+    expect(await sse(`/v1/realtime/sse?ticket=${t}&subs=${subs([{ ...spec, metric: 'p99' }])}`)).toMatchObject({ status: 400 });
+    expect(await sse(`/v1/realtime/sse?ticket=${t}&subs=${subs([spec, spec])}`)).toMatchObject({ status: 400, body: { message: expect.stringContaining('duplicate') } });
+    expect(await sse(`/v1/realtime/sse?ticket=${t}&subs=${subs(Array.from({ length: 21 }, (_, i) => ({ ...spec, id: `s${i}` })))}`)).toMatchObject({ status: 400 });
+    expect(await sse(`/v1/realtime/sse?ticket=${t}&subs=${subs([{ ...spec, tenant_id: 'globex' }])}`)).toMatchObject({ status: 403, body: { reason: 'forbidden' } });
+    expect((await sse(`/v1/realtime/sse?ticket=${t}&subs=${subs([spec])}`)).status).toBe(200); // still unused
+  });
+
+  it('revocation ends the stream with a close event carrying 4010', async () => {
+    const p = sse(`/v1/realtime/sse?ticket=${encodeURIComponent(ticketFor())}&subs=${subs([spec])}`, {}, 2);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(gw.revoke({ keyHash: '0123456789abcdef' + '0'.repeat(48), tenant: 'acme' })).toBe(1);
+    const r = await p;
+    expect(r.events[1]).toEqual({ event: 'close', data: { type: 'close', code: 4010, reason: 'api key revoked' } });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(gw.sessions.size).toBe(0);
+  });
+});

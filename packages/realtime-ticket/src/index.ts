@@ -4,7 +4,9 @@
 //   claims   { v, tid (tenant), jti, kh (key-hash prefix), iat, exp, aud, kid }
 //   keys     REALTIME_TICKET_KEYS=kid1:<base64 secret>,kid0:<base64 secret>   first = signing key, all verify
 //
-// Step 0: the claim types and the key ring (both services validate it at startup). sign / verify: step 1.
+// query-api signs connect tickets (aud "realtime", 30 s, single use enforced by the gateway in Redis); the gateway
+// verifies them, and signs and verifies its own SSE session cookie (aud "realtime-session", step 5) with the same ring.
 
 export * from './keyring.js';
 export * from './claims.js';
+export * from './ticket.js';

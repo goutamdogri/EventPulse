@@ -20,6 +20,8 @@ export class QueryMetrics {
   readonly freshness: Histogram;
   readonly probeTimeouts: Counter;
   readonly probeErrors: Counter;
+  /** Stage 9 (S9-F5): POST /v1/realtime/ticket by result. */
+  readonly ticketsIssued: Counter;
 
   constructor() {
     collectDefaultMetrics({ register: this.registry });
@@ -70,6 +72,13 @@ export class QueryMetrics {
       labelNames: ["stage"],
       registers,
     });
+    this.ticketsIssued = new Counter({
+      name: "ep_rt_tickets_issued_total",
+      help: "POST /v1/realtime/ticket by result: ok | rate_limited | forbidden | not_configured | limiter_unavailable (401 is counted by the guard path, not here).",
+      labelNames: ["result"],
+      registers,
+    });
+    for (const r of ["ok", "rate_limited", "forbidden", "not_configured", "limiter_unavailable"]) this.ticketsIssued.labels(r).inc(0);
     for (const p of FRESHNESS_PATHS) this.probeTimeouts.labels(p).inc(0);
   }
 }

@@ -6,7 +6,7 @@
   "license": "UNLICENSED",
   "type": "module",
   "scripts": {
-    "build:deps": "pnpm --filter @eventpulse/kafka-config --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries --filter @eventpulse/tenant-auth --filter @eventpulse/config-invalidator build",
+    "build:deps": "pnpm --filter @eventpulse/kafka-config --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries --filter @eventpulse/tenant-auth --filter @eventpulse/config-invalidator --filter @eventpulse/ratelimit --filter @eventpulse/redis --filter @eventpulse/realtime-ticket build",
     "build": "pnpm build:deps && nest build",
     "start:prod": "node --env-file=.env dist/main.js",
     "pretest": "pnpm build:deps",
@@ -22,6 +22,9 @@
     "@eventpulse/config-invalidator": "workspace:*",
     "@eventpulse/kafka-config": "workspace:*",
     "@eventpulse/pg": "workspace:*",
+    "@eventpulse/ratelimit": "workspace:*",
+    "@eventpulse/realtime-ticket": "workspace:*",
+    "@eventpulse/redis": "workspace:*",
     "@eventpulse/redis-ring": "workspace:*",
     "@eventpulse/shard-router": "workspace:*",
     "@eventpulse/tenant-auth": "workspace:*",

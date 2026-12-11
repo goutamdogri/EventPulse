@@ -15,8 +15,10 @@ export interface WsClient {
 }
 
 export interface WsOpenResult {
-  /** Set when the handshake was refused: the HTTP status the server answered with. */
+  /** Set when the handshake was refused: the HTTP status the server answered with, its JSON body and Retry-After. */
   rejectedStatus?: number;
+  rejectedBody?: any;
+  retryAfter?: string;
   client?: WsClient;
 }
 
@@ -38,9 +40,19 @@ export function wsConnect(url: string, opts: { origin?: string; headers?: Record
       for (const w of [...waiters]) if (w.pred(f)) (waiters.splice(waiters.indexOf(w), 1), w.resolve(f));
     });
     ws.once('unexpected-response', (_req, res) => {
-      resolve({ rejectedStatus: res.statusCode });
-      res.resume();
-      ws.terminate();
+      let body = '';
+      res.on('data', (c) => (body += c));
+      res.on('end', () => {
+        let parsed: any = null;
+        try {
+          parsed = JSON.parse(body);
+        } catch {
+          parsed = body;
+        }
+        const ra = res.headers['retry-after'];
+        resolve({ rejectedStatus: res.statusCode, rejectedBody: parsed, ...(ra ? { retryAfter: String(ra) } : {}) });
+        ws.terminate();
+      });
     });
     ws.once('error', (e) => reject(e));
     ws.once('open', () => {

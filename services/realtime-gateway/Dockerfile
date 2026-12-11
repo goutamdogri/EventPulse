@@ -17,21 +17,27 @@ COPY packages/hashring/package.json packages/hashring/
 COPY packages/kafka-config/package.json packages/kafka-config/
 COPY packages/realtime-protocol/package.json packages/realtime-protocol/
 COPY packages/realtime-ticket/package.json packages/realtime-ticket/
+COPY packages/redis/package.json packages/redis/
+COPY packages/schema/package.json packages/schema/
 COPY services/realtime-gateway/package.json services/realtime-gateway/
 RUN pnpm install --frozen-lockfile --filter @eventpulse/realtime-gateway...
 COPY packages/hashring packages/hashring
 COPY packages/kafka-config packages/kafka-config
 COPY packages/realtime-protocol packages/realtime-protocol
 COPY packages/realtime-ticket packages/realtime-ticket
+COPY packages/redis packages/redis
+COPY packages/schema packages/schema
 COPY services/realtime-gateway services/realtime-gateway
 RUN pnpm --filter @eventpulse/realtime-gateway build \
  && pnpm --filter @eventpulse/realtime-gateway deploy --prod --legacy /out
 
 FROM node:${NODE_VERSION}-bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends tini && rm -rf /var/lib/apt/lists/*
-ENV NODE_ENV=production PORT=8120
+# SCHEMAS_DIR: the Avro schema files (config.changed for the revocation listener), outside the repo layout.
+ENV NODE_ENV=production PORT=8120 SCHEMAS_DIR=/app/schemas
 WORKDIR /app
 COPY --from=build --chown=node:node /out ./
+COPY --chown=node:node schemas ./schemas
 USER node
 EXPOSE 8120
 HEALTHCHECK --interval=10s --timeout=3s --start-period=30s --retries=3 \

@@ -344,7 +344,7 @@ gw-image: ## Build the gateway container image eventpulse/realtime-gateway:dev (
 	docker build -f services/realtime-gateway/Dockerfile -t eventpulse/realtime-gateway:dev .
 realtime-test: ## Unit tests: realtime protocol, ticket, gateway, test helpers
 	pnpm --filter @eventpulse/realtime-protocol --filter @eventpulse/realtime-ticket --filter @eventpulse/realtime-gateway --filter @eventpulse/realtime-tests test
-realtime-int-test: ## Realtime integration suites (Kafka, registry, Redis, query-api; tests/realtime/test/*.int-spec.ts)
+realtime-int-test: ## Realtime integration suites against make up (query-api, gateway :8120, admin-api, Redis, Kafka; tests/realtime/test/*.int-spec.ts)
 	pnpm --filter @eventpulse/kafka-config --filter @eventpulse/schema --filter @eventpulse/realtime-protocol build >/dev/null
 	$(RT_TESTS) test:int
 realtime-e2e: ## Realtime end-to-end suites against the running pipeline (make up; tests/realtime/test/*.e2e-spec.ts)

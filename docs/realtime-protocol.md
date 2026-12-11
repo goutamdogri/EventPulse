@@ -6,7 +6,8 @@ receives snapshots and throttled updates over WebSocket or Server-Sent Events. T
 Each section is filled by the build step that implements it ([plan](plans/stage-9-server-build-plan.md)); the
 close-out step checks this document against the package.*
 
-Status: **step 0**. Endpoints, close codes and limits are fixed below; frames are added from step 1 on.
+Status: **step 1**. Endpoints, authentication, limits, the control frames and close codes are in place; data frames
+(`snapshot`, `update`) arrive with step 2.
 
 ## 1. Endpoints
 
@@ -26,18 +27,148 @@ Through the edge (step 8) everything is one origin, `http://localhost:8080`.
 
 ## 3. Authentication and limits
 
-*(step 1: ticket flow, why the ticket is in the URL, single use, revocation, limits table)*
+Decision and alternatives: [ADR 0028](adr/0028-realtime-auth-tickets.md).
+
+### 3.1 Ticket flow
+
+```text
+browser / client                  query-api (:8050)                      gateway (:8120)              Redis (ep-main)
+     | POST /v1/realtime/ticket         |                                      |                            |
+     | Authorization: Bearer <key> ---->| key -> tenant (ApiKeyGuard, cache)   |                            |
+     |                                  | rate: rl:tb:{ticket:<tenant>} -----------------------------------> |
+     |<-- 201 {ticket, ws_url, ...} ----| sign {tid, jti, kh, iat, exp, aud}   |                            |
+     | GET ws_url?ticket=... (upgrade) ----------------------------------------> checks 1-8 (local)          |
+     |                                                                          | SET rt:jti:{jti} NX PX --->|
+     |<------------------------------------------- 101 + hello (or 401/403/429/503, no upgrade) |          |
+     |                                  |                                      |                            |
+     |                       admin-api revokes the key -> config.changed {api_key, deleted}               |
+     |<------------------------------------------- close 4010 (every node, every session of that key)     |
+```
+
+- **Ticket:** `rt1.<base64url(JSON claims)>.<base64url(HMAC-SHA256)>`, at most 1024 characters. Claims `{ v: 1, tid
+  (tenant), jti (random), kh (first 16 hex of sha256(api key)), iat, exp (iat + 30 s), aud: "realtime", kid }`. Opaque
+  to clients: never parse it, just pass it back.
+- **Single use:** the first handshake that presents a ticket spends it, on whichever node. A second use is `401
+  replayed`. After any refusal, and always after a `503`, fetch a new ticket.
+- **Why it is in the URL:** browsers cannot set headers on WebSocket or EventSource. A URL may be logged by proxies and
+  browsers; a ticket there is harmless because it expires in 30 s, works once, and carries no key material. The
+  gateway logs the handshake result and the tenant, never the ticket.
+- **Tenant:** taken from the verified ticket, and only from there. A `tenant`, `tenant_id`, `tenantId` or `tid`
+  field anywhere in a client frame or in SSE `subs` is refused (`error forbidden`, counted in
+  `ep_gw_forbidden_total{reason="client_tenant"}`). The connection stays open; five invalid frames close it (4400).
+- **Revocation:** revoking an API key in admin-api closes every open session opened with it, on every gateway node,
+  with `4010` (WS) or a final `close` event with `code: 4010` (SSE). A tenant-disabled event does not exist yet
+  (Stage 6); when it does, its sessions close with `4003`.
+- **Maximum session age:** `GW_MAX_SESSION_AGE_MS` (1 h): `error reauth`, then close `4012`. Reconnect with a new
+  ticket (from step 5, the resume keeps the stream's position).
+
+### 3.2 Handshake checks
+
+In this order (local checks first, Redis last, so refused clients cost no Redis traffic). WebSocket refusals happen
+**before** the upgrade: the client sees a plain HTTP response with a JSON body `{ message, reason }`, never an open
+socket. SSE validates `subs` first (400 / 403) so a malformed URL does not spend the ticket.
+
+| # | Check | Refusal | `reason` |
+| --- | --- | --- | --- |
+| 1 | node draining | 503 + `Retry-After` | `draining` |
+| 2 | node connection cap `GW_MAX_CONNECTIONS` (5000) | 503 + `Retry-After` | `node_full` |
+| 3 | `Origin` in `CORS_ORIGINS` (absent = non-browser client, allowed) | 403 | `origin` |
+| 4 | connect rate per client IP `GW_CONNECT_RATE_PER_IP` (10/s, burst 30) | 429 + `Retry-After` | `rate_ip` |
+| 5 | ticket signature, key id, audience, expiry, `iat` skew (`TICKET_SKEW_S` 5 s) | 401 | `bad_ticket`, `expired` |
+| 6 | reserved tenant (`__probe`) | 403 | `forbidden` |
+| 7 | connect rate per tenant `GW_CONNECT_RATE_PER_TENANT` (5/s, burst 20) | 429 + `Retry-After` | `rate_tenant` |
+| 8 | open connections per tenant `GW_MAX_CONN_PER_TENANT` (50) | 429 + `Retry-After` | `tenant_connections` |
+| 9 | single use (`SET NX` in Redis) | 401 | `replayed` |
+|   | Redis does not answer (`TICKET_REPLAY_POLICY=closed`) | 503 + `Retry-After` | `redis_down` |
+
+Caps 2 and 8 count connections being admitted too, so concurrent handshakes cannot overshoot them. Limits 2, 4, 7 and
+8 are per gateway node; the ticket issuance rate (query-api, shared Redis) bounds a tenant across all nodes.
+
+### 3.3 Per-connection limits
+
+| Limit | Default (env) | On breach |
+| --- | --- | --- |
+| Subscriptions per connection | 20 (`GW_MAX_SUBS_PER_CONN`) | `error limit` (the subscription is not added) |
+| Client frame size | 4096 bytes (`GW_MAX_CLIENT_FRAME_BYTES`) | close `1009` |
+| Client frame rate | 20/s, burst 40 (`GW_CLIENT_MSG_RATE`, `GW_CLIENT_MSG_BURST`) | `error limit` (frame dropped); 3 breaches in 10 s -> close `4008` |
+| Invalid frames | 5 per connection | close `4400` |
+| Resync requests | one per `GW_RESYNC_MIN_INTERVAL_MS` (2 s) | `error resync_limited` (step 5) |
+| Session age | 1 h (`GW_MAX_SESSION_AGE_MS`) | `error reauth`, close `4012` |
+| Liveness | WS ping every `GW_HEARTBEAT_MS` (15 s); no pong for 2 heartbeats | connection terminated (no close frame) |
+
+### 3.4 What the client does
+
+| Answer | Action |
+| --- | --- |
+| ticket `401` | the API key is wrong or revoked: stop, ask for a key |
+| ticket `429` | wait `Retry-After`, then retry |
+| handshake `401`, close `4010` / `4012` | fetch a new ticket, reconnect (`4010`: only if the key is still valid) |
+| handshake `403 origin` / `forbidden`, close `4003` | stop, show "no access" |
+| handshake `429` / `503`, close `4008` / `1009` / `4400` | back off (honour `Retry-After`), new ticket, reconnect |
 
 ## 4. Frames
 
-*(step 1: `hello`, `subscribe`, `unsubscribe`, `ping` / `pong`, `error`; step 2: `snapshot`, `update`, the cell
-shape; step 5: `resync`, `resumed`; step 6: `status`, `idle`; step 7: `alerts` channel, `top`; step 8: `goaway`;
-step 10: `usage` channel)*
+JSON text frames, types in [`frames.ts`](../packages/realtime-protocol/src/frames.ts). Client frames are validated
+strictly by `parseClientFrame`: an unknown type or field, or a wrong value type, is `error bad_request`.
+
+*Still to come: step 2 `snapshot`, `update` and the cell shape; step 5 `resync`, `resumed`; step 6 `status`, `idle`;
+step 7 the `alerts` channel and `top`; step 8 `goaway`; step 10 the `usage` channel.*
+
+### 4.1 Server -> client
+
+**`hello`**, first frame of every connection:
+
+```json
+{ "type": "hello", "protocol": 1, "session": "<128-bit, base64url>", "boot": "<process run id>", "instance": "gw-1",
+  "heartbeat_ms": 15000, "max_hz": 4, "server_time": 1765461080000,
+  "limits": { "max_subs": 20, "max_types_per_sub": 50, "max_frame_bytes": 4096, "client_msg_rate": 20 } }
+```
+
+**`pong`** `{ "type": "pong", "ts": <echoed client ts>, "server_time": <ms> }`.
+
+**`error`** `{ "type": "error", "code": "bad_request | forbidden | limit | slow | reauth | resync_limited | internal",
+"message": "...", "sub": "<subscription id, when it is about one>" }`. An error never closes the connection by itself;
+the close rules are in §3.3.
+
+**`close`** (SSE only) `{ "type": "close", "code": 4010, "reason": "api key revoked" }`, the last event before the
+server ends the stream (EventSource has no close code).
+
+### 4.2 Client -> server (WebSocket)
+
+**`subscribe`**
+
+```json
+{ "type": "subscribe", "id": "s1", "channel": "aggregates", "metric": "count", "window": "1m",
+  "types": ["order.created", "order.paid"], "max_hz": 2 }
+```
+
+| Field | Rule |
+| --- | --- |
+| `id` | 1-32 of `A-Z a-z 0-9 _ -`, unique in the connection (a duplicate is `bad_request`) |
+| `channel` | `aggregates` (default); `alerts` (step 7), `usage` (step 10) |
+| `metric` | `count`, `value_count`, `sum`, `avg`, `min`, `max` |
+| `window` | one of the gateway's window specs (`GW_WINDOWS`: `1m`, `5m_s1m`, `1h`) |
+| `types` | 1-50 distinct event types, each 1-100 characters (`"*"` in step 7) |
+| `max_hz` | optional, > 0; clamped to the server's `max_hz` (step 3) |
+
+No acknowledgement in step 1; from step 2 the answer is the subscription's `snapshot`.
+
+**`unsubscribe`** `{ "type": "unsubscribe", "id": "s1" }` (unknown id: `bad_request`).
+
+**`ping`** `{ "type": "ping", "ts": <optional number> }` -> `pong`.
+
+### 4.3 SSE mapping
+
+`GET /v1/realtime/sse?ticket=<ticket>&subs=<URL-encoded JSON array of subscribe specs without "type">`. SSE is
+one-way, so the subscriptions are fixed per connection (changing them = a new connection), validated exactly like
+`subscribe` frames, at most `max_subs` of them. Every server frame is one event: `event: <frame type>`, `data: <the
+same JSON as on WebSocket>`. Headers: `text/event-stream`, `Cache-Control: no-cache, no-transform`,
+`X-Accel-Buffering: no`; first line `retry: 3000`; a comment `: hb <time>` every heartbeat.
 
 ## 5. Close codes and error codes
 
 Defined in [`codes.ts`](../packages/realtime-protocol/src/codes.ts). SSE has no close codes: the same code travels in
-the last `error` frame before the stream ends.
+the last event, `close` `{ code, reason }`, before the stream ends.
 
 | Code | Name | Meaning | Client action |
 | --- | --- | --- | --- |
@@ -45,7 +176,7 @@ the last `error` frame before the stream ends.
 | 1001 | going away | the server is draining (after `goaway`) | reconnect after `reconnect_after_ms` |
 | 1009 | too big | a client frame exceeded `MAX_CLIENT_FRAME_BYTES` (4096) | fix the client; backoff, then reconnect |
 | 1012 | service restart | drain on SIGTERM | reconnect with backoff and jitter |
-| 4001 | unauthorized | missing, malformed, expired, replayed or forged ticket / session | new ticket, then reconnect |
+| 4001 | unauthorized | session no longer valid (step 5: SSE session cookie). A bad ticket is refused before the upgrade with HTTP 401 | new ticket, then reconnect |
 | 4003 | forbidden | authenticated but not allowed (tenant disabled) | stop, show "no access" |
 | 4008 | policy | a limit or policy was broken (frame rate, abuse) | backoff, then reconnect |
 | 4009 | slow | the client did not read fast enough for too long (step 4) | backoff, then reconnect, no faster |

@@ -370,6 +370,35 @@ The active prober's latest results: `{ definition, enabled, interval_ms, rounds,
 processor | mv | raw: { samples, p50_s, p99_s, max_s, last_s, timeouts } } }`. It is not tenant data, but a valid key
 is still required.
 
+### `POST /v1/realtime/ticket` (Stage 9, S9-F5)
+
+A short-lived ticket to open one realtime stream on the gateway ([realtime protocol](realtime-protocol.md) §3,
+[ADR 0028](adr/0028-realtime-auth-tickets.md)). Same key as every query endpoint; no body.
+
+```http
+POST /v1/realtime/ticket
+Authorization: Bearer <api key>
+
+201 Created
+Cache-Control: no-store
+{ "ticket": "rt1.<claims>.<signature>", "expires_at": "2026-12-11T13:51:50.000Z",
+  "ws_url": "ws://localhost:8120/v1/realtime/ws", "sse_url": "http://localhost:8120/v1/realtime/sse",
+  "heartbeat_ms": 15000 }
+```
+
+- Valid `TICKET_TTL_S` (30 s), for **one** connection (WS or SSE, any gateway node). Fetch a new one per connect.
+- The tenant is the key's: the ticket cannot name another.
+
+| Status | When |
+| --- | --- |
+| 401 | no key, or an unknown or revoked key |
+| 403 `reason: forbidden` | the reserved tenant `__probe` |
+| 429 `reason: rate_limited` + `Retry-After` | more than `TICKET_RATE_PER_S` (2/s, burst 10) tickets for this tenant |
+| 503 `reason: limiter_unavailable` + `Retry-After` | the ticket limiter's Redis is down and `TICKET_LIMITER_FAILURE_POLICY=closed` (default `local`: a per-node bucket keeps working) |
+| 503 `reason: realtime_not_configured` | `REALTIME_TICKET_KEYS` is not set on this node |
+
+Metric: `ep_rt_tickets_issued_total{result}` (`ok | rate_limited | forbidden | not_configured | limiter_unavailable`).
+
 ### Freshness (definition)
 
 **Freshness** is the time from the API accepting an event (`received_at`) until the event is **counted in a queryable

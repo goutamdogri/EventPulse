@@ -1,24 +1,108 @@
 import { hostname } from 'node:os';
 import { loadConfig } from './config.js';
+import { TEST_KEYS } from './testing.js';
+
+const K = { REALTIME_TICKET_KEYS: TEST_KEYS };
 
 describe('realtime-gateway config', () => {
   it('defaults', () => {
-    expect(loadConfig({})).toEqual({ port: 8120, instanceId: hostname(), shutdownTimeoutMs: 25_000, logLevel: 'info', production: false });
+    const c = loadConfig(K);
+    expect(c).toMatchObject({ port: 8120, instanceId: hostname(), shutdownTimeoutMs: 25_000, logLevel: 'info', production: false });
+    expect(c.tickets).toMatchObject({ skewS: 5, singleUse: true, replayPolicy: 'closed' });
+    expect(c.tickets.keys.current).toBe('t1');
+    expect(c.corsOrigins).toEqual(['http://localhost:5173', 'http://localhost:8080']);
+    expect(c.windows).toEqual(['1m', '5m_s1m', '1h']);
+    expect(c).toMatchObject({ rateHz: 4, heartbeatMs: 15_000, maxSessionAgeMs: 3_600_000, tenantLabelMax: 100 });
+    expect(c.limits).toEqual({
+      maxConnections: 5000,
+      maxConnPerTenant: 50,
+      connectPerTenant: { ratePerS: 5, burst: 20 },
+      connectPerIp: { ratePerS: 10, burst: 30 },
+      maxSubsPerConn: 20,
+      maxClientFrameBytes: 4096,
+      clientMsg: { ratePerS: 20, burst: 40 },
+    });
+    expect(c.revocation).toMatchObject({ enabled: true, topic: 'config.changed', registry: { url: 'http://localhost:8081' } });
+    expect(c.revocation.kafka.clientId).toBe(`realtime-gateway-${hostname()}`);
+    expect(c.redis.mode).toBe('standalone');
   });
 
   it('reads every documented variable', () => {
-    const c = loadConfig({ PORT: '8121', GW_INSTANCE_ID: 'gw-2', GW_SHUTDOWN_TIMEOUT_MS: '5000', LOG_LEVEL: 'debug', NODE_ENV: 'production' });
-    expect(c).toEqual({ port: 8121, instanceId: 'gw-2', shutdownTimeoutMs: 5000, logLevel: 'debug', production: true });
+    const c = loadConfig({
+      ...K,
+      PORT: '8121',
+      GW_INSTANCE_ID: 'gw-2',
+      GW_SHUTDOWN_TIMEOUT_MS: '5000',
+      LOG_LEVEL: 'debug',
+      NODE_ENV: 'production',
+      TICKET_SKEW_S: '2',
+      TICKET_REPLAY_POLICY: 'open',
+      CORS_ORIGINS: 'https://App.example.com/',
+      GW_WINDOWS: '1m',
+      GW_RATE_HZ: '2',
+      GW_HEARTBEAT_MS: '5000',
+      GW_MAX_SESSION_AGE_MS: '60000',
+      GW_MAX_CONNECTIONS: '10',
+      GW_MAX_CONN_PER_TENANT: '3',
+      GW_CONNECT_RATE_PER_TENANT: '1',
+      GW_CONNECT_BURST_PER_TENANT: '2',
+      GW_CONNECT_RATE_PER_IP: '0.5',
+      GW_CONNECT_BURST_PER_IP: '4',
+      GW_MAX_SUBS_PER_CONN: '5',
+      GW_MAX_CLIENT_FRAME_BYTES: '1024',
+      GW_CLIENT_MSG_RATE: '3',
+      GW_CLIENT_MSG_BURST: '6',
+      TENANT_LABEL_MAX: '7',
+      GW_REVOCATION: 'off',
+      CONFIG_TOPIC: 'cfg',
+    });
+    expect(c).toMatchObject({ port: 8121, instanceId: 'gw-2', shutdownTimeoutMs: 5000, logLevel: 'debug', production: true });
+    expect(c.tickets).toMatchObject({ skewS: 2, replayPolicy: 'open' });
+    expect(c.corsOrigins).toEqual(['https://app.example.com']);
+    expect(c).toMatchObject({ windows: ['1m'], rateHz: 2, heartbeatMs: 5000, maxSessionAgeMs: 60000, tenantLabelMax: 7 });
+    expect(c.limits).toEqual({
+      maxConnections: 10,
+      maxConnPerTenant: 3,
+      connectPerTenant: { ratePerS: 1, burst: 2 },
+      connectPerIp: { ratePerS: 0.5, burst: 4 },
+      maxSubsPerConn: 5,
+      maxClientFrameBytes: 1024,
+      clientMsg: { ratePerS: 3, burst: 6 },
+    });
+    expect(c.revocation).toMatchObject({ enabled: false, topic: 'cfg' });
   });
 
   it.each([
-    [{ PORT: 'abc' }, /PORT must be a number/],
-    [{ PORT: '70000' }, /PORT must be <= 65535/],
-    [{ PORT: '-1' }, /PORT must be >= 0/],
-    [{ GW_INSTANCE_ID: 'bad id' }, /GW_INSTANCE_ID/],
-    [{ GW_SHUTDOWN_TIMEOUT_MS: '10' }, /GW_SHUTDOWN_TIMEOUT_MS must be >= 1000/],
-    [{ LOG_LEVEL: 'loud' }, /LOG_LEVEL must be one of/],
+    [{}, /REALTIME_TICKET_KEYS is required/],
+    [{ ...K, PORT: 'abc' }, /PORT must be a number/],
+    [{ ...K, PORT: '70000' }, /PORT must be <= 65535/],
+    [{ ...K, PORT: '-1' }, /PORT must be >= 0/],
+    [{ ...K, GW_INSTANCE_ID: 'bad id' }, /GW_INSTANCE_ID/],
+    [{ ...K, GW_SHUTDOWN_TIMEOUT_MS: '10' }, /GW_SHUTDOWN_TIMEOUT_MS must be >= 1000/],
+    [{ ...K, LOG_LEVEL: 'loud' }, /LOG_LEVEL must be one of/],
+    [{ REALTIME_TICKET_KEYS: 'k:c2hvcnQ=' }, /REALTIME_TICKET_KEYS/],
+    [{ ...K, TICKET_REPLAY_POLICY: 'maybe' }, /TICKET_REPLAY_POLICY/],
+    [{ ...K, GW_MAX_CLIENT_FRAME_BYTES: '8192' }, /GW_MAX_CLIENT_FRAME_BYTES must be <= 4096/],
+    [{ ...K, GW_CLIENT_MSG_RATE: '0' }, /GW_CLIENT_MSG_RATE must be > 0/],
+    [{ ...K, GW_MAX_SUBS_PER_CONN: '0' }, /GW_MAX_SUBS_PER_CONN/],
+    [{ ...K, GW_REVOCATION: 'maybe' }, /GW_REVOCATION/],
+    [{ ...K, NODE_ENV: 'production', TICKET_SINGLE_USE: 'false' }, /TICKET_SINGLE_USE=false is a dev-only knob/],
+    [{ ...K, NODE_ENV: 'production', CORS_ORIGINS: '*' }, /CORS_ORIGINS=\* is dev only/],
   ])('fails fast with the variable name: %j', (env, msg) => {
     expect(() => loadConfig(env)).toThrow(msg);
+  });
+
+  it('never echoes a secret in a config error', () => {
+    const secret = 'c2VjcmV0LXNlY3JldA';
+    expect(() => loadConfig({ REALTIME_TICKET_KEYS: `k:${secret}` })).toThrow();
+    try {
+      loadConfig({ REALTIME_TICKET_KEYS: `k:${secret}` });
+    } catch (e) {
+      expect((e as Error).message).not.toContain(secret);
+    }
+  });
+
+  it('dev-only knobs are accepted outside production', () => {
+    expect(loadConfig({ ...K, TICKET_SINGLE_USE: 'false', CORS_ORIGINS: '*' })).toMatchObject({ tickets: { singleUse: false }, corsOrigins: ['*'] });
   });
 });

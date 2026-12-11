@@ -1,22 +1,49 @@
 // The gateway process without its signal handlers (main.ts adds them), so tests can start and stop it in-process.
 //
-//   GET /healthz        200 while the process runs (liveness never depends on dependencies)
-//   GET /readyz         200 when every readiness check passes and the instance is not draining, else 503
-//   GET /metrics        Prometheus text
-//   GET /debug/stats    instance, uptime, readiness, memory
-//   (step 1+)           GET /v1/realtime/ws (upgrade), /v1/realtime/sse, /v1/realtime/status
+//   GET /healthz             200 while the process runs (liveness never depends on dependencies)
+//   GET /readyz              200 when every readiness check passes and the instance is not draining, else 503
+//   GET /metrics             Prometheus text
+//   GET /debug/stats         instance, uptime, readiness, sessions, memory (no tenant data)
+//   GET /v1/realtime/ws      WebSocket upgrade, ?ticket=  (step 1: handshake, frames, limits)
+//   GET /v1/realtime/sse     Server-Sent Events, ?ticket=&subs=  (step 1: handshake, fixed subscriptions)
+//   (later steps)            /v1/realtime/status
+//
+// Sessions (step 1): a heartbeat sweep (every GW_HEARTBEAT_MS) pings WS clients and terminates one silent for 2
+// heartbeats, writes an SSE comment, and closes a session older than GW_MAX_SESSION_AGE_MS with error reauth + 4012.
 //
 // Shutdown (cloud-readiness rule 5): readiness 503 at once, stop accepting connections, close what is idle, and exit
 // within GW_SHUTDOWN_TIMEOUT_MS whatever is still open. Step 8 adds the goaway frames and the spread-out closes.
 
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import type { Duplex } from 'node:stream';
 import type { AddressInfo } from 'node:net';
 import { randomBytes } from 'node:crypto';
+import type { WebSocketServer } from 'ws';
+import { CloseCode, MAX_TYPES_PER_SUB, PATH_SSE, PATH_WS, PROTOCOL_VERSION, parseClientFrame } from '@eventpulse/realtime-protocol';
+import type { HelloFrame, SubscribeFrame } from '@eventpulse/realtime-protocol';
+import { Handshake } from './auth/handshake.js';
+import type { Admission } from './auth/handshake.js';
+import type { ReplayGuard } from './auth/replay-guard.js';
+import type { Revocation } from './auth/revocation.js';
 import type { GatewayConfig } from './config.js';
+import { FrameHandler } from './core/frames.js';
+import { SessionRegistry } from './core/registry.js';
+import { Session } from './core/session.js';
 import type { Logger } from './log.js';
 import { GatewayMetrics } from './metrics.js';
 import { Readiness } from './readiness.js';
+import { SseTransport } from './transport/sse.js';
+import { WsTransport, createWsServer, peerIp, refuseUpgrade } from './transport/ws.js';
+
+/** The longest `subs` query parameter accepted on SSE (20 subscriptions of 50 types fit). */
+export const MAX_SSE_SUBS_CHARS = 64 * 1024;
+
+export interface GatewayDeps {
+  /** Or a factory, given the gateway's metrics (so a Redis client can put ep_redis_* on the same registry). */
+  replay: ReplayGuard | ((m: GatewayMetrics) => ReplayGuard);
+  now?: () => number;
+}
 
 export class Gateway {
   readonly metrics: GatewayMetrics;
@@ -24,21 +51,43 @@ export class Gateway {
   /** Random id of this process run: a resume is only possible on the same boot (step 5). */
   readonly boot = randomBytes(6).toString('hex');
   readonly startedAt = Date.now();
+  readonly sessions: SessionRegistry;
+  readonly handshake: Handshake;
+  private readonly frames: FrameHandler;
   private readonly server: Server;
+  private readonly wss: WebSocketServer;
+  private readonly replay: ReplayGuard;
+  private readonly now: () => number;
+  private sweepTimer?: NodeJS.Timeout;
   private stopping: Promise<void> | null = null;
 
   constructor(
     readonly cfg: GatewayConfig,
     readonly log: Logger,
+    deps: GatewayDeps,
   ) {
-    this.metrics = new GatewayMetrics(cfg.instanceId);
+    this.now = deps.now ?? Date.now;
+    this.metrics = new GatewayMetrics(cfg.instanceId, cfg.tenantLabelMax);
+    this.replay = typeof deps.replay === 'function' ? deps.replay(this.metrics) : deps.replay;
+    this.sessions = new SessionRegistry(this.metrics);
+    this.handshake = new Handshake(cfg, this.replay, this.sessions, () => this.draining, this.now);
+    this.frames = new FrameHandler(cfg, this.metrics, log, this.now);
     // Step 0: nothing to replay yet. Step 2 replaces this with the aggregates.out replay.
     this.readiness.register('warmup', () => true);
+    // Single use is a security property: with the closed policy a node that cannot reach Redis takes no new connections.
+    if (cfg.tickets.singleUse && cfg.tickets.replayPolicy === 'closed') this.readiness.register('ticket_store', () => this.replay.healthy());
+    this.wss = createWsServer(cfg.limits.maxClientFrameBytes);
     this.server = createServer((req, res) => {
       this.handle(req, res).catch((e) => {
-        this.log.error('request failed', { path: req.url, error: (e as Error).message });
+        this.log.error('request failed', { path: pathOf(req), error: (e as Error).message });
         if (!res.headersSent) json(res, 500, { message: 'internal error' });
         else res.destroy();
+      });
+    });
+    this.server.on('upgrade', (req, socket, head) => {
+      this.upgrade(req, socket, head).catch((e) => {
+        this.log.error('upgrade failed', { error: (e as Error).message });
+        socket.destroy();
       });
     });
     // Slowloris guard for plain HTTP; streams (SSE, upgraded WS) are not affected by these.
@@ -53,6 +102,8 @@ export class Gateway {
       this.server.listen(this.cfg.port, () => {
         const port = (this.server.address() as AddressInfo).port;
         this.log.info('listening', { port, pid: process.pid, boot: this.boot });
+        this.sweepTimer = setInterval(() => this.sweep(), Math.min(this.cfg.heartbeatMs, 1_000));
+        this.sweepTimer.unref();
         resolve(port);
       });
     });
@@ -68,12 +119,24 @@ export class Gateway {
     return this.stopping;
   }
 
+  /** A key was revoked: close every session opened with it (4010). Returns how many. */
+  revoke(r: Revocation): number {
+    const hit = this.sessions.byKeyHash(r.keyHash);
+    for (const s of hit) this.closeSession(s, CloseCode.REVOKED, 'api key revoked');
+    this.metrics.revocations.labels(hit.length ? 'closed' : 'none').inc();
+    if (hit.length) this.log.info('api key revoked: sessions closed', { tenant: r.tenant, sessions: hit.length });
+    return hit.length;
+  }
+
   private async doStop(signal: string): Promise<void> {
     const t0 = Date.now();
     this.readiness.startDraining(t0);
     this.metrics.draining.set(1);
     this.metrics.ready.set(0);
-    this.log.info('draining', { signal, timeout_ms: this.cfg.shutdownTimeoutMs });
+    this.log.info('draining', { signal, timeout_ms: this.cfg.shutdownTimeoutMs, sessions: this.sessions.size });
+    if (this.sweepTimer) clearInterval(this.sweepTimer);
+    // Step 1: close the sessions now (1001 going away); step 8 replaces this with goaway + spread-out closes.
+    for (const s of [...this.sessions.all()]) this.closeSession(s, CloseCode.GOING_AWAY, 'server shutting down');
     const closed = new Promise<void>((resolve) => this.server.close(() => resolve()));
     this.server.closeIdleConnections();
     let timer: NodeJS.Timeout | undefined;
@@ -84,16 +147,148 @@ export class Gateway {
     clearTimeout(timer);
     if (r === 'timeout') {
       this.log.warn('shutdown timeout: closing the remaining connections', { after_ms: Date.now() - t0 });
+      for (const s of [...this.sessions.all()]) s.terminate();
       this.server.closeAllConnections();
       await closed;
     }
+    await this.replay.close().catch(() => undefined);
     this.log.info('stopped', { after_ms: Date.now() - t0 });
   }
 
+  // --- WebSocket ---
+
+  private async upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+    socket.on('error', () => socket.destroy());
+    const url = new URL(req.url ?? '/', 'http://gw');
+    if (url.pathname !== PATH_WS || req.method !== 'GET') return refuseUpgrade(socket, 404, { message: 'not found' });
+    const a = await this.handshake.admit({ origin: header(req, 'origin'), ip: peerIp(req), ticket: url.searchParams.get('ticket') });
+    this.metrics.handshakes.labels('ws', a.ok ? 'ok' : a.result).inc();
+    if (!a.ok) {
+      this.logRefusal('ws', a);
+      return refuseUpgrade(socket, a.status, { message: a.message, reason: a.result }, a.retryAfterS ? { 'Retry-After': String(a.retryAfterS) } : {});
+    }
+    if (socket.destroyed) return a.release();
+    this.wss.handleUpgrade(req, socket, head, (ws) => {
+      const s = new Session({ tenant: a.claims.tid, kh: a.claims.kh, ip: peerIp(req), transport: new WsTransport(ws), clientMsg: this.cfg.limits.clientMsg, now: this.now });
+      this.register(s, a);
+      ws.on('pong', () => (s.lastPongAt = this.now()));
+      ws.on('message', (data, isBinary) => {
+        if (isBinary) return this.frames.handle(s, '\u0000binary'); // counted as invalid
+        this.frames.handle(s, data.toString());
+      });
+      ws.on('close', (code) => {
+        // 1009 from ws itself (a frame over maxPayload) is a server-side close.
+        if (code === CloseCode.TOO_BIG && !s.closed) this.metrics.closes.labels(String(code)).inc();
+        s.closed = true;
+        this.sessions.remove(s);
+      });
+      ws.on('error', () => undefined);
+      this.hello(s);
+    });
+  }
+
+  // --- SSE ---
+
+  private async sse(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+    // Subscriptions are validated before the ticket is spent: a malformed URL does not burn a ticket.
+    const subs = parseSseSubs(url.searchParams.get('subs'), this.cfg);
+    if (!subs.ok) {
+      this.metrics.handshakes.labels('sse', 'bad_request').inc();
+      if (subs.forbidden) this.metrics.forbidden.labels('client_tenant').inc();
+      return json(res, subs.forbidden ? 403 : 400, { message: subs.message, reason: subs.forbidden ? 'forbidden' : 'bad_request' });
+    }
+    const a = await this.handshake.admit({ origin: header(req, 'origin'), ip: peerIp(req), ticket: url.searchParams.get('ticket') });
+    this.metrics.handshakes.labels('sse', a.ok ? 'ok' : a.result).inc();
+    if (!a.ok) {
+      this.logRefusal('sse', a);
+      if (a.retryAfterS) res.setHeader('retry-after', String(a.retryAfterS));
+      return json(res, a.status, { message: a.message, reason: a.result });
+    }
+    if (req.socket.destroyed) return a.release();
+    const t = new SseTransport(res);
+    const origin = header(req, 'origin');
+    if (origin && this.handshake.originAllowed(origin)) {
+      res.setHeader('access-control-allow-origin', origin);
+      res.setHeader('vary', 'Origin');
+    }
+    t.open();
+    req.socket.setTimeout(0);
+    const s = new Session({ tenant: a.claims.tid, kh: a.claims.kh, ip: peerIp(req), transport: t, clientMsg: this.cfg.limits.clientMsg, now: this.now });
+    this.register(s, a);
+    res.on('close', () => {
+      s.closed = true;
+      this.sessions.remove(s);
+    });
+    this.hello(s);
+    for (const f of subs.frames) this.frames.subscribe(s, f);
+  }
+
+  private register(s: Session, a: Extract<Admission, { ok: true }>): void {
+    this.sessions.add(s);
+    a.release();
+    if (!a.replayChecked && this.cfg.tickets.singleUse) {
+      this.metrics.replayOpen.inc();
+      this.log.warn('ticket accepted without the single-use check (Redis down, TICKET_REPLAY_POLICY=open)', { tenant: s.tenant });
+    }
+    this.log.debug('session opened', { session: s.id, tenant: s.tenant, transport: s.kind });
+  }
+
+  private hello(s: Session): void {
+    const l = this.cfg.limits;
+    const hello: HelloFrame = {
+      type: 'hello',
+      protocol: PROTOCOL_VERSION,
+      session: s.id,
+      boot: this.boot,
+      instance: this.cfg.instanceId,
+      heartbeat_ms: this.cfg.heartbeatMs,
+      max_hz: this.cfg.rateHz,
+      server_time: this.now(),
+      limits: { max_subs: l.maxSubsPerConn, max_types_per_sub: MAX_TYPES_PER_SUB, max_frame_bytes: l.maxClientFrameBytes, client_msg_rate: l.clientMsg.ratePerS },
+    };
+    s.send(hello);
+  }
+
+  private closeSession(s: Session, code: number, reason: string): void {
+    if (s.closed) return;
+    this.metrics.closes.labels(String(code)).inc();
+    s.close(code, reason);
+  }
+
+  /** Heartbeats, dead peers, session age. */
+  private sweep(): void {
+    const t = this.now();
+    for (const s of [...this.sessions.all()]) {
+      if (s.closed) continue;
+      if (t - s.openedAt >= this.cfg.maxSessionAgeMs) {
+        s.send({ type: 'error', code: 'reauth', message: 'session too old: connect again with a new ticket' });
+        this.closeSession(s, CloseCode.REAUTH, 'session expired');
+        continue;
+      }
+      if (s.kind === 'ws' && t - s.lastPongAt > 2 * this.cfg.heartbeatMs) {
+        this.metrics.closes.labels('dead').inc();
+        s.terminate();
+        continue;
+      }
+      if (t - s.lastHeartbeatAt >= this.cfg.heartbeatMs) {
+        s.lastHeartbeatAt = t;
+        s.transport.heartbeat();
+      }
+    }
+  }
+
+  private logRefusal(transport: string, a: Extract<Admission, { ok: false }>): void {
+    // Expected refusals are debug (a flood would otherwise flood the log); never the ticket.
+    const level = a.result === 'redis_down' || a.result === 'node_full' ? 'warn' : 'debug';
+    this.log[level]('handshake refused', { transport, result: a.result, status: a.status });
+  }
+
+  // --- plain HTTP ---
+
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const path = (req.url ?? '/').split('?')[0];
+    const url = new URL(req.url ?? '/', 'http://gw');
     if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { message: 'method not allowed' });
-    switch (path) {
+    switch (url.pathname) {
       case '/healthz':
         return json(res, 200, { status: 'ok' });
       case '/readyz': {
@@ -114,14 +309,55 @@ export class Gateway {
           started_at: new Date(this.startedAt).toISOString(),
           uptime_s: Math.round((Date.now() - this.startedAt) / 1000),
           readiness: await this.readiness.evaluate(),
+          sessions: this.sessions.stats(),
+          handshake: this.handshake.stats(),
           memory: { rss: mem.rss, heap_used: mem.heapUsed, heap_total: mem.heapTotal, external: mem.external },
         });
       }
+      case PATH_SSE:
+        return this.sse(req, res, url);
+      case PATH_WS:
+        return json(res, 426, { message: 'WebSocket upgrade required' });
       default:
         return json(res, 404, { message: 'not found' });
     }
   }
 }
+
+type SseSubs = { ok: true; frames: SubscribeFrame[] } | { ok: false; message: string; forbidden?: boolean };
+
+/** `subs` = JSON array of subscribe specs (without "type"), each validated exactly like a WS subscribe frame. */
+export function parseSseSubs(raw: string | null, cfg: GatewayConfig): SseSubs {
+  if (!raw) return { ok: false, message: 'subs is required: a JSON array of subscriptions' };
+  if (raw.length > MAX_SSE_SUBS_CHARS) return { ok: false, message: 'subs is too long' };
+  let arr: unknown;
+  try {
+    arr = JSON.parse(raw);
+  } catch {
+    return { ok: false, message: 'subs is not JSON' };
+  }
+  if (!Array.isArray(arr) || arr.length === 0) return { ok: false, message: 'subs must be a non-empty JSON array' };
+  if (arr.length > cfg.limits.maxSubsPerConn) return { ok: false, message: `at most ${cfg.limits.maxSubsPerConn} subscriptions per connection` };
+  const frames: SubscribeFrame[] = [];
+  const ids = new Set<string>();
+  for (const spec of arr) {
+    if (typeof spec !== 'object' || spec === null || Array.isArray(spec)) return { ok: false, message: 'every subscription is a JSON object' };
+    const r = parseClientFrame(JSON.stringify({ ...spec, type: 'subscribe' }), { windows: cfg.windows });
+    if (!r.ok) return { ok: false, message: r.message, forbidden: r.code === 'forbidden' };
+    const f = r.frame as SubscribeFrame;
+    if (ids.has(f.id)) return { ok: false, message: `duplicate subscription id "${f.id}"` };
+    ids.add(f.id);
+    frames.push(f);
+  }
+  return { ok: true, frames };
+}
+
+const header = (req: IncomingMessage, name: string): string | undefined => {
+  const v = req.headers[name];
+  return Array.isArray(v) ? v[0] : v;
+};
+
+const pathOf = (req: IncomingMessage) => (req.url ?? '/').split('?')[0];
 
 function json(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });

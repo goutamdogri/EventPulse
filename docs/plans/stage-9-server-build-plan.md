@@ -279,14 +279,53 @@ Ticket call, URL shape, close codes and what the UI does with each (401/4010/401
 
 ### 1.12 Implementation notes
 
-*(fill in while building)*
+What was built, and where it differs from the plan above:
+
+- **Where things live.** Ticket: `packages/realtime-ticket/src/ticket.ts` (`signTicket`, `verifyTicket`,
+  `keyHashPrefix`). Endpoint: `services/query-api/src/realtime/` (`TicketIssuer` is framework-free and unit-tested;
+  the controller is the HTTP layer; `TicketIssuerHolder` owns the limiter's Redis client). Frames:
+  `packages/realtime-protocol/src/frames.ts` (`parseClientFrame`, frame types incl. `CloseFrame`). Gateway:
+  `auth/` (handshake, replay guard, revocation listener), `core/` (session, registry, frame handler),
+  `limits/buckets.ts`, `transport/` (WS, SSE, the `Transport` interface steps 2-8 build on).
+- **Check order.** The per-tenant rate and cap run *before* the Redis `SET NX` (the plan listed single use before
+  them): every local refusal then costs no Redis call and does not spend the ticket. Caps count admissions in flight,
+  so concurrent handshakes cannot overshoot while Redis is awaited.
+- **A 503 `redis_down` may still spend the ticket.** Found by the integration test: a `SET NX` that timed out at the
+  client (paused Redis) ran once Redis came back. Fail-closed is correct; the contract says "after a 503, fetch a new
+  ticket" instead of promising the ticket survives.
+- **Revocation listener is the gateway's own** (`auth/revocation.ts`), not `packages/config-invalidator`: that package
+  would bring Postgres, the caches and the shard router into the gateway image. It reads the `kind` header and decodes
+  only `api_key` events (plain `RecordSerde` on the `config.changed` schema). Readiness check `revocation` = the group
+  has its partitions. Revoke -> `4010` on WS and SSE is well under a second locally.
+- **Tenant disabled -> 4003:** no such event exists in Stage 6 (only key revocation). Documented in ADR 0028; the
+  listener is where it goes once it exists.
+- **SSE close:** a final `close` event `{type, code, reason}` (not an `error` frame): `CloseFrame` in the package.
+- **Metric names:** `tenant_conn` became `tenant_connections`; extra results `draining`, `forbidden` (reserved tenant)
+  and `bad_request` (SSE `subs`). Added `ep_gw_tenant_connections{tenant}` (via `TenantLabels`, `TENANT_LABEL_MAX`),
+  `ep_gw_revocations_total{result}`, `ep_gw_replay_open_total`; query-api: `ep_rt_tickets_issued_total{result}`.
+- **Reserved tenants** are copied into the gateway (`RESERVED_TENANTS` in `auth/handshake.ts`) because
+  `packages/tenant-auth` depends on Postgres; a unit test fails if the lists differ.
+- **Ticket limiter** (query-api) uses the main Redis through `SingleRedis` + `ResilientLimiter`; failure policy
+  `TICKET_LIMITER_FAILURE_POLICY`, default `local` (a per-node bucket), not `closed`: a Redis outage should not stop
+  dashboards from reconnecting to streams that still work. `TICKET_LIMITER=false` turns it off.
+- **Tests vs plan.** Expired tickets are crafted with the stack's key ring (read from the local `.env`) instead of a
+  second query-api with `TICKET_TTL_S=1`; same check, no extra process. Redis down = `docker pause ep-redis` for about
+  a second. "Data never contains another tenant's series" needs the data path: it moves to step 2's tests (the frames
+  half, a tenant field refused, is here).
+- **Packaging.** `packages/redis` and `packages/schema` got `"files": ["dist"]` (same `pnpm deploy` packlist issue as
+  step 0); the gateway image ships `schemas/` with `SCHEMAS_DIR=/app/schemas`. The integration suite passes against the
+  image too (`GW_URL=http://localhost:8122`).
+- **Dev key ring.** `make up` needs `REALTIME_TICKET_KEYS` in both `services/query-api/.env` and
+  `services/realtime-gateway/.env` (the same value; generate with `echo "dev1:$(openssl rand -base64 32)"`). The
+  `.env.example` files document every new variable.
+- `GW_RESYNC_MIN_INTERVAL_MS` is documented in the protocol doc but added to the config by step 5, which uses it.
 
 ### Done when
 
-- [ ] Ticket endpoint live in query-api with rate limit and metrics.
-- [ ] Every handshake check and limit enforced and covered by an integration test.
-- [ ] No code path reads a tenant from a client frame (test + grep test in `tests/realtime/no-client-tenant.spec.ts`).
-- [ ] ADR 0028 and the protocol sections written.
+- [x] Ticket endpoint live in query-api with rate limit and metrics.
+- [x] Every handshake check and limit enforced and covered by an integration test (`tests/realtime/test/auth.int-spec.ts`, 17 tests; the per-node caps also in-process in `services/realtime-gateway/src/realtime.spec.ts`).
+- [x] No code path reads a tenant from a client frame (test + grep test in `tests/realtime/src/no-client-tenant.spec.ts`).
+- [x] ADR 0028 and the protocol sections written.
 
 ---
 

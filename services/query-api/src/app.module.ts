@@ -9,10 +9,11 @@ import { AggregatesController } from './query/aggregates.controller.js';
 import { EventsController } from './query/events.controller.js';
 import { QueryRepository } from './query/repository.js';
 import { TenantCacheController, tenantCacheProviders } from './tenant-cache/tenant-cache.js';
+import { RealtimeController, realtimeProviders } from './realtime/realtime.controller.js';
 
 @Module({
   imports: [ConfigModule],
-  controllers: [AggregatesController, EventsController, FreshnessController, ObservabilityController, TenantCacheController],
-  providers: [ApiKeyGuard, QueryMetrics, QueryRepository, FreshnessProber, ...tenantCacheProviders],
+  controllers: [AggregatesController, EventsController, FreshnessController, ObservabilityController, TenantCacheController, RealtimeController],
+  providers: [ApiKeyGuard, QueryMetrics, QueryRepository, FreshnessProber, ...tenantCacheProviders, ...realtimeProviders],
 })
 export class AppModule {}

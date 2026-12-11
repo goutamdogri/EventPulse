@@ -1,13 +1,11 @@
 import { request } from 'node:http';
-import { loadConfig } from './config.js';
-import { Gateway } from './gateway.js';
-import { createLogger } from './log.js';
+import type { Gateway } from './gateway.js';
+import { testGateway } from './testing.js';
 
 const lines: string[] = [];
-const log = createLogger('test', 'debug', (l) => lines.push(l));
 
 function newGateway(env: Record<string, string> = {}) {
-  return new Gateway(loadConfig({ PORT: '0', GW_INSTANCE_ID: 'gw-test', ...env }), log);
+  return testGateway(env, lines).gw;
 }
 
 async function get(port: number, path: string) {
@@ -32,7 +30,7 @@ describe('Gateway lifecycle (step 0)', () => {
     expect((await get(port, '/healthz')).status).toBe(200);
     const ready = await get(port, '/readyz');
     expect(ready.status).toBe(200);
-    expect(ready.body).toMatchObject({ status: 'ready', draining: false, checks: { warmup: true } });
+    expect(ready.body).toMatchObject({ status: 'ready', draining: false, checks: { warmup: true, ticket_store: true } });
     expect((await get(port, '/nope')).status).toBe(404);
   });
 
@@ -57,9 +55,9 @@ describe('Gateway lifecycle (step 0)', () => {
     expect(m.text).toContain('process_resident_memory_bytes');
   });
 
-  it('debug/stats has instance, boot and memory', async () => {
+  it('debug/stats has instance, boot, sessions and memory', async () => {
     const s = (await get(port, '/debug/stats')).body;
-    expect(s).toMatchObject({ instance: 'gw-test', boot: gw.boot, readiness: { ready: true } });
+    expect(s).toMatchObject({ instance: 'gw-test', boot: gw.boot, readiness: { ready: true }, sessions: { sessions: 0, subscriptions: 0 }, handshake: { pending: 0 } });
     expect(s.memory.rss).toBeGreaterThan(0);
   });
 

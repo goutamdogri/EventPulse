@@ -8,6 +8,9 @@
 !packages/kafka-config
 !packages/realtime-protocol
 !packages/realtime-ticket
+!packages/redis
+!packages/schema
+!schemas
 !services/realtime-gateway
 **/node_modules
 **/dist
@@ -16,3 +19,4 @@
 !**/.env.example
 **/*.spec.ts
 **/*.tsbuildinfo
+schemas/fixtures
