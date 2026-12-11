@@ -88,6 +88,14 @@ export class GatewayMetrics {
   readonly tickOverruns: Counter;
   readonly subSendInterval: Histogram;
   readonly groups: Gauge;
+  readonly sendDelay: Histogram;
+  readonly connBuffered: Histogram;
+  readonly totalBuffered: Gauge;
+  readonly pausedConnections: Gauge;
+  readonly slowDisconnects: Counter<'transport' | 'reason'>;
+  readonly pendingCells: Gauge;
+  readonly pendingOverflow: Counter;
+  readonly pauses: Counter;
   readonly eventLoopDelay: Gauge<'quantile'>;
   readonly tenants: TenantLabels;
 
@@ -131,6 +139,17 @@ export class GatewayMetrics {
     this.tickOverruns = new Counter({ name: 'ep_gw_tick_overruns_total', help: 'Scheduler ticks that took longer than GW_TICK_MS.', registers });
     this.subSendInterval = new Histogram({ name: 'ep_gw_sub_send_interval_seconds', help: 'Time between two update frames of one subscription (its effective rate).', buckets: [0.01, 0.05, 0.1, 0.2, 0.25, 0.3, 0.5, 1, 2, 5, 10], registers });
     this.groups = new Gauge({ name: 'ep_gw_sub_groups', help: 'Subscription groups (subscriptions sharing tenant, spec, metric, types and rate).', registers });
+    // Step 4: backpressure. Buffered = bytes queued for a client and not yet written (WS bufferedAmount, SSE
+    // writableLength), sampled every 250 ms.
+    this.sendDelay = new Histogram({ name: 'ep_gw_send_delay_seconds', help: 'From the start of a scheduler tick to one member send (isolation: flat while a client is slow).', buckets: [0.0001, 0.0005, 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25], registers });
+    this.connBuffered = new Histogram({ name: 'ep_gw_conn_buffered_bytes', help: 'Bytes queued per connection (sampled every 250 ms).', buckets: [0, 1024, 16384, 65536, 262144, 1048576, 4194304, 16777216], registers });
+    this.totalBuffered = new Gauge({ name: 'ep_gw_total_buffered_bytes', help: 'Bytes queued over all connections (node guard input).', registers });
+    this.pausedConnections = new Gauge({ name: 'ep_gw_paused_connections', help: 'Connections paused by backpressure.', registers });
+    this.slowDisconnects = new Counter({ name: 'ep_gw_slow_disconnects_total', help: 'Slow clients closed: grace (paused too long), hard (buffer cap), node_guard (node total).', labelNames: ['transport', 'reason'], registers });
+    this.pendingCells = new Gauge({ name: 'ep_gw_pending_cells', help: 'Cells pending for paused connections.', registers });
+    this.pendingOverflow = new Counter({ name: 'ep_gw_pending_overflow_total', help: 'Pending maps dropped (GW_PENDING_MAX_CELLS): a fresh snapshot follows on resume.', registers });
+    this.pauses = new Counter({ name: 'ep_gw_pauses_total', help: 'Connections paused (buffered above GW_BUFFER_HIGH).', registers });
+    for (const t of ['ws', 'sse']) for (const r of ['grace', 'hard', 'node_guard']) this.slowDisconnects.labels(t, r);
     const loop = monitorEventLoopDelay({ resolution: 10 });
     loop.enable();
     this.eventLoopDelay = new Gauge({

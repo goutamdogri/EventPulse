@@ -588,13 +588,36 @@ Close `4009` / `error slow` meaning; the client must not reconnect faster than i
 
 ### 4.8 Implementation notes
 
-*(fill in while building)*
+What was built, and where it differs from the plan above:
+
+- **Where things live.** `src/core/backpressure.ts` (`Backpressure`: `admit`, `queue`, `check`, `guard`);
+  `SubscriptionIndex.sendUpdate` asks `admit()` before every update and `resume()` flushes pending maps; the gateway's
+  `slowClose()` sends `error slow`, closes 4009 and terminates 2 s later (or terminates at once for `hard`).
+- **State per connection, pending per subscription.** `Session.paused/pausedAt`; `Subscription.pending`
+  (`Map<key, WireCell>`), `pendingRemove`, `needsSnapshot`. Removes and data merge like the group's dirty map.
+- **SSE uses the same thresholds as WS** (`res.writableLength`), not "pause when `write()` returns false": that
+  happens at Node's 16 KB `highWaterMark`, so a single large snapshot would pause a healthy SSE client. Resume is by
+  the periodic check (every 25 ms), not the `'drain'` event; the effect is the same within one check.
+- **Timers:** one 25 ms check over paused connections only (resume, grace, hard), and the node guard plus metric
+  sampling every 10th check (250 ms). With the policy off the sampling still runs, so U2 sees the growth.
+- **`ep_gw_send_delay_seconds`** is measured from the start of the scheduler tick (or of the flush when unthrottled)
+  to each member's `send()`. **Extra metric:** `ep_gw_pauses_total`.
+- **Test thresholds:** the integration suite runs its gateway with HIGH 256 KB, LOW 64 KB, grace 3 s to stay quick;
+  the logic is the same at the defaults. A paused socket fills the kernel buffers first (several hundred KB on
+  localhost) before `bufferedAmount` grows, so the "slow but alive" test waits for the gateway to report the pause
+  instead of pausing for a fixed time.
+- **Measured** (dev stack): stalled WS paused with at most ~300 KB queued, closed after the grace, RSS +6 MB; policy
+  off: 8.7 MB queued after 4 s and growing; 50 healthy clients exactly 10 frames in 2.5 s and send delay p99 <= 5 ms
+  while one client was paused; stalled SSE closed after the grace too.
+- **Still unexplained (not this step):** sink-clickhouse exited silently once more during the integration run (no log
+  line, no kernel or systemd-oomd OOM kill, no crash report). Third such exit across steps 2-4; each time after suites
+  that create and delete Kafka topics.
 
 ### Done when
 
-- [ ] Pause, conflate-while-paused, slow disconnect with reason, hard cap and node guard implemented on WS and SSE.
-- [ ] Stalled-client and isolation tests pass; "policy off" test shows the unbounded growth.
-- [ ] Alerts with rule tests; runbook written.
+- [x] Pause, conflate-while-paused, slow disconnect with reason, hard cap and node guard implemented on WS and SSE.
+- [x] Stalled-client and isolation tests pass; "policy off" test shows the unbounded growth.
+- [x] Alerts with rule tests; runbook written.
 
 ---
 

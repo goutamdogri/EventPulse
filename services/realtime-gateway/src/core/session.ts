@@ -37,6 +37,9 @@ export class Session {
   lastHeartbeatAt: number;
   closed = false;
   closeCode: number | null = null;
+  /** Backpressure (core/backpressure.ts): the client is not reading fast enough; updates go to pending maps. */
+  paused = false;
+  pausedAt = 0;
   private readonly msgBucket: TokenBucket;
   private readonly now: () => number;
   private readonly onSend?: (type: string, bytes: number) => void;

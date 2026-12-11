@@ -16,3 +16,41 @@ tests:
         exp_samples:
           - labels: 'ep_gw:conflation_ratio:rate1m{instance="gw-1"}'
             value: 250
+
+  # Step 4: slow disconnects at 2/s for 10 minutes (fires after 5 m of being above 1/s), then 0.5/s (does not).
+  - interval: 1m
+    input_series:
+      - series: 'ep_gw_slow_disconnects_total{instance="gw-1",transport="ws",reason="grace"}'
+        values: '0+120x15'
+      - series: 'ep_gw_slow_disconnects_total{instance="gw-2",transport="ws",reason="grace"}'
+        values: '0+30x15'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: GatewaySlowDisconnectsHigh
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: GatewaySlowDisconnectsHigh
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: gw-1 }
+            exp_annotations:
+              summary: 'realtime gateway gw-1 closes more than 1 slow client per second'
+              runbook: docs/runbooks/realtime-gateway.md#slow-disconnects-rising
+
+  # Step 4: 200 MB buffered for 3 minutes (fires after 2 m); 100 MB never fires.
+  - interval: 30s
+    input_series:
+      - series: 'ep_gw_total_buffered_bytes{instance="gw-1"}'
+        values: '0 209715200x8'
+      - series: 'ep_gw_total_buffered_bytes{instance="gw-2"}'
+        values: '104857600x8'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: GatewayBufferedBytesHigh
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: GatewayBufferedBytesHigh
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: gw-1 }
+            exp_annotations:
+              summary: 'realtime gateway gw-1 holds 200MiB for clients that are not reading'
+              runbook: docs/runbooks/realtime-gateway.md#gateway-memory-rising

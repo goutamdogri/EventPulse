@@ -127,6 +127,16 @@ describe('realtime-gateway config', () => {
     expect(() => loadConfig({ ...K, GW_TICK_MS: '5000' })).toThrow(/GW_TICK_MS must be <= 1000/);
   });
 
+  it('step 4 variables: backpressure', () => {
+    expect(loadConfig(K).backpressure).toEqual({ enabled: true, highBytes: 1_048_576, lowBytes: 262_144, hardBytes: 4_194_304, graceMs: 10_000, pendingMaxCells: 10_000, totalMaxBytes: 268_435_456 });
+    const c = loadConfig({ ...K, GW_BACKPRESSURE: 'off', GW_BUFFER_HIGH: '2000', GW_BUFFER_LOW: '1000', GW_BUFFER_HARD: '3000', GW_SLOW_GRACE_MS: '500', GW_PENDING_MAX_CELLS: '7', GW_TOTAL_BUFFER_MAX: '9000' });
+    expect(c.backpressure).toEqual({ enabled: false, highBytes: 2000, lowBytes: 1000, hardBytes: 3000, graceMs: 500, pendingMaxCells: 7, totalMaxBytes: 9000 });
+    expect(() => loadConfig({ ...K, GW_BUFFER_LOW: '2000000' })).toThrow(/GW_BUFFER_LOW < GW_BUFFER_HIGH < GW_BUFFER_HARD/);
+    expect(() => loadConfig({ ...K, GW_BUFFER_HARD: '1000' })).toThrow(/GW_BUFFER_LOW < GW_BUFFER_HIGH < GW_BUFFER_HARD/);
+    expect(() => loadConfig({ ...K, GW_BACKPRESSURE: 'off', NODE_ENV: 'production' })).toThrow(/dev-only knob \(experiment U2\)/);
+    expect(() => loadConfig({ ...K, GW_BACKPRESSURE: 'maybe' })).toThrow();
+  });
+
   it('dev-only knobs are accepted outside production', () => {
     expect(loadConfig({ ...K, TICKET_SINGLE_USE: 'false', CORS_ORIGINS: '*' })).toMatchObject({ tickets: { singleUse: false }, corsOrigins: ['*'] });
   });

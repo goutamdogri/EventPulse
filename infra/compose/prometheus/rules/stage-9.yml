@@ -10,3 +10,23 @@ groups:
     rules:
       - record: ep_gw:conflation_ratio:rate1m
         expr: sum by (instance) (rate(ep_gw_updates_in_total[1m])) / sum by (instance) (rate(ep_gw_cells_sent_total[1m]))
+
+  # Step 4 (S9-F3): slow clients. Each slow disconnect is a dashboard that lost its stream; a steady stream of them is
+  # a network or client problem (or a gateway that sends too much). Runbook: docs/runbooks/realtime-gateway.md.
+  - name: realtime-gateway-backpressure
+    rules:
+      - alert: GatewaySlowDisconnectsHigh
+        expr: sum by (instance) (rate(ep_gw_slow_disconnects_total[5m])) > 1
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: 'realtime gateway {{ $labels.instance }} closes more than 1 slow client per second'
+          runbook: docs/runbooks/realtime-gateway.md#slow-disconnects-rising
+      # Half of GW_TOTAL_BUFFER_MAX (256 MB default): the node guard starts closing clients at the full limit.
+      - alert: GatewayBufferedBytesHigh
+        expr: max by (instance) (ep_gw_total_buffered_bytes) > 134217728
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: 'realtime gateway {{ $labels.instance }} holds {{ $value | humanize1024 }}B for clients that are not reading'
+          runbook: docs/runbooks/realtime-gateway.md#gateway-memory-rising

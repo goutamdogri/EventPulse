@@ -11,6 +11,7 @@
 
 import type { Metric, SubscribeFrame, WireCell } from '@eventpulse/realtime-protocol';
 import type { SeriesStore } from '../state/series-store.js';
+import type { Backpressure } from './backpressure.js';
 import { GroupScheduler, effectiveRate, toWire } from './scheduler.js';
 import type { SchedulerHooks } from './scheduler.js';
 import type { Session } from './session.js';
@@ -28,6 +29,11 @@ export interface Subscription {
   rateHz: number;
   /** Frames sent for this subscription (snapshot = 1). */
   seq: number;
+  /** While the connection is paused (step 4): latest cell per key, and keys removed, since the last frame sent. */
+  pending: Map<string, WireCell>;
+  pendingRemove: Set<string>;
+  /** The next frame must be a snapshot: subscribed while paused, or the pending map overflowed. */
+  needsSnapshot: boolean;
 }
 
 export interface ThrottleConfig {
@@ -50,6 +56,8 @@ export class SubscriptionIndex {
   private count = 0;
   readonly scheduler: GroupScheduler;
   readonly rateHz: number;
+  /** Set by the gateway; null = always send (unit tests of the index alone). */
+  backpressure: Backpressure | null = null;
 
   /** throttle null = no throttle (every change sent at once), as GW_RATE_HZ=0. */
   constructor(
@@ -82,13 +90,16 @@ export class SubscriptionIndex {
   /** Registers the subscription and sends its snapshot. The caller validated limits and the id. */
   subscribe(session: Session, f: SubscribeFrame): Subscription {
     const rateHz = effectiveRate(this.rateHz, f.max_hz);
-    const sub: Subscription = { id: f.id, session, channel: 'aggregates', spec: f.window, metric: f.metric, types: new Set(f.types), rateHz, seq: 0 };
+    const sub: Subscription = { id: f.id, session, channel: 'aggregates', spec: f.window, metric: f.metric, types: new Set(f.types), rateHz, seq: 0, pending: new Map(), pendingRemove: new Set(), needsSnapshot: false };
     let mine = this.bySession.get(session);
     if (!mine) this.bySession.set(session, (mine = new Map()));
     mine.set(sub.id, sub);
     this.count++;
-    // Snapshot first, then join the group: nothing can be sent between the two (same tick of the event loop).
-    this.sendSnapshot(sub);
+    // Snapshot first, then join the group: nothing can be sent between the two (same tick of the event loop). On a
+    // paused connection the snapshot waits for the resume (it would only add to a buffer that is already too big).
+    const a = this.backpressure?.admit(session) ?? 'send';
+    if (a === 'send') this.sendSnapshot(sub);
+    else sub.needsSnapshot = true;
     this.scheduler.add(sub, rateHz);
     return sub;
   }
@@ -122,8 +133,39 @@ export class SubscriptionIndex {
     this.hooks.onSnapshot?.({ cells: data.length, ms: performance.now() - t0 });
   }
 
-  /** Builds and sends an update frame (schedulers call this). */
+  /** All subscriptions of a session (backpressure). */
+  subsOf(session: Session): Iterable<Subscription> {
+    return this.bySession.get(session)?.values() ?? [];
+  }
+
+  /** The connection is below LOW again: one frame per subscription with what it missed (or its deferred snapshot). */
+  resume(session: Session): void {
+    for (const sub of this.subsOf(session)) {
+      if (session.closed) return;
+      if (sub.needsSnapshot) {
+        sub.needsSnapshot = false;
+        sub.pending.clear();
+        sub.pendingRemove.clear();
+        this.sendSnapshot(sub);
+      } else if (sub.pending.size || sub.pendingRemove.size) {
+        const data = [...sub.pending.values()];
+        const remove = [...sub.pendingRemove];
+        sub.pending.clear();
+        sub.pendingRemove.clear();
+        this.writeUpdate(sub, data, remove);
+      }
+    }
+  }
+
+  /** An update from the scheduler: sent now, or merged into the pending state of a paused connection. */
   sendUpdate(sub: Subscription, data: WireCell[], remove: string[]): void {
+    const a = this.backpressure?.admit(sub.session) ?? 'send';
+    if (a === 'gone') return;
+    if (a === 'queue') return this.backpressure!.queue(sub, data, remove);
+    this.writeUpdate(sub, data, remove);
+  }
+
+  private writeUpdate(sub: Subscription, data: WireCell[], remove: string[]): void {
     if (sub.session.closed) return;
     sub.seq++;
     const frame: Record<string, unknown> = { type: 'update', sub: sub.id, seq: sub.seq, data };

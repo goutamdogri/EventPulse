@@ -37,8 +37,11 @@ export interface SchedulerHooks {
   onIn?(): void;
   /** A dirty key overwritten before it was sent. */
   onConflated?(): void;
-  /** One update frame handed to one member: its cell count, and the time since that member's previous update. */
-  onSent?(cells: number, sinceLastMs: number | null): void;
+  /**
+   * One update frame handed to one member: its cell count, the time since that member's previous update, and the
+   * send delay (from the start of the tick, or of the flush when unthrottled, to this member's send: isolation, step 4).
+   */
+  onSent?(cells: number, sinceLastMs: number | null, delayMs: number): void;
   onTick?(ms: number, overrun: boolean): void;
 }
 
@@ -95,6 +98,8 @@ export class GroupScheduler {
   private readonly wheel = new Map<number, Set<Group>>();
   private lastTick: number;
   private timer: NodeJS.Timeout | null = null;
+  /** performance.now() at the start of the running tick (null outside a tick). */
+  private tickStart: number | null = null;
   private readonly now: () => number;
   private readonly random: () => number;
   private readonly hooks: SchedulerHooks;
@@ -200,6 +205,7 @@ export class GroupScheduler {
   /** Runs every bucket up to the current tick (all of them once, when the timer was late). */
   tick(): void {
     const t0 = performance.now();
+    this.tickStart = t0;
     const now = this.now();
     const current = Math.floor(now / this.o.tickMs);
     for (let t = this.lastTick + 1; t <= current; t++) {
@@ -214,6 +220,7 @@ export class GroupScheduler {
     }
     // Far behind (a stalled loop): skip empty ticks instead of walking them one by one next time.
     this.lastTick = current;
+    this.tickStart = null;
     const ms = performance.now() - t0;
     this.hooks.onTick?.(ms, ms > this.o.tickMs);
   }
@@ -227,11 +234,12 @@ export class GroupScheduler {
     g.dirty.clear();
     g.removed.clear();
     const now = this.now();
+    const start = this.tickStart ?? performance.now();
     for (const sub of g.members) {
       const last = this.lastSentAt.get(sub);
       this.send(sub, data, remove);
       this.lastSentAt.set(sub, now);
-      this.hooks.onSent?.(data.length, last === undefined ? null : now - last);
+      this.hooks.onSent?.(data.length, last === undefined ? null : now - last, performance.now() - start);
     }
   }
 }

@@ -36,6 +36,8 @@ import { Session } from './core/session.js';
 import { SubscriptionIndex } from './core/subscriptions.js';
 import { SeriesStore } from './state/series-store.js';
 import type { Logger } from './log.js';
+import { Backpressure } from './core/backpressure.js';
+import type { SlowReason } from './core/backpressure.js';
 import { GatewayMetrics } from './metrics.js';
 import { Readiness } from './readiness.js';
 import { SseTransport } from './transport/sse.js';
@@ -69,6 +71,7 @@ export class Gateway {
   readonly handshake: Handshake;
   readonly store: SeriesStore;
   readonly index: SubscriptionIndex;
+  readonly backpressure: Backpressure;
   readonly source: DataSource | null;
   private readonly frames: FrameHandler;
   private readonly server: Server;
@@ -97,9 +100,10 @@ export class Gateway {
       hooks: {
         onIn: () => m.updatesIn.inc(),
         onConflated: () => m.conflated.inc(),
-        onSent: (cells, since) => {
+        onSent: (cells, since, delay) => {
           m.updatesSent.inc();
           m.cellsSent.inc(cells);
+          m.sendDelay.observe(delay / 1000);
           if (since !== null) m.subSendInterval.observe(since / 1000);
         },
         onTick: (ms, overrun) => {
@@ -113,6 +117,24 @@ export class Gateway {
         this.metrics.snapshotSeconds.observe(x.ms / 1000);
       },
     });
+    this.backpressure = new Backpressure(cfg.backpressure, {
+      now: this.now,
+      sessions: () => this.sessions.all(),
+      subsOf: (s) => this.index.subsOf(s),
+      resume: (s) => this.index.resume(s),
+      slow: (s, reason) => this.slowClose(s, reason),
+      hooks: {
+        onPaused: () => m.pauses.inc(),
+        onOverflow: () => m.pendingOverflow.inc(),
+        onSample: (x) => {
+          m.totalBuffered.set(x.total);
+          m.pausedConnections.set(x.paused);
+          m.pendingCells.set(x.pendingCells);
+          for (const b of x.perConnection) m.connBuffered.observe(b);
+        },
+      },
+    });
+    this.index.backpressure = this.backpressure;
     this.frames = new FrameHandler(cfg, this.metrics, log, this.index, this.now);
     this.source = deps.source ? deps.source(this.store, this.metrics) : null;
     // No client connects before the start replay is done: a half-built snapshot would look like missing data.
@@ -148,6 +170,7 @@ export class Gateway {
         this.sweepTimer = setInterval(() => this.sweep(), Math.min(this.cfg.heartbeatMs, 1_000));
         this.sweepTimer.unref();
         this.index.start();
+        this.backpressure.start();
         resolve(port);
       });
     });
@@ -180,6 +203,7 @@ export class Gateway {
     this.log.info('draining', { signal, timeout_ms: this.cfg.shutdownTimeoutMs, sessions: this.sessions.size });
     if (this.sweepTimer) clearInterval(this.sweepTimer);
     this.index.stop();
+    this.backpressure.stop();
     const sourceStopped = this.source?.stop().catch((e) => this.log.warn('source stop failed', { error: (e as Error).message }));
     // Step 1: close the sessions now (1001 going away); step 8 replaces this with goaway + spread-out closes.
     for (const s of [...this.sessions.all()]) this.closeSession(s, CloseCode.GOING_AWAY, 'server shutting down');
@@ -228,6 +252,7 @@ export class Gateway {
         if (code === CloseCode.TOO_BIG && !s.closed) this.metrics.closes.labels(String(code)).inc();
         s.closed = true;
         this.index.removeSession(s);
+        this.backpressure.forget(s);
         this.sessions.remove(s);
       });
       ws.on('error', () => undefined);
@@ -266,6 +291,7 @@ export class Gateway {
     res.on('close', () => {
       s.closed = true;
       this.index.removeSession(s);
+      this.backpressure.forget(s);
       this.sessions.remove(s);
     });
     this.hello(s);
@@ -304,6 +330,25 @@ export class Gateway {
       limits: { max_subs: l.maxSubsPerConn, max_types_per_sub: MAX_TYPES_PER_SUB, max_frame_bytes: l.maxClientFrameBytes, client_msg_rate: l.clientMsg.ratePerS },
     };
     s.send(hello);
+  }
+
+  /**
+   * A slow client (step 4). Over the hard cap the buffer is already full: terminate, no close handshake. Otherwise
+   * `error slow` and close 4009 (both queue behind what the client has not read), and terminate after 2 s if the
+   * close handshake has not completed by then.
+   */
+  private slowClose(s: Session, reason: SlowReason): void {
+    if (s.closed) return;
+    this.metrics.slowDisconnects.labels(s.kind, reason).inc();
+    this.log.info('slow client closed', { tenant: s.tenant, transport: s.kind, reason, buffered: s.transport.bufferedBytes() });
+    if (reason === 'hard') {
+      this.metrics.closes.labels('hard').inc();
+      s.terminate();
+      return;
+    }
+    s.send({ type: 'error', code: 'slow', message: `client too slow (${reason}): reconnect with backoff` });
+    this.closeSession(s, CloseCode.SLOW, 'slow');
+    setTimeout(() => s.transport.terminate(), 2_000).unref();
   }
 
   private closeSession(s: Session, code: number, reason: string): void {
@@ -369,6 +414,7 @@ export class Gateway {
           readiness: await this.readiness.evaluate(),
           sessions: this.sessions.stats(),
           state: { cells: this.store.cells, tenants: this.store.tenantCount, approx_bytes: this.store.approxBytes(), subscriptions: this.index.size, groups: this.index.scheduler.groupCount, rate_hz: this.cfg.rateHz },
+          backpressure: { enabled: this.cfg.backpressure.enabled, paused: this.backpressure.pausedCount },
           source: this.source?.stats() ?? null,
           handshake: this.handshake.stats(),
           memory: { rss: mem.rss, heap_used: mem.heapUsed, heap_total: mem.heapTotal, external: mem.external },

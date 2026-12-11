@@ -7,8 +7,8 @@ Each section is filled by the build step that implements it ([plan](plans/stage-
 close-out step checks this document against the package.*
 
 Status: **step 2**. Endpoints, authentication, limits, close codes, and the data frames (`snapshot` then `update`,
-over WebSocket and SSE from one core), throttling and per-key conflation (§7). Backpressure (4) and sequencing /
-resume (5) come next.
+over WebSocket and SSE from one core), throttling and per-key conflation (§7), backpressure and the slow-client
+policy (§8). Sequencing / resume (5) comes next.
 
 ## 1. Endpoints
 
@@ -224,7 +224,7 @@ the last event, `close` `{ code, reason }`, before the stream ends.
 | 4001 | unauthorized | session no longer valid (step 5: SSE session cookie). A bad ticket is refused before the upgrade with HTTP 401 | new ticket, then reconnect |
 | 4003 | forbidden | authenticated but not allowed (tenant disabled) | stop, show "no access" |
 | 4008 | policy | a limit or policy was broken (frame rate, abuse) | backoff, then reconnect |
-| 4009 | slow | the client did not read fast enough for too long (step 4) | backoff, then reconnect, no faster |
+| 4009 | slow | the client did not read fast enough for too long (§8) | backoff, then reconnect, no faster |
 | 4010 | revoked | the API key behind the ticket was revoked | new ticket (with a valid key) |
 | 4012 | reauth | the session reached its maximum age | new ticket, reconnect (resume applies) |
 | 4400 | protocol error | repeated malformed frames | backoff, fix the client |
@@ -268,7 +268,31 @@ See [ADR 0029](adr/0029-throttle-rate-and-conflation.md) for the 4 Hz default an
 
 ## 8. Backpressure
 
-*(step 4)*
+The gateway never waits for a client. It watches, per connection, the bytes it has queued for the client and not yet
+written to the socket (WebSocket `bufferedAmount`, SSE `res.writableLength`). All subscriptions of a connection share
+it.
+
+```
+SENDING --queued > HIGH (1 MB)--> PAUSED --queued < LOW (256 KB)--> SENDING: one update per subscription with
+                                                                    everything it missed (latest value per key)
+PAUSED  --paused > 10 s---------> error "slow", close 4009 (terminated 2 s later if the close does not complete)
+any     --queued > HARD (4 MB)--> connection terminated (no close frame: the buffer is already full)
+node    --queued over all connections > GW_TOTAL_BUFFER_MAX (256 MB)--> the largest buffers are closed first (4009)
+```
+
+What the client sees:
+
+- **A short stall** (a busy main thread, a slow network for a few seconds): nothing is lost. After it the client gets,
+  per subscription, one `update` with the current value of every cell that changed while it was paused (`seq` goes
+  on by one: no gap). If too much changed (more than `GW_PENDING_MAX_CELLS` cells, for example many windows rolled
+  over), it gets a fresh `snapshot` instead (step 5 calls this `resync`).
+- **A subscribe while paused** is answered (`snapshot`) once the connection is below LOW again.
+- **A long stall**: `error` `{ "code": "slow" }`, then close **4009**. Reconnect with the normal backoff (§3.4), never
+  faster: a client that cannot keep up and reconnects at once will be slow again. A tab in the background is the usual
+  cause; ask for less (`max_hz`, fewer types) if it happens in the foreground.
+- **No close frame at all** (the connection just ends): the buffer hit the hard cap. Same handling as 4009.
+
+The thresholds are per gateway (`GW_BUFFER_*`, `GW_SLOW_GRACE_MS`); the numbers above are the defaults.
 
 ## 9. Status and data age
 

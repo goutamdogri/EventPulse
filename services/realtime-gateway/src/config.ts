@@ -26,6 +26,14 @@
 //   GW_RATE_HZ               server maximum update frames per second per subscription, sent in hello (4). A client
 //                            asks for less with max_hz (clamped to [0.2, GW_RATE_HZ]). 0 = no throttle: every
 //                            change sent at once (dev / experiment U1 only, refused with NODE_ENV=production)
+//   GW_BACKPRESSURE          on (default) | off: always send, never pause or close (dev / experiment U2 only, refused
+//                            with NODE_ENV=production)
+//   GW_BUFFER_HIGH           bytes queued for one connection above which it is paused (1048576)
+//   GW_BUFFER_LOW            a paused connection resumes below this (262144)
+//   GW_BUFFER_HARD           above this the connection is terminated at once (4194304)
+//   GW_SLOW_GRACE_MS         paused longer than this -> error slow + close 4009 (10000)
+//   GW_PENDING_MAX_CELLS     pending cells per subscription while paused; above it -> fresh snapshot on resume (10000)
+//   GW_TOTAL_BUFFER_MAX      bytes queued over all connections; above it the largest buffers are closed (268435456)
 //   GW_TICK_MS               scheduler tick (25): due groups are flushed on the next tick, so frames are up to one
 //                            tick late and spread over the period (1 to 1000)
 //   GW_HEARTBEAT_MS          WS ping / SSE comment interval; no pong for 2x -> the connection is dead (15000)
@@ -95,6 +103,7 @@ export interface GatewayConfig {
   source: { topic: string; horizonMs: number; batch: number; maxTypesPerTenant: number };
   rateHz: number;
   tickMs: number;
+  backpressure: { enabled: boolean; highBytes: number; lowBytes: number; hardBytes: number; graceMs: number; pendingMaxCells: number; totalMaxBytes: number };
   heartbeatMs: number;
   maxSessionAgeMs: number;
   limits: {
@@ -150,6 +159,20 @@ export function loadConfig(env: Env = process.env): GatewayConfig {
   if (!(rateHz >= 0)) throw new Error(`GW_RATE_HZ must be >= 0, got ${rateHz}`);
   if (rateHz > 0 && rateHz < 0.2) throw new Error(`GW_RATE_HZ must be 0 (no throttle) or >= 0.2, got ${rateHz}`);
   if (rateHz === 0 && production) throw new Error('GW_RATE_HZ=0 (no throttle) is a dev-only knob (experiment U1), refused with NODE_ENV=production');
+  const bpEnabled = envEnum(env, 'GW_BACKPRESSURE', ['on', 'off'] as const, 'on') === 'on';
+  if (!bpEnabled && production) throw new Error('GW_BACKPRESSURE=off is a dev-only knob (experiment U2), refused with NODE_ENV=production');
+  const backpressure = {
+    enabled: bpEnabled,
+    highBytes: envInt(env, 'GW_BUFFER_HIGH', 1_048_576, 1),
+    lowBytes: envInt(env, 'GW_BUFFER_LOW', 262_144, 0),
+    hardBytes: envInt(env, 'GW_BUFFER_HARD', 4_194_304, 1),
+    graceMs: envInt(env, 'GW_SLOW_GRACE_MS', 10_000, 1),
+    pendingMaxCells: envInt(env, 'GW_PENDING_MAX_CELLS', 10_000, 1),
+    totalMaxBytes: envInt(env, 'GW_TOTAL_BUFFER_MAX', 268_435_456, 1),
+  };
+  if (!(backpressure.lowBytes < backpressure.highBytes && backpressure.highBytes < backpressure.hardBytes)) {
+    throw new Error(`need GW_BUFFER_LOW < GW_BUFFER_HIGH < GW_BUFFER_HARD, got ${backpressure.lowBytes} / ${backpressure.highBytes} / ${backpressure.hardBytes}`);
+  }
   const tickMs = envInt(env, 'GW_TICK_MS', 25, 1);
   if (tickMs > 1000) throw new Error(`GW_TICK_MS must be <= 1000, got ${tickMs}`);
 
@@ -172,6 +195,7 @@ export function loadConfig(env: Env = process.env): GatewayConfig {
     },
     rateHz,
     tickMs,
+    backpressure,
     heartbeatMs: envInt(env, 'GW_HEARTBEAT_MS', DEFAULT_HEARTBEAT_MS, 100),
     maxSessionAgeMs: envInt(env, 'GW_MAX_SESSION_AGE_MS', 3_600_000, 1_000),
     limits: {

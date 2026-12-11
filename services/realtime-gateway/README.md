@@ -6,8 +6,8 @@ Streams throttled, conflated tenant aggregates and alerts to browsers over WebSo
 [docs/realtime-protocol.md](../../docs/realtime-protocol.md).
 
 Status: **step 2** (lifecycle, config, metrics, image; tickets, handshake, limits, revocation; the data path:
-aggregates.out -> state -> snapshot and updates over WS and SSE; throttling and per-key conflation). Each later
-step adds a section below.
+aggregates.out -> state -> snapshot and updates over WS and SSE; throttling and per-key conflation; backpressure and
+the slow-client policy). Each later step adds a section below.
 
 ## Run
 
@@ -87,6 +87,23 @@ aggregates.out (every partition, manual assign, no group)          src/source/ag
   `ep_gw_sub_groups`. `/debug/stats` shows `state.groups` and `state.rate_hz`.
 - **Measured** (`make realtime-int-test`, throttle suite): 2,000 records/s for 10 s over 40 cells: 40 frames per 4 Hz
   subscriber, 11 at 1 Hz, conflation ratio 6.6, no tick overruns. Design and trade-offs: [ADR 0029](../../docs/adr/0029-throttle-rate-and-conflation.md).
+
+## Backpressure (step 4)
+
+- **Per connection**, on the bytes queued for the client (`bufferedAmount` / `writableLength`): above
+  `GW_BUFFER_HIGH` (1 MB) the connection is **paused** and updates are merged into a pending map per subscription;
+  below `GW_BUFFER_LOW` (256 KB) it resumes with one update per subscription; paused longer than `GW_SLOW_GRACE_MS`
+  (10 s) -> `error slow` + close 4009; above `GW_BUFFER_HARD` (4 MB) -> terminated. Code: `src/core/backpressure.ts`.
+- **Node guard:** above `GW_TOTAL_BUFFER_MAX` (256 MB) over all connections, the largest buffers are closed first.
+- **Isolation:** the tick only calls non-blocking `send()` or writes a pending map; `ep_gw_send_delay_seconds` shows it.
+- **Off switch:** `GW_BACKPRESSURE=off` (dev / experiment U2; refused in production).
+- **Watch:** `ep_gw_paused_connections`, `ep_gw_total_buffered_bytes`, `ep_gw_conn_buffered_bytes`,
+  `ep_gw_slow_disconnects_total{transport,reason}`, `ep_gw_pending_cells`, `ep_gw_pending_overflow_total`. Alerts
+  `GatewaySlowDisconnectsHigh`, `GatewayBufferedBytesHigh`; runbook [realtime-gateway.md](../../docs/runbooks/realtime-gateway.md).
+- **Measured** (`backpressure.int-spec.ts`, dev stack, HIGH 256 KB / grace 3 s in the test): a WS client that stops
+  reading is paused with at most ~300 KB queued and closed 4009 after the grace; gateway RSS +6 MB. With the policy
+  off the same client had 8.7 MB queued after 4 s and growing. 50 healthy clients kept exactly 4 frames/s and the send
+  delay p99 stayed <= 5 ms while a stalled client was paused. SSE behaves the same.
 
 ### State and memory
 
