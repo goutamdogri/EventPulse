@@ -327,8 +327,10 @@ export class Processor {
     await admin.connect();
     try {
       const ends = await admin.fetchTopicOffsets(this.topic);
-      const committed = await admin.fetchOffsets({ groupId: this.cfg.consumer.groupId, topics: [this.topic] });
-      const byPart = new Map<number, number>((committed[0]?.partitions ?? []).map((p: any) => [p.partition, Number(p.offset)]));
+      // The group's own consumer, not admin.fetchOffsets: an admin client's OffsetFetch error path in librdkafka 2.16
+      // dereferences its NULL consumer-group handle (SIGSEGV, no log line; see RawSink.lag in sink-clickhouse).
+      const committed = await this.consumer.committed(ends.map((e) => ({ topic: this.topic, partition: e.partition })), 5_000);
+      const byPart = new Map<number, number>(committed.map((p) => [p.partition, Number(p.offset)]));
       return new Map(ends.map((e) => [e.partition, Number(e.high) - Math.max(Number(e.low), byPart.get(e.partition) ?? -1)]));
     } finally {
       await admin.disconnect();

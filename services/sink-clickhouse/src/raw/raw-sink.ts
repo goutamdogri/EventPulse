@@ -262,14 +262,19 @@ export class RawSink {
     return { assigned: [...this.lanes.keys()].sort((a, b) => a - b), partitions, rowsWritten: this.rowsWritten, deadLetters: this.deadLetters, lastFlushAt: this.lastFlushAt };
   }
 
-  /** Group lag per partition: log end - committed. */
+  /**
+   * Group lag per partition: log end - committed. The committed offsets come from the group's own consumer, not from
+   * admin.fetchOffsets: in librdkafka 2.16 an admin client's OffsetFetch error path (NOT_COORDINATOR, LEADER_NOT_AVAILABLE,
+   * ...) calls rd_kafka_cgrp_op() on the admin client's NULL consumer-group handle and the process dies with SIGSEGV
+   * (no log line). It killed this service and the processor while the realtime suites created and deleted topics.
+   */
   async lag(): Promise<Map<number, number>> {
     const admin = createKafka(this.cfg.kafka).admin();
     await admin.connect();
     try {
       const ends = await admin.fetchTopicOffsets(this.topic);
-      const committed = await admin.fetchOffsets({ groupId: this.binding.groupId, topics: [this.topic] });
-      const byPart = new Map<number, number>((committed[0]?.partitions ?? []).map((p: any) => [p.partition, Number(p.offset)]));
+      const committed = await this.consumer.committed(ends.map((e) => ({ topic: this.topic, partition: e.partition })), 5_000);
+      const byPart = new Map<number, number>(committed.map((p) => [p.partition, Number(p.offset)]));
       const out = new Map<number, number>();
       for (const e of ends) {
         const c = byPart.get(e.partition) ?? -1;
