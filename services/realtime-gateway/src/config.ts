@@ -38,6 +38,15 @@
 //   GW_REVOCATION            on (default) | off: consume config.changed (own group per node) and close the connections
 //                            of a revoked API key with 4010
 //   CONFIG_TOPIC / KAFKA_* / SCHEMA_REGISTRY_URL   that consumer (config.changed, localhost brokers, :8081)
+//
+// Step 2 (S9-F1: data path):
+//   AGGREGATES_TOPIC         the processor's output (aggregates.out), read whole by every instance (no group)
+//   GW_RETAIN_<SPEC>         windows kept per (tenant, spec, type): GW_RETAIN_1M (60 = 1 h), GW_RETAIN_5M_S1M (60
+//                            slides = 1 h), GW_RETAIN_1H (24 = 1 day). Snapshots carry exactly these windows
+//   GW_WARMUP_HORIZON_MS     how far back the start replay reads (default: the longest retained span of any spec plus
+//                            its window size, 25 h with the defaults). Readiness waits for it
+//   GW_MAX_TYPES_PER_TENANT  event types kept per (tenant, spec) (200); more are dropped, snapshots say truncated
+//   GW_SOURCE_BATCH          records per consume call (500)
 
 import { hostname } from 'node:os';
 import { envBool, envEnum, envInt, envList, envNum, loadKafkaClientConfig } from '@eventpulse/kafka-config';
@@ -45,6 +54,7 @@ import type { Env, KafkaClientConfig } from '@eventpulse/kafka-config';
 import { DEFAULT_HEARTBEAT_MS, DEFAULT_RATE_HZ, MAX_CLIENT_FRAME_BYTES } from '@eventpulse/realtime-protocol';
 import { parseKeyRing } from '@eventpulse/realtime-ticket';
 import type { KeyRing } from '@eventpulse/realtime-ticket';
+import { WINDOW_SPECS } from '@eventpulse/windowing';
 import { redisConfigFromEnv } from '@eventpulse/redis';
 import type { RedisConfig } from '@eventpulse/redis';
 
@@ -55,6 +65,15 @@ export interface Rate {
   ratePerS: number;
   burst: number;
 }
+
+export interface WindowConfig {
+  name: string;
+  sizeMs: number;
+  slideMs: number;
+  retain: number;
+}
+
+const DEFAULT_RETAIN: Record<string, number> = { '1m': 60, '5m_s1m': 60, '1h': 24 };
 
 export interface GatewayConfig {
   port: number;
@@ -67,6 +86,9 @@ export interface GatewayConfig {
   /** Lowercased; ['*'] = any. */
   corsOrigins: string[];
   windows: string[];
+  /** The specs of `windows`, with retention. */
+  windowSpecs: WindowConfig[];
+  source: { topic: string; horizonMs: number; batch: number; maxTypesPerTenant: number };
   rateHz: number;
   heartbeatMs: number;
   maxSessionAgeMs: number;
@@ -106,6 +128,17 @@ export function loadConfig(env: Env = process.env): GatewayConfig {
   const corsOrigins = envList(env, 'CORS_ORIGINS', ['http://localhost:5173', 'http://localhost:8080']).map((o) => o.toLowerCase().replace(/\/$/, ''));
   if (corsOrigins.includes('*') && production) throw new Error('CORS_ORIGINS=* is dev only, refused with NODE_ENV=production');
 
+  const windows = envList(env, 'GW_WINDOWS', ['1m', '5m_s1m', '1h']);
+  const windowSpecs = windows.map((w) => {
+    const spec = (WINDOW_SPECS as Record<string, { sizeMs: number; slideMs: number } | undefined>)[w];
+    if (!spec) throw new Error(`GW_WINDOWS: unknown window spec "${w}" (known: ${Object.keys(WINDOW_SPECS).join(', ')})`);
+    const key = `GW_RETAIN_${w.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
+    const retain = envInt(env, key, DEFAULT_RETAIN[w] ?? 60, 1);
+    if (retain > 10_000) throw new Error(`${key} must be <= 10000, got ${retain}`);
+    return { name: w, sizeMs: spec.sizeMs, slideMs: spec.slideMs, retain };
+  });
+  const defaultHorizon = Math.max(...windowSpecs.map((w) => w.retain * w.slideMs + w.sizeMs));
+
   const maxClientFrameBytes = envInt(env, 'GW_MAX_CLIENT_FRAME_BYTES', MAX_CLIENT_FRAME_BYTES, 256);
   if (maxClientFrameBytes > MAX_CLIENT_FRAME_BYTES) throw new Error(`GW_MAX_CLIENT_FRAME_BYTES must be <= ${MAX_CLIENT_FRAME_BYTES} (the protocol limit), got ${maxClientFrameBytes}`);
   const rateHz = envNum(env, 'GW_RATE_HZ', DEFAULT_RATE_HZ);
@@ -120,7 +153,14 @@ export function loadConfig(env: Env = process.env): GatewayConfig {
     tickets: { keys, skewS: envInt(env, 'TICKET_SKEW_S', 5, 0), singleUse, replayPolicy: envEnum(env, 'TICKET_REPLAY_POLICY', ['closed', 'open'] as const, 'closed') },
     redis: redisConfigFromEnv(env, 'REDIS'),
     corsOrigins,
-    windows: envList(env, 'GW_WINDOWS', ['1m', '5m_s1m', '1h']),
+    windows,
+    windowSpecs,
+    source: {
+      topic: env.AGGREGATES_TOPIC || 'aggregates.out',
+      horizonMs: envInt(env, 'GW_WARMUP_HORIZON_MS', defaultHorizon, 0),
+      batch: envInt(env, 'GW_SOURCE_BATCH', 500, 1),
+      maxTypesPerTenant: envInt(env, 'GW_MAX_TYPES_PER_TENANT', 200, 1),
+    },
     rateHz,
     heartbeatMs: envInt(env, 'GW_HEARTBEAT_MS', DEFAULT_HEARTBEAT_MS, 100),
     maxSessionAgeMs: envInt(env, 'GW_MAX_SESSION_AGE_MS', 3_600_000, 1_000),

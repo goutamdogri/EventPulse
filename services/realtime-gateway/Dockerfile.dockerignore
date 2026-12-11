@@ -10,6 +10,8 @@
 !packages/realtime-ticket
 !packages/redis
 !packages/schema
+!packages/windowing
+!packages/rules
 !schemas
 !services/realtime-gateway
 **/node_modules

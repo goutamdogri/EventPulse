@@ -3,8 +3,9 @@
 //
 //   rate        GW_CLIENT_MSG_RATE per connection: over it -> error limit (frame dropped); 3 breaches in 10 s -> 4008
 //   invalid     error bad_request; a tenant field -> error forbidden (connection kept, counted); 5 invalid -> 4400
-//   subscribe   duplicate id -> bad_request; GW_MAX_SUBS_PER_CONN -> limit; otherwise registered (the snapshot comes in
-//               step 2). The subscription's tenant is the session's: there is no other place it could come from.
+//   subscribe   duplicate id -> bad_request; GW_MAX_SUBS_PER_CONN -> limit; otherwise registered in the index, which
+//               answers with the snapshot (step 2). The subscription's tenant is the session's: there is no other
+//               place it could come from.
 //   unsubscribe unknown id -> bad_request
 //   ping        pong { ts, server_time }
 
@@ -14,6 +15,7 @@ import type { GatewayConfig } from '../config.js';
 import type { Logger } from '../log.js';
 import type { GatewayMetrics } from '../metrics.js';
 import type { Session } from './session.js';
+import type { SubscriptionIndex } from './subscriptions.js';
 
 export const MAX_BAD_FRAMES = 5;
 export const MAX_RATE_BREACHES = 3;
@@ -23,6 +25,7 @@ export class FrameHandler {
     private readonly cfg: GatewayConfig,
     private readonly metrics: GatewayMetrics,
     private readonly log: Logger,
+    private readonly index: SubscriptionIndex,
     private readonly now: () => number = Date.now,
   ) {}
 
@@ -63,6 +66,7 @@ export class FrameHandler {
           return this.error(s, 'bad_request', 'no subscription with this id', f.id);
         }
         s.subs.delete(f.id);
+        this.index.unsubscribe(s, f.id);
         this.metrics.clientFrames.labels('unsubscribe', 'ok').inc();
         this.metrics.subscriptions.labels(sub.channel).dec();
         return;
@@ -82,6 +86,7 @@ export class FrameHandler {
     }
     s.subs.set(f.id, f);
     this.metrics.subscriptions.labels(f.channel).inc();
+    this.index.subscribe(s, f);
     return null;
   }
 

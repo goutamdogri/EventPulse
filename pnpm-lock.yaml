@@ -1228,6 +1228,9 @@ importers:
 
   services/realtime-gateway:
     dependencies:
+      '@confluentinc/kafka-javascript':
+        specifier: 1.11.0
+        version: 1.11.0(supports-color@7.2.0)
       '@eventpulse/kafka-config':
         specifier: workspace:*
         version: link:../../packages/kafka-config
@@ -1240,9 +1243,15 @@ importers:
       '@eventpulse/redis':
         specifier: workspace:*
         version: link:../../packages/redis
+      '@eventpulse/rules':
+        specifier: workspace:*
+        version: link:../../packages/rules
       '@eventpulse/schema':
         specifier: workspace:*
         version: link:../../packages/schema
+      '@eventpulse/windowing':
+        specifier: workspace:*
+        version: link:../../packages/windowing
       '@prometheus-io/client':
         specifier: ^0.16.1
         version: 0.16.1

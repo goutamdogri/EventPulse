@@ -1,7 +1,7 @@
 // Frames (plan step 1.4). Client frames are validated strictly: unknown `type`, unknown fields or wrong types are
 // `bad_request`; ANY tenant-looking field is `forbidden` (the tenant comes only from the ticket, S9-F5). Server frames
-// are typed here so the gateway and the dashboard agree on their shape. Later steps add frames (snapshot / update in
-// step 2, resync / resumed in 5, status / idle in 6, channels in 7 and 10, goaway in 8).
+// are typed here so the gateway and the dashboard agree on their shape. Later steps add frames (resync / resumed in 5,
+// status / idle in 6, channels in 7 and 10, goaway in 8).
 
 import type { ErrorCode } from './codes.js';
 import { MAX_TYPES_PER_SUB, SUB_ID_PATTERN } from './limits.js';
@@ -69,13 +69,49 @@ export interface ErrorFrame {
   /** The subscription the error is about, when there is one. */
   sub?: string;
 }
+/** One window of one event type, projected to the subscription's metric. */
+export interface WireCell {
+  /** `<type>|<window_start>`: the start is the part after the LAST "|". Stable: updates and removes use it. */
+  key: string;
+  /** event type */
+  t: string;
+  /** window start, epoch ms (UTC) */
+  ws: number;
+  /** the metric's value; null when it has no meaning (min / max / avg of a window without values) */
+  v: number | null;
+  /** final: every partial of the window is final (changes again only by a late update) */
+  f: boolean;
+}
+
+/** The subscription's current state: every retained window of every type in its filter. First frame of a subscription. */
+export interface SnapshotFrame {
+  type: 'snapshot';
+  sub: string;
+  seq: number;
+  window: string;
+  metric: Metric;
+  data: WireCell[];
+  /** The tenant has more types than the gateway keeps for this window spec (GW_MAX_TYPES_PER_TENANT). */
+  truncated: boolean;
+}
+
+/** Changed cells since the previous frame of the subscription, and keys that fell out of retention. */
+export interface UpdateFrame {
+  type: 'update';
+  sub: string;
+  seq: number;
+  data: WireCell[];
+  /** Cell keys the server no longer keeps: drop them. Absent when empty. */
+  remove?: string[];
+}
+
 /** SSE only: EventSource has no close code, so a server-side close is this last event, then the stream ends. */
 export interface CloseFrame {
   type: 'close';
   code: number;
   reason: string;
 }
-export type ServerFrame = HelloFrame | PongFrame | ErrorFrame | CloseFrame;
+export type ServerFrame = HelloFrame | PongFrame | ErrorFrame | CloseFrame | SnapshotFrame | UpdateFrame;
 
 // --- validation ---
 

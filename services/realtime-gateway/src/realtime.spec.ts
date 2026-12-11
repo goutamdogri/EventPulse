@@ -333,12 +333,104 @@ describe('SSE (step 1)', () => {
   });
 
   it('revocation ends the stream with a close event carrying 4010', async () => {
-    const p = sse(`/v1/realtime/sse?ticket=${encodeURIComponent(ticketFor())}&subs=${subs([spec])}`, {}, 2);
+    const p = sse(`/v1/realtime/sse?ticket=${encodeURIComponent(ticketFor())}&subs=${subs([spec])}`, {}, 3); // hello, snapshot, close
     await new Promise((r) => setTimeout(r, 100));
     expect(gw.revoke({ keyHash: '0123456789abcdef' + '0'.repeat(48), tenant: 'acme' })).toBe(1);
     const r = await p;
-    expect(r.events[1]).toEqual({ event: 'close', data: { type: 'close', code: 4010, reason: 'api key revoked' } });
+    expect(r.events.map((e) => e.event)).toEqual(['hello', 'snapshot', 'close']);
+    expect(r.events[2]).toEqual({ event: 'close', data: { type: 'close', code: 4010, reason: 'api key revoked' } });
     await new Promise((r) => setTimeout(r, 50));
     expect(gw.sessions.size).toBe(0);
+  });
+});
+
+describe('data path in-process (step 2)', () => {
+  let gw: Gateway;
+  let port: number;
+  beforeEach(async () => {
+    ({ gw } = testGateway({ GW_RETAIN_1M: '3' }));
+    port = await gw.start();
+  });
+  afterEach(async () => {
+    await gw.stop('test');
+  });
+
+  const M = 60_000;
+  const T0 = 1_800_000_000_000 - (1_800_000_000_000 % M);
+  const agg = (o: Record<string, unknown>) => ({
+    tenant_id: 'acme', type: 'order.created', window: '1m', window_start: T0, window_end: T0 + M, src_partition: 0, cnt: 1, value_cnt: 0, sum_value: 0,
+    min_value: null, max_value: null, version: 2, is_final: false, watermark_ms: null, emitted_at: T0, ...o,
+  });
+
+  it('subscribe -> snapshot, then updates; another tenant sees nothing of it', async () => {
+    gw.store.apply(agg({ cnt: 2, version: 4 }) as any);
+    const c = await open(port);
+    const other = await open(port, 'globex');
+    c.send(sub('s1'));
+    other.send(sub('s1'));
+    expect(await c.next((f) => f.type === 'snapshot')).toMatchObject({ sub: 's1', seq: 1, data: [{ key: `order.created|${T0}`, v: 2, f: false }] });
+    expect(await other.next((f) => f.type === 'snapshot')).toMatchObject({ data: [] });
+    gw.store.apply(agg({ src_partition: 1, cnt: 3, version: 6 }) as any);
+    expect(await c.next((f) => f.type === 'update')).toMatchObject({ seq: 2, data: [{ v: 5 }] });
+    await pingPong(other, 1);
+    expect(other.frames.filter((f) => f.type === 'update')).toEqual([]);
+    expect(await metric(port, /^ep_gw_frames_out_total\{transport="ws",type="update"\}/)).toBe(1);
+  });
+
+  it('WS and SSE deliver identical snapshot and update data for the same subscription', async () => {
+    const script = [
+      agg({ cnt: 1, version: 2 }),
+      agg({ src_partition: 1, cnt: 2, version: 4 }),
+      agg({ cnt: 3, version: 6, is_final: true, kind: 'final' }),
+      agg({ window_start: T0 + M, window_end: T0 + 2 * M, cnt: 1 }),
+      agg({ type: 'order.paid', cnt: 7 }),
+      agg({ window_start: T0 + 3 * M, window_end: T0 + 4 * M, cnt: 4 }), // evicts T0
+      agg({ cnt: 1, version: 1 }), // stale: nothing
+    ];
+    gw.store.apply(script[0] as any);
+    const spec = { id: 's1', metric: 'count', window: '1m', types: ['order.created', 'order.paid'] };
+    const ws = await open(port);
+    ws.send({ type: 'subscribe', ...spec });
+    const wsSnapshot = await ws.next((f) => f.type === 'snapshot');
+    const events: { event: string; data: any }[] = [];
+    const req = request({ host: '127.0.0.1', port, path: `/v1/realtime/sse?ticket=${encodeURIComponent(ticketFor())}&subs=${encodeURIComponent(JSON.stringify([spec]))}` }, (res) => {
+      let buf = '';
+      res.on('data', (ch) => {
+        buf += ch;
+        let i;
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const block = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          const ev = /^event: (.+)$/m.exec(block)?.[1];
+          const data = /^data: (.+)$/m.exec(block)?.[1];
+          if (ev && data) events.push({ event: ev, data: JSON.parse(data) });
+        }
+      });
+    });
+    req.end();
+    while (!events.some((e) => e.event === 'snapshot')) await new Promise((r) => setTimeout(r, 10));
+    for (const r of script.slice(1)) gw.store.apply(r as any);
+    await pingPong(ws, 99);
+    await new Promise((r) => setTimeout(r, 100));
+    req.destroy();
+    const norm = (fs: any[]) => fs.filter((f) => f.type === 'snapshot' || f.type === 'update').map(({ type, seq, data, remove }) => ({ type, seq, data, remove }));
+    const viaWs = norm([wsSnapshot, ...ws.frames]);
+    const viaSse = norm(events.map((e) => e.data));
+    expect(viaSse.length).toBeGreaterThan(4);
+    expect(viaSse).toEqual(viaWs); // same snapshot data, same sequence of updates
+    expect(viaSse[0].type).toBe('snapshot');
+    expect(viaSse.some((f) => f.remove?.includes(`order.created|${T0}`))).toBe(true);
+  });
+
+  it('readyz waits for the source warm-up', async () => {
+    let warm = false;
+    const t = testGateway();
+    const g2 = new (gw.constructor as any)(t.gw.cfg, t.gw.log, { replay: t.replay, source: () => ({ get warmedUp() { return warm; }, start: async () => {}, stop: async () => {}, stats: () => ({}) }) });
+    const p2 = await g2.start();
+    expect((await fetch(`http://127.0.0.1:${p2}/readyz`)).status).toBe(503);
+    expect(((await (await fetch(`http://127.0.0.1:${p2}/readyz`)).json()) as any).checks.warmup).toBe(false);
+    warm = true;
+    expect((await fetch(`http://127.0.0.1:${p2}/readyz`)).status).toBe(200);
+    await g2.stop('test');
   });
 });

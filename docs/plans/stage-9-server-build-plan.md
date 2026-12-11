@@ -411,13 +411,46 @@ Frame shapes, cell key format, `remove` semantics, SSE event names, the snapshot
 
 ### 2.10 Implementation notes
 
-*(fill in while building)*
+What was built, and where it differs from the plan above:
+
+- **Where things live.** `src/source/aggregates.ts` (reader + warm-up), `src/state/series-store.ts` (cells, apply
+  rule, retention, type cap, `project()`, `cellKey()`), `src/core/subscriptions.ts` (`Subscription`,
+  `SubscriptionIndex`, `Scheduler` + `ImmediateScheduler`). Frame types `SnapshotFrame`, `UpdateFrame`, `WireCell` are
+  in `packages/realtime-protocol`.
+- **Reader.** The low-level `KafkaConsumer` of `@confluentinc/kafka-javascript` (the KafkaJS-compatible one has no
+  manual assign), the same pattern as `packages/kafka-config` `scanTopic`. librdkafka requires a `group.id`: a random
+  one, never joined, nothing committed.
+- **Bug found while testing: `partition.eof` arrives before the batch.** The client emits EOF events synchronously
+  while it walks a consume batch, before the callback gets the batch's messages. Handling them at once marked
+  partitions warm, so readiness turned true with the last batch still unapplied (seen as warm-up "complete" after 500
+  of 946 records). EOF events are now queued and applied after the batch; warm-up reads all of them.
+- **Scheduler interface** is `markDirty(sub, key, cell)`, `markRemoved(sub, key)`, `forget(sub)` (the plan named only
+  the first; eviction and unsubscribe need the others). Evictions are sent before the change that caused them.
+- **Retention is by time, not count:** a type keeps windows in `[newest - (RETAIN - 1) x slide, newest]`, so a gap in
+  traffic does not keep stale windows around.
+- **Warm-up horizon default** is computed: the longest `RETAIN x slide + size` of the configured specs (25 h with the
+  defaults), so the replay always covers what a snapshot shows.
+- **Transport interface** kept from step 1 (`send`, `bufferedBytes`, `close`, `terminate`, `heartbeat`); client
+  frames reach the core through `FrameHandler`, so no `onClientFrame` was needed.
+- **Metrics names:** as planned, plus `ep_gw_records_dropped_total{reason}` (`stale`, `beyond_retention`,
+  `type_cap`, `unknown_window`, `reserved_tenant`), which replaces a separate `ep_gw_types_dropped_total`;
+  `ep_gw_event_loop_delay_seconds{quantile}` (0.5, 0.99, 1).
+- **Integration tests isolate themselves:** `datapath.int-spec.ts` creates its own topic and spawns its own gateway
+  process (`tests/realtime/src/gateway-process.ts`, port 8125) reading it, so test aggregates never reach the real
+  aggregates.out (ClickHouse sink, rule engine) and the restart test does not disturb `make up`'s gateway.
+- **Step 1 carry-over done:** "data never contains another tenant's series" is tested in `datapath.int-spec.ts` (two
+  tenants on the same type over real Kafka) and in-process.
+- **E2E tenant:** in dev, ingest-api authenticates with its static `API_KEYS` (`AUTH_SOURCE=env`), so
+  `pipeline.e2e-spec.ts` uses the first real tenant of that list with a unique event type per run.
+- **Memory measured** (README): about 490 B per cell + 135 B per partial.
+- **Packaging.** `packages/windowing` and `packages/rules` got `"files": ["dist"]`; the image includes them.
+  Integration and E2E pass against the image too.
 
 ### Done when
 
-- [ ] Gateway consumes, merges and keeps bounded state; warm-up gates readiness.
-- [ ] Subscribe -> snapshot -> updates works on WS and SSE from one core; the identical-data test passes.
-- [ ] Consistency with the Query API proven end to end.
+- [x] Gateway consumes, merges and keeps bounded state; warm-up gates readiness.
+- [x] Subscribe -> snapshot -> updates works on WS and SSE from one core; the identical-data test passes (in-process and against real Kafka).
+- [x] Consistency with the Query API proven end to end (`tests/realtime/test/pipeline.e2e-spec.ts`: count and sum per window).
 
 ---
 

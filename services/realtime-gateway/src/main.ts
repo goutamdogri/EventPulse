@@ -4,7 +4,9 @@
 
 import { RedisMetrics, createRedis, describeRedis } from '@eventpulse/redis';
 import { RedisReplayGuard } from './auth/replay-guard.js';
+import { RESERVED_TENANTS } from './auth/handshake.js';
 import { RevocationListener } from './auth/revocation.js';
+import { AggregatesSource } from './source/aggregates.js';
 import { loadConfig } from './config.js';
 import { Gateway } from './gateway.js';
 import { createLogger } from './log.js';
@@ -22,6 +24,21 @@ const log = createLogger(cfg.instanceId, cfg.logLevel);
 // Hot profile: a handshake waits for this SET NX, so it fails fast (REDIS_COMMAND_TIMEOUT_MS) instead of queueing.
 const redisLog = { log: (m: string) => log.info(m), warn: (m: string) => log.warn(m) };
 const gw = new Gateway(cfg, log, {
+  source: (store, metrics) =>
+    new AggregatesSource(
+      {
+        instance: cfg.instanceId,
+        topic: cfg.source.topic,
+        kafka: cfg.revocation.kafka,
+        registry: cfg.revocation.registry,
+        horizonMs: cfg.source.horizonMs,
+        batch: cfg.source.batch,
+        isReserved: (t) => RESERVED_TENANTS.includes(t),
+      },
+      store,
+      metrics,
+      log,
+    ),
   replay: (m) => {
     // Redis client metrics (ep_redis_*{client="ticket-store"}) on the gateway's registry.
     const redis = createRedis(cfg.redis, { profile: 'hot', name: 'ticket-store', metrics: new RedisMetrics(m.registry), log: redisLog });
@@ -65,6 +82,15 @@ process.on('unhandledRejection', (e) => log.error('unhandled rejection', { error
 
 gw.start().then(
   async () => {
+    // The start replay of aggregates.out; readiness (warmup) stays 503 until it is done. Kafka not reachable yet:
+    // retry, the process stays up (liveness) and not ready.
+    const startSource = (): void => {
+      gw.source!.start().catch((e) => {
+        log.error('aggregates source failed to start, retrying in 5 s', { error: (e as Error).message });
+        void gw.source!.stop().finally(() => setTimeout(startSource, 5_000).unref());
+      });
+    };
+    startSource();
     if (revocation) {
       // Not fatal: readiness stays 503 until the consumer has its partitions, and the client retries.
       revocation.start().catch((e) => log.error('revocation listener failed to start', { error: (e as Error).message }));

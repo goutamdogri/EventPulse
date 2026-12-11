@@ -19,6 +19,8 @@ COPY packages/realtime-protocol/package.json packages/realtime-protocol/
 COPY packages/realtime-ticket/package.json packages/realtime-ticket/
 COPY packages/redis/package.json packages/redis/
 COPY packages/schema/package.json packages/schema/
+COPY packages/windowing/package.json packages/windowing/
+COPY packages/rules/package.json packages/rules/
 COPY services/realtime-gateway/package.json services/realtime-gateway/
 RUN pnpm install --frozen-lockfile --filter @eventpulse/realtime-gateway...
 COPY packages/hashring packages/hashring
@@ -27,13 +29,15 @@ COPY packages/realtime-protocol packages/realtime-protocol
 COPY packages/realtime-ticket packages/realtime-ticket
 COPY packages/redis packages/redis
 COPY packages/schema packages/schema
+COPY packages/windowing packages/windowing
+COPY packages/rules packages/rules
 COPY services/realtime-gateway services/realtime-gateway
 RUN pnpm --filter @eventpulse/realtime-gateway build \
  && pnpm --filter @eventpulse/realtime-gateway deploy --prod --legacy /out
 
 FROM node:${NODE_VERSION}-bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends tini && rm -rf /var/lib/apt/lists/*
-# SCHEMAS_DIR: the Avro schema files (config.changed for the revocation listener), outside the repo layout.
+# SCHEMAS_DIR: the Avro schema files (aggregates.out for the data path, config.changed for revocation).
 ENV NODE_ENV=production PORT=8120 SCHEMAS_DIR=/app/schemas
 WORKDIR /app
 COPY --from=build --chown=node:node /out ./

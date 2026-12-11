@@ -16,6 +16,8 @@ export interface SessionInit {
   transport: Transport;
   clientMsg: Rate;
   now?: () => number;
+  /** Every frame sent: its type and size (ep_gw_frames_out_total, ep_gw_bytes_out_total). */
+  onSend?: (type: string, bytes: number) => void;
 }
 
 export class Session {
@@ -37,9 +39,11 @@ export class Session {
   closeCode: number | null = null;
   private readonly msgBucket: TokenBucket;
   private readonly now: () => number;
+  private readonly onSend?: (type: string, bytes: number) => void;
 
   constructor(i: SessionInit) {
     this.now = i.now ?? Date.now;
+    this.onSend = i.onSend;
     this.tenant = i.tenant;
     this.kh = i.kh;
     this.ip = i.ip;
@@ -54,8 +58,14 @@ export class Session {
     return this.transport.kind;
   }
 
-  send(frame: ServerFrame | Record<string, unknown>): void {
-    if (!this.closed) this.transport.send(JSON.stringify(frame));
+  /** Serializes and writes one frame; returns its size in bytes (0 when closed). */
+  send(frame: ServerFrame | Record<string, unknown>): number {
+    if (this.closed) return 0;
+    const text = JSON.stringify(frame);
+    this.transport.send(text);
+    const bytes = Buffer.byteLength(text);
+    this.onSend?.(String((frame as { type?: unknown }).type), bytes);
+    return bytes;
   }
 
   /** One client frame may be processed (per-connection frame rate). */

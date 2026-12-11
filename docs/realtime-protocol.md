@@ -6,8 +6,8 @@ receives snapshots and throttled updates over WebSocket or Server-Sent Events. T
 Each section is filled by the build step that implements it ([plan](plans/stage-9-server-build-plan.md)); the
 close-out step checks this document against the package.*
 
-Status: **step 1**. Endpoints, authentication, limits, the control frames and close codes are in place; data frames
-(`snapshot`, `update`) arrive with step 2.
+Status: **step 2**. Endpoints, authentication, limits, close codes, and the data frames (`snapshot` then `update`,
+over WebSocket and SSE from one core). Throttling (step 3), backpressure (4) and sequencing / resume (5) come next.
 
 ## 1. Endpoints
 
@@ -111,8 +111,8 @@ Caps 2 and 8 count connections being admitted too, so concurrent handshakes cann
 JSON text frames, types in [`frames.ts`](../packages/realtime-protocol/src/frames.ts). Client frames are validated
 strictly by `parseClientFrame`: an unknown type or field, or a wrong value type, is `error bad_request`.
 
-*Still to come: step 2 `snapshot`, `update` and the cell shape; step 5 `resync`, `resumed`; step 6 `status`, `idle`;
-step 7 the `alerts` channel and `top`; step 8 `goaway`; step 10 the `usage` channel.*
+*Still to come: step 5 `resync`, `resumed`; step 6 `status`, `idle`; step 7 the `alerts` channel and `top`; step 8
+`goaway`; step 10 the `usage` channel.*
 
 ### 4.1 Server -> client
 
@@ -123,6 +123,37 @@ step 7 the `alerts` channel and `top`; step 8 `goaway`; step 10 the `usage` chan
   "heartbeat_ms": 15000, "max_hz": 4, "server_time": 1765461080000,
   "limits": { "max_subs": 20, "max_types_per_sub": 50, "max_frame_bytes": 4096, "client_msg_rate": 20 } }
 ```
+
+**`snapshot`**, the first frame of every subscription: every window the gateway keeps for every type in the filter,
+oldest first, types in name order.
+
+```json
+{ "type": "snapshot", "sub": "s1", "seq": 1, "window": "1m", "metric": "count", "truncated": false,
+  "data": [ { "key": "order.created|1765447200000", "t": "order.created", "ws": 1765447200000, "v": 42, "f": true } ] }
+```
+
+**`update`**: the cells that changed since the subscription's previous frame, and the keys that fell out of retention.
+
+```json
+{ "type": "update", "sub": "s1", "seq": 7, "data": [ { "key": "order.created|1765447260000", "t": "order.created",
+  "ws": 1765447260000, "v": 3, "f": false } ], "remove": ["order.created|1765443600000"] }
+```
+
+**Cell** (`WireCell`): one window of one event type.
+
+| Field | Meaning |
+| --- | --- |
+| `key` | `<type>\|<window_start>`; the start is the part after the **last** `\|` (types may contain `\|`). Stable: updates and removes name it |
+| `t` | event type |
+| `ws` | window start, epoch ms UTC; the window is `[ws, ws + size)` of the subscription's window spec |
+| `v` | the metric's value: `count`, `value_count`, `sum`, `min`, `max`, `avg` (= sum / value_count). `null` when it has no meaning (min / max / avg of a window without values) |
+| `f` | final: every partial of the window is final. It changes again only by a late update (allowed lateness, 2 min) |
+
+Retention per window spec (`GW_RETAIN_*`): `1m` 60 windows (1 h), `5m_s1m` 60 slides (1 h), `1h` 24 windows. A client
+that keeps exactly the snapshot's cells, applies updates by key and deletes `remove` keys has the server's view.
+
+`truncated: true`: the tenant has more event types in this window spec than the gateway keeps
+(`GW_MAX_TYPES_PER_TENANT`, 200); types beyond the cap are not tracked.
 
 **`pong`** `{ "type": "pong", "ts": <echoed client ts>, "server_time": <ms> }`.
 
@@ -151,13 +182,25 @@ server ends the stream (EventSource has no close code).
 | `types` | 1-50 distinct event types, each 1-100 characters (`"*"` in step 7) |
 | `max_hz` | optional, > 0; clamped to the server's `max_hz` (step 3) |
 
-No acknowledgement in step 1; from step 2 the answer is the subscription's `snapshot`.
+The answer is the subscription's `snapshot` (or an `error` naming the subscription).
 
 **`unsubscribe`** `{ "type": "unsubscribe", "id": "s1" }` (unknown id: `bad_request`).
 
 **`ping`** `{ "type": "ping", "ts": <optional number> }` -> `pong`.
 
-### 4.3 SSE mapping
+### 4.3 What "snapshot then updates" guarantees
+
+- The snapshot is the gateway's state at the moment of subscribing, and every later change to a cell of the
+  subscription is sent as an update after it, in order (`seq` increases by one per frame of the subscription).
+- Values are the merge of the processor's partials (one per events.raw source partition, latest version of each),
+  the same merge the rule engine and the Query API use. Once the pipeline is quiet, a cell equals
+  `GET /v1/aggregates?source=processor` for the same window (tested end to end).
+- Replayed, duplicated or reordered partials never move a value backwards (a partial is replaced only by a higher
+  version).
+- In step 2 every change is one update (no throttling yet); step 3 caps the rate per subscription and conflates per key.
+- A gateway answers subscriptions only after its start replay (readiness `warmup`), so a snapshot is never half built.
+
+### 4.4 SSE mapping
 
 `GET /v1/realtime/sse?ticket=<ticket>&subs=<URL-encoded JSON array of subscribe specs without "type">`. SSE is
 one-way, so the subscriptions are fixed per connection (changing them = a new connection), validated exactly like

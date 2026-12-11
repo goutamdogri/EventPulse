@@ -4,8 +4,11 @@
 //   GET /readyz              200 when every readiness check passes and the instance is not draining, else 503
 //   GET /metrics             Prometheus text
 //   GET /debug/stats         instance, uptime, readiness, sessions, memory (no tenant data)
-//   GET /v1/realtime/ws      WebSocket upgrade, ?ticket=  (step 1: handshake, frames, limits)
-//   GET /v1/realtime/sse     Server-Sent Events, ?ticket=&subs=  (step 1: handshake, fixed subscriptions)
+//   GET /v1/realtime/ws      WebSocket upgrade, ?ticket=  (step 1: handshake, frames, limits; step 2: data)
+//   GET /v1/realtime/sse     Server-Sent Events, ?ticket=&subs=  (same; subscriptions fixed by the URL)
+//
+// Data path (step 2): the source (aggregates.out, every partition) -> SeriesStore -> SubscriptionIndex -> Scheduler ->
+// Session.send -> Transport. Readiness `warmup` waits for the source's start replay.
 //   (later steps)            /v1/realtime/status
 //
 // Sessions (step 1): a heartbeat sweep (every GW_HEARTBEAT_MS) pings WS clients and terminates one silent for 2
@@ -30,6 +33,8 @@ import type { GatewayConfig } from './config.js';
 import { FrameHandler } from './core/frames.js';
 import { SessionRegistry } from './core/registry.js';
 import { Session } from './core/session.js';
+import { SubscriptionIndex } from './core/subscriptions.js';
+import { SeriesStore } from './state/series-store.js';
 import type { Logger } from './log.js';
 import { GatewayMetrics } from './metrics.js';
 import { Readiness } from './readiness.js';
@@ -39,7 +44,16 @@ import { WsTransport, createWsServer, peerIp, refuseUpgrade } from './transport/
 /** The longest `subs` query parameter accepted on SSE (20 subscriptions of 50 types fit). */
 export const MAX_SSE_SUBS_CHARS = 64 * 1024;
 
+/** The data source (aggregates.out in production; none in unit tests, which feed the store directly). */
+export interface DataSource {
+  readonly warmedUp: boolean;
+  start(): Promise<void>;
+  stop(): Promise<void>;
+  stats(): unknown;
+}
+
 export interface GatewayDeps {
+  source?: (store: SeriesStore, metrics: GatewayMetrics) => DataSource;
   /** Or a factory, given the gateway's metrics (so a Redis client can put ep_redis_* on the same registry). */
   replay: ReplayGuard | ((m: GatewayMetrics) => ReplayGuard);
   now?: () => number;
@@ -53,6 +67,9 @@ export class Gateway {
   readonly startedAt = Date.now();
   readonly sessions: SessionRegistry;
   readonly handshake: Handshake;
+  readonly store: SeriesStore;
+  readonly index: SubscriptionIndex;
+  readonly source: DataSource | null;
   private readonly frames: FrameHandler;
   private readonly server: Server;
   private readonly wss: WebSocketServer;
@@ -71,9 +88,17 @@ export class Gateway {
     this.replay = typeof deps.replay === 'function' ? deps.replay(this.metrics) : deps.replay;
     this.sessions = new SessionRegistry(this.metrics);
     this.handshake = new Handshake(cfg, this.replay, this.sessions, () => this.draining, this.now);
-    this.frames = new FrameHandler(cfg, this.metrics, log, this.now);
-    // Step 0: nothing to replay yet. Step 2 replaces this with the aggregates.out replay.
-    this.readiness.register('warmup', () => true);
+    this.store = new SeriesStore(cfg.windowSpecs, cfg.source.maxTypesPerTenant, this.now);
+    this.index = new SubscriptionIndex(this.store, null, {
+      onSnapshot: (x) => {
+        this.metrics.snapshotCells.observe(x.cells);
+        this.metrics.snapshotSeconds.observe(x.ms / 1000);
+      },
+    });
+    this.frames = new FrameHandler(cfg, this.metrics, log, this.index, this.now);
+    this.source = deps.source ? deps.source(this.store, this.metrics) : null;
+    // No client connects before the start replay is done: a half-built snapshot would look like missing data.
+    this.readiness.register('warmup', () => this.source?.warmedUp ?? true);
     // Single use is a security property: with the closed policy a node that cannot reach Redis takes no new connections.
     if (cfg.tickets.singleUse && cfg.tickets.replayPolicy === 'closed') this.readiness.register('ticket_store', () => this.replay.healthy());
     this.wss = createWsServer(cfg.limits.maxClientFrameBytes);
@@ -135,6 +160,7 @@ export class Gateway {
     this.metrics.ready.set(0);
     this.log.info('draining', { signal, timeout_ms: this.cfg.shutdownTimeoutMs, sessions: this.sessions.size });
     if (this.sweepTimer) clearInterval(this.sweepTimer);
+    const sourceStopped = this.source?.stop().catch((e) => this.log.warn('source stop failed', { error: (e as Error).message }));
     // Step 1: close the sessions now (1001 going away); step 8 replaces this with goaway + spread-out closes.
     for (const s of [...this.sessions.all()]) this.closeSession(s, CloseCode.GOING_AWAY, 'server shutting down');
     const closed = new Promise<void>((resolve) => this.server.close(() => resolve()));
@@ -151,6 +177,7 @@ export class Gateway {
       this.server.closeAllConnections();
       await closed;
     }
+    await sourceStopped;
     await this.replay.close().catch(() => undefined);
     this.log.info('stopped', { after_ms: Date.now() - t0 });
   }
@@ -169,7 +196,7 @@ export class Gateway {
     }
     if (socket.destroyed) return a.release();
     this.wss.handleUpgrade(req, socket, head, (ws) => {
-      const s = new Session({ tenant: a.claims.tid, kh: a.claims.kh, ip: peerIp(req), transport: new WsTransport(ws), clientMsg: this.cfg.limits.clientMsg, now: this.now });
+      const s = new Session({ tenant: a.claims.tid, kh: a.claims.kh, ip: peerIp(req), transport: new WsTransport(ws), clientMsg: this.cfg.limits.clientMsg, now: this.now, onSend: this.counter('ws') });
       this.register(s, a);
       ws.on('pong', () => (s.lastPongAt = this.now()));
       ws.on('message', (data, isBinary) => {
@@ -180,6 +207,7 @@ export class Gateway {
         // 1009 from ws itself (a frame over maxPayload) is a server-side close.
         if (code === CloseCode.TOO_BIG && !s.closed) this.metrics.closes.labels(String(code)).inc();
         s.closed = true;
+        this.index.removeSession(s);
         this.sessions.remove(s);
       });
       ws.on('error', () => undefined);
@@ -213,14 +241,23 @@ export class Gateway {
     }
     t.open();
     req.socket.setTimeout(0);
-    const s = new Session({ tenant: a.claims.tid, kh: a.claims.kh, ip: peerIp(req), transport: t, clientMsg: this.cfg.limits.clientMsg, now: this.now });
+    const s = new Session({ tenant: a.claims.tid, kh: a.claims.kh, ip: peerIp(req), transport: t, clientMsg: this.cfg.limits.clientMsg, now: this.now, onSend: this.counter('sse') });
     this.register(s, a);
     res.on('close', () => {
       s.closed = true;
+      this.index.removeSession(s);
       this.sessions.remove(s);
     });
     this.hello(s);
     for (const f of subs.frames) this.frames.subscribe(s, f);
+  }
+
+  private counter(transport: 'ws' | 'sse') {
+    const bytes = this.metrics.bytesOut.labels(transport);
+    return (type: string, n: number) => {
+      this.metrics.framesOut.labels(transport, type).inc();
+      bytes.inc(n);
+    };
   }
 
   private register(s: Session, a: Extract<Admission, { ok: true }>): void {
@@ -310,6 +347,8 @@ export class Gateway {
           uptime_s: Math.round((Date.now() - this.startedAt) / 1000),
           readiness: await this.readiness.evaluate(),
           sessions: this.sessions.stats(),
+          state: { cells: this.store.cells, tenants: this.store.tenantCount, approx_bytes: this.store.approxBytes(), subscriptions: this.index.size },
+          source: this.source?.stats() ?? null,
           handshake: this.handshake.stats(),
           memory: { rss: mem.rss, heap_used: mem.heapUsed, heap_total: mem.heapTotal, external: mem.external },
         });

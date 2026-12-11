@@ -25,6 +25,19 @@ describe('realtime-gateway config', () => {
     expect(c.revocation).toMatchObject({ enabled: true, topic: 'config.changed', registry: { url: 'http://localhost:8081' } });
     expect(c.revocation.kafka.clientId).toBe(`realtime-gateway-${hostname()}`);
     expect(c.redis.mode).toBe('standalone');
+    expect(c.windowSpecs).toEqual([
+      { name: '1m', sizeMs: 60_000, slideMs: 60_000, retain: 60 },
+      { name: '5m_s1m', sizeMs: 300_000, slideMs: 60_000, retain: 60 },
+      { name: '1h', sizeMs: 3_600_000, slideMs: 3_600_000, retain: 24 },
+    ]);
+    expect(c.source).toEqual({ topic: 'aggregates.out', horizonMs: 25 * 3_600_000, batch: 500, maxTypesPerTenant: 200 });
+  });
+
+  it('step 2 variables', () => {
+    const c = loadConfig({ ...K, GW_WINDOWS: '1m,1h', GW_RETAIN_1M: '10', GW_RETAIN_1H: '2', AGGREGATES_TOPIC: 'agg', GW_SOURCE_BATCH: '50', GW_MAX_TYPES_PER_TENANT: '5' });
+    expect(c.windowSpecs.map((w) => [w.name, w.retain])).toEqual([['1m', 10], ['1h', 2]]);
+    expect(c.source).toEqual({ topic: 'agg', horizonMs: 3 * 3_600_000, batch: 50, maxTypesPerTenant: 5 });
+    expect(loadConfig({ ...K, GW_WARMUP_HORIZON_MS: '1000' }).source.horizonMs).toBe(1000);
   });
 
   it('reads every documented variable', () => {
@@ -86,6 +99,9 @@ describe('realtime-gateway config', () => {
     [{ ...K, GW_CLIENT_MSG_RATE: '0' }, /GW_CLIENT_MSG_RATE must be > 0/],
     [{ ...K, GW_MAX_SUBS_PER_CONN: '0' }, /GW_MAX_SUBS_PER_CONN/],
     [{ ...K, GW_REVOCATION: 'maybe' }, /GW_REVOCATION/],
+    [{ ...K, GW_WINDOWS: '1m,10s' }, /GW_WINDOWS: unknown window spec "10s"/],
+    [{ ...K, GW_RETAIN_1M: '0' }, /GW_RETAIN_1M must be >= 1/],
+    [{ ...K, GW_RETAIN_5M_S1M: '20000' }, /GW_RETAIN_5M_S1M must be <= 10000/],
     [{ ...K, NODE_ENV: 'production', TICKET_SINGLE_USE: 'false' }, /TICKET_SINGLE_USE=false is a dev-only knob/],
     [{ ...K, NODE_ENV: 'production', CORS_ORIGINS: '*' }, /CORS_ORIGINS=\* is dev only/],
   ])('fails fast with the variable name: %j', (env, msg) => {

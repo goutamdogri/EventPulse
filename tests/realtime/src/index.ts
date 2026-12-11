@@ -6,3 +6,4 @@ export * from './ticket.js';
 export * from './aggregates.js';
 export * from './admin.js';
 export * from './stack.js';
+export * from './gateway-process.js';

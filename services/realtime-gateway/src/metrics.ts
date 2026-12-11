@@ -19,8 +19,21 @@
 //   ep_gw_forbidden_total{reason}                 client_tenant (a tenant field in a frame) | reserved_tenant
 //   ep_gw_revocations_total{result}               closed (sessions closed by a key revocation) | none
 //   ep_gw_replay_open_total                       handshakes accepted WITHOUT the single-use check (policy open, Redis down)
+// Step 2 (S9-F1):
+//   ep_gw_records_in_total{topic}                 records read (warm-up and live)
+//   ep_gw_decode_errors_total                     records that did not decode (skipped)
+//   ep_gw_records_dropped_total{reason}           stale | beyond_retention | type_cap | unknown_window | reserved_tenant
+//   ep_gw_cells_changed_total                     records that changed a cell
+//   ep_gw_state_cells / ep_gw_state_tenants       state size
+//   ep_gw_warmup_seconds / ep_gw_warmup_records_total   the start replay
+//   ep_gw_consumer_lag{partition}                 high watermark - position (every 5 s)
+//   ep_gw_frames_out_total{transport,type}        frames sent
+//   ep_gw_bytes_out_total{transport}              bytes sent
+//   ep_gw_snapshot_cells / ep_gw_snapshot_seconds (histograms) snapshot size and build time
+//   ep_gw_event_loop_delay_seconds{quantile}      perf_hooks event loop delay (p50, p99, max over the scrape interval)
 
-import { Counter, Gauge, Registry, collectDefaultMetrics } from '@prometheus-io/client';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
+import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from '@prometheus-io/client';
 import { PROTOCOL_VERSION } from '@eventpulse/realtime-protocol';
 
 export const VERSION = '0.0.1';
@@ -54,6 +67,20 @@ export class GatewayMetrics {
   readonly forbidden: Counter<'reason'>;
   readonly revocations: Counter<'result'>;
   readonly replayOpen: Counter;
+  readonly recordsIn: Counter<'topic'>;
+  readonly decodeErrors: Counter;
+  readonly recordsDropped: Counter<'reason'>;
+  readonly cellsChanged: Counter;
+  readonly stateCells: Gauge;
+  readonly stateTenants: Gauge;
+  readonly warmupSeconds: Gauge;
+  readonly warmupRecords: Counter;
+  readonly consumerLag: Gauge<'partition'>;
+  readonly framesOut: Counter<'transport' | 'type'>;
+  readonly bytesOut: Counter<'transport'>;
+  readonly snapshotCells: Histogram;
+  readonly snapshotSeconds: Histogram;
+  readonly eventLoopDelay: Gauge<'quantile'>;
   readonly tenants: TenantLabels;
 
   constructor(gateway: string, tenantLabelMax = 100) {
@@ -73,6 +100,34 @@ export class GatewayMetrics {
     this.forbidden = new Counter({ name: 'ep_gw_forbidden_total', help: 'Refused cross-tenant attempts: client_tenant (a tenant field in a frame), reserved_tenant.', labelNames: ['reason'], registers });
     this.revocations = new Counter({ name: 'ep_gw_revocations_total', help: 'API key revocations seen on config.changed: closed (sessions closed) | none (no session of that key here).', labelNames: ['result'], registers });
     this.replayOpen = new Counter({ name: 'ep_gw_replay_open_total', help: 'Handshakes accepted without the single-use check (TICKET_REPLAY_POLICY=open while Redis was down).', registers });
+    this.recordsIn = new Counter({ name: 'ep_gw_records_in_total', help: 'Records read from the source topics (warm-up and live).', labelNames: ['topic'], registers });
+    this.decodeErrors = new Counter({ name: 'ep_gw_decode_errors_total', help: 'aggregates.out records that did not decode (skipped).', registers });
+    this.recordsDropped = new Counter({ name: 'ep_gw_records_dropped_total', help: 'Records not applied to the state, by reason.', labelNames: ['reason'], registers });
+    this.cellsChanged = new Counter({ name: 'ep_gw_cells_changed_total', help: 'Records that changed a cell of the state.', registers });
+    this.stateCells = new Gauge({ name: 'ep_gw_state_cells', help: 'Windows held in the state (all tenants, specs, types).', registers });
+    this.stateTenants = new Gauge({ name: 'ep_gw_state_tenants', help: 'Tenants with state.', registers });
+    this.warmupSeconds = new Gauge({ name: 'ep_gw_warmup_seconds', help: 'Duration of the start replay of aggregates.out (0 until done).', registers });
+    this.warmupRecords = new Counter({ name: 'ep_gw_warmup_records_total', help: 'Records read during the start replay.', registers });
+    this.consumerLag = new Gauge({ name: 'ep_gw_consumer_lag', help: 'aggregates.out high watermark minus this instance position, per partition.', labelNames: ['partition'], registers });
+    this.framesOut = new Counter({ name: 'ep_gw_frames_out_total', help: 'Frames sent to clients by transport and frame type.', labelNames: ['transport', 'type'], registers });
+    this.bytesOut = new Counter({ name: 'ep_gw_bytes_out_total', help: 'Bytes of frames sent to clients by transport.', labelNames: ['transport'], registers });
+    this.snapshotCells = new Histogram({ name: 'ep_gw_snapshot_cells', help: 'Cells per snapshot.', buckets: [0, 1, 10, 60, 120, 300, 600, 1500, 3000], registers });
+    this.snapshotSeconds = new Histogram({ name: 'ep_gw_snapshot_seconds', help: 'Time to build and send one snapshot.', buckets: [0.0001, 0.0005, 0.001, 0.005, 0.01, 0.05, 0.1], registers });
+    const loop = monitorEventLoopDelay({ resolution: 10 });
+    loop.enable();
+    this.eventLoopDelay = new Gauge({
+      name: 'ep_gw_event_loop_delay_seconds',
+      help: 'Event loop delay over the last scrape interval (quantile 0.5, 0.99, 1 = max).',
+      labelNames: ['quantile'],
+      registers,
+      collect() {
+        this.labels('0.5').set(loop.percentile(50) / 1e9);
+        this.labels('0.99').set(loop.percentile(99) / 1e9);
+        this.labels('1').set(loop.max / 1e9);
+        loop.reset();
+      },
+    });
+    for (const r of ['stale', 'beyond_retention', 'type_cap', 'unknown_window', 'reserved_tenant']) this.recordsDropped.labels(r).inc(0);
     for (const t of ['ws', 'sse']) this.connections.labels(t).set(0);
     this.subscriptions.labels('aggregates').set(0);
   }
