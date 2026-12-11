@@ -1,0 +1,900 @@
+# Stage 9 Server Build Plan: Frontend and Real-Time (server side)
+
+*Source: `PRDs/EventPulse Stage 9 Frontend and Real-Time.md`. Scope: build the **server side** of Stage 9 so that all ten functional requirements, S9-F1 to S9-F10, are delivered from the backend: a realtime gateway (`services/realtime-gateway`) with WebSocket and SSE endpoints, tenant-scoped short-lived tickets, throttling and per-key conflation, a per-connection backpressure policy, sequence numbers with resume and resync, data-age and pipeline-status signals, the server APIs the three dashboard views need (Overview, Alerts, Explore), two gateway instances behind a load balancer with a documented fan-out choice, a measured server performance budget, and scripted demo scenarios. The break-it experiments U1 to U12 are out of scope. This plan only makes sure the server exposes the knobs and metrics those experiments will need (Appendix B).*
+
+*Base: the Stage 6 server (current `main` line). Stage 7 (Kubernetes, Envoy edge, images, SLOs) and Stage 8 are **not built yet**. Everything here runs locally (services as host processes, infrastructure in compose), and is written so that Stage 7 can lift it into the cluster without code changes (section 0.4, "Cloud readiness rules").*
+
+*The React dashboard (`apps/dashboard`) is a separate plan. Every step below ends with a **"Frontend hand-off"** list: exactly what the dashboard plan consumes from this step. S9-F7, S9-F8 and S9-F9 are owned here for everything the server must provide; their browser half is owned by the dashboard plan.*
+
+---
+
+## 0. How to use this plan
+
+- There are **ten requirements and ten build steps** (plus Step 0 for shared foundations and a close-out step). Each requirement is owned by **exactly one** step. The owning step delivers the requirement *completely* on the server: code, config, metrics, tests and docs. A later step may *reuse* or *extend* something built earlier; when it does, that is listed in its own "Extends" line.
+- Steps are **ordered by dependency, not by requirement number**. The order follows PRD section 6 (skeleton and auth, data path, both transports, throttle, backpressure, sequencing), then data age, then the dashboard APIs, then the second instance, then the performance pass, then the demo.
+- Every step ends with a **"Done when"** checklist. Don't start the next step until every box is ticked.
+- Every step gets an **"Implementation notes"** section, filled in while building: where the build differs from the plan, and why.
+- Commit only when you say so (project rule), at the end of a step, same style as before (for example `S9 step 3: throttling and per-key conflation (S9-F2)`).
+- Run the step's own unit, integration and e2e suites per step. Run `make test-all` and `make guarantees` **once, in the close-out step**, not per step.
+- Never write a guarantee before the test that proves it passes. The close-out step writes the Stage 9 guarantees last, only from passing tests.
+
+| Step | Requirement | One-line summary |
+| --- | --- | --- |
+| 0 | (foundations) | Service scaffold `services/realtime-gateway`, `packages/realtime-protocol`, new topic name `alerts.changed`, ports, Make targets, test package `tests/realtime`, Prometheus job, Stage 9 dashboard folder, cloud-readiness rules |
+| 1 | S9-F5 | `POST /v1/realtime/ticket` in query-api (HMAC-signed, 30 s, tenant-scoped, single-use); gateway handshake auth on WS and SSE; subscription authorization (tenant only from the ticket); limits on connections, subscriptions, message size and rate, connect attempts; revocation closes live connections |
+| 2 | S9-F1 | Aggregate consumption of `aggregates.out`, merge of per-partition partials into tenant windows, bounded in-memory series state, warm-up by replay; subscribe -> snapshot -> updates; one transport-neutral core serving both WebSocket and SSE |
+| 3 | S9-F2 | Throttling with a configurable maximum update rate per subscription (default 4/s) on a timing wheel, per-key conflation (latest version wins), shared subscription groups, conflation counters |
+| 4 | S9-F3 | Per-connection backpressure: high/low buffer watermarks, keep conflating while paused, disconnect persistently slow clients with reason `slow`, hard cap, node-wide buffer guard, dead-peer detection; same policy on SSE |
+| 5 | S9-F4 | Per-subscription sequence numbers, resume after reconnect (WS `resume`, SSE `Last-Event-ID` via a signed session cookie), resync on gap (client-requested and server-initiated), resume buffers bounded in time and bytes |
+| 6 | S9-F8 | Data-age and connection-status signals: `status` frames (pipeline live/stalled from `__probe` aggregates, watermark, server time), per-update `data_ts`, heartbeats on both transports, `GET /v1/realtime/status`; the server never presents stale data as live |
+| 7 | S9-F7 | Server support for the three views: `alerts.changed` topic from the rule engine (outbox, same transaction), gateway `alerts` channel, Overview `types:"*"` + top-N, Query API `GET /v1/alerts`, `/v1/alerts/history`, `/v1/types`, CORS; Explore over the existing Query API |
+| 8 | S9-F6 | Two gateway instances behind a local Envoy edge (WebSocket upgrade, SSE without buffering, idle timeouts, health checks), own consumer identity per instance (fan-out choice + ADR), graceful drain with staggered reconnect hints |
+| 9 | S9-F9 | Server performance budget: bounded update rate at 100x input, serialize-once fan-out, optional permessage-deflate, payload caps, `tools/agg-flood` synthetic input, k6 WebSocket load and 1 h soak, per-connection memory and the limiting resource measured; `docs/perf-budget.md` (server half) |
+| 10 | S9-F10 | `tools/demo`: seeded demo tenants, rules and endpoints; scripted scenarios steady / spike / noisy tenant / chaos; gateway `usage` channel (accepted vs 429 per second); `docs/demo-script.md` |
+| 11 | (close-out) | Guarantees G34+, `docs/realtime-protocol.md` final, ADRs, runbooks, `make test-all`, `make guarantees` (tag `stage-9-complete` only after the dashboard plan is done) |
+
+### Target repo layout after the server part of Stage 9
+
+```
+services/realtime-gateway/                  # plain node:http + ws (:8120, second instance :8121)
+  src/main.ts  config.ts  metrics.ts         #   lifecycle, env, ep_gw_* metrics
+  src/auth/      (ticket verify, replay guard, session cookie, revocation)            (1, 5)
+  src/limits/    (per-node / per-tenant / per-connection caps, connect-rate buckets)    (1)
+  src/source/    (aggregates.out + alerts.changed consumers, warm-up, merge)          (2, 7, 8)
+  src/state/     (series store, alert store, pipeline status)                          (2, 6, 7)
+  src/core/      (session, subscription, group, scheduler, conflation, backpressure)   (2, 3, 4, 5)
+  src/transport/ (ws.ts, sse.ts: the only transport-specific code)                     (2)
+  Dockerfile                                                                            (0)
+packages/realtime-protocol/                 # frame types, zod schemas, codes, seq helpers, shared with the dashboard (0, 1, 5)
+packages/realtime-ticket/                   # sign / verify tickets (query-api issues, gateway verifies) (1)
+services/query-api/src/realtime/            # POST /v1/realtime/ticket (1)
+services/query-api/src/alerts/              # GET /v1/alerts, /v1/alerts/history (7)
+services/query-api/src/types/               # GET /v1/types (7)
+services/rule-engine/src/store.ts           # + alerts.changed outbox row per new transition (7)
+schemas/alerts/v1.avsc                       # alerts.changed-value (7)
+infra/compose/docker-compose.edge.yml        # Envoy edge :8080 (8)
+infra/compose/envoy/edge.yaml                # routes: /v1/realtime/* -> gateways, /v1/* -> query-api, / -> dashboard (8)
+infra/compose/prometheus/rules/stage-9.yml   # recording rules and alerts (4, 6, 8, 9)
+infra/observability/dashboards/stage-9/      # gateway, fan-out, backpressure, demo (per step)
+tools/agg-flood/                             # synthetic high-rate aggregates for perf and demo (9)
+tools/demo/                                  # seed + scenarios + chaos triggers (10)
+tests/realtime/                              # integration, security, e2e (Vitest)
+tests/ws-load/                               # k6 WebSocket scenarios and soak (9)
+docs/realtime-protocol.md  docs/perf-budget.md  docs/demo-script.md
+docs/runbooks/realtime-gateway.md
+docs/adr/0028..0032-*.md
+```
+
+Notes:
+
+- The gateway follows the `outbox-relay` / `processor` shape, **not** NestJS: plain `node:http`, the `ws` library, `/healthz`, `/readyz`, `/metrics`, `/debug/stats`. The HTTP server that serves `/metrics` also serves the upgrade and SSE routes (one port per instance).
+- Ports: `realtime-gateway` `:8120` (second instance `:8121`), Envoy edge `:8080` (admin `:9901`), dashboard dev server `:5173` (dashboard plan). All checked free in step 0 (`8081` is the schema registry).
+- All new topic, group and header names go in `packages/kafka-config/src/topics.ts`.
+- Next free numbers: core migration `0022`, shard migration `0007`, ADR `0028`, guarantee `G34`.
+- **Reserved tenant `__probe`** (freshness prober) is never subscribable by a tenant, but the gateway uses its aggregates as the pipeline heartbeat (step 6).
+
+### Cross-cutting decisions made up front (each recorded in the step that owns it)
+
+| Decision | Choice | Why | Owner |
+| --- | --- | --- | --- |
+| Gateway stack | Plain `node:http` + `ws` (no framework); SSE is plain HTTP streaming on the same server | PRD; full control over `bufferedAmount`, upgrade handling and write backpressure; matches the repo's non-API services | 0 |
+| Who issues tickets | **query-api** (`POST /v1/realtime/ticket`, tenant API key) | It already authenticates tenant keys through `packages/tenant-auth` (cache + shard router) and is the browser's read API; the gateway then needs no Postgres access at all | 1 |
+| Ticket format | `rt1.<base64url(JSON payload)>.<base64url(HMAC-SHA256)>`, payload `{v, tid, jti, kh, iat, exp, aud:"realtime", kid}`, TTL 30 s, key ring with `kid` (current + previous) | Stateless verification on any gateway instance; rotation without downtime; `kh` (key-hash prefix) lets a key revocation close the connections it opened | 1 |
+| Single use | `SET rt:jti:{<jti>} 1 NX PX <ttl>` on the main Redis (`ep-main`, Sentinel). Policy when Redis is down: `TICKET_REPLAY_POLICY=closed` (default: refuse new connections, 503) | A replayed ticket is exactly what U9 tries; failing closed only blocks *new* connections, live ones are unaffected | 1 |
+| Tenant source | The ticket, always. A `tenant`/`tenant_id` field in any client frame is a protocol error (`forbidden`), never ignored silently | PRD S9-F5; makes the test for "client-supplied tenant" a positive assertion | 1 |
+| SSE auth across reconnects | First SSE request carries `?ticket=`; the gateway answers with a signed, HttpOnly, `SameSite=Strict`, `Path=/v1/realtime` session cookie (`ep_rt`, 15 min, same secret ring). `EventSource`'s automatic reconnect then works with the cookie + `Last-Event-ID` header | `EventSource` reuses the original URL on reconnect, and a single-use ticket in that URL would fail; this needs the dashboard and gateway on one origin (the edge, step 8) | 5 |
+| Fan-out | **Each gateway instance reads every partition of `aggregates.out` and `alerts.changed` itself** (manual assignment, identity `gw-<GW_INSTANCE_ID>`, no committed offsets; warm-up by timestamp replay). Redis pub/sub is documented as the rejected alternative | No new moving part, state rebuildable from the log, instances fully independent; cost = N x topic egress and N x state, measured in step 8 | 8 (consumption code in 2) |
+| State model | Per (tenant, window spec): per type a ring of the last `RETAIN` windows; each cell keeps the per-`src_partition` partials (highest version wins) and their merged total | `aggregates.out` carries partials per source partition (and per salt bucket, S6-F7); only the merge is a tenant value; same rule as the rule engine's assembler | 2 |
+| Snapshot source | Gateway memory only (warm-up replays `aggregates.out` from `now - max horizon`); history beyond the retained windows is the Query API's job (Explore) | A reconnect storm then never touches ClickHouse; readiness waits for warm-up | 2 |
+| Throttle mechanism | One timing wheel (25 ms slots) per process; each subscription *group* has a rate and a random phase; per-group dirty map; per-member pending map only while a member is paused | Thousands of subscriptions without thousands of timers; no synchronized bursts; slow members never slow the group | 3 |
+| Slow client | Stop at `GW_BUFFER_HIGH` (1 MB), resume below `GW_BUFFER_LOW` (256 KB), close with `4009 slow` after `GW_SLOW_GRACE_MS` (10 s) paused, terminate at `GW_BUFFER_HARD` (4 MB) | PRD S9-F3: conflate, stop, disconnect with a reason; hysteresis avoids flapping | 4 |
+| Resume scope | Same instance (`boot` id) and session held <= `GW_RESUME_TTL_MS` (30 s): replay buffered frames; otherwise snapshot with `resumed:false` | With round-robin load balancing a reconnect often lands on the other instance; a snapshot is always correct, resume is an optimization | 5 |
+| Pipeline liveness | The freshness prober's `__probe` events flow through the processor every few seconds, so the newest `__probe` aggregate `emitted_at` is a heartbeat of the whole pipeline; no input for a tenant is then distinguishable from a stalled processor | PRD S9-F8: "marks data as stale when updates stop, instead of showing a flat line" | 6 |
+| Alerts to the gateway | New compacted topic `alerts.changed`, key `tenant|rule_id`, one record per **new** transition, written through the shard outbox **in the rule engine's existing transaction** | Exactly the alert state the database committed; compaction makes a replay from the beginning equal to the current state of every alert | 7 |
+| Edge | Envoy in compose (`:8080`) in front of both gateways, query-api and the dashboard; same origin for the browser | Stage 7 PRD picks Nginx or Envoy for the edge (S7-F6); the config is written to be reused there | 8 |
+
+### 0.4 Cloud readiness rules (apply to every step)
+
+Stage 7 will run this in Kubernetes. Everything built here must already satisfy:
+
+1. **Config only from env**, parsed and validated once in `config.ts` (fail fast with a clear message). Secrets (`REALTIME_TICKET_KEYS`, Redis/Kafka credentials) only from env, never committed, never logged.
+2. **Stateless instances.** All gateway state is rebuildable from Kafka; no local disk; any instance can serve any tenant; no sticky sessions required (resume is an optimization that falls back to a snapshot).
+3. **Identity from env:** `GW_INSTANCE_ID` (defaults to `hostname`; a pod name in Kubernetes).
+4. **Health:** `/healthz` (process alive, event loop not blocked > 5 s), `/readyz` (warm-up done, Kafka assigned, Redis reachable for tickets, not draining). Readiness never depends on connected clients.
+5. **Graceful shutdown on SIGTERM:** readiness 503, stop accepting upgrades, send `goaway` with a jittered `reconnect_after_ms`, close connections spread over `GW_DRAIN_MS`, then exit within `GW_SHUTDOWN_TIMEOUT_MS` (below a pod's `terminationGracePeriodSeconds`).
+6. **Ports and URLs configurable:** `PORT`, `GW_PUBLIC_WS_URL`, `GW_PUBLIC_SSE_URL`, `CORS_ORIGINS`; nothing assumes `localhost`.
+7. **Container image:** `services/realtime-gateway/Dockerfile` (multi-stage, `node:24-alpine`, non-root user, `tini` as PID 1, `NODE_OPTIONS=--max-old-space-size` from env, `EXPOSE 8120`, `HEALTHCHECK` for local `docker run`). Stage 7 builds the images of the other services; this one is ready first.
+8. **Resource facts documented** for the Kubernetes manifests: memory per connection, file descriptors (`ulimit -n`), CPU per 1k connections at 4 Hz (measured in step 9).
+9. **Structured JSON logs** with `service`, `instance`, `tenant` (never ticket or key material), and `/metrics` in Prometheus format with the `ep_gw_` prefix.
+
+---
+
+## Step 0: Foundations
+
+**Purpose:** everything shared by the later steps. No requirement is delivered here.
+
+### 0.1 New workspace packages
+
+- `services/realtime-gateway` (`@eventpulse/realtime-gateway`): `package.json` (deps: `ws`, `@confluentinc/kafka-javascript` through `@eventpulse/kafka-config`, `@eventpulse/schema`, `@eventpulse/redis`, `@eventpulse/realtime-protocol`, `@eventpulse/realtime-ticket`, `@prometheus-io/client`), `tsconfig.json`, `vitest.config.ts`, `src/main.ts` with the lifecycle only (HTTP server, `/healthz`, `/readyz`, `/metrics`, `/debug/stats`, SIGTERM handling, JSON logger), `src/config.ts` with the full env table (filled per step), `Dockerfile`, `README.md`.
+- `packages/realtime-protocol`: frame types and runtime validation (zod, already used in the repo; otherwise a hand-written validator) for every client and server frame, close codes, error codes, `MAX_CLIENT_FRAME_BYTES`. Pure TypeScript, no Node APIs, so the dashboard imports the same file. Filled in steps 1-7.
+- `packages/realtime-ticket`: sign/verify with a key ring. Filled in step 1.
+- `tests/realtime` (`@eventpulse/realtime-tests`): Vitest configs for `*.int-spec.ts` (needs Kafka, Redis, query-api) and `*.e2e-spec.ts` (needs `make up` + gateways); helpers `wsClient()`, `sseClient()` (a minimal SSE parser over `fetch` streaming so tests can read raw frames and set headers), `issueTicket(apiKey)`, `publishAggregate()` (writes Avro records to `aggregates.out`).
+
+### 0.2 Names, ports, Makefile, scripts
+
+- `packages/kafka-config/src/topics.ts`: `TOPIC_ALERTS_CHANGED = 'alerts.changed'` (created in step 7), `GATEWAY_IDENTITY_PREFIX = 'gw-'`, `TOPIC_AGGREGATES_SYNTHETIC = 'aggregates.synthetic'` (created in step 9, dev only).
+- `scripts/up.sh` / `down.sh`: start `realtime-gateway` on `:8120` after query-api (a second instance on `:8121` is added in step 8). `make up` keeps working with `GW=0` to skip it.
+- Makefile section `# --- Stage 9 ---`: `gw-up`, `gw-down`, `gw-logs N=1`, `gw-stats`, `realtime-test`, `realtime-int-test`, `realtime-e2e`, plus per-step targets added later.
+- Prometheus: scrape job `realtime-gateway` (targets `host.docker.internal:8120`, `:8121`, label `instance`), rule file `infra/compose/prometheus/rules/stage-9.yml` (empty groups now; `make prom-rules-check` loads it).
+- Grafana folder `infra/observability/dashboards/stage-9/` with an empty "Realtime gateway" dashboard (filled per step).
+
+### 0.3 Protocol document skeleton
+
+`docs/realtime-protocol.md` created with the section headings (transports, auth, frames, codes, sequencing, throttling, backpressure, status, limits). Each step fills its section; step 11 checks it against the code.
+
+### 0.4 Tests
+
+- Gateway starts, `/healthz` 200, `/readyz` 503 until warm-up (warm-up is a no-op until step 2), `/metrics` exposes `process_*` and `ep_gw_build_info`.
+- SIGTERM exits 0 within `GW_SHUTDOWN_TIMEOUT_MS`.
+- `docker build services/realtime-gateway` succeeds and the container answers `/healthz` (cloud-readiness rule 7).
+- Config: unit test that every documented variable parses, bad values fail fast with the variable name.
+
+### 0.5 Implementation notes
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] Gateway scaffold, protocol and ticket packages, test package exist and build in the workspace.
+- [ ] `make up` starts the gateway; Prometheus scrapes it; the Stage 9 rule file loads.
+- [ ] Docker image builds and runs; SIGTERM test passes.
+
+---
+
+## Step 1: S9-F5 Authentication, authorization and limits
+
+**Requirement:** authentication by short-lived ticket scoped to a tenant; subscription authorization; limits on connections and subscriptions.
+
+**Extends:** query-api (new module), `packages/tenant-auth` (reused as is), `packages/ratelimit` (reused for ticket issuance), main Redis client, gateway skeleton (step 0).
+
+### 1.1 Ticket issuance (query-api: `services/query-api/src/realtime/`)
+
+`POST /v1/realtime/ticket`, `Authorization: Bearer <tenant API key>` (the existing `ApiKeyGuard`; the tenant comes from the key).
+
+- Body: none, or `{ "transport": "ws" | "sse" }` (informational, logged).
+- 201: `{ "ticket": "rt1....", "expires_at": "<ISO>", "ws_url": GW_PUBLIC_WS_URL, "sse_url": GW_PUBLIC_SSE_URL, "heartbeat_ms": 15000 }`.
+- 401 unknown/revoked key; 429 + `Retry-After` when the tenant asks for tickets faster than `TICKET_RATE_PER_S` (2/s, burst 10) using `packages/ratelimit` (key `rl:tk:{tenant}`), so a reconnect loop cannot hammer the API; 503 when the limiter store is down and `LIMITER_FAILURE_POLICY=closed`.
+- Payload: `{ v:1, tid:<tenant>, jti:<uuid v4>, kh:<first 16 hex of sha256(api key)>, iat, exp: iat + TICKET_TTL_S (30), aud:"realtime", kid }`.
+- The reserved tenant `__probe` never gets a ticket (403).
+- Metrics: `ep_rt_tickets_issued_total{result=ok|rate_limited|unauthorized|forbidden}`.
+
+### 1.2 `packages/realtime-ticket`
+
+- `signTicket(payload, keyRing)`, `verifyTicket(token, keyRing, now) -> { ok:true, claims } | { ok:false, reason: malformed|bad_signature|unknown_kid|expired|not_yet_valid|wrong_audience }`.
+- HMAC-SHA256, constant-time compare (`crypto.timingSafeEqual`), max token length 1024, allowed clock skew `TICKET_SKEW_S` (5 s) on `iat` only.
+- Key ring from env `REALTIME_TICKET_KEYS=kid1:base64secret,kid0:base64secret` (first = signing key, others verify only). Secrets >= 32 bytes, enforced at startup in both services.
+- The same ring signs the SSE session cookie in step 5 (`aud:"realtime-session"`), so one secret set covers both.
+
+### 1.3 Gateway handshake
+
+- **WS:** `GET /v1/realtime/ws?ticket=...` (the browser cannot set headers on the handshake; the ticket is in the URL and is single-use and 30 s, so a logged URL is useless). Authentication runs in the HTTP `upgrade` handler **before** `handleUpgrade`: a rejected request gets a plain HTTP response (`401`/`403`/`429`/`503`) and the socket is destroyed; no WebSocket is opened.
+- **SSE:** `GET /v1/realtime/sse?ticket=...&subs=...` (same checks; the cookie path is added in step 5).
+- Order of checks (cheapest first): node connection cap -> `Origin` in `CORS_ORIGINS` (WS has no CORS, so the origin is checked by hand) -> per-IP connect rate -> ticket signature/expiry -> single-use (`SET NX`) -> per-tenant connect rate -> per-tenant connection cap.
+- A verified ticket creates a `Session { id, tenant, kh, boot, openedAt, transport }`. The ticket string is dropped from memory.
+- `Session` has a max age `GW_MAX_SESSION_AGE_MS` (1 h): after it, the server sends `{"type":"error","code":"reauth"}` and closes with `4012`, so a long-lived connection is re-authorized at least hourly.
+
+### 1.4 Protocol parser and subscription authorization
+
+- Client frames are size-checked (`ws` option `maxPayload = GW_MAX_CLIENT_FRAME_BYTES`, 4 KB -> close `1009`), JSON-parsed, validated against `packages/realtime-protocol` (unknown `type`, unknown fields, wrong types -> `{"type":"error","code":"bad_request"}`; 5 bad frames -> close `4400`).
+- `subscribe`: `{ type, id (1-32 chars [A-Za-z0-9_-]), channel: "aggregates" (default) | "alerts" | "usage", metric, window, types }`. Validation: `window` in the configured window specs (`1m`, `5m_s1m`, `1h`), `metric` in `count|value_count|sum|avg|min|max`, `types` 1-50 names or `"*"` (step 7), `max_hz` optional (step 3).
+- **Any `tenant`, `tenant_id` or `tid` field in any frame** -> `error forbidden` + metric `ep_gw_forbidden_total{reason="client_tenant"}`, connection kept (the frame is just refused). The data scope of every subscription is `session.tenant`, which is the only tenant the state store is ever queried with.
+- `unsubscribe {id}`, `ping` (answered with `pong` + `server_time`).
+- Duplicate subscription `id` on one session -> `error bad_request`.
+
+### 1.5 Limits
+
+| Limit | Env (default) | On breach |
+| --- | --- | --- |
+| Connections per node | `GW_MAX_CONNECTIONS` (5000) | HTTP 503 `node_full` at the handshake |
+| Connections per tenant per node | `GW_MAX_CONN_PER_TENANT` (50) | HTTP 429 `tenant_connections` |
+| Connect attempts per tenant | `GW_CONNECT_RATE_PER_TENANT` (5/s, burst 20), in-process token bucket | HTTP 429 + `Retry-After` |
+| Connect attempts per IP | `GW_CONNECT_RATE_PER_IP` (10/s, burst 30) | HTTP 429 |
+| Subscriptions per connection | `GW_MAX_SUBS_PER_CONN` (20) | `error limit` on that subscribe |
+| Types per subscription | 50 | `error bad_request` |
+| Client frame size | `GW_MAX_CLIENT_FRAME_BYTES` (4096) | close `1009` |
+| Client frame rate | `GW_CLIENT_MSG_RATE` (20/s, burst 40) per connection | `error limit`; 3 breaches in 10 s -> close `4008` |
+| Resync requests | 1 per `GW_RESYNC_MIN_INTERVAL_MS` (2 s) per subscription | `error limit` (step 5 uses it) |
+
+Per-tenant counts are per node; the global per-tenant bound is `nodes x GW_MAX_CONN_PER_TENANT` plus the ticket issuance rate in query-api (documented in `realtime-protocol.md`).
+
+### 1.6 Revocation
+
+- The gateway consumes `config.changed` with its own per-node group (`configInvalidationGroup('realtime-gateway', host, pid)`, the Stage 5 pattern). On `kind = api_key` with `deleted`/revoked, it closes every session whose `kh` matches with `4010 revoked`.
+- On a tenant being disabled/removed (if the config event says so), close every session of that tenant with `4003 forbidden`.
+
+### 1.7 Close codes and error codes (in `packages/realtime-protocol`)
+
+`1000` normal, `1001` going away (drain), `1009` too big, `1012` service restart, `4001` unauthorized, `4003` forbidden, `4008` policy/limit, `4009` slow (step 4), `4010` revoked, `4012` reauth, `4400` protocol errors. Error frame codes: `bad_request | forbidden | limit | slow | reauth | resync_limited | internal`.
+
+### 1.8 Metrics
+
+`ep_gw_connections{transport}`, `ep_gw_handshakes_total{transport,result}` (`ok|bad_ticket|expired|replayed|origin|node_full|tenant_conn|rate_ip|rate_tenant|redis_down`), `ep_gw_subscriptions{channel}`, `ep_gw_client_frames_total{type,result}`, `ep_gw_closes_total{code}`, `ep_gw_forbidden_total{reason}`. Tenant labels only via the existing `TENANT_LABEL_MAX` guard (`__other__` beyond it).
+
+### 1.9 Docs
+
+- `docs/realtime-protocol.md`: auth and limits sections, the ticket flow diagram, why the ticket is in the URL and why that is acceptable.
+- ADR `0028-realtime-auth-tickets.md`: signed stateless ticket + Redis single use vs opaque ticket in Redis vs cookie-only; failure policy.
+- `docs/api-contract.md`: the ticket endpoint.
+
+### 1.10 Tests
+
+- Unit (`packages/realtime-ticket`): round trip; tampered payload, tampered signature, unknown `kid`, expired, future `iat` beyond skew, wrong `aud`, oversize token; rotation (old `kid` verifies, new signs); timing-safe compare used.
+- Unit (gateway): limit buckets; frame validator rejects every malformed shape and every tenant field; close-code mapping.
+- Integration (`tests/realtime/auth.int-spec.ts`, query-api + gateway + Redis):
+  - valid ticket -> WS opens, `hello` received; same ticket a second time -> 401 `replayed`;
+  - expired ticket (issued with `TICKET_TTL_S=1`, used after 2 s) -> 401;
+  - ticket signed with an unknown key -> 401; bad `Origin` -> 403;
+  - Redis stopped (toxiproxy or `docker stop`) -> new handshakes 503, an open connection keeps working;
+  - subscribe frame with `tenant: "other"` -> `error forbidden`, and data never contains another tenant's series (two tenants publishing the same type);
+  - 21st subscription -> `error limit`; 5 KB frame -> close 1009; frame flood -> close 4008;
+  - 51st connection of a tenant -> 429; connection attempt flood from one IP -> 429s, other tenants unaffected;
+  - revoking the API key in admin-api closes the tenant's open connection with 4010 within the invalidation lag;
+  - ticket issuance above the rate -> 429 + `Retry-After`; `__probe` -> 403.
+
+### 1.11 Frontend hand-off
+
+Ticket call, URL shape, close codes and what the UI does with each (401/4010/4012: fetch a new ticket; 4003: show "no access"; 4008/429: back off), `hello` frame.
+
+### 1.12 Implementation notes
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] Ticket endpoint live in query-api with rate limit and metrics.
+- [ ] Every handshake check and limit enforced and covered by an integration test.
+- [ ] No code path reads a tenant from a client frame (test + grep test in `tests/realtime/no-client-tenant.spec.ts`).
+- [ ] ADR 0028 and the protocol sections written.
+
+---
+
+## Step 2: S9-F1 Gateway data path, snapshot then updates, over WebSocket and SSE
+
+**Requirement:** a realtime gateway service with WebSocket and SSE endpoints; clients subscribe to (tenant, metric, window) and receive a snapshot, then updates.
+
+**Extends:** step 1 (sessions, parser), `@eventpulse/schema` (Avro decode of `aggregates.out-value`), `@eventpulse/rules` `combine` (the same merge as the rule engine's assembler), `@eventpulse/windowing` (window specs).
+
+### 2.1 Source: `src/source/aggregates.ts`
+
+- One consumer per instance on `aggregates.out`, **manual assignment of every partition** (no group membership, no offset commits; identity `gw-<GW_INSTANCE_ID>` used as `client.id`). Step 8 owns the fan-out decision and its documentation; this step just builds it so.
+- Decode with the registry-aware `RecordSerde` (Avro, `aggregates.out-value`); a record that fails to decode is counted (`ep_gw_decode_errors_total`) and skipped (the gateway is a reader; the DLQ belongs to the producers).
+- Skip records of reserved tenants for the tenant state (they go to the pipeline status in step 6).
+
+### 2.2 Warm-up
+
+- On start: for every partition, `offsetsForTimes(now - GW_WARMUP_HORIZON_MS)` (default: the longest retained span = 24 h for `1h` x 24; configurable per spec), seek, read until the high watermark captured at start.
+- Readiness stays 503 until every partition reached its start high watermark (`ep_gw_warmup_seconds`, `ep_gw_warmup_records_total`). Updates are not emitted to anyone during warm-up (nobody can connect yet).
+- `aggregates.out` is `compact,delete`, so the replay is bounded by distinct window keys inside the horizon; the measured warm-up time and memory go in the README.
+
+### 2.3 State: `src/state/series-store.ts`
+
+```
+store[(tenant, spec)] -> Map<type, SeriesRing>
+SeriesRing: last RETAIN windows by window_start (1m: 60, 5m_s1m: 60, 1h: 24; GW_RETAIN_<SPEC>)
+Cell: { start, end, partials: Map<src_partition, {version, cnt, value_cnt, sum, min, max, is_final, watermark_ms, emitted_at}>,
+        merged: {cnt, value_cnt, sum, min, max, avg}, final (all partials final), version (sum of partial versions,
+        monotonic), data_ts (max emitted_at), updated_at }
+```
+
+- **Apply rule:** a record replaces the partial of its `src_partition` only if its `version` is higher (replays, duplicates and reorders are harmless). `merged` is recomputed from the partials with `combine`.
+- A record whose `window_start` is older than the ring's oldest retained window is dropped (`ep_gw_records_dropped_total{reason="beyond_retention"}`); it never resurrects an evicted window.
+- New windows push the oldest out (eviction is reported to subscribers as a `remove` key in the next update, so a client ring buffer stays aligned with the server's).
+- Cardinality guard: `GW_MAX_TYPES_PER_TENANT` (200) per (tenant, spec); beyond it new types are dropped and counted (`ep_gw_types_dropped_total`), and snapshots carry `truncated: true`.
+- Every applied change emits an internal `CellChanged { tenant, spec, type, start }` to the subscription index (2.4).
+- Memory: `ep_gw_state_cells`, `ep_gw_state_tenants`, rough bytes estimate in `/debug/stats`.
+
+### 2.4 Core: sessions, subscriptions, the subscription index (`src/core/`)
+
+- `Subscription { id, session, channel, spec, metric, types (Set or "*"), seq }`.
+- `SubscriptionIndex`: `(tenant, spec) -> Set<Subscription>`, so a `CellChanged` reaches only the subscriptions that can see it (type filter checked).
+- **Snapshot** on subscribe: for every type in the filter, every retained cell of the ring, projected to the subscription's metric:
+  `{"type":"snapshot","sub":"s1","seq":1,"window":"1m","metric":"count","data":[{"key":"order.created|1765447200000","t":"order.created","ws":1765447200000,"v":42,"f":true}], "truncated":false}`
+- **Update**: changed cells only, same cell shape, plus `"remove":[keys]` for evicted windows.
+- The value projection lives in one function `project(cell, metric)` (`avg = sum/value_cnt`, `null` when `value_cnt = 0`).
+- In this step updates are delivered by an `ImmediateScheduler` (one update per change). Step 3 replaces it with the throttled scheduler; the interface (`Scheduler.markDirty(sub, key, cell)`) is final here so steps 3-5 never touch the transports.
+
+### 2.5 Transports: the only transport-specific code (`src/transport/`)
+
+```ts
+interface Transport {
+  kind: 'ws' | 'sse';
+  send(frame: string): void;           // already-serialized frame
+  bufferedBytes(): number;             // ws.bufferedAmount | res.writableLength
+  close(code: number, reason: string): void;
+  onClientFrame?(cb: (raw: Buffer) => void): void;   // ws only
+}
+```
+
+- **WS** (`ws.ts`): `WebSocketServer({ noServer: true, maxPayload, perMessageDeflate: false })` (deflate is a step 9 knob). Server frames as text JSON. WS ping frames every `GW_HEARTBEAT_MS` (15 s); no pong within 2 x heartbeat -> terminate (dead peer). `hello` first: `{type:"hello", session, boot, heartbeat_ms, max_hz, limits}`.
+- **SSE** (`sse.ts`): `GET /v1/realtime/sse?ticket=..&subs=<url-encoded JSON array of subscribe specs>` (SSE is one-way, so subscriptions are fixed per connection; changing them = new connection). Headers: `Content-Type: text/event-stream`, `Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`, `Connection: keep-alive`; `res.flushHeaders()`; `retry: 3000`. Every protocol frame is one SSE event: `event: <frame.type>`, `data: <same JSON as WS>`; `id:` is filled in step 5. Comment heartbeat `: hb <server_time>` every `GW_HEARTBEAT_MS`. `req.on('close')` ends the session.
+- WS and SSE build frames with the **same** functions; the transport only writes strings. That is what makes the "identical data" test meaningful.
+
+### 2.6 Metrics
+
+`ep_gw_records_in_total{topic}`, `ep_gw_cells_changed_total`, `ep_gw_frames_out_total{transport,type}`, `ep_gw_bytes_out_total{transport}`, `ep_gw_snapshot_cells` (histogram), `ep_gw_snapshot_seconds` (histogram), `ep_gw_consumer_lag{partition}` (high watermark - position), `ep_gw_event_loop_delay_seconds` (`perf_hooks.monitorEventLoopDelay`).
+
+### 2.7 Docs
+
+`docs/realtime-protocol.md`: frames `hello`, `subscribe`, `snapshot`, `update`, `unsubscribe`, `ping/pong`, the cell shape, the SSE mapping (event name = frame type), what "snapshot then updates" guarantees. Gateway README: state model, warm-up, memory per cell.
+
+### 2.8 Tests
+
+- Unit: apply rule (higher version wins, lower ignored, duplicate ignored, reorder-safe), merge over partials equals the sum (property test: random partition split and arrival order of the same events -> same merged cell), salted tenant partials (K buckets) merge to the same totals, ring eviction and `remove`, beyond-retention drop, type cap, `project()` for every metric (incl. `avg` with `value_cnt = 0`), subscription index filters by tenant, spec and type.
+- Integration (`tests/realtime/datapath.int-spec.ts`, real Kafka): publish partials for two source partitions -> subscriber sees the merged value; snapshot after a gateway restart equals the snapshot before (warm-up); readiness 503 during warm-up.
+- **Integration (PRD test plan): WS and SSE deliver identical data** for the same subscription: same snapshot `data`, same sequence of update `data` (compare normalized frames while publishing a fixed script of aggregates).
+- E2E (`tests/realtime/pipeline.e2e-spec.ts`, `make up`): ingest events through ingest-api -> processor -> gateway -> a WS client sees the count rise; after quiet time, the gateway's final cells equal `GET /v1/aggregates?source=processor` for the same windows (PRD "Consistency" test).
+
+### 2.9 Frontend hand-off
+
+Frame shapes, cell key format, `remove` semantics, SSE event names, the snapshot-then-update contract, `hello`.
+
+### 2.10 Implementation notes
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] Gateway consumes, merges and keeps bounded state; warm-up gates readiness.
+- [ ] Subscribe -> snapshot -> updates works on WS and SSE from one core; the identical-data test passes.
+- [ ] Consistency with the Query API proven end to end.
+
+---
+
+## Step 3: S9-F2 Throttling and per-key conflation
+
+**Requirement:** server-side throttling and per-key conflation with a configurable maximum update rate per subscription (default 4 per second).
+
+**Extends:** step 2 `Scheduler` interface (replaces `ImmediateScheduler`), subscription index.
+
+### 3.1 Subscription groups
+
+- Subscriptions with the same canonical key `(tenant, channel, spec, metric, types-sorted | "*", top, rate)` share one `Group`. A group holds the **dirty map** `Map<cellKey, Cell>` and one schedule slot. Members hold their own `seq`.
+- On `CellChanged`, the cell is put in each matching group's dirty map: **latest wins per key** (a later change of the same window overwrites the earlier one before it is ever sent). Cells carry their version, and the map never replaces a higher version with a lower one.
+
+### 3.2 Rate
+
+- `RATE_HZ` (env `GW_RATE_HZ`, default **4**) is the server maximum. A client may ask for less with `max_hz` in `subscribe` (0.2-`RATE_HZ`); more is clamped and reported back in the `snapshot` frame as `rate_hz`.
+- `GW_RATE_HZ=0` means "no throttle" (immediate per change): **dev/experiment only**, refused when `NODE_ENV=production` (U1 needs it).
+
+### 3.3 Timing wheel (`src/core/scheduler.ts`)
+
+- One `setInterval` at `GW_TICK_MS` (25 ms). Each group has `nextDueAt` and a random initial phase in `[0, 1000/rate)`, so 10k groups at 4 Hz spread evenly instead of all firing together.
+- On its tick a group with a non-empty dirty map builds **one** update and hands it to each member (step 4 decides per member whether it is sent now or kept as pending). The dirty map is cleared.
+- Tick overrun (processing > slot) is measured (`ep_gw_tick_seconds`, `ep_gw_tick_overruns_total`); groups that missed their slot run on the next one (never twice in a row to "catch up").
+- A snapshot resets nothing in the group: a new member gets a snapshot from the store and then follows the group's updates.
+
+### 3.4 Metrics (the conflation ratio, PRD)
+
+`ep_gw_updates_in_total` (cell changes routed to groups), `ep_gw_cells_sent_total`, `ep_gw_updates_sent_total` (frames), `ep_gw_conflated_total` (overwritten before send). Recording rule `ep_gw:conflation_ratio:rate1m = rate(updates_in) / rate(cells_sent)`. Per-subscription max rate observed: `ep_gw_sub_send_interval_seconds` histogram.
+
+### 3.5 Docs
+
+- `realtime-protocol.md` "Throttling": rate, clamp, what conflation drops and why it is correct for a dashboard (only the current value of a window matters) and wrong for an audit log (every transition matters; the alerts channel in step 7 is therefore **not** conflated per window but per alert, which keeps the latest state of each alert, and history comes from the Query API).
+- ADR `0029-throttle-rate-and-conflation.md`: 4 Hz default (human perception vs browser render budget vs bytes), per-key latest-wins, timing wheel vs per-subscription timers.
+
+### 3.6 Tests
+
+- Unit (fake timers): 1000 changes of one key in 1 s -> 4 frames, each with the latest value at its tick; changes of 3 keys between ticks -> one frame with 3 cells; a lower version arriving after a higher one never reaches a frame; `max_hz=1` -> 1 frame/s; clamp above `RATE_HZ`; phases spread (histogram of due times over 10k groups is flat within tolerance); `GW_RATE_HZ=0` delivers per change.
+- Unit: group sharing: two subscriptions with the same canonical key share a group, different `types` do not.
+- Integration: publish 2,000 aggregate records/s for one tenant for 10 s -> each subscriber receives <= `4 x 10 + 1` update frames, the final frame equals the store's state, conflation ratio metric > 1.
+
+### 3.7 Frontend hand-off
+
+`rate_hz` in the snapshot frame; the guarantee "at most `rate_hz` update frames per subscription per second, each carrying the latest state of every key changed since the previous frame".
+
+### 3.8 Implementation notes
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] Throttled, conflating scheduler replaces the immediate one; default 4/s, configurable, clamped.
+- [ ] Bounded frame rate proven at a high input rate; conflation ratio exported.
+- [ ] ADR 0029 written.
+
+---
+
+## Step 4: S9-F3 Backpressure and slow-client policy
+
+**Requirement:** per-connection backpressure policy: conflate, stop sending when the buffer is above a limit, disconnect persistently slow clients with a reason.
+
+**Extends:** step 3 (group tick hands frames to members), step 2 transports.
+
+### 4.1 Per-member state machine
+
+```
+SENDING --buffered > HIGH--> PAUSED --buffered < LOW--> SENDING (flush pending as ONE update)
+PAUSED  --paused > SLOW_GRACE_MS--> CLOSING_SLOW (error slow, close 4009, terminate after 2 s)
+any     --buffered > HARD--> TERMINATED (no close handshake: the buffer is already full)
+```
+
+- While `PAUSED`, the group's updates are merged into the member's **pending map** (latest per key, the same conflation rule). Its size is bounded by the subscription's key space (types x retained windows), never by time: a client paused for an hour costs the same as one paused for a second.
+- If the pending map would exceed `GW_PENDING_MAX_CELLS` (for example after an eviction storm), it is dropped and the member gets a `resync` on resume (step 5 defines it; here it is a fresh snapshot).
+- The check uses the transport's `bufferedBytes()` **per connection** (all subscriptions of a connection share the socket): `GW_BUFFER_HIGH` 1 MB, `GW_BUFFER_LOW` 256 KB, `GW_BUFFER_HARD` 4 MB, `GW_SLOW_GRACE_MS` 10 s.
+- **SSE:** `res.write()` returning `false` sets `PAUSED` immediately; the `'drain'` event resumes; the same grace and hard cap (`res.writableLength`).
+- `GW_BACKPRESSURE=off` (dev/experiment only, refused in production): always send, never pause or close. U2 needs it.
+
+### 4.2 Node-wide guard
+
+- Total buffered bytes over all connections (`sum bufferedBytes`) above `GW_TOTAL_BUFFER_MAX` (256 MB, or a fraction of the container memory limit) -> close the slowest connections first (largest buffer) with `4009 slow` until under the limit. Prevents many medium-slow clients from taking the node down.
+- Snapshots are sent only if the connection is `SENDING`; a subscribe on a paused connection is answered after it resumes.
+
+### 4.3 Isolation
+
+- Sending never awaits a client: the tick loop only calls `send()` (non-blocking) or updates the pending map, so one stalled client cannot delay another.
+- Measure it: `ep_gw_send_delay_seconds` = time from a group's tick to the member's `send()`; healthy members must stay flat while a slow one exists.
+
+### 4.4 Metrics and alerts
+
+`ep_gw_conn_buffered_bytes` (histogram, sampled each tick), `ep_gw_total_buffered_bytes`, `ep_gw_paused_connections`, `ep_gw_slow_disconnects_total{transport,reason=grace|hard|node_guard}`, `ep_gw_pending_cells`, `ep_gw_pending_overflow_total`. Alerts in `stage-9.yml`: `GatewaySlowDisconnectsHigh` (rate > 1/s for 5 m), `GatewayBufferedBytesHigh` (> 50% of `GW_TOTAL_BUFFER_MAX` for 2 m), with `promtool` rule tests.
+
+### 4.5 Docs
+
+`realtime-protocol.md` "Backpressure": the state machine, numbers, what the client sees (`error slow` then close `4009`: reconnect with backoff, no faster). Runbook `docs/runbooks/realtime-gateway.md`: "slow disconnects rising", "gateway memory rising".
+
+### 4.6 Tests
+
+- Unit: the state machine with a fake transport (buffer above HIGH -> pending accumulates, latest wins; below LOW -> exactly one flush frame with the merged pending; grace exceeded -> close 4009 with `error slow`; above HARD -> terminate; hysteresis: oscillating between LOW and HIGH does not flap).
+- Unit: pending overflow -> resync on resume; node guard closes the largest buffers first.
+- Integration (`tests/realtime/backpressure.int-spec.ts`):
+  - **a client that does not read**: raw TCP socket does the WS handshake and then `socket.pause()`; with a high input rate its `bufferedAmount` climbs to HIGH, stays bounded, and it is closed with 4009 after the grace; gateway RSS stays within a bound (measured before/after);
+  - the same with `GW_BACKPRESSURE=off`: the buffer grows without bound (asserted to exceed HARD) -> proves the policy is what bounds it;
+  - **other clients unaffected**: 50 healthy clients on the same tenant keep receiving 4 Hz updates with `send_delay` p99 under 50 ms while the stalled one exists;
+  - SSE stalled reader (paused fetch stream) -> same policy;
+  - a slow but alive client (reads at a trickle) recovers: receives one merged update after resuming, values equal the store.
+
+### 4.7 Frontend hand-off
+
+Close `4009` / `error slow` meaning; the client must not reconnect faster than its backoff after a slow close.
+
+### 4.8 Implementation notes
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] Pause, conflate-while-paused, slow disconnect with reason, hard cap and node guard implemented on WS and SSE.
+- [ ] Stalled-client and isolation tests pass; "policy off" test shows the unbounded growth.
+- [ ] Alerts with rule tests; runbook written.
+
+---
+
+## Step 5: S9-F4 Sequence numbers, resume and resync
+
+**Requirement:** sequence numbers, resume after reconnect, and a resync (fresh snapshot) when a gap is detected.
+
+**Extends:** steps 2-4 (frames, groups, pending), step 1 key ring (session cookie).
+
+### 5.1 Sequence numbers
+
+- Per subscription, `seq` starts at 1 with the snapshot and increases by exactly 1 per frame the subscription receives (`snapshot`, `update`, `resync`, `alerts` frames alike). Every server frame for a subscription carries `sub` and `seq`.
+- Client rule (documented): accept `seq = last + 1`; `seq <= last` is a duplicate (ignore); `seq > last + 1` is a gap -> send `{"type":"resync","sub":"s1"}` and show the series as "resyncing" until the new snapshot arrives.
+
+### 5.2 Resync
+
+- **Client-requested:** `resync {sub}` -> a fresh `snapshot` with the next `seq` and `"reason":"client"`. Rate-limited per subscription (`GW_RESYNC_MIN_INTERVAL_MS`, 2 s) -> `error resync_limited`.
+- **Server-initiated:** the server sends `{"type":"resync","sub","seq","reason"}` immediately followed by a snapshot when it cannot guarantee that the client's state is a correct base: pending overflow (step 4), type cap changes, a warm-up after a Kafka reassignment, a resume that cannot be honored. Counted `ep_gw_resyncs_total{reason}`.
+
+### 5.3 Resume after reconnect (WS)
+
+- `hello` carries `session` (random 128-bit) and `boot` (instance boot id).
+- On disconnect, the session's subscriptions are kept **detached** for `GW_RESUME_TTL_MS` (30 s) with a ring of the last `GW_RESUME_FRAMES` (64) serialized frames per subscription; while detached, new group updates are merged into the pending map (the step 4 mechanism) instead of being buffered as frames.
+- The reconnecting client (new ticket, any instance) sends `{"type":"subscribe", ..., "resume":{"session":"...","boot":"...","seq":N}}` per subscription.
+  - same `boot`, session held, **session tenant == new ticket tenant** (a stolen session id never crosses tenants), and `N` within the ring or equal to the last sent: replay frames `> N`, then one update with the pending map -> `{"type":"resumed","sub","from":N}` first. No snapshot.
+  - otherwise: `snapshot` with `"resumed":false` and reason (`other_instance | expired | gap_too_old | tenant_mismatch`).
+- Memory bound: total detached bytes `GW_RESUME_MAX_BYTES` (64 MB); above it the oldest detached sessions are dropped (their clients get a snapshot).
+
+### 5.4 Resume for SSE (`Last-Event-ID`)
+
+- First SSE request: `?ticket=` + `subs`. The response sets cookie `ep_rt` = signed `{aud:"realtime-session", tid, kh, session, exp: now + 15 min}` (HttpOnly, `Secure` when `GW_COOKIE_SECURE=1`, `SameSite=Strict`, `Path=/v1/realtime`).
+- Every SSE event has `id: <boot>.<session>.<seq1>,<seq2>,...` (the seq vector in `subs` order), so `Last-Event-ID` describes every subscription of the connection.
+- `EventSource` auto-reconnect sends the same URL (with the used ticket) + the cookie + `Last-Event-ID`. The gateway then **ignores the used ticket when a valid `ep_rt` cookie for the same session is present**, authenticates by the cookie, and resumes from `Last-Event-ID` with the 5.3 rules. No cookie or expired cookie -> 401 (the client then gets a new ticket and opens a new `EventSource`, with `last_event_id` in the query string as the fallback).
+- The cookie is re-issued (sliding) on each successful SSE connect, never beyond `GW_MAX_SESSION_AGE_MS` from the original ticket.
+
+### 5.5 Docs
+
+`realtime-protocol.md` "Sequencing, resume and resync", with sequence diagrams for: normal, gap -> resync, reconnect same instance (resume), reconnect other instance (snapshot), SSE auto-reconnect with cookie.
+
+### 5.6 Tests
+
+- Unit: seq increments by one per frame type; client-gap detector (shared code in `packages/realtime-protocol`, so the dashboard uses the tested one); resume decision table (every branch, including tenant mismatch); detached pending merges; resume byte cap eviction.
+- Integration (`tests/realtime/resume.int-spec.ts`):
+  - WS drop and reconnect within 30 s to the **same** instance -> `resumed`, no snapshot, no missing or duplicated update; final client state equals the store;
+  - reconnect after the TTL -> snapshot `resumed:false, reason:"expired"`;
+  - reconnect with another tenant's ticket and the first session id -> snapshot `tenant_mismatch`, no data of the first tenant;
+  - a test proxy (in-process TCP proxy in `tests/realtime/helpers/drop-proxy.ts`) drops one frame -> the client helper detects the gap, sends `resync`, gets a snapshot, ends equal to the store; resync flood -> `resync_limited`;
+  - **SSE**: kill the TCP connection; the SSE client helper (behaving like `EventSource`: same URL + cookie + `Last-Event-ID`) reconnects and resumes; without the cookie -> 401; with `last_event_id` query fallback and a new ticket -> resume.
+- Property test: random interleavings of drops, delays and reconnects through the drop proxy (fixed seed corpus + random) -> the client's final state always equals the store after quiet time; the client never applies an update on a wrong base.
+
+### 5.7 Frontend hand-off
+
+The gap detector function from `packages/realtime-protocol`, resume fields to send, `resumed`/`resync` handling, the SSE cookie requirement (same origin through the edge or the Vite proxy).
+
+### 5.8 Implementation notes
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] Sequence numbers on every subscription frame; client gap detector shared.
+- [ ] Resume (WS and SSE) and resync (client and server initiated) implemented with bounded memory.
+- [ ] Drop-proxy and property tests pass.
+
+---
+
+## Step 6: S9-F8 Data age, connection status and stale-data signals (server side)
+
+**Requirement:** a visible data-age indicator and connection status; the UI marks data as stale when updates stop, instead of showing a flat line. The server owns everything the UI needs to tell "live", "no new data", "pipeline stalled" and "gateway offline" apart.
+
+**Extends:** step 2 source (reserved-tenant records), heartbeats (step 2), query-api freshness prober (S4-F8, reused).
+
+### 6.1 Pipeline status (`src/state/pipeline-status.ts`)
+
+- From `__probe` aggregates (the prober posts a marker every `PROBE_INTERVAL_MS`): `last_probe_emitted_at`, `watermark_ms` (min over partitions of the newest stamped watermark), `last_record_at` (any tenant).
+- From the consumer: `consumer_lag` (sum over partitions) and whether the gateway is caught up.
+- Status: `live` (a probe aggregate within `GW_PIPELINE_STALE_MS`, default 15 s, and lag < threshold) | `stalled` (no probe aggregate for longer: processor or Kafka stopped) | `lagging` (gateway itself behind) | `unknown` (no probe seen since start, e.g. prober disabled).
+- **Dev note:** the query-api prober must run for this to work (`PROBE_INTERVAL_MS` > 0 in `make up`); if it is off, status is `unknown`, never `live`.
+
+### 6.2 Frames
+
+- `status` frame (connection-level, no `sub`), sent on connect, on every change of `pipeline`, and every `GW_STATUS_INTERVAL_MS` (5 s): `{"type":"status","server_time":ms,"pipeline":"live","watermark_ms":...,"last_probe_at":...,"gateway":{"instance","draining":false},"freshness":{"p50_s":...,"p99_s":...}}`. Freshness p50/p99 are fetched by the gateway from query-api `GET /v1/freshness` every 10 s (service key `GW_QUERY_API_KEY`, a dedicated internal tenant key) and cached; on failure the field is `null`, never a stale number presented as current.
+- Every `snapshot`/`update` cell carries `dts` (data timestamp = the cell's `max emitted_at` from the processor) so the client computes **data age = server_time-corrected now - dts**; every frame carries `ts` (gateway send time) for clock-offset estimation.
+- Heartbeats (both transports, step 2) keep running when there is no data, so "connected, no new data" is distinguishable from "connection dead". The client rule (documented): no frame of any kind for `2 x heartbeat_ms` -> offline.
+- Each subscription gets `{"type":"idle","sub","since":ms}` once when no cell of it changed for `GW_SUB_IDLE_MS` (30 s) while the pipeline is `live` (meaning: the tenant really has no new events, not a failure), cleared by the next update.
+
+### 6.3 `GET /v1/realtime/status`
+
+On the gateway (no auth, no tenant data): `{instance, boot, ready, draining, pipeline, watermark_ms, connections, warmup_done_at}`. Used by the edge health checks (step 8), the demo script and the e2e tests.
+
+### 6.4 Metrics and alerts
+
+`ep_gw_pipeline_status{status}` (gauge 0/1), `ep_gw_data_age_seconds` (now - newest `emitted_at` of any tenant record), `ep_gw_probe_age_seconds`. Alert `GatewayPipelineStalled` (status stalled for 1 m) with a rule test.
+
+### 6.5 Docs
+
+`realtime-protocol.md` "Status and data age": the four states, how the client must derive "stale" (data age > the 5 s freshness SLO x 2 or pipeline `stalled`) and "offline", with a table of what the UI shows for each combination (input for the dashboard plan).
+
+### 6.6 Tests
+
+- Unit: status transitions with a fake clock (probe stops -> `stalled` after 15 s; resumes -> `live`; lag -> `lagging`; no probe ever -> `unknown`); `idle` emitted once and cleared.
+- Integration: stop the processor (`make` target / kill) with a WS client connected -> within `GW_PIPELINE_STALE_MS + 5 s` the client receives `status pipeline:"stalled"`; heartbeats continue; restart the processor -> `live` again and updates resume. Same over SSE.
+- Integration: query-api down -> `freshness: null` in `status`, gateway still `live` if the pipeline is.
+- E2E: stop the gateway -> the client helper sees no frame for 2 x heartbeat (offline rule); start it -> reconnect, `status live`.
+
+### 6.7 Frontend hand-off
+
+`status`, `idle`, `dts`, `ts`, the stale/offline rules and the UI state table.
+
+### 6.8 Implementation notes
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] Pipeline status derived from probe aggregates; `status`/`idle` frames, `dts`/`ts` on data.
+- [ ] Stopped processor shows `stalled` over WS and SSE; recovery shows `live` without reconnecting.
+- [ ] `/v1/realtime/status` live; alert with rule test.
+
+---
+
+## Step 7: S9-F7 Server support for the Overview, Alerts and Explore views
+
+**Requirement:** a React dashboard with three views: Overview (live throughput by event type, top types, freshness), Alerts (active and recent from the rule engine), and Explore (historical queries with a time range picker over the Query API). This step builds **every server API the three views need**; the views themselves are the dashboard plan.
+
+**Extends:** rule engine store (S5-F7), shard outboxes (S6-F5), query-api (shard router, tenant auth), gateway channels (steps 2-6).
+
+### 7.1 Overview: live throughput and top types
+
+- `types: "*"` with `top: N` (1-20) on an `aggregates` subscription: the group keeps the full type set but sends only the top N types by the metric of the **latest complete-or-current window**, plus a synthetic `__other__` series (sum of the rest, for `count`/`sum` only), and `"top_changed":true` with the new ordered list when the membership changes. Bounded payload whatever the tenant's type count.
+- Total throughput series: a synthetic `__total__` type per window (sum over all types), maintained in the store at merge time (the dashboard's main "events per minute" chart).
+- Freshness for the Overview comes from step 6 (`status.freshness`, `status.pipeline`).
+
+### 7.2 Alerts to the gateway: `alerts.changed`
+
+- Schema `schemas/alerts/v1.avsc` (`alerts.changed-value`, `FULL_TRANSITIVE`): `tenant_id, rule_id, rule_name, alert_id, seq, transition (PENDING|FIRING|RESOLVED|OK), state, window_start, window_end, value, threshold, reason, severity (from the rule if present), occurred_at`. Registered with `make schemas`.
+- Topic `alerts.changed`, created by `kafka-init`: 6 partitions, RF 3, `min.insync.replicas=2`, `cleanup.policy=compact`, key `tenant|rule_id`. A deleted rule produces a tombstone (admin-api rule delete writes it through its outbox).
+- **Rule engine:** in `AlertStore.persist`, for every **newly inserted** transition (`inserted`), `enqueue(c, { topic: 'alerts.changed', key: tenant|rule_id, ... })` in the same transaction as `alert_transitions` and `alerts` (shard outbox, relayed by the per-shard relay). A replayed transition (no row inserted) writes nothing, so the topic has exactly one record per committed transition. No new crash point: the existing `rule-engine:after-tx-before-commit` covers it; its crash-matrix scenario is extended to assert "no alerts.changed record without its transition row and vice versa".
+- **Gateway:** a second source (`src/source/alerts.ts`) reads `alerts.changed` from the beginning (compacted: that is the current state of every alert) into `AlertStore { tenant -> Map<rule_id, AlertState> }` during warm-up.
+- `channel: "alerts"` subscription: snapshot = the tenant's alerts in `PENDING|FIRING` plus those `RESOLVED` within `GW_ALERT_RECENT_MS` (1 h); updates on each transition, conflated **per alert** (latest state of each rule; no per-window conflation), same seq/resume/backpressure machinery.
+
+### 7.3 Query API additions (all tenant-scoped through `ApiKeyGuard`)
+
+| Endpoint | What | Source |
+| --- | --- | --- |
+| `GET /v1/alerts?state=` | current alert state of every rule of the tenant, with `counts` | the rule engine's Redis mirror, Postgres (through the shard router) when it misses; same logic as admin-api `alerts`, extracted into a shared module rather than copied |
+| `GET /v1/alerts/history?rule_id=&from=&to=&limit=&cursor=` | transitions, newest first, cursor-paginated (max 500) | `alert_transitions` on the tenant's shard (partitioned by time, S6-F1: the range is required and bounded to 30 days) |
+| `GET /v1/rules` | id, name, enabled, metric, window, threshold (read-only, for labels) | tenant shard |
+| `GET /v1/types?from=&to=&window=` | distinct event types with counts in the range (for pickers) | ClickHouse, same range rules as `/v1/aggregates` |
+| `POST /v1/realtime/ticket` | step 1 | - |
+
+- **Explore** uses the existing `GET /v1/aggregates` and `GET /v1/aggregates/top-types`. Add `max_points` guard: a request whose `(to - from) / slide x types` exceeds `QUERY_MAX_POINTS` (20,000) is a 400 with `suggested_window` (so the time range picker can switch to a coarser window instead of the browser receiving a huge array).
+- **CORS** on query-api: `CORS_ORIGINS` (default `http://localhost:5173,http://localhost:8080`), methods `GET, POST`, headers `authorization, content-type, x-request-id`, `max-age 600`; preflight cached. Through the edge (step 8) everything is same-origin and CORS is unused, but the dev server path needs it.
+- Responses for these endpoints follow the existing `meta` convention.
+
+### 7.4 Docs
+
+`docs/api-contract.md` (new endpoints, `alerts.changed`), `docs/rule-engine.md` (the new outbox record), `realtime-protocol.md` (`alerts` channel, `top`, `__total__`, `__other__`).
+
+### 7.5 Tests
+
+- Unit: top-N selection and `__other__` sum; `top_changed`; `__total__` equals the sum of types (property test); alert store apply (seq ordering, tombstone removes).
+- Rule engine: unit test that `persist` enqueues exactly one `alerts.changed` row per inserted transition and none for a replay; crash-matrix scenario extended (step 7.2).
+- Integration (`tests/realtime/alerts.int-spec.ts`): create a rule through admin-api, push events over the threshold -> the WS `alerts` subscriber sees `PENDING` then `FIRING`, then `RESOLVED` when traffic stops; a gateway restart -> snapshot still lists the firing alert (replay of the compacted topic); `GET /v1/alerts` and `/v1/alerts/history` agree with what the channel showed; tenant B never sees tenant A's alerts on either path.
+- Integration (query-api): `/v1/types`, `/v1/rules`, `max_points` 400 with `suggested_window`, CORS preflight from an allowed and a disallowed origin.
+- `tests/correctness` storage inventory updated if a table/topic list is asserted there.
+
+### 7.6 Frontend hand-off
+
+Overview: `aggregates` subscription with `types:"*", top:8` on `1m` + `__total__`; Alerts: `alerts` channel + `/v1/alerts/history`; Explore: `/v1/aggregates`, `/v1/aggregates/top-types`, `/v1/types`, `max_points` handling; endpoint list with example responses.
+
+### 7.7 Implementation notes
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] `alerts.changed` written transactionally by the rule engine and consumed by the gateway; `alerts` channel works with snapshot, updates, resume.
+- [ ] Top-N, `__total__`, `__other__` on the Overview subscription.
+- [ ] Query API alerts, history, rules, types endpoints, `max_points`, CORS; tests green.
+
+---
+
+## Step 8: S9-F6 Two gateway instances behind the load balancer, fan-out choice
+
+**Requirement:** at least two gateway instances behind the load balancer, with a documented fan-out choice (own consumer group per instance, or Redis pub/sub).
+
+**Extends:** step 2 source (already one reader per instance), step 6 status endpoint, cloud-readiness rule 5 (drain).
+
+### 8.1 Second instance
+
+- `scripts/up.sh`: `realtime-gateway` instances `gw-1` (`:8120`) and `gw-2` (`:8121`), each with `GW_INSTANCE_ID`, own log file, own metrics target. `GW_INSTANCES=1..4` knob for later scaling runs.
+- Each instance reads all partitions of `aggregates.out` and `alerts.changed` independently (the fan-out choice); nothing is shared between instances except Redis (ticket single-use) and Kafka.
+
+### 8.2 Envoy edge (`infra/compose/docker-compose.edge.yml`, `infra/compose/envoy/edge.yaml`)
+
+- `ep-edge` (envoyproxy/envoy, pinned version) on `:8080`, admin `:9901` (bound to 127.0.0.1). Routes:
+  - `/v1/realtime/` -> cluster `realtime_gateway` (both instances, `host.docker.internal:8120/8121`), `upgrade_configs: [{upgrade_type: websocket}]`, route `timeout: 0s` (streams), `idle_timeout: 120s` (> 2 x heartbeat 15 s, so heartbeats keep connections open; a test proves a shorter one cuts idle connections when heartbeats are disabled);
+  - `/v1/` -> cluster `query_api` (`:8050`);
+  - `/` -> cluster `dashboard` (Vite dev server `:5173` in dev; static build later).
+- SSE through Envoy: no response buffering (Envoy streams by default; checked by a test that measures first-event latency through the edge), `stream_idle_timeout` above heartbeat.
+- Load balancing `LEAST_REQUEST` for the gateway cluster (long-lived connections: round robin of *new* connections concentrates load after restarts); active health check `GET /readyz` every 2 s, unhealthy after 2 failures; outlier detection on 5xx.
+- Circuit breakers: `max_connections` per gateway cluster sized to `2 x GW_MAX_CONNECTIONS`; per-connection buffer limit 1 MB (`per_connection_buffer_limit_bytes`).
+- `x-forwarded-for` trusted from the edge only (`GW_TRUSTED_PROXIES`) so the per-IP limit of step 1 sees the real client IP.
+- Prometheus scrapes Envoy (`/stats/prometheus`): active upstream connections per gateway, upgrade failures.
+- Makefile: `edge-up`, `edge-down`, `edge-config-check` (`envoy --mode validate`).
+
+### 8.3 Graceful drain and reconnect hints
+
+- On SIGTERM: `/readyz` 503 (Envoy stops sending new connections within one health-check interval), wait `GW_DRAIN_GRACE_MS` (3 s), then send `{"type":"goaway","reconnect_after_ms": random(0, GW_DRAIN_MS)}` to every connection and close each with `1012` **spread over `GW_DRAIN_MS` (10 s)** in random order, so the remaining instance sees a ramp, not a wall. SSE: `event: goaway` then end.
+- Clients must reconnect with backoff + jitter (dashboard plan), and the `reconnect_after_ms` is a floor.
+- Metrics: `ep_gw_drain_closed_total`, `ep_gw_reconnects_total` (a handshake with `resume` or `Last-Event-ID` counts as a reconnect).
+
+### 8.4 Fan-out cost measured
+
+- Report in `docs/realtime-protocol.md` "Fan-out" (and the ADR): per instance, Kafka bytes in (`ep_gw_records_in_total` x size), state memory, warm-up time; with 1, 2 and 4 instances: total broker egress grows linearly, per-instance memory is the full state. When this stops being acceptable (many instances, large state) -> partition tenants across gateway pools or Redis pub/sub/streams per tenant (the alternative, with its own costs: an extra hop, at-most-once pub/sub, a hot Redis).
+
+### 8.5 Docs
+
+- ADR `0030-gateway-fan-out.md`: own reader per instance vs Redis pub/sub vs tenant-sharded gateways; decision, costs measured, when to revisit.
+- ADR `0031-sse-vs-websocket.md` (initial decision, revisited by U10 later): WebSocket is the dashboard default (subscription changes without reconnecting, client `resync`, one connection for all views); SSE is supported and kept equivalent for read-only embeds and restrictive networks.
+- Runbook: rolling restart of gateways, edge idle timeouts, "reconnect storm" symptoms.
+- `infra/README.md`: edge container, ports, routes.
+
+### 8.6 Tests
+
+- Integration (`tests/realtime/multi-instance.int-spec.ts`, both instances + edge):
+  - 200 WS clients through the edge are spread over both instances (each gets >= 30%);
+  - a client on gw-1 and one on gw-2 with the same subscription receive equal data (same snapshot and final state);
+  - **drain**: SIGTERM gw-1 -> its clients get `goaway`, closes are spread over >= 80% of `GW_DRAIN_MS`, all reconnect through the edge to gw-2 and end with a correct snapshot; no client sees wrong data; gw-1 exits 0;
+  - restart gw-1 -> readiness only after warm-up; Envoy sends it new connections only then;
+  - SSE through the edge: first event latency < 200 ms (no buffering), cookie-based auto-reconnect works through the edge;
+  - idle timeout: with `GW_HEARTBEAT_MS` above the edge idle timeout (test override) connections are cut; with the default they survive 5 minutes idle.
+- E2E: the whole pipeline through the edge (ticket from `:8080/v1/realtime/ticket`, WS on `:8080/v1/realtime/ws`).
+
+### 8.7 Frontend hand-off
+
+Single origin `http://localhost:8080` (or Vite proxy config mirroring the edge routes), `goaway` handling, backoff floor.
+
+### 8.8 Implementation notes
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] Two instances behind Envoy; WS and SSE work through the edge; health checks gate warm-up.
+- [ ] Drain spreads reconnects; multi-instance tests pass.
+- [ ] Fan-out cost measured; ADRs 0030 and 0031 written.
+
+---
+
+## Step 9: S9-F9 Performance budget (server side)
+
+**Requirement:** the dashboard stays smooth and memory stable for an hour under a high-rate input. The server's share: the update rate to the browser is bounded by design regardless of input rate, payloads are small and bounded, the gateway itself stays stable for an hour, and connections per node and per-connection memory are measured with the limiting resource named. (Frame rate, long tasks and JS heap in the browser are measured by the dashboard plan with the harness built here.)
+
+**Extends:** steps 2-8.
+
+### 9.1 High-rate input without the whole pipeline: `tools/agg-flood`
+
+- Publishes synthetic `aggregates.out`-shaped records (Avro, same schema) to the dev-only topic `aggregates.synthetic` at a target rate (`--rate 50000/s`, `--tenants`, `--types`, `--windows`, `--partitions`, `--spike-at --spike-x 100 --spike-for 60s`), cycling versions so every record is a real change.
+- The gateway reads it only when `GW_SYNTHETIC_TOPIC=aggregates.synthetic` (refused in production) and only for tenants prefixed `synthetic-` (so it can never mix with real data). Tickets for those tenants come from seeded API keys (step 10 seed).
+- This makes "100x input" reproducible on a laptop where the real processor would be the bottleneck.
+
+### 9.2 Serialize once, share the payload
+
+- In the group tick (step 3), the `data` array is serialized **once** per group per tick; each member's frame is built by string concatenation `{"type":"update","sub":<id>,"seq":<n>,"ts":<t>,"data":` + shared + `}` (sub ids are validated to need no escaping). Members in `PAUSED` merge cells, not strings.
+- Snapshot cache: the projected snapshot `data` of a (tenant, spec, metric, filter) is cached for one tick, so a reconnect wave of 1,000 clients serializes it once (reconnect storm protection without touching the Query API).
+- Metric `ep_gw_serialize_seconds{kind=update|snapshot}`, `ep_gw_serialize_reuse_total`.
+
+### 9.3 Payload bounds
+
+- Max cells per update frame `GW_MAX_CELLS_PER_FRAME` (500): above it, the update is split across ticks in key order (still latest-wins; `seq` stays contiguous).
+- Compact numbers (no float noise: values rounded to 6 significant digits for `avg`), short keys already fixed in step 2.
+- `GW_PERMESSAGE_DEFLATE=off|on` (default off; threshold 1 KB, `serverNoContextTakeover`), measured: CPU vs bytes out (feeds U6 later).
+
+### 9.4 Load and soak harness (`tests/ws-load/`, k6 with `k6/experimental/websockets`)
+
+- `ws-connect-ramp.js`: ramp 1k -> 5k -> 10k connections to **one** instance (direct port, not the edge), each with 2 subscriptions at 4 Hz on synthetic tenants; records connect success, handshake latency, frames/s received, and stops at the first failure (which resource ran out).
+- `ws-soak.js`: 500 connections + `agg-flood` at a steady high rate for **1 hour**; then the same with a 100x spike for 60 s in the middle.
+- `scripts/gw-sample.sh`: samples gateway RSS, heap used, event-loop delay p99, CPU, FD count (`/proc/<pid>/fd`), `ep_gw_*` every 10 s into `.run/ws-load/<run>.csv`.
+- Make targets: `ws-load-ramp`, `ws-soak`, `agg-flood RATE= SPIKE=`.
+- Raise `ulimit -n` in the gateway start script (documented: a limit of 1024 is the first wall).
+
+### 9.5 Budget (server half of `docs/perf-budget.md`, hypotheses first, replaced with measured data)
+
+| Area | Target | How measured |
+| --- | --- | --- |
+| Update rate to browser | <= `rate_hz` frames/s per subscription at any input rate, incl. 100x spike | `ep_gw_sub_send_interval_seconds`, k6 frames/s per connection |
+| Frame size | p99 update frame < 16 KB with `top:8` Overview subscription | `ep_gw_frame_bytes` histogram |
+| Gateway memory | no growth trend over 1 h (slope of RSS over the last 50 min < 1 MB/10 min) | `gw-sample.sh` + linear fit in `tools/agg-flood report` |
+| Event loop | p99 delay < 20 ms at 5k connections, 4 Hz | `ep_gw_event_loop_delay_seconds` |
+| Per-connection memory | measured (KB/conn) at 1k/5k/10k | RSS delta / connections |
+| Connections per node | measured, limiting resource named (FD, memory, CPU in serialization or heartbeats) | ramp stop point + resource at the stop |
+| Data age | displayed data age p99 consistent with the 5 s freshness SLO under steady load | `dts` vs receive time in the k6 client |
+
+`docs/perf-budget.md` also gets the empty browser half (frame rate, long tasks, JS heap) for the dashboard plan to fill.
+
+### 9.6 Tests
+
+- Unit: serialize-once frames are byte-identical to `JSON.stringify` of the full frame (property test over random sub ids and cells); split of oversize updates keeps latest-wins and contiguous seq; snapshot cache invalidated by the next change.
+- Integration: `agg-flood` at 100x the steady rate for 30 s -> every subscriber's frame rate stays <= 4/s and the final state equals the store; gateway CPU and bytes out recorded before/during/after.
+- The ramp and the 1 h soak are run once in this step and their results recorded in `docs/perf-budget.md` and `docs/reports/stage-9-gateway-capacity.md` (numbers + the caveat that everything runs on one laptop).
+
+### 9.7 Frontend hand-off
+
+`agg-flood` + synthetic tenants for the browser performance runs; the guaranteed maximum input rate per subscription; `perf-budget.md` browser half to fill.
+
+### 9.8 Implementation notes
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] Serialize-once and payload caps in place; deflate knob measured.
+- [ ] `agg-flood`, k6 ramp and soak harness work; the 1 h soak shows no memory trend.
+- [ ] Connections per node and memory per connection measured; limiting resource named in the report.
+
+---
+
+## Step 10: S9-F10 Scripted demo scenarios
+
+**Requirement:** scripted demo scenarios: steady load, a spike, a noisy tenant being rate limited, and a chaos event, ready for the recorded video.
+
+**Extends:** existing k6 load scripts (`loadtests/k6`), toxiproxy, `make` pipeline targets, admin-api, step 9 `agg-flood`. Stage 7 chaos tooling does not exist yet: chaos here is local (containers and processes); the scenario interface is written so Stage 7 can swap in pod/broker kills on Kubernetes.
+
+### 10.1 Seed (`tools/demo/seed.ts`, `make demo-seed`)
+
+Idempotent (safe to re-run): tenants `demo-acme`, `demo-globex`, `demo-noisy` (+ `synthetic-*` for step 9) with API keys written to `.run/demo/keys.env` (never committed), limits (noisy: low `rate_per_s` so it hits 429 quickly), rules that fire during the spike (`count of order.created > X per 1m`) with a webhook endpoint on webhook-sim, and a known type mix per tenant.
+
+### 10.2 Live ingest usage for the noisy-tenant scene: `usage` channel
+
+- `channel: "usage"` subscription on the gateway: per second, the tenant's **accepted vs rate-limited (429) vs payload-rejected** counts, read from the usage counters ingest-api already writes to the main Redis (`usage:{tenant}:<yyyymmdd>`, flushed every 100 ms) by diffing every second, only for tenants that have a `usage` subscriber on this instance (bounded Redis reads: one `HMGET` per subscribed tenant per second).
+- Same throttle, seq and backpressure machinery; snapshot = the last 120 seconds.
+- Query API `GET /v1/usage?from=&to=` (tenant-scoped twin of the admin usage endpoint, shared module) for the daily view.
+
+### 10.3 Scenarios (`tools/demo/scenarios/*.ts`, one runner `make demo SCENARIO=...`)
+
+Each scenario prints a timeline (what to point at, and when), writes markers (`event type demo_marker`, and a Grafana annotation via the Grafana API) at each phase change, and has `--dry-run`.
+
+| Scenario | What it does | What the dashboard should show |
+| --- | --- | --- |
+| `steady` | k6 steady ingest for the three demo tenants (for example 200 ev/s each, realistic type mix) for N minutes | live per-type throughput, freshness ~ SLO, pipeline `live` |
+| `spike` | steady, then 100x for 60 s on `demo-acme` (k6 ramping arrival rate), back to steady; optionally `agg-flood` for the browser-smoothness shot | flat browser update rate, conflation counter rising, alert `FIRING` then `RESOLVED` |
+| `noisy` | `demo-noisy` sends far over its limit while `demo-acme` stays steady | noisy tenant's `usage` channel: 429s climbing; acme's throughput and freshness unaffected |
+| `chaos` | sub-scenarios: `broker` (stop one Kafka broker for 60 s, then start), `processor` (kill the processor, restart after 45 s), `gateway` (SIGKILL one gateway under load, restart), `clickhouse-slow` (toxiproxy latency on ClickHouse for Explore) | pipeline `stalled` + stale data marked, alerts, offline -> reconnect without reload, recovery; audit after the run |
+| `full` | the 5-minute video order: steady -> spike -> noisy -> chaos (broker) -> recovery, with pauses matching the PRD timeline | the whole story |
+
+- After `chaos` and `full`, the runner runs `make audit`-style reconciliation for the demo tenants ("audit shows no loss" scene) and prints the result.
+- Every scenario cleans up after itself on Ctrl-C (restart stopped containers/processes, remove toxics).
+
+### 10.4 Docs
+
+`docs/demo-script.md`: setup checklist (`make up`, `make edge-up`, `make demo-seed`, dashboard open on two tenants), the 5-minute script mapped to the PRD video table, the command for each scene, what to say, fallback if a scene misbehaves. The scaling (1, 2, 4, 8 nodes) and cost scenes depend on Stage 7/8 and are marked "after Stage 7".
+
+### 10.5 Tests
+
+- Unit: scenario timelines (phase order, durations, cleanup handlers registered); usage diff (counter resets at day boundary, Redis down -> `usage` frames with `null`, not zeros).
+- Integration: `make demo SCENARIO=noisy DURATION=60s` -> `demo-noisy` gets 429s and its `usage` channel shows them; `demo-acme` p99 ingest latency and freshness stay within their Stage 5 isolation bounds.
+- E2E smoke (`make demo-smoke`): each scenario with short durations (10-20 s per phase) runs to completion and leaves the system healthy (`/readyz` of every service 200, no stopped containers, no toxics).
+
+### 10.6 Frontend hand-off
+
+`usage` channel, seeded tenants and keys file, the scenario list and timing so the dashboard can show phase markers.
+
+### 10.7 Implementation notes
+
+*(fill in while building)*
+
+### Done when
+
+- [ ] Seed, `usage` channel and four scenarios (+ `full`) scripted and smoke-tested.
+- [ ] `docs/demo-script.md` ready for recording (Stage 7/8 scenes marked as later).
+
+---
+
+## Step 11: Close-out
+
+- **Guarantees** (`docs/delivery-guarantees.md`, from G34, each with `[test: ...]` links, written only from passing tests):
+  - G34 No cross-tenant data on the realtime path (tenant only from the ticket; replayed/expired/forged tickets rejected).
+  - G35 Bounded update rate per subscription regardless of input rate; latest-wins conflation.
+  - G36 Slow-client isolation and bounded per-connection buffers.
+  - G37 Gap detection and resync: a client never applies an update on a wrong base; after quiet time the client equals the Query API.
+  - G38 Alerts on the realtime path are exactly the committed transitions (outbox in the same transaction).
+  - G39 Stale data is never presented as live (pipeline status + data age).
+- `docs/realtime-protocol.md` checked against `packages/realtime-protocol` (a test asserts every frame type and code in the package is documented).
+- ADRs 0028-0031 final; ADR index updated. (The chart-library ADR belongs to the dashboard plan: `0032`.)
+- Runbook `docs/runbooks/realtime-gateway.md` complete (slow clients, memory, reconnect storm, edge timeouts, ticket key rotation).
+- Crash matrix regenerated (rule engine scenario extended in step 7).
+- `make test-all`, `make guarantees`, `make prom-rules-test`, `make edge-config-check` green.
+- Cloud-readiness checklist (section 0.4) ticked for the gateway, with the resource facts from step 9 in the gateway README for Stage 7's manifests.
+- `notebook/realtime-notes.md` (PRD reading task: why conflation is right for a dashboard and wrong for an audit log) is yours to write; the plan only links it.
+- Tag `stage-9-complete` **only after** the dashboard plan's exit criteria are also met.
+
+### Done when
+
+- [ ] Guarantees G34-G39 written from passing tests.
+- [ ] All suites, guarantees and rule tests green.
+- [ ] Docs, ADRs, runbook complete.
+
+---
+
+## Appendix A: Requirement coverage
+
+| Requirement | Step | Server deliverables | Browser half (dashboard plan) |
+| --- | --- | --- | --- |
+| S9-F1 | 2 | consumption, merged state, snapshot + updates, WS and SSE from one core | connection layer for both transports |
+| S9-F2 | 3 | throttle (default 4/s, configurable), per-key conflation, counters | - |
+| S9-F3 | 4 | pause/conflate/slow-close/hard cap/node guard, isolation | honor `slow` close and backoff |
+| S9-F4 | 5 | seq, resume (WS + SSE cookie), resync, bounded buffers | gap detector (shared package), resync UI state |
+| S9-F5 | 1 | ticket endpoint, handshake auth, subscription authorization, limits, revocation | ticket fetch, close-code handling |
+| S9-F6 | 8 | two instances, Envoy edge, drain, fan-out ADR | single origin, `goaway` |
+| S9-F7 | 7 | alerts topic + channel, top-N, query endpoints, CORS | the three views |
+| S9-F8 | 6 | `status`, `idle`, `dts`, heartbeats, `/v1/realtime/status` | data-age indicator, connection status, stale marking |
+| S9-F9 | 9 | bounded rate, serialize once, payload caps, load/soak harness, gateway budget measured | frame rate, long tasks, heap over 1 h |
+| S9-F10 | 10 | seed, `usage` channel, scenarios, demo script | the views the video shows |
+
+## Appendix B: Knobs for the experiments (U1-U12, not planned here)
+
+| Experiment | Knob / metric the server already provides |
+| --- | --- |
+| U1 Spike flood | `GW_RATE_HZ=0` (no throttle, dev only), `agg-flood --spike-x 100`, conflation ratio, bytes out |
+| U2 Slow clients | `GW_BACKPRESSURE=off`, `GW_BUFFER_*`, stalled-client test helper, buffer histograms |
+| U3 Reconnect storm | drain spreading (`GW_DRAIN_MS=0` for the "wall" case), snapshot cache on/off (`GW_SNAPSHOT_CACHE=0`), reconnect metrics |
+| U4 Gaps and resync | drop proxy helper, `ep_gw_resyncs_total{reason}` |
+| U5 Connection scale | `ws-connect-ramp.js`, `GW_HEARTBEAT_MS`, edge idle timeout |
+| U6 Fan-out cost | serialize-once on/off (`GW_SERIALIZE_ONCE=0`), `GW_PERMESSAGE_DEFLATE`, 1/100/1000 subscribers via k6 |
+| U7 Browser memory | `agg-flood` long runs (browser side is the dashboard plan) |
+| U8 Rendering | `GW_RATE_HZ` up to 60 for comparisons (dev only) |
+| U9 Authorization abuse | `GW_INSECURE_TENANT_FROM_MESSAGE=1` and `TICKET_SINGLE_USE=0` (dev only, refused when `NODE_ENV=production`, loud startup warning), audit log of refused frames |
+| U10 SSE vs WS | both transports, edge, cookie resume |
+| U11 Degradation | `status` frames, processor kill scenario, toxiproxy on ClickHouse/query-api |
+| U12 Chaos | `make demo SCENARIO=chaos` |
