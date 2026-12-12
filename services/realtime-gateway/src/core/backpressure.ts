@@ -15,7 +15,6 @@
 // Nothing here waits for a client: the tick loop only calls send() (non-blocking) or writes a pending map, so one
 // stalled client cannot delay another.
 
-import type { WireCell } from '@eventpulse/realtime-protocol';
 import type { Session } from './session.js';
 import type { Subscription } from './subscriptions.js';
 
@@ -43,7 +42,6 @@ export interface BackpressureDeps {
   slow: (s: Session, reason: SlowReason) => void;
   hooks?: {
     onPaused?(): void;
-    onOverflow?(): void;
     onSample?(stats: { total: number; paused: number; pendingCells: number; perConnection: number[] }): void;
   };
 }
@@ -97,25 +95,6 @@ export class Backpressure {
       return 'queue';
     }
     return 'send';
-  }
-
-  /** Merges one update into the subscription's pending state (latest per key). */
-  queue(sub: Subscription, data: WireCell[], remove: string[]): void {
-    if (sub.needsSnapshot) return; // a fresh snapshot replaces all of it
-    for (const k of remove) {
-      sub.pending.delete(k);
-      sub.pendingRemove.add(k);
-    }
-    for (const c of data) {
-      sub.pending.set(c.key, c);
-      sub.pendingRemove.delete(c.key);
-    }
-    if (sub.pending.size + sub.pendingRemove.size > this.cfg.pendingMaxCells) {
-      sub.pending.clear();
-      sub.pendingRemove.clear();
-      sub.needsSnapshot = true;
-      this.d.hooks?.onOverflow?.();
-    }
   }
 
   /** The connection closed: nothing to resume. */

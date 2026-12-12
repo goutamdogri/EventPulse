@@ -37,10 +37,10 @@ const CFG: BackpressureConfig = { enabled: true, highBytes: 100 * KB, lowBytes: 
 function setup(cfg: Partial<BackpressureConfig> = {}) {
   // Rate 0: every change is one update at once, so the tests control exactly what reaches the policy.
   const store = new SeriesStore([{ name: '1m', slideMs: M, retain: 100 }]);
-  const index = new SubscriptionIndex(store, null);
+  const counts = { paused: 0, overflow: 0 };
+  const index = new SubscriptionIndex(store, null, { onPendingOverflow: () => counts.overflow++ }, { pendingMaxCells: cfg.pendingMaxCells ?? CFG.pendingMaxCells });
   const sessions: Session[] = [];
   const slow: { s: Session; reason: SlowReason }[] = [];
-  const counts = { paused: 0, overflow: 0 };
   const bp = new Backpressure({ ...CFG, ...cfg }, {
     now: Date.now,
     sessions: () => sessions.filter((s) => !s.closed),
@@ -51,7 +51,7 @@ function setup(cfg: Partial<BackpressureConfig> = {}) {
       if (reason === 'hard') s.terminate();
       else s.close(4009, 'slow');
     },
-    hooks: { onPaused: () => counts.paused++, onOverflow: () => counts.overflow++ },
+    hooks: { onPaused: () => counts.paused++ },
   });
   index.backpressure = bp;
   const open = (tenant = 'acme') => {
@@ -150,7 +150,7 @@ describe('backpressure', () => {
     expect(slow.map((x) => x.reason)).toEqual(['hard', 'hard']);
   });
 
-  it('pending overflow -> a fresh snapshot on resume instead of an update', () => {
+  it('pending overflow -> a server resync, then a fresh snapshot on resume instead of an update', () => {
     const { store, index, bp, counts, open } = setup({ pendingMaxCells: 5 });
     const c = open();
     index.subscribe(c.s, sub('s'));
@@ -165,9 +165,8 @@ describe('backpressure', () => {
     c.st.buffered = 0;
     bp.check();
     const after = c.out.slice(1);
-    expect(after.map((f) => f.type)).toEqual(['snapshot']);
-    expect(after[0].data).toHaveLength(11);
-    expect(after[0].seq).toBe(2);
+    expect(after.map((f) => [f.type, f.seq, f.reason])).toEqual([['resync', 2, 'overflow'], ['snapshot', 3, 'overflow']]);
+    expect(after[1].data).toHaveLength(11);
   });
 
   it('a subscribe on a paused connection is answered after it resumes', () => {

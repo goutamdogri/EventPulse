@@ -6,9 +6,9 @@ receives snapshots and throttled updates over WebSocket or Server-Sent Events. T
 Each section is filled by the build step that implements it ([plan](plans/stage-9-server-build-plan.md)); the
 close-out step checks this document against the package.*
 
-Status: **step 2**. Endpoints, authentication, limits, close codes, and the data frames (`snapshot` then `update`,
-over WebSocket and SSE from one core), throttling and per-key conflation (§7), backpressure and the slow-client
-policy (§8). Sequencing / resume (5) comes next.
+Status: **step 5**. Endpoints, authentication, limits, close codes, and the data frames (`snapshot` then `update`,
+over WebSocket and SSE from one core), sequencing, resume and resync (§6), throttling and per-key conflation (§7),
+backpressure and the slow-client policy (§8). Data age and status (§9) come next.
 
 ## 1. Endpoints
 
@@ -61,7 +61,7 @@ browser / client                  query-api (:8050)                      gateway
   with `4010` (WS) or a final `close` event with `code: 4010` (SSE). A tenant-disabled event does not exist yet
   (Stage 6); when it does, its sessions close with `4003`.
 - **Maximum session age:** `GW_MAX_SESSION_AGE_MS` (1 h): `error reauth`, then close `4012`. Reconnect with a new
-  ticket (from step 5, the resume keeps the stream's position).
+  ticket; the resume (§6.3) keeps the stream's position.
 
 ### 3.2 Handshake checks
 
@@ -93,7 +93,7 @@ Caps 2 and 8 count connections being admitted too, so concurrent handshakes cann
 | Client frame size | 4096 bytes (`GW_MAX_CLIENT_FRAME_BYTES`) | close `1009` |
 | Client frame rate | 20/s, burst 40 (`GW_CLIENT_MSG_RATE`, `GW_CLIENT_MSG_BURST`) | `error limit` (frame dropped); 3 breaches in 10 s -> close `4008` |
 | Invalid frames | 5 per connection | close `4400` |
-| Resync requests | one per `GW_RESYNC_MIN_INTERVAL_MS` (2 s) | `error resync_limited` (step 5) |
+| Resync requests | one per `GW_RESYNC_MIN_INTERVAL_MS` (2 s) | `error resync_limited` (§6) |
 | Session age | 1 h (`GW_MAX_SESSION_AGE_MS`) | `error reauth`, close `4012` |
 | Liveness | WS ping every `GW_HEARTBEAT_MS` (15 s); no pong for 2 heartbeats | connection terminated (no close frame) |
 
@@ -112,7 +112,7 @@ Caps 2 and 8 count connections being admitted too, so concurrent handshakes cann
 JSON text frames, types in [`frames.ts`](../packages/realtime-protocol/src/frames.ts). Client frames are validated
 strictly by `parseClientFrame`: an unknown type or field, or a wrong value type, is `error bad_request`.
 
-*Still to come: step 5 `resync`, `resumed`; step 6 `status`, `idle`; step 7 the `alerts` channel and `top`; step 8
+*Still to come: step 6 `status`, `idle`; step 7 the `alerts` channel and `top`; step 8
 `goaway`; step 10 the `usage` channel.*
 
 ### 4.1 Server -> client
@@ -156,6 +156,19 @@ that keeps exactly the snapshot's cells, applies updates by key and deletes `rem
 `truncated: true`: the tenant has more event types in this window spec than the gateway keeps
 (`GW_MAX_TYPES_PER_TENANT`, 200); types beyond the cap are not tracked.
 
+A snapshot that is not the subscription's first carries `"reason"`: `client` (asked with `resync`), `overflow` (too
+much changed while the client was not reading, §8). A snapshot answering a `subscribe` with `resume` that could not
+be honored carries `"resumed": false` and the reason (`other_instance`, `expired`, `gap_too_old`, `tenant_mismatch`,
+`spec_changed`, `overflow`), §6.
+
+**`resync`** `{ "type": "resync", "sub": "s1", "seq": 12, "reason": "overflow" }`: the server can no longer guarantee
+that the client's state is a correct base; a `snapshot` (next seq) follows. The client drops nothing yet and shows the
+series as resyncing until the snapshot arrives.
+
+**`resumed`** `{ "type": "resumed", "sub": "s1", "from": 41 }`: a `subscribe` with `resume` was honored. No seq of its
+own: the frames after it continue the subscription from `from + 1` (first the frames the client missed, as first
+sent, then one `update` with what changed since). No snapshot.
+
 **`pong`** `{ "type": "pong", "ts": <echoed client ts>, "server_time": <ms> }`.
 
 **`error`** `{ "type": "error", "code": "bad_request | forbidden | limit | slow | reauth | resync_limited | internal",
@@ -182,8 +195,13 @@ server ends the stream (EventSource has no close code).
 | `window` | one of the gateway's window specs (`GW_WINDOWS`: `1m`, `5m_s1m`, `1h`) |
 | `types` | 1-50 distinct event types, each 1-100 characters (`"*"` in step 7) |
 | `max_hz` | optional, > 0: the most update frames per second this subscription wants. Clamped to `[0.2, hello.max_hz]`; the result is `rate_hz` in the snapshot (§7) |
+| `resume` | optional, after a reconnect: `{ "session": hello.session, "boot": hello.boot, "seq": <last seq applied> }` of the **previous** connection (§6) |
 
-The answer is the subscription's `snapshot` (or an `error` naming the subscription).
+The answer is the subscription's `snapshot`, `resumed` (or an `error` naming the subscription).
+
+**`resync`** `{ "type": "resync", "sub": "s1" }`: the client saw a gap; the answer is a `snapshot` with the next seq
+and `"reason": "client"`. At most one per subscription per `GW_RESYNC_MIN_INTERVAL_MS` (2 s): sooner is
+`error resync_limited` (ask again after the interval while the gap is open).
 
 **`unsubscribe`** `{ "type": "unsubscribe", "id": "s1" }` (unknown id: `bad_request`).
 
@@ -207,7 +225,7 @@ The answer is the subscription's `snapshot` (or an `error` naming the subscripti
 `GET /v1/realtime/sse?ticket=<ticket>&subs=<URL-encoded JSON array of subscribe specs without "type">`. SSE is
 one-way, so the subscriptions are fixed per connection (changing them = a new connection), validated exactly like
 `subscribe` frames, at most `max_subs` of them. Every server frame is one event: `event: <frame type>`, `data: <the
-same JSON as on WebSocket>`. Headers: `text/event-stream`, `Cache-Control: no-cache, no-transform`,
+same JSON as on WebSocket>`, `id: <boot>.<session>.<seq of each subscription, in subs order>` (§6.4). Headers: `text/event-stream`, `Cache-Control: no-cache, no-transform`,
 `X-Accel-Buffering: no`; first line `retry: 3000`; a comment `: hb <time>` every heartbeat.
 
 ## 5. Close codes and error codes
@@ -221,7 +239,7 @@ the last event, `close` `{ code, reason }`, before the stream ends.
 | 1001 | going away | the server is draining (after `goaway`) | reconnect after `reconnect_after_ms` |
 | 1009 | too big | a client frame exceeded `MAX_CLIENT_FRAME_BYTES` (4096) | fix the client; backoff, then reconnect |
 | 1012 | service restart | drain on SIGTERM | reconnect with backoff and jitter |
-| 4001 | unauthorized | session no longer valid (step 5: SSE session cookie). A bad ticket is refused before the upgrade with HTTP 401 | new ticket, then reconnect |
+| 4001 | unauthorized | session no longer valid. A bad ticket is refused before the upgrade with HTTP 401 | new ticket, then reconnect |
 | 4003 | forbidden | authenticated but not allowed (tenant disabled) | stop, show "no access" |
 | 4008 | policy | a limit or policy was broken (frame rate, abuse) | backoff, then reconnect |
 | 4009 | slow | the client did not read fast enough for too long (§8) | backoff, then reconnect, no faster |
@@ -235,7 +253,124 @@ The client action per close code is one function, `closeAction(code)`, in the pa
 
 ## 6. Sequencing, resume and resync
 
-*(step 5)*
+Code: [`sequence.ts`](../packages/realtime-protocol/src/sequence.ts) (client side, shared with the dashboard),
+[`subscriptions.ts`](../services/realtime-gateway/src/core/subscriptions.ts) and
+[`resume.ts`](../services/realtime-gateway/src/core/resume.ts) (gateway).
+
+### 6.1 Sequence numbers
+
+Per subscription, `seq` starts at 1 with the snapshot and increases by exactly 1 per frame of the subscription:
+`snapshot`, `update`, `resync` alike. `resumed`, `error`, `pong` carry none. A client keeps the last seq it applied
+per subscription, and uses `SeqTracker` from the package for the rule:
+
+| Frame | Action |
+| --- | --- |
+| `snapshot` | always a new base: replace the subscription's cells, `last = seq` |
+| `resync` | `last = seq`, resyncing until the snapshot that follows |
+| `update`, `seq = last + 1` | apply |
+| `update`, `seq <= last` | duplicate (a replay overlapping what was applied): ignore |
+| `update`, `seq > last + 1` | **gap**: do not apply; send `resync`; show the series as resyncing |
+| `update` while resyncing | ignore: it has no base |
+
+Over a single healthy connection there are no gaps (TCP is ordered and lossless); a gap means a bug or a lossy
+middlebox, and the resync repairs it.
+
+```
+client                              gateway
+  |  subscribe s1                     |
+  |<------------- snapshot seq 1 -----|
+  |<------------- update   seq 2 -----|
+  |        x---- update   seq 3 -----|   (lost)
+  |<------------- update   seq 4 -----|   gap: 4 > 2 + 1, not applied
+  |  resync s1 ---------------------->|
+  |<------------- update   seq 5 -----|   ignored (resyncing)
+  |<-- snapshot seq 6 reason client --|   new base
+  |<------------- update   seq 7 -----|
+```
+
+### 6.2 Resync
+
+- **Client:** `resync {sub}` (above), rate limited per subscription.
+- **Server:** `resync {sub, seq, reason}` immediately followed by a `snapshot` (`reason` the same) when the server
+  cannot guarantee the client's state: today `overflow` (more than `GW_PENDING_MAX_CELLS` cells changed while the
+  connection was paused, §8). Counted in `ep_gw_resyncs_total{reason}` (client resyncs too).
+
+### 6.3 Resume after a reconnect
+
+When a connection ends (network loss, a 4009, a 4012 reauth, a normal close), its subscriptions are kept
+**detached** for `GW_RESUME_TTL_MS` (30 s): still in their groups, updates merged latest per key into a pending map,
+and the last `GW_RESUME_FRAMES` (64) frames of each subscription kept as sent (also bounded to `GW_RESUME_RING_BYTES`
+per subscription). Not kept after a revocation (4010), an unauthorized (4001), policy (4008) or protocol (4400) close,
+nor while the gateway drains.
+
+The client reconnects with a **new ticket** and sends every `subscribe` again, with `resume` =
+`{ session, boot }` of the previous `hello` and the last seq it applied. The decision, per subscription:
+
+| Condition | Answer |
+| --- | --- |
+| `boot` is not this process's | `snapshot` `resumed:false, reason:"other_instance"` |
+| session not held (never, TTL over, or evicted for memory) | `snapshot` ... `"expired"` |
+| session held, but of another tenant than the new ticket's | `snapshot` ... `"tenant_mismatch"` (the held session is left alone) |
+| no subscription with that id, or another window / metric / types | `snapshot` ... `"spec_changed"` |
+| more than `GW_PENDING_MAX_CELLS` changed while detached | `snapshot` ... `"overflow"` |
+| `seq` older than the kept frames, or newer than the last sent | `snapshot` ... `"gap_too_old"` |
+| otherwise | `resumed {from: seq}`, the kept frames with seq > `seq` exactly as first sent, then one `update` with what changed while detached |
+
+A failed resume costs only a snapshot, with the seq starting again at 1. The tenant always comes from the new ticket:
+a session id seen by someone else never gives access across tenants.
+
+```
+client                                gateway (boot B)
+  |<-- hello session S, boot B --------|
+  |<-- snapshot s1 seq 1 ... update 40 |
+  |      x  (network lost; client applied up to 40, the gateway sent 41, 42)
+  |                                    |   S detached: frames 41, 42 kept, later changes pending
+  |  new ticket, connect ------------->|
+  |<-- hello session S2, boot B -------|
+  |  subscribe s1 resume {S, B, 40} -->|
+  |<-- resumed s1 from 40 -------------|
+  |<-- update seq 41, update seq 42 ---|   replay
+  |<-- update seq 43 ------------------|   what changed while away
+```
+
+Reconnecting to **another instance** (the boot differs): `snapshot resumed:false reason "other_instance"`, seq 1.
+Resumes are counted in `ep_gw_resumes_total{transport, result}` (`resumed` or the reason).
+
+Memory: all detached sessions together are bounded by `GW_RESUME_MAX_BYTES` (64 MB, kept frames plus pending); above
+it the oldest are dropped first (`ep_gw_resume_evictions_total{reason="bytes"}`, `reason="ttl"` for expiries;
+`ep_gw_detached_sessions`, `ep_gw_detached_bytes`). `GW_RESUME=off` keeps nothing.
+
+### 6.4 Resume over SSE
+
+SSE has `EventSource`'s own reconnect: same URL (with the ticket that was already used), cookies, and
+`Last-Event-ID`. So:
+
+- Every SSE response sets the cookie **`ep_rt`**: signed with the ticket keys, `{aud: "realtime-session", tid, kh,
+  jti: session, iat: time of the first ticket, exp}`, `HttpOnly; SameSite=Strict; Path=/v1/realtime`, `Secure` when
+  `GW_COOKIE_SECURE=1` (default in production). Sliding: re-issued on every connect, `exp` = now +
+  `GW_SSE_SESSION_TTL_S` (15 min), never past `GW_MAX_SESSION_AGE_MS` from the first ticket. The cookie needs the page
+  and the gateway on the same site (through the edge, or the Vite proxy in development).
+- Every event has `id: <boot>.<session>.<seq1>,<seq2>,...`: the seq of every subscription in `subs` order (a replayed
+  frame carries its own seq), so `Last-Event-ID` describes all of them.
+- On a request with a **valid cookie** the used ticket is ignored: the cookie authenticates (the tenant is the
+  cookie's), and `Last-Event-ID` is applied as `resume` to each subscription (§6.3 rules), when its session is the
+  cookie's own and it has one seq per subscription.
+- No cookie, or an expired one: **401** (the used ticket fails the single-use check). The client gets a new ticket
+  and opens a new `EventSource` with `&last_event_id=<the last id it saw>` in the URL, which resumes the same way.
+
+```
+browser (EventSource)                    gateway
+  |  GET sse?ticket=T&subs=... --------->|
+  |<-- 200, Set-Cookie ep_rt=... --------|
+  |<-- id: B.S.1,1  event: snapshot x2 --|
+  |<-- id: B.S.2,1  event: update -------|
+  |      x  (connection lost)            |   S detached
+  |  GET sse?ticket=T (used) ------------>|
+  |      Cookie: ep_rt   Last-Event-ID: B.S.2,1
+  |<-- 200, Set-Cookie (renewed) --------|
+  |<-- event: resumed (a), resumed (b) --|
+  |<-- id: B.S2.3,2  event: update ------|
+```
 
 ## 7. Throttling and conflation
 
@@ -285,7 +420,7 @@ What the client sees:
 - **A short stall** (a busy main thread, a slow network for a few seconds): nothing is lost. After it the client gets,
   per subscription, one `update` with the current value of every cell that changed while it was paused (`seq` goes
   on by one: no gap). If too much changed (more than `GW_PENDING_MAX_CELLS` cells, for example many windows rolled
-  over), it gets a fresh `snapshot` instead (step 5 calls this `resync`).
+  over), it gets a `resync` and a fresh `snapshot` with `reason: "overflow"` instead (§6.2).
 - **A subscribe while paused** is answered (`snapshot`) once the connection is below LOW again.
 - **A long stall**: `error` `{ "code": "slow" }`, then close **4009**. Reconnect with the normal backoff (§3.4), never
   faster: a client that cannot keep up and reconnects at once will be slow again. A tab in the background is the usual

@@ -1,22 +1,38 @@
-// Subscriptions, the subscription index and the snapshot (plan steps 2.4 and 3). Transport-neutral: WS and SSE
-// subscriptions go through the same functions, so both deliver the same frames.
+// Subscriptions, the subscription index and the frames of a subscription (plan steps 2.4, 3, 4, 5). Transport-neutral:
+// WS and SSE subscriptions go through the same functions, so both deliver the same frames.
 //
 //   subscribe    register + snapshot: every retained cell of every type in the filter, projected to the metric; then
-//                the subscription joins its group in the GroupScheduler (core/scheduler.ts), which sends the updates
+//                the subscription joins its group in the GroupScheduler (core/scheduler.ts), which sends the updates.
+//                With `resume`: the decision table in resumeOrSnapshot() (step 5.3)
 //   change       a CellChange from the store goes to the scheduler, which routes it to the groups of that
 //                (tenant, spec) whose filter has the type
-//   unsubscribe  / session end: out of the index and the scheduler
+//   unsubscribe  out of the index and the scheduler
+//   session end  detached (kept for resume, core/resume.ts) or dropped
 //
-// The tenant of a subscription is its session's (the ticket's). There is no other input to the routing key.
+// Sequencing (step 5.1): seq starts at 1 with the snapshot and grows by exactly 1 per frame of the subscription
+// (snapshot, update, resync). Every such frame is serialized once, sent, and kept in the subscription's ring of the
+// last GW_RESUME_FRAMES frames (bounded in bytes too), which a resume replays verbatim.
+//
+// The tenant of a subscription is its session's (the ticket's). There is no other input to the routing key, and a
+// detached subscription is only resumed by a session of the same tenant.
 
-import type { Metric, SubscribeFrame, WireCell } from '@eventpulse/realtime-protocol';
+import type { Metric, SnapshotReason, SubscribeFrame, WireCell } from '@eventpulse/realtime-protocol';
 import type { SeriesStore } from '../state/series-store.js';
 import type { Backpressure } from './backpressure.js';
+import type { ResumeConfig } from './resume.js';
+import { ResumeStore } from './resume.js';
 import { GroupScheduler, effectiveRate, toWire } from './scheduler.js';
 import type { SchedulerHooks } from './scheduler.js';
 import type { Session } from './session.js';
 
 export { toWire };
+
+export interface RingFrame {
+  seq: number;
+  type: string;
+  text: string;
+  bytes: number;
+}
 
 export interface Subscription {
   id: string;
@@ -27,13 +43,22 @@ export interface Subscription {
   types: Set<string>;
   /** Update frames per second at most (the client's max_hz clamped to the server's; 0 = every change). */
   rateHz: number;
-  /** Frames sent for this subscription (snapshot = 1). */
+  /** seq of the last frame sent for this subscription (snapshot = 1). */
   seq: number;
-  /** While the connection is paused (step 4): latest cell per key, and keys removed, since the last frame sent. */
+  /** While the connection is paused or detached (steps 4, 5): latest cell per key, and keys removed, since the last frame sent. */
   pending: Map<string, WireCell>;
   pendingRemove: Set<string>;
   /** The next frame must be a snapshot: subscribed while paused, or the pending map overflowed. */
   needsSnapshot: boolean;
+  /** Why the deferred snapshot (step 5): overflow -> a server resync frame first. */
+  snapshotReason?: SnapshotReason;
+  /** Last frames as sent, oldest first (resume replay). */
+  ring: RingFrame[];
+  ringBytes: number;
+  /** The connection ended and the subscription is kept for resume (core/resume.ts). */
+  detached: boolean;
+  /** Last client-requested resync (rate limit). */
+  lastResyncAt: number;
 }
 
 export interface ThrottleConfig {
@@ -50,58 +75,170 @@ export interface SnapshotStats {
   ms: number;
 }
 
+/** Outcome of a subscribe that asked to resume: `resumed`, or the reason a snapshot was sent instead. */
+export type ResumeResult = 'resumed' | 'other_instance' | 'expired' | 'gap_too_old' | 'tenant_mismatch' | 'spec_changed' | 'overflow';
+
+export interface IndexHooks {
+  onSnapshot?: (s: SnapshotStats) => void;
+  onUpdate?: (sub: Subscription, frameBytes: number) => void;
+  onResync?: (reason: SnapshotReason) => void;
+  onResume?: (result: ResumeResult, replayedFrames: number, transport: string) => void;
+  onPendingOverflow?: () => void;
+  onResumeEvicted?: (reason: 'ttl' | 'bytes') => void;
+}
+
+export interface IndexOptions {
+  /** This process's boot id (hello.boot): a resume naming another boot is another instance. */
+  boot?: string;
+  resume?: ResumeConfig;
+  /** Pending cells per subscription before a fresh snapshot replaces them (GW_PENDING_MAX_CELLS). */
+  pendingMaxCells?: number;
+  now?: () => number;
+}
+
+const RESUME_OFF: ResumeConfig = { enabled: false, ttlMs: 30_000, frames: 64, ringBytes: 262_144, maxBytes: 64 * 1024 * 1024 };
+
+/** Merges one update into a subscription's pending state (latest per key). Returns true when it overflowed. */
+export function mergePending(sub: Subscription, data: WireCell[], remove: string[], maxCells: number): boolean {
+  if (sub.needsSnapshot) return false; // a fresh snapshot replaces all of it
+  for (const k of remove) {
+    sub.pending.delete(k);
+    sub.pendingRemove.add(k);
+  }
+  for (const c of data) {
+    sub.pending.set(c.key, c);
+    sub.pendingRemove.delete(c.key);
+  }
+  if (sub.pending.size + sub.pendingRemove.size <= maxCells) return false;
+  sub.pending.clear();
+  sub.pendingRemove.clear();
+  sub.needsSnapshot = true;
+  sub.snapshotReason = 'overflow';
+  return true;
+}
+
 export class SubscriptionIndex {
-  /** tenant \0 spec -> subscriptions */
   private readonly bySession = new Map<Session, Map<string, Subscription>>();
   private count = 0;
   readonly scheduler: GroupScheduler;
   readonly rateHz: number;
+  readonly resumes: ResumeStore;
   /** Set by the gateway; null = always send (unit tests of the index alone). */
   backpressure: Backpressure | null = null;
+  private readonly boot: string;
+  private readonly pendingMaxCells: number;
+  private readonly now: () => number;
 
   /** throttle null = no throttle (every change sent at once), as GW_RATE_HZ=0. */
   constructor(
     private readonly store: SeriesStore,
     throttle: ThrottleConfig | null,
-    private readonly hooks: { onSnapshot?: (s: SnapshotStats) => void; onUpdate?: (sub: Subscription, frameBytes: number) => void } = {},
+    private readonly hooks: IndexHooks = {},
+    o: IndexOptions = {},
   ) {
     this.rateHz = throttle?.rateHz ?? 0;
+    this.boot = o.boot ?? 'boot';
+    this.pendingMaxCells = o.pendingMaxCells ?? 10_000;
+    this.now = o.now ?? throttle?.now ?? Date.now;
     this.scheduler = new GroupScheduler((sub, data, remove) => this.sendUpdate(sub, data, remove), {
       tickMs: throttle?.tickMs ?? 25,
       now: throttle?.now,
       random: throttle?.random,
       hooks: throttle?.hooks,
     });
+    this.resumes = new ResumeStore(o.resume ?? RESUME_OFF, (sub) => this.scheduler.forget(sub), this.now, { onEvicted: (r) => hooks.onResumeEvicted?.(r) });
     store.onChange((c) => this.scheduler.changed(c));
   }
 
   start(): void {
     if (this.rateHz > 0) this.scheduler.start();
+    this.resumes.start();
   }
 
   stop(): void {
     this.scheduler.stop();
+    this.resumes.stop();
   }
 
+  /** Attached subscriptions. */
   get size(): number {
     return this.count;
   }
 
-  /** Registers the subscription and sends its snapshot. The caller validated limits and the id. */
+  /** Registers the subscription and sends its snapshot, or resumes it. The caller validated limits and the id. */
   subscribe(session: Session, f: SubscribeFrame): Subscription {
+    if (f.resume) {
+      const r = this.tryResume(session, f);
+      if (typeof r !== 'string') return r;
+      this.hooks.onResume?.(r, 0, session.kind);
+      return this.fresh(session, f, { reason: r, resumed: false });
+    }
+    return this.fresh(session, f);
+  }
+
+  private fresh(session: Session, f: SubscribeFrame, snap?: { reason: SnapshotReason; resumed?: false }): Subscription {
     const rateHz = effectiveRate(this.rateHz, f.max_hz);
-    const sub: Subscription = { id: f.id, session, channel: 'aggregates', spec: f.window, metric: f.metric, types: new Set(f.types), rateHz, seq: 0, pending: new Map(), pendingRemove: new Set(), needsSnapshot: false };
+    const sub: Subscription = {
+      id: f.id, session, channel: 'aggregates', spec: f.window, metric: f.metric, types: new Set(f.types), rateHz, seq: 0,
+      pending: new Map(), pendingRemove: new Set(), needsSnapshot: false, ring: [], ringBytes: 0, detached: false, lastResyncAt: 0,
+    };
+    this.attach(session, sub);
+    // Snapshot first, then join the group: nothing can be sent between the two (same tick of the event loop). On a
+    // paused connection the snapshot waits for the resume (it would only add to a buffer that is already too big).
+    const a = this.backpressure?.admit(session) ?? 'send';
+    if (a === 'send') this.sendSnapshot(sub, snap);
+    else sub.needsSnapshot = true;
+    this.scheduler.add(sub, rateHz);
+    return sub;
+  }
+
+  private attach(session: Session, sub: Subscription): void {
     let mine = this.bySession.get(session);
     if (!mine) this.bySession.set(session, (mine = new Map()));
     mine.set(sub.id, sub);
     this.count++;
-    // Snapshot first, then join the group: nothing can be sent between the two (same tick of the event loop). On a
-    // paused connection the snapshot waits for the resume (it would only add to a buffer that is already too big).
-    const a = this.backpressure?.admit(session) ?? 'send';
-    if (a === 'send') this.sendSnapshot(sub);
-    else sub.needsSnapshot = true;
-    this.scheduler.add(sub, rateHz);
-    return sub;
+  }
+
+  /**
+   * The resume decision table (step 5.3). Returns the resumed subscription, or why not:
+   *   boot differs                       other_instance
+   *   no such detached session (or TTL)  expired
+   *   session of another tenant          tenant_mismatch (the detached session is left alone)
+   *   no subscription with this id, or another window / metric / types   spec_changed
+   *   overflowed while detached          overflow
+   *   seq not in the ring, nor the last sent                           gap_too_old
+   */
+  private tryResume(session: Session, f: SubscribeFrame): Subscription | Exclude<ResumeResult, 'resumed'> {
+    const r = f.resume!;
+    if (r.boot !== this.boot) return 'other_instance';
+    const d = this.resumes.get(r.session);
+    if (!d) return 'expired';
+    if (d.tenant !== session.tenant) return 'tenant_mismatch';
+    const old = d.subs.get(f.id);
+    if (!old || old.spec !== f.window || old.metric !== f.metric || !sameTypes(old.types, f.types)) {
+      if (old) this.scheduler.forget(this.resumes.take(d, f.id)!);
+      return 'spec_changed';
+    }
+    const reason: Exclude<ResumeResult, 'resumed'> | null = old.needsSnapshot ? 'overflow' : r.seq === old.seq ? null : r.seq > old.seq || !old.ring.some((x) => x.seq === r.seq + 1) ? 'gap_too_old' : null;
+    this.resumes.take(d, f.id);
+    if (reason) {
+      this.scheduler.forget(old);
+      return reason;
+    }
+    // Honored: the same subscription object moves to the new connection (seq, ring, group membership and pending go
+    // with it). `resumed`, then the missed frames verbatim, then what changed while detached as one update.
+    old.session = session;
+    this.attach(session, old);
+    session.send({ type: 'resumed', sub: old.id, from: r.seq });
+    let replayed = 0;
+    for (const x of old.ring) {
+      if (x.seq <= r.seq) continue;
+      session.sendText(x.text, x.type, { sub: old.id, seq: x.seq });
+      replayed++;
+    }
+    this.hooks.onResume?.('resumed', replayed, session.kind);
+    this.flushPending(old);
+    return old;
   }
 
   unsubscribe(session: Session, id: string): boolean {
@@ -112,11 +249,14 @@ export class SubscriptionIndex {
     return true;
   }
 
-  removeSession(session: Session): void {
+  /** The connection ended. detach: keep its subscriptions for resume (core/resume.ts); otherwise drop them. */
+  removeSession(session: Session, detach = false): void {
     const mine = this.bySession.get(session);
     if (!mine) return;
-    for (const sub of mine.values()) this.drop(sub);
     this.bySession.delete(session);
+    this.count -= mine.size;
+    if (detach) this.resumes.detach(session.id, session.tenant, mine);
+    else for (const sub of mine.values()) this.scheduler.forget(sub);
   }
 
   private drop(sub: Subscription): void {
@@ -124,45 +264,96 @@ export class SubscriptionIndex {
     this.scheduler.forget(sub);
   }
 
-  private sendSnapshot(sub: Subscription): void {
-    const t0 = performance.now();
-    const data: WireCell[] = [];
-    for (const type of [...sub.types].sort()) for (const c of this.store.cellsOf(sub.session.tenant, sub.spec, type)) data.push(toWire(c, sub.metric));
-    sub.seq++;
-    sub.session.send({ type: 'snapshot', sub: sub.id, seq: sub.seq, window: sub.spec, metric: sub.metric, rate_hz: sub.rateHz, data, truncated: this.store.truncated(sub.session.tenant, sub.spec) });
-    this.hooks.onSnapshot?.({ cells: data.length, ms: performance.now() - t0 });
-  }
-
-  /** All subscriptions of a session (backpressure). */
+  /** All subscriptions of a session (backpressure, SSE event ids). */
   subsOf(session: Session): Iterable<Subscription> {
     return this.bySession.get(session)?.values() ?? [];
   }
 
-  /** The connection is below LOW again: one frame per subscription with what it missed (or its deferred snapshot). */
+  sub(session: Session, id: string): Subscription | undefined {
+    return this.bySession.get(session)?.get(id);
+  }
+
+  /**
+   * A client `resync` (step 5.2): a fresh snapshot with the next seq, reason "client". 'limited' when the last one was
+   * less than `minIntervalMs` ago (the caller answers `error resync_limited`).
+   */
+  clientResync(session: Session, id: string, minIntervalMs: number): 'ok' | 'limited' | 'unknown' {
+    const sub = this.sub(session, id);
+    if (!sub) return 'unknown';
+    const now = this.now();
+    if (now - sub.lastResyncAt < minIntervalMs) return 'limited';
+    sub.lastResyncAt = now;
+    sub.pending.clear();
+    sub.pendingRemove.clear();
+    this.hooks.onResync?.('client');
+    const a = this.backpressure?.admit(session) ?? 'send';
+    if (a === 'gone') return 'ok';
+    if (a === 'queue') {
+      sub.needsSnapshot = true;
+      sub.snapshotReason = 'client';
+      return 'ok';
+    }
+    sub.needsSnapshot = false;
+    this.sendSnapshot(sub, { reason: 'client' });
+    return 'ok';
+  }
+
+  /** The connection is below LOW again (step 4): one frame per subscription with what it missed. */
   resume(session: Session): void {
     for (const sub of this.subsOf(session)) {
       if (session.closed) return;
-      if (sub.needsSnapshot) {
-        sub.needsSnapshot = false;
-        sub.pending.clear();
-        sub.pendingRemove.clear();
-        this.sendSnapshot(sub);
-      } else if (sub.pending.size || sub.pendingRemove.size) {
-        const data = [...sub.pending.values()];
-        const remove = [...sub.pendingRemove];
-        sub.pending.clear();
-        sub.pendingRemove.clear();
-        this.writeUpdate(sub, data, remove);
-      }
+      this.flushPending(sub);
     }
   }
 
-  /** An update from the scheduler: sent now, or merged into the pending state of a paused connection. */
+  /** Pending state as one update, or the deferred snapshot (after a server `resync` when it overflowed). */
+  private flushPending(sub: Subscription): void {
+    if (sub.needsSnapshot) {
+      const reason = sub.snapshotReason;
+      sub.needsSnapshot = false;
+      sub.snapshotReason = undefined;
+      sub.pending.clear();
+      sub.pendingRemove.clear();
+      if (sub.seq > 0 && reason === 'overflow') this.sendResync(sub, 'overflow');
+      this.sendSnapshot(sub, reason && sub.seq > 0 ? { reason } : undefined);
+    } else if (sub.pending.size || sub.pendingRemove.size) {
+      const data = [...sub.pending.values()];
+      const remove = [...sub.pendingRemove];
+      sub.pending.clear();
+      sub.pendingRemove.clear();
+      this.writeUpdate(sub, data, remove);
+    }
+  }
+
+  /** An update from the scheduler: sent now, or merged into the pending state of a paused or detached subscription. */
   sendUpdate(sub: Subscription, data: WireCell[], remove: string[]): void {
+    if (sub.detached) return this.queue(sub, data, remove);
     const a = this.backpressure?.admit(sub.session) ?? 'send';
     if (a === 'gone') return;
-    if (a === 'queue') return this.backpressure!.queue(sub, data, remove);
+    if (a === 'queue') return this.queue(sub, data, remove);
     this.writeUpdate(sub, data, remove);
+  }
+
+  queue(sub: Subscription, data: WireCell[], remove: string[]): void {
+    if (mergePending(sub, data, remove, this.pendingMaxCells)) this.hooks.onPendingOverflow?.();
+  }
+
+  private sendSnapshot(sub: Subscription, extra?: { reason?: SnapshotReason; resumed?: false }): void {
+    const t0 = performance.now();
+    const data: WireCell[] = [];
+    for (const type of [...sub.types].sort()) for (const c of this.store.cellsOf(sub.session.tenant, sub.spec, type)) data.push(toWire(c, sub.metric));
+    sub.seq++;
+    const frame: Record<string, unknown> = { type: 'snapshot', sub: sub.id, seq: sub.seq, window: sub.spec, metric: sub.metric, rate_hz: sub.rateHz, data, truncated: this.store.truncated(sub.session.tenant, sub.spec) };
+    if (extra?.reason) frame.reason = extra.reason;
+    if (extra?.resumed === false) frame.resumed = false;
+    this.emit(sub, 'snapshot', frame);
+    this.hooks.onSnapshot?.({ cells: data.length, ms: performance.now() - t0 });
+  }
+
+  private sendResync(sub: Subscription, reason: SnapshotReason): void {
+    sub.seq++;
+    this.emit(sub, 'resync', { type: 'resync', sub: sub.id, seq: sub.seq, reason });
+    this.hooks.onResync?.(reason);
   }
 
   private writeUpdate(sub: Subscription, data: WireCell[], remove: string[]): void {
@@ -170,7 +361,25 @@ export class SubscriptionIndex {
     sub.seq++;
     const frame: Record<string, unknown> = { type: 'update', sub: sub.id, seq: sub.seq, data };
     if (remove.length) frame.remove = remove;
-    const bytes = sub.session.send(frame);
+    const bytes = this.emit(sub, 'update', frame);
     this.hooks.onUpdate?.(sub, bytes);
   }
+
+  /** Serialize once, send, keep in the ring (oldest dropped beyond GW_RESUME_FRAMES or the ring's byte cap). */
+  private emit(sub: Subscription, type: string, frame: Record<string, unknown>): number {
+    const text = JSON.stringify(frame);
+    const bytes = sub.session.sendText(text, type);
+    const cfg = this.resumes.cfg;
+    if (cfg.enabled) {
+      const n = Buffer.byteLength(text);
+      sub.ring.push({ seq: sub.seq, type, text, bytes: n });
+      sub.ringBytes += n;
+      while (sub.ring.length > cfg.frames || (sub.ringBytes > cfg.ringBytes && sub.ring.length > 1)) sub.ringBytes -= sub.ring.shift()!.bytes;
+    }
+    return bytes;
+  }
+}
+
+function sameTypes(a: Set<string>, b: string[]): boolean {
+  return a.size === b.length && b.every((t) => a.has(t));
 }

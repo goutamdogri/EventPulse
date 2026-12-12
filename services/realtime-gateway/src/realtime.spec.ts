@@ -439,3 +439,155 @@ describe('data path in-process (step 2)', () => {
     await g2.stop('test');
   });
 });
+
+describe('resume and resync in-process (step 5)', () => {
+  let gw: Gateway;
+  let port: number;
+  beforeEach(async () => {
+    ({ gw } = testGateway({ GW_RATE_HZ: '0', GW_RESYNC_MIN_INTERVAL_MS: '1000' }));
+    port = await gw.start();
+  });
+  afterEach(async () => {
+    await gw.stop('test');
+  });
+
+  const M = 60_000;
+  const T0 = 1_800_000_000_000 - (1_800_000_000_000 % M);
+  const agg = (o: Record<string, unknown>) => ({
+    tenant_id: 'acme', type: 'order.created', window: '1m', window_start: T0, window_end: T0 + M, src_partition: 0, cnt: 1, value_cnt: 0, sum_value: 0,
+    min_value: null, max_value: null, version: 2, is_final: false, watermark_ms: null, emitted_at: T0, ...o,
+  });
+
+  /** A raw SSE request: events with their ids, the response headers, and a way to cut the connection. */
+  function sse(path: string, headers: Record<string, string> = {}) {
+    const events: { id?: string; event: string; data: any }[] = [];
+    let status = 0;
+    let resHeaders: Record<string, any> = {};
+    const req = request({ host: '127.0.0.1', port, path, headers }, (res) => {
+      status = res.statusCode!;
+      resHeaders = res.headers;
+      let buf = '';
+      res.on('data', (ch) => {
+        buf += ch;
+        let i;
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const block = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          const ev = /^event: (.+)$/m.exec(block)?.[1];
+          const data = /^data: (.+)$/m.exec(block)?.[1];
+          const id = /^id: (.+)$/m.exec(block)?.[1];
+          if (ev && data) events.push({ id, event: ev, data: JSON.parse(data) });
+        }
+      });
+    });
+    req.on('error', () => undefined);
+    req.end();
+    const until = async (pred: () => boolean, ms = 2000) => {
+      const t0 = Date.now();
+      while (!pred()) {
+        if (Date.now() - t0 > ms) throw new Error('timeout');
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    };
+    return { events, get status() { return status; }, get headers() { return resHeaders; }, until, cut: () => req.destroy() };
+  }
+
+  it('WS: drop and reconnect with resume -> resumed, the missed frames, no snapshot, nothing lost or doubled', async () => {
+    const c = await open(port);
+    c.send(sub('s1'));
+    await c.next((f) => f.type === 'snapshot');
+    const hello = { session: '', boot: gw.boot };
+    gw.store.apply(agg({ cnt: 1 }) as any);
+    const first = await c.next((f) => f.type === 'update'); // seq 2, the client applied it
+    // The session id is in the first client's hello; it was consumed by open(): read it from the registry instead.
+    hello.session = [...(gw as any).sessions.all()][0].id;
+    c.ws.terminate();
+    await c.closed;
+    // Until the server has seen the close too (until then, frames still go to the dead socket and are replayed
+    // from the ring on resume, which the unit tests cover).
+    while (gw.index.resumes.size === 0) await new Promise((r) => setTimeout(r, 5));
+    gw.store.apply(agg({ cnt: 2, version: 4 }) as any);
+    gw.store.apply(agg({ cnt: 3, version: 6 }) as any);
+    const n = await open(port);
+    n.send(sub('s1', { resume: { ...hello, seq: first.seq } }));
+    expect(await n.next((f) => f.type === 'resumed')).toEqual({ type: 'resumed', sub: 's1', from: 2 });
+    const u = await n.next((f) => f.type === 'update');
+    expect(u).toMatchObject({ seq: 3, data: [{ v: 3 }] }); // what changed while away, as one update (pending)
+    await pingPong(n, 1);
+    expect(n.frames.filter((f) => f.type === 'snapshot')).toEqual([]);
+    expect(await metric(port, /^ep_gw_resumes_total\{transport="ws",result="resumed"\}/)).toBe(1);
+  });
+
+  it('WS: resume of another tenant session -> snapshot tenant_mismatch', async () => {
+    const c = await open(port);
+    c.send(sub('s1'));
+    await c.next((f) => f.type === 'snapshot');
+    const session = [...(gw as any).sessions.all()][0].id;
+    c.ws.terminate();
+    await c.closed;
+    const thief = await open(port, 'globex');
+    thief.send(sub('s1', { resume: { session, boot: gw.boot, seq: 1 } }));
+    expect(await thief.next((f) => f.type === 'snapshot')).toMatchObject({ seq: 1, resumed: false, reason: 'tenant_mismatch', data: [] });
+  });
+
+  it('client resync -> snapshot reason client; a second within the interval -> error resync_limited', async () => {
+    const c = await open(port);
+    c.send(sub('s1'));
+    await c.next((f) => f.type === 'snapshot');
+    c.send({ type: 'resync', sub: 's1' });
+    expect(await c.next((f) => f.type === 'snapshot')).toMatchObject({ seq: 2, reason: 'client' });
+    c.send({ type: 'resync', sub: 's1' });
+    expect(await c.next((f) => f.type === 'error')).toMatchObject({ code: 'resync_limited', sub: 's1' });
+  });
+
+  it('SSE: event ids carry the seq vector; reconnect with the cookie + Last-Event-ID resumes; without the cookie -> 401', async () => {
+    const subs = encodeURIComponent(JSON.stringify([{ id: 'a', metric: 'count', window: '1m', types: ['order.created'] }, { id: 'b', metric: 'sum', window: '1m', types: ['order.created'] }]));
+    const path = `/v1/realtime/sse?ticket=${encodeURIComponent(ticketFor())}&subs=${subs}`;
+    const one = sse(path);
+    await one.until(() => one.events.filter((e) => e.event === 'snapshot').length === 2);
+    const cookie = String(one.headers['set-cookie']).split(';')[0];
+    expect(String(one.headers['set-cookie'])).toMatch(/^ep_rt=rt1\.[^;]+; Path=\/v1\/realtime; HttpOnly; SameSite=Strict; Max-Age=\d+$/);
+    gw.store.apply(agg({ cnt: 4 }) as any);
+    await one.until(() => one.events.filter((e) => e.event === 'update').length === 2);
+    const last = one.events.at(-1)!;
+    const session = one.events[0].data.session;
+    expect(last.id).toBe(`${gw.boot}.${session}.2,2`);
+    one.cut();
+    await new Promise((r) => setTimeout(r, 50));
+    gw.store.apply(agg({ cnt: 5, version: 4 }) as any);
+    // EventSource: same URL (used ticket) + cookie + Last-Event-ID.
+    const two = sse(path, { cookie, 'last-event-id': last.id! });
+    await two.until(() => two.events.filter((e) => e.event === 'update').length === 2);
+    expect(two.status).toBe(200);
+    expect(two.events.map((e) => e.event)).toEqual(['hello', 'resumed', 'update', 'resumed', 'update']);
+    expect(two.events.filter((e) => e.event === 'update').map((e) => [e.data.sub, e.data.seq])).toEqual([['a', 3], ['b', 3]]);
+    expect(two.events.at(-1)!.id).toBe(`${gw.boot}.${two.events[0].data.session}.3,3`);
+    two.cut();
+    // Without the cookie the used ticket is refused.
+    const three = sse(path, { 'last-event-id': two.events.at(-1)!.id! });
+    await three.until(() => three.status !== 0);
+    expect(three.status).toBe(401);
+    // A new ticket + last_event_id in the query string also resumes (a new EventSource after a 401).
+    const four = sse(`/v1/realtime/sse?ticket=${encodeURIComponent(ticketFor())}&subs=${subs}&last_event_id=${encodeURIComponent(two.events.at(-1)!.id!)}`);
+    await four.until(() => four.events.filter((e) => e.event === 'resumed').length === 2);
+    expect(four.events.filter((e) => e.event === 'snapshot')).toEqual([]);
+    four.cut();
+  });
+
+  it('SSE: a cookie of another session cannot resume a Last-Event-ID session it does not own', async () => {
+    const subs = encodeURIComponent(JSON.stringify([{ id: 'a', metric: 'count', window: '1m', types: ['order.created'] }]));
+    const victim = sse(`/v1/realtime/sse?ticket=${encodeURIComponent(ticketFor())}&subs=${subs}`);
+    await victim.until(() => victim.events.some((e) => e.event === 'snapshot'));
+    const victimId = victim.events.at(-1)!.id!;
+    victim.cut();
+    const other = sse(`/v1/realtime/sse?ticket=${encodeURIComponent(ticketFor())}&subs=${subs}`);
+    await other.until(() => other.events.some((e) => e.event === 'snapshot'));
+    const cookie = String(other.headers['set-cookie']).split(';')[0];
+    other.cut();
+    const mix = sse(`/v1/realtime/sse?ticket=used&subs=${subs}`, { cookie, 'last-event-id': victimId });
+    await mix.until(() => mix.events.some((e) => e.event === 'snapshot'));
+    expect(mix.events.map((e) => e.event)).toEqual(['hello', 'snapshot']); // a plain snapshot: no resume was attempted
+    expect(mix.events[1].data.resumed).toBeUndefined();
+    mix.cut();
+  });
+});

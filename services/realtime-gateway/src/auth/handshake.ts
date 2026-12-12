@@ -49,6 +49,8 @@ export interface HandshakeInput {
   origin: string | undefined;
   ip: string;
   ticket: string | null;
+  /** Claims of a verified SSE session cookie (aud realtime-session, step 5.4): used instead of the ticket. */
+  session?: TicketClaims;
 }
 
 export type Admission =
@@ -105,7 +107,9 @@ export class Handshake {
     if (!this.originAllowed(i.origin)) return no('origin');
     const ip = this.ipBuckets.take(i.ip);
     if (!ip.ok) return no('rate_ip', ip.retryAfterMs);
-    const v = verifyTicket(this.cfg.tickets.keys, i.ticket, { now: Math.floor(this.now() / 1000), skewS: this.cfg.tickets.skewS });
+    // SSE reconnect (step 5.4): a valid session cookie stands in for the ticket. It was issued only after a ticket of
+    // this tenant passed every check, including single use, so the replay check is not repeated for it.
+    const v = i.session ? ({ ok: true, claims: i.session } as const) : verifyTicket(this.cfg.tickets.keys, i.ticket, { now: Math.floor(this.now() / 1000), skewS: this.cfg.tickets.skewS });
     if (!v.ok) return no(v.reason === 'expired' || v.reason === 'not_yet_valid' ? 'expired' : 'bad_ticket');
     const tenant = v.claims.tid;
     if (isReservedTenant(tenant)) return no('forbidden');
@@ -126,8 +130,8 @@ export class Handshake {
       else this.pendingByTenant.set(tenant, n);
     };
 
-    let replayChecked = false;
-    if (this.cfg.tickets.singleUse) {
+    let replayChecked = !!i.session;
+    if (this.cfg.tickets.singleUse && !i.session) {
       // Outlive the ticket (plus the skew) so it cannot be presented again while still valid.
       const ttlMs = (v.claims.exp - Math.floor(this.now() / 1000) + this.cfg.tickets.skewS + 1) * 1000;
       const c = await this.replay.claim(v.claims.jti, ttlMs);

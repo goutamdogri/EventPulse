@@ -10,3 +10,4 @@ export * from './codes.js';
 export * from './limits.js';
 export * from './paths.js';
 export * from './frames.js';
+export * from './sequence.js';

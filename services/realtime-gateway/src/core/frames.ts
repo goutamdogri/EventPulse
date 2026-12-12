@@ -59,6 +59,13 @@ export class FrameHandler {
         this.metrics.clientFrames.labels('subscribe', err ? (err === 'limit' ? 'limit' : 'bad_request') : 'ok').inc();
         return;
       }
+      case 'resync': {
+        const r = this.index.clientResync(s, f.sub, this.cfg.resyncMinIntervalMs);
+        this.metrics.clientFrames.labels('resync', r === 'ok' ? 'ok' : r === 'limited' ? 'limit' : 'bad_request').inc();
+        if (r === 'limited') return this.error(s, 'resync_limited', `at most one resync per ${this.cfg.resyncMinIntervalMs} ms per subscription`, f.sub);
+        if (r === 'unknown') return this.error(s, 'bad_request', 'no subscription with this id', f.sub);
+        return;
+      }
       case 'unsubscribe': {
         const sub = s.subs.get(f.id);
         if (!sub) {
@@ -103,6 +110,6 @@ export class FrameHandler {
 
 /** The frame's type for the metric label, from a small fixed set (never client text). */
 function frameType(raw: string): string {
-  const m = /"type"\s*:\s*"(subscribe|unsubscribe|ping)"/.exec(raw.slice(0, 200));
+  const m = /"type"\s*:\s*"(subscribe|unsubscribe|ping|resync)"/.exec(raw.slice(0, 200));
   return m ? m[1] : 'other';
 }

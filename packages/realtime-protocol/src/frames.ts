@@ -1,7 +1,7 @@
 // Frames (plan step 1.4). Client frames are validated strictly: unknown `type`, unknown fields or wrong types are
 // `bad_request`; ANY tenant-looking field is `forbidden` (the tenant comes only from the ticket, S9-F5). Server frames
-// are typed here so the gateway and the dashboard agree on their shape. Later steps add frames (resync / resumed in 5,
-// status / idle in 6, channels in 7 and 10, goaway in 8).
+// are typed here so the gateway and the dashboard agree on their shape. Later steps add frames (status / idle in 6,
+// channels in 7 and 10, goaway in 8).
 
 import type { ErrorCode } from './codes.js';
 import { MAX_TYPES_PER_SUB, SUB_ID_PATTERN } from './limits.js';
@@ -31,6 +31,21 @@ export interface SubscribeFrame {
   types: string[];
   /** At most the server's rate (clamped, step 3). */
   max_hz?: number;
+  /** Step 5: continue a subscription of an earlier connection instead of starting from a snapshot. */
+  resume?: ResumeRequest;
+}
+export interface ResumeRequest {
+  /** `hello.session` of the earlier connection. */
+  session: string;
+  /** `hello.boot` of the earlier connection: resume only works on the same gateway process. */
+  boot: string;
+  /** The last `seq` the client applied for this subscription. */
+  seq: number;
+}
+/** Ask for a fresh snapshot of one subscription (the client saw a gap in `seq`). */
+export interface ResyncRequestFrame {
+  type: 'resync';
+  sub: string;
 }
 export interface UnsubscribeFrame {
   type: 'unsubscribe';
@@ -41,7 +56,7 @@ export interface PingFrame {
   /** Client time, echoed back in pong (round trip). */
   ts?: number;
 }
-export type ClientFrame = SubscribeFrame | UnsubscribeFrame | PingFrame;
+export type ClientFrame = SubscribeFrame | UnsubscribeFrame | PingFrame | ResyncRequestFrame;
 
 // --- server -> client ---
 
@@ -95,6 +110,37 @@ export interface SnapshotFrame {
   data: WireCell[];
   /** The tenant has more types than the gateway keeps for this window spec (GW_MAX_TYPES_PER_TENANT). */
   truncated: boolean;
+  /** Why this snapshot (absent for the first one of a plain subscribe): see SnapshotReason. */
+  reason?: SnapshotReason;
+  /** Present (false) when the subscribe asked to resume and it could not be honored; `reason` says why. */
+  resumed?: false;
+}
+
+/**
+ * client: answer to a client `resync`. overflow: the server dropped what a paused or detached subscription missed.
+ * other_instance: resume asked of another gateway process (boot differs). expired: the earlier session is gone (TTL,
+ * memory cap). gap_too_old: the frames after the client's seq are no longer kept. tenant_mismatch: the earlier
+ * session belongs to another tenant. spec_changed: the subscribe differs from the earlier one (window, metric, types).
+ */
+export const SNAPSHOT_REASONS = ['client', 'overflow', 'other_instance', 'expired', 'gap_too_old', 'tenant_mismatch', 'spec_changed'] as const;
+export type SnapshotReason = (typeof SNAPSHOT_REASONS)[number];
+
+/** Server-initiated: the client's state is no longer a correct base. A snapshot with the next seq follows at once. */
+export interface ResyncFrame {
+  type: 'resync';
+  sub: string;
+  seq: number;
+  reason: SnapshotReason;
+}
+
+/**
+ * A resume was honored. Control frame without its own seq: the frames that follow are the ones the client missed,
+ * from seq `from + 1` on, exactly as they were first sent, then (if anything else changed meanwhile) one update.
+ */
+export interface ResumedFrame {
+  type: 'resumed';
+  sub: string;
+  from: number;
 }
 
 /** Changed cells since the previous frame of the subscription, and keys that fell out of retention. */
@@ -113,7 +159,7 @@ export interface CloseFrame {
   code: number;
   reason: string;
 }
-export type ServerFrame = HelloFrame | PongFrame | ErrorFrame | CloseFrame | SnapshotFrame | UpdateFrame;
+export type ServerFrame = HelloFrame | PongFrame | ErrorFrame | CloseFrame | SnapshotFrame | UpdateFrame | ResyncFrame | ResumedFrame;
 
 // --- validation ---
 
@@ -171,6 +217,13 @@ export function parseClientFrame(raw: string, opts: ParseOptions): ParseResult {
       if (!id) return bad('id must be 1-32 of A-Z a-z 0-9 _ -');
       return { ok: true, frame: { type: 'unsubscribe', id } };
     }
+    case 'resync': {
+      const extra = onlyFields(v, ['type', 'sub']);
+      const sub = typeof v.sub === 'string' && SUB_ID_PATTERN.test(v.sub) ? v.sub : undefined;
+      if (extra) return bad(`unknown field "${extra}"`, sub);
+      if (!sub) return bad('sub must be 1-32 of A-Z a-z 0-9 _ -');
+      return { ok: true, frame: { type: 'resync', sub } };
+    }
     case 'ping': {
       const extra = onlyFields(v, ['type', 'ts']);
       if (extra) return bad(`unknown field "${extra}"`);
@@ -184,7 +237,7 @@ export function parseClientFrame(raw: string, opts: ParseOptions): ParseResult {
 
 function parseSubscribe(v: Record<string, unknown>, opts: ParseOptions): ParseResult {
   const id = typeof v.id === 'string' && SUB_ID_PATTERN.test(v.id) ? v.id : undefined;
-  const extra = onlyFields(v, ['type', 'id', 'channel', 'metric', 'window', 'types', 'max_hz']);
+  const extra = onlyFields(v, ['type', 'id', 'channel', 'metric', 'window', 'types', 'max_hz', 'resume']);
   if (extra) return bad(`unknown field "${extra}"`, id);
   if (!id) return bad('id must be 1-32 of A-Z a-z 0-9 _ -');
   const channel = v.channel ?? 'aggregates';
@@ -201,5 +254,20 @@ function parseSubscribe(v: Record<string, unknown>, opts: ParseOptions): ParseRe
   if (v.max_hz !== undefined && !(typeof v.max_hz === 'number' && v.max_hz > 0 && Number.isFinite(v.max_hz))) return bad('max_hz must be a positive number', id);
   const frame: SubscribeFrame = { type: 'subscribe', id, channel: channel as Channel, metric: v.metric as Metric, window: v.window, types };
   if (v.max_hz !== undefined) frame.max_hz = v.max_hz as number;
+  if (v.resume !== undefined) {
+    const r = parseResume(v.resume);
+    if (!r) return bad('resume must be {"session": hello.session, "boot": hello.boot, "seq": last applied seq}', id);
+    frame.resume = r;
+  }
   return { ok: true, frame };
+}
+
+const TOKEN = /^[A-Za-z0-9_-]{1,64}$/;
+
+export function parseResume(v: unknown): ResumeRequest | null {
+  if (!isObj(v) || onlyFields(v, ['session', 'boot', 'seq'])) return null;
+  if (typeof v.session !== 'string' || !TOKEN.test(v.session)) return null;
+  if (typeof v.boot !== 'string' || !TOKEN.test(v.boot)) return null;
+  if (typeof v.seq !== 'number' || !Number.isSafeInteger(v.seq) || v.seq < 0) return null;
+  return { session: v.session, boot: v.boot, seq: v.seq };
 }

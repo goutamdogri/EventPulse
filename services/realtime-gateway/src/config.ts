@@ -34,6 +34,14 @@
 //   GW_SLOW_GRACE_MS         paused longer than this -> error slow + close 4009 (10000)
 //   GW_PENDING_MAX_CELLS     pending cells per subscription while paused; above it -> fresh snapshot on resume (10000)
 //   GW_TOTAL_BUFFER_MAX      bytes queued over all connections; above it the largest buffers are closed (268435456)
+//   GW_RESUME                on (default) | off: a closed connection's subscriptions are kept for resume
+//   GW_RESUME_TTL_MS         how long a closed connection's subscriptions are kept (30000)
+//   GW_RESUME_FRAMES         frames kept per subscription for replay (64)
+//   GW_RESUME_RING_BYTES     bytes kept per subscription for replay, whichever limit comes first (262144)
+//   GW_RESUME_MAX_BYTES      all detached sessions together; above it the oldest are dropped (67108864)
+//   GW_RESYNC_MIN_INTERVAL_MS  client resync requests per subscription at most every (2000): error resync_limited
+//   GW_SSE_SESSION_TTL_S     SSE session cookie (ep_rt) lifetime, sliding, never past GW_MAX_SESSION_AGE_MS (900)
+//   GW_COOKIE_SECURE         1: the cookie gets Secure (behind TLS). Default 1 with NODE_ENV=production, else 0
 //   GW_TICK_MS               scheduler tick (25): due groups are flushed on the next tick, so frames are up to one
 //                            tick late and spread over the period (1 to 1000)
 //   GW_HEARTBEAT_MS          WS ping / SSE comment interval; no pong for 2x -> the connection is dead (15000)
@@ -103,6 +111,9 @@ export interface GatewayConfig {
   source: { topic: string; horizonMs: number; batch: number; maxTypesPerTenant: number };
   rateHz: number;
   tickMs: number;
+  resume: { enabled: boolean; ttlMs: number; frames: number; ringBytes: number; maxBytes: number };
+  resyncMinIntervalMs: number;
+  sseSession: { ttlS: number; cookieSecure: boolean };
   backpressure: { enabled: boolean; highBytes: number; lowBytes: number; hardBytes: number; graceMs: number; pendingMaxCells: number; totalMaxBytes: number };
   heartbeatMs: number;
   maxSessionAgeMs: number;
@@ -173,6 +184,15 @@ export function loadConfig(env: Env = process.env): GatewayConfig {
   if (!(backpressure.lowBytes < backpressure.highBytes && backpressure.highBytes < backpressure.hardBytes)) {
     throw new Error(`need GW_BUFFER_LOW < GW_BUFFER_HIGH < GW_BUFFER_HARD, got ${backpressure.lowBytes} / ${backpressure.highBytes} / ${backpressure.hardBytes}`);
   }
+  const resume = {
+    enabled: envEnum(env, 'GW_RESUME', ['on', 'off'] as const, 'on') === 'on',
+    ttlMs: envInt(env, 'GW_RESUME_TTL_MS', 30_000, 1_000),
+    frames: envInt(env, 'GW_RESUME_FRAMES', 64, 1),
+    ringBytes: envInt(env, 'GW_RESUME_RING_BYTES', 262_144, 1_024),
+    maxBytes: envInt(env, 'GW_RESUME_MAX_BYTES', 67_108_864, 1_024),
+  };
+  const cookieSecure = envEnum(env, 'GW_COOKIE_SECURE', ['0', '1'] as const, production ? '1' : '0') === '1';
+  const sseSession = { ttlS: envInt(env, 'GW_SSE_SESSION_TTL_S', 900, 10), cookieSecure };
   const tickMs = envInt(env, 'GW_TICK_MS', 25, 1);
   if (tickMs > 1000) throw new Error(`GW_TICK_MS must be <= 1000, got ${tickMs}`);
 
@@ -195,6 +215,9 @@ export function loadConfig(env: Env = process.env): GatewayConfig {
     },
     rateHz,
     tickMs,
+    resume,
+    resyncMinIntervalMs: envInt(env, 'GW_RESYNC_MIN_INTERVAL_MS', 2_000, 0),
+    sseSession,
     backpressure,
     heartbeatMs: envInt(env, 'GW_HEARTBEAT_MS', DEFAULT_HEARTBEAT_MS, 100),
     maxSessionAgeMs: envInt(env, 'GW_MAX_SESSION_AGE_MS', 3_600_000, 1_000),

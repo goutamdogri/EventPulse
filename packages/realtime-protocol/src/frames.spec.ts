@@ -60,3 +60,23 @@ describe('parseClientFrame', () => {
     expect(p('"string"').ok).toBe(false);
   });
 });
+
+describe('step 5 frames', () => {
+  const opts = { windows: ['1m'] };
+  const sub = (o: Record<string, unknown>) => JSON.stringify({ type: 'subscribe', id: 's1', metric: 'count', window: '1m', types: ['a'], ...o });
+  it('subscribe with resume', () => {
+    expect(parseClientFrame(sub({ resume: { session: 'AbC_d-1234567890123456', boot: 'a1b2c3d4e5f6', seq: 7 } }), opts)).toEqual({
+      ok: true,
+      frame: { type: 'subscribe', id: 's1', channel: 'aggregates', metric: 'count', window: '1m', types: ['a'], resume: { session: 'AbC_d-1234567890123456', boot: 'a1b2c3d4e5f6', seq: 7 } },
+    });
+    for (const resume of [{}, { session: 'x', boot: 'y' }, { session: 'x', boot: 'y', seq: -1 }, { session: 'x', boot: 'y', seq: 1.5 }, { session: 'x y', boot: 'y', seq: 1 }, { session: 'x', boot: 'y', seq: 1, extra: 1 }, 'x']) {
+      expect(parseClientFrame(sub({ resume }), opts)).toMatchObject({ ok: false, code: 'bad_request', sub: 's1' });
+    }
+    expect(parseClientFrame(sub({ resume: { session: 'x', boot: 'y', seq: 1, tenant: 't' } }), opts)).toMatchObject({ ok: false, code: 'forbidden' });
+  });
+  it('resync request', () => {
+    expect(parseClientFrame('{"type":"resync","sub":"s1"}', opts)).toEqual({ ok: true, frame: { type: 'resync', sub: 's1' } });
+    expect(parseClientFrame('{"type":"resync"}', opts)).toMatchObject({ ok: false, code: 'bad_request' });
+    expect(parseClientFrame('{"type":"resync","sub":"s1","x":1}', opts)).toMatchObject({ ok: false, code: 'bad_request', sub: 's1' });
+  });
+});

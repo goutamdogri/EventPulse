@@ -5,8 +5,8 @@ export type TransportKind = 'ws' | 'sse';
 
 export interface Transport {
   readonly kind: TransportKind;
-  /** One serialized server frame (JSON text). */
-  send(frame: string): void;
+  /** One serialized server frame (JSON text). `id`: SSE event id (step 5), ignored by WS. */
+  send(frame: string, id?: string): void;
   /** Bytes queued for this client and not yet written to the socket (backpressure, step 4). */
   bufferedBytes(): number;
   /** WS: close frame with code and reason. SSE: a final `error` event carrying the code, then the stream ends. */

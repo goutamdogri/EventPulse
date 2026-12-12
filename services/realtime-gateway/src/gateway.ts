@@ -23,7 +23,9 @@ import type { Duplex } from 'node:stream';
 import type { AddressInfo } from 'node:net';
 import { randomBytes } from 'node:crypto';
 import type { WebSocketServer } from 'ws';
-import { CloseCode, MAX_TYPES_PER_SUB, PATH_SSE, PATH_WS, PROTOCOL_VERSION, parseClientFrame } from '@eventpulse/realtime-protocol';
+import { CloseCode, MAX_TYPES_PER_SUB, PATH_SSE, PATH_WS, PROTOCOL_VERSION, formatEventId, parseClientFrame, parseEventId } from '@eventpulse/realtime-protocol';
+import { AUD_SESSION, signTicket, verifyTicket } from '@eventpulse/realtime-ticket';
+import type { TicketClaims } from '@eventpulse/realtime-ticket';
 import type { HelloFrame, SubscribeFrame } from '@eventpulse/realtime-protocol';
 import { Handshake } from './auth/handshake.js';
 import type { Admission } from './auth/handshake.js';
@@ -116,7 +118,14 @@ export class Gateway {
         this.metrics.snapshotCells.observe(x.cells);
         this.metrics.snapshotSeconds.observe(x.ms / 1000);
       },
-    });
+      onResync: (reason) => m.resyncs.labels(reason).inc(),
+      onResume: (result, replayed, transport) => {
+        m.resumes.labels(transport, result).inc();
+        m.resumeReplayed.inc(replayed);
+      },
+      onPendingOverflow: () => m.pendingOverflow.inc(),
+      onResumeEvicted: (reason) => m.resumeEvictions.labels(reason).inc(),
+    }, { boot: this.boot, resume: cfg.resume, pendingMaxCells: cfg.backpressure.pendingMaxCells, now: this.now });
     this.backpressure = new Backpressure(cfg.backpressure, {
       now: this.now,
       sessions: () => this.sessions.all(),
@@ -125,7 +134,6 @@ export class Gateway {
       slow: (s, reason) => this.slowClose(s, reason),
       hooks: {
         onPaused: () => m.pauses.inc(),
-        onOverflow: () => m.pendingOverflow.inc(),
         onSample: (x) => {
           m.totalBuffered.set(x.total);
           m.pausedConnections.set(x.paused);
@@ -251,7 +259,7 @@ export class Gateway {
         // 1009 from ws itself (a frame over maxPayload) is a server-side close.
         if (code === CloseCode.TOO_BIG && !s.closed) this.metrics.closes.labels(String(code)).inc();
         s.closed = true;
-        this.index.removeSession(s);
+        this.index.removeSession(s, this.detachOnClose(s));
         this.backpressure.forget(s);
         this.sessions.remove(s);
       });
@@ -270,8 +278,11 @@ export class Gateway {
       if (subs.forbidden) this.metrics.forbidden.labels('client_tenant').inc();
       return json(res, subs.forbidden ? 403 : 400, { message: subs.message, reason: subs.forbidden ? 'forbidden' : 'bad_request' });
     }
-    const a = await this.handshake.admit({ origin: header(req, 'origin'), ip: peerIp(req), ticket: url.searchParams.get('ticket') });
-    this.metrics.handshakes.labels('sse', a.ok ? 'ok' : a.result).inc();
+    // Step 5.4: EventSource reconnects with the same URL (its ticket already used) + the ep_rt cookie + Last-Event-ID.
+    // A valid cookie authenticates the reconnect instead of the ticket; without one the used ticket is refused (401).
+    const cookie = this.sessionCookie(req);
+    const a = await this.handshake.admit({ origin: header(req, 'origin'), ip: peerIp(req), ticket: url.searchParams.get('ticket'), session: cookie ?? undefined });
+    this.metrics.handshakes.labels('sse', a.ok ? (cookie ? 'ok_cookie' : 'ok') : a.result).inc();
     if (!a.ok) {
       this.logRefusal('sse', a);
       if (a.retryAfterS) res.setHeader('retry-after', String(a.retryAfterS));
@@ -283,19 +294,65 @@ export class Gateway {
     if (origin && this.handshake.originAllowed(origin)) {
       res.setHeader('access-control-allow-origin', origin);
       res.setHeader('vary', 'Origin');
+      res.setHeader('access-control-allow-credentials', 'true');
     }
+    const openedAt = cookie ? cookie.iat * 1000 : this.now();
+    const s = new Session({ tenant: a.claims.tid, kh: a.claims.kh, ip: peerIp(req), transport: t, clientMsg: this.cfg.limits.clientMsg, now: this.now, onSend: this.counter('sse'), openedAt });
+    // Resume target: Last-Event-ID (or ?last_event_id= when a new EventSource opens with a new ticket). With a cookie,
+    // only the cookie's own session; the tenant check in the index guards every case.
+    const ev = parseEventId(header(req, 'last-event-id') ?? url.searchParams.get('last_event_id'));
+    let frames = subs.frames;
+    if (ev && (!cookie || ev.session === cookie.jti) && ev.seqs.length === frames.length) {
+      frames = frames.map((f, i) => ({ ...f, resume: { session: ev.session, boot: ev.boot, seq: ev.seqs[i] } }));
+    }
+    const base = new Map(frames.map((f) => [f.id, f.resume?.seq ?? 0]));
+    s.eventId = (replay) =>
+      formatEventId({ boot: this.boot, session: s.id, seqs: frames.map((f) => (replay && replay.sub === f.id ? replay.seq : (this.index.sub(s, f.id)?.seq ?? base.get(f.id) ?? 0))) });
+    const c = this.issueSessionCookie(s, a.claims, openedAt);
+    if (c) res.setHeader('set-cookie', c);
     t.open();
     req.socket.setTimeout(0);
-    const s = new Session({ tenant: a.claims.tid, kh: a.claims.kh, ip: peerIp(req), transport: t, clientMsg: this.cfg.limits.clientMsg, now: this.now, onSend: this.counter('sse') });
     this.register(s, a);
     res.on('close', () => {
       s.closed = true;
-      this.index.removeSession(s);
+      this.index.removeSession(s, this.detachOnClose(s));
       this.backpressure.forget(s);
       this.sessions.remove(s);
     });
     this.hello(s);
-    for (const f of subs.frames) this.frames.subscribe(s, f);
+    for (const f of frames) this.frames.subscribe(s, f);
+  }
+
+  /** The ep_rt cookie's claims when it is present and valid (signature, audience, expiry), else null. */
+  private sessionCookie(req: IncomingMessage): TicketClaims | null {
+    const raw = cookieValue(header(req, 'cookie'), SESSION_COOKIE);
+    if (!raw) return null;
+    const v = verifyTicket(this.cfg.tickets.keys, raw, { aud: AUD_SESSION, now: Math.floor(this.now() / 1000), skewS: this.cfg.tickets.skewS });
+    return v.ok ? v.claims : null;
+  }
+
+  /**
+   * Sliding SSE session cookie (step 5.4): {aud realtime-session, tid, kh, jti = this session, iat = when the first
+   * ticket was presented, exp = min(now + GW_SSE_SESSION_TTL_S, iat + GW_MAX_SESSION_AGE_MS)}. Null when the session
+   * is already at its maximum age.
+   */
+  private issueSessionCookie(s: Session, claims: TicketClaims, openedAt: number): string | null {
+    const origin = Math.floor(openedAt / 1000);
+    const nowS = Math.floor(this.now() / 1000);
+    const exp = Math.min(nowS + this.cfg.sseSession.ttlS, origin + Math.floor(this.cfg.maxSessionAgeMs / 1000));
+    if (exp <= nowS) return null;
+    const { token } = signTicket(this.cfg.tickets.keys, { tenant: claims.tid, kh: claims.kh, jti: s.id, aud: AUD_SESSION, now: origin, ttlS: exp - origin });
+    return `${SESSION_COOKIE}=${token}; Path=/v1/realtime; HttpOnly; SameSite=Strict; Max-Age=${exp - nowS}${this.cfg.sseSession.cookieSecure ? '; Secure' : ''}`;
+  }
+
+  /**
+   * Keep the subscriptions of a closed connection for resume (step 5.3)? Not after a revocation, a protocol or policy
+   * violation, or while draining (the process is about to exit; clients resume elsewhere from a snapshot).
+   */
+  private detachOnClose(s: Session): boolean {
+    if (!this.cfg.resume.enabled || this.draining) return false;
+    const c = s.closeCode;
+    return !(c === CloseCode.REVOKED || c === CloseCode.UNAUTHORIZED || c === CloseCode.POLICY || c === CloseCode.PROTOCOL_ERROR);
   }
 
   private counter(transport: 'ws' | 'sse') {
@@ -401,6 +458,8 @@ export class Gateway {
       }
       case '/metrics':
         this.metrics.groups.set(this.index.scheduler.groupCount);
+        this.metrics.detachedSessions.set(this.index.resumes.size);
+        this.metrics.detachedBytes.set(this.index.resumes.bytes());
         res.writeHead(200, { 'content-type': this.metrics.registry.contentType });
         res.end(await this.metrics.registry.metrics());
         return;
@@ -415,6 +474,7 @@ export class Gateway {
           sessions: this.sessions.stats(),
           state: { cells: this.store.cells, tenants: this.store.tenantCount, approx_bytes: this.store.approxBytes(), subscriptions: this.index.size, groups: this.index.scheduler.groupCount, rate_hz: this.cfg.rateHz },
           backpressure: { enabled: this.cfg.backpressure.enabled, paused: this.backpressure.pausedCount },
+          resume: { enabled: this.cfg.resume.enabled, detached_sessions: this.index.resumes.size, detached_bytes: this.index.resumes.bytes(), ttl_ms: this.cfg.resume.ttlMs },
           source: this.source?.stats() ?? null,
           handshake: this.handshake.stats(),
           memory: { rss: mem.rss, heap_used: mem.heapUsed, heap_total: mem.heapTotal, external: mem.external },
@@ -456,6 +516,18 @@ export function parseSseSubs(raw: string | null, cfg: GatewayConfig): SseSubs {
     frames.push(f);
   }
   return { ok: true, frames };
+}
+
+const SESSION_COOKIE = 'ep_rt';
+
+/** One cookie's value from a Cookie header, or undefined. */
+export function cookieValue(h: string | undefined, name: string): string | undefined {
+  if (!h || h.length > 8192) return undefined;
+  for (const part of h.split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
+  }
+  return undefined;
 }
 
 const header = (req: IncomingMessage, name: string): string | undefined => {

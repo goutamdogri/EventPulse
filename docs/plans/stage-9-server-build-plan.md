@@ -660,11 +660,11 @@ What was built, and where it differs from the plan above:
 ### 5.6 Tests
 
 - Unit: seq increments by one per frame type; client-gap detector (shared code in `packages/realtime-protocol`, so the dashboard uses the tested one); resume decision table (every branch, including tenant mismatch); detached pending merges; resume byte cap eviction.
-- Integration (`tests/realtime/resume.int-spec.ts`):
+- Integration (`tests/realtime/test/resume.int-spec.ts`):
   - WS drop and reconnect within 30 s to the **same** instance -> `resumed`, no snapshot, no missing or duplicated update; final client state equals the store;
   - reconnect after the TTL -> snapshot `resumed:false, reason:"expired"`;
   - reconnect with another tenant's ticket and the first session id -> snapshot `tenant_mismatch`, no data of the first tenant;
-  - a test proxy (in-process TCP proxy in `tests/realtime/helpers/drop-proxy.ts`) drops one frame -> the client helper detects the gap, sends `resync`, gets a snapshot, ends equal to the store; resync flood -> `resync_limited`;
+  - a test proxy (in-process TCP proxy in `tests/realtime/src/drop-proxy.ts`) drops one frame -> the client helper detects the gap, sends `resync`, gets a snapshot, ends equal to the store; resync flood -> `resync_limited`;
   - **SSE**: kill the TCP connection; the SSE client helper (behaving like `EventSource`: same URL + cookie + `Last-Event-ID`) reconnects and resumes; without the cookie -> 401; with `last_event_id` query fallback and a new ticket -> resume.
 - Property test: random interleavings of drops, delays and reconnects through the drop proxy (fixed seed corpus + random) -> the client's final state always equals the store after quiet time; the client never applies an update on a wrong base.
 
@@ -674,13 +674,21 @@ The gap detector function from `packages/realtime-protocol`, resume fields to se
 
 ### 5.8 Implementation notes
 
-*(fill in while building)*
+- **Serialize once:** every subscription frame (snapshot, update, resync) is stringified once in `SubscriptionIndex.emit`, sent with `Session.sendText`, and the same text kept in the subscription's ring (`GW_RESUME_FRAMES`, and `GW_RESUME_RING_BYTES` per subscription), so a replay is byte for byte what was first sent.
+- **Detach keeps the group membership:** a detached subscription stays in its scheduler group; `sendUpdate` merges into its pending map (`mergePending`, shared with backpressure, which moved from `Backpressure.queue` to the index). A resume moves the same `Subscription` object to the new session; no re-subscribe, no new snapshot work.
+- **Decision order** (§6.3 of the protocol doc): boot, session held (`ResumeStore.get` evicts on TTL lazily, plus a sweep every min(1 s, TTL)), tenant (before anything about the subscription is revealed), spec, overflow, seq in ring (`ring` contains `seq + 1`, or `seq` equals the last sent). A tenant mismatch leaves the detached session for its owner.
+- **Not detached** after 4010 / 4001 / 4008 / 4400 or while draining. A server close for 4009 slow or 4012 reauth does detach: the client resumes right away with a new ticket.
+- **Server resync** is only `overflow` for now; the other reasons named in 5.2 (type-cap change, warm-up after a reassignment) have no trigger in the code yet and are left for when those paths exist.
+- **SSE cookie:** signed with the ticket key ring (`signTicket`, aud `realtime-session`, jti = session id, iat = the first ticket's connect time so the max session age carries over). With a valid cookie the handshake skips ticket verification and the single-use claim (the cookie exists only because a ticket passed both), but every other check (origin, rates, tenant caps) still runs. `Last-Event-ID` is used only when its session equals the cookie's; with a new ticket and `last_event_id` in the query, the index's tenant check guards it.
+- **`SeqTracker.onResumed(from)`:** a gap that was open when the connection dropped is closed by the replay when `from` is the client's own last seq, so the client leaves the resyncing state without a resync.
+- **Client retry for `resync_limited`:** the test client asks again after the interval while the gap is still open; the dashboard should do the same (frontend hand-off).
+- **Measured:** the seeded property run (8 rounds under load, 3 resets and 5 lost frames, 4 resyncs, 6 resumed subscriptions) converged to the state; no gap or duplicate was applied in the plain resume test.
 
 ### Done when
 
-- [ ] Sequence numbers on every subscription frame; client gap detector shared.
-- [ ] Resume (WS and SSE) and resync (client and server initiated) implemented with bounded memory.
-- [ ] Drop-proxy and property tests pass.
+- [x] Sequence numbers on every subscription frame; client gap detector shared.
+- [x] Resume (WS and SSE) and resync (client and server initiated) implemented with bounded memory.
+- [x] Drop-proxy and property tests pass.
 
 ---
 

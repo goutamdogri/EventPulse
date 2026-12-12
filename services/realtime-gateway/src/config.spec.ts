@@ -137,6 +137,19 @@ describe('realtime-gateway config', () => {
     expect(() => loadConfig({ ...K, GW_BACKPRESSURE: 'maybe' })).toThrow();
   });
 
+  it('step 5 variables: resume, resync, SSE session cookie', () => {
+    const d = loadConfig(K);
+    expect(d.resume).toEqual({ enabled: true, ttlMs: 30_000, frames: 64, ringBytes: 262_144, maxBytes: 67_108_864 });
+    expect(d.resyncMinIntervalMs).toBe(2_000);
+    expect(d.sseSession).toEqual({ ttlS: 900, cookieSecure: false });
+    const c = loadConfig({ ...K, GW_RESUME: 'off', GW_RESUME_TTL_MS: '5000', GW_RESUME_FRAMES: '8', GW_RESUME_RING_BYTES: '4096', GW_RESUME_MAX_BYTES: '1048576', GW_RESYNC_MIN_INTERVAL_MS: '0', GW_SSE_SESSION_TTL_S: '60', GW_COOKIE_SECURE: '1' });
+    expect(c.resume).toEqual({ enabled: false, ttlMs: 5_000, frames: 8, ringBytes: 4_096, maxBytes: 1_048_576 });
+    expect(c.resyncMinIntervalMs).toBe(0);
+    expect(c.sseSession).toEqual({ ttlS: 60, cookieSecure: true });
+    expect(() => loadConfig({ ...K, GW_COOKIE_SECURE: 'yes' })).toThrow();
+    expect(() => loadConfig({ ...K, GW_RESUME_TTL_MS: '10' })).toThrow();
+  });
+
   it('dev-only knobs are accepted outside production', () => {
     expect(loadConfig({ ...K, TICKET_SINGLE_USE: 'false', CORS_ORIGINS: '*' })).toMatchObject({ tickets: { singleUse: false }, corsOrigins: ['*'] });
   });

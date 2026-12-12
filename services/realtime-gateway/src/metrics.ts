@@ -96,6 +96,12 @@ export class GatewayMetrics {
   readonly pendingCells: Gauge;
   readonly pendingOverflow: Counter;
   readonly pauses: Counter;
+  readonly resyncs: Counter<'reason'>;
+  readonly resumes: Counter<'transport' | 'result'>;
+  readonly resumeReplayed: Counter;
+  readonly detachedSessions: Gauge;
+  readonly detachedBytes: Gauge;
+  readonly resumeEvictions: Counter<'reason'>;
   readonly eventLoopDelay: Gauge<'quantile'>;
   readonly tenants: TenantLabels;
 
@@ -150,6 +156,14 @@ export class GatewayMetrics {
     this.pendingOverflow = new Counter({ name: 'ep_gw_pending_overflow_total', help: 'Pending maps dropped (GW_PENDING_MAX_CELLS): a fresh snapshot follows on resume.', registers });
     this.pauses = new Counter({ name: 'ep_gw_pauses_total', help: 'Connections paused (buffered above GW_BUFFER_HIGH).', registers });
     for (const t of ['ws', 'sse']) for (const r of ['grace', 'hard', 'node_guard']) this.slowDisconnects.labels(t, r);
+    // Step 5: sequencing, resume, resync.
+    this.resyncs = new Counter({ name: 'ep_gw_resyncs_total', help: 'Fresh snapshots of a running subscription: client (requested) or a server reason (overflow).', labelNames: ['reason'], registers });
+    this.resumes = new Counter({ name: 'ep_gw_resumes_total', help: 'Subscribes that asked to resume: resumed, or why a snapshot was sent instead.', labelNames: ['transport', 'result'], registers });
+    this.resumeReplayed = new Counter({ name: 'ep_gw_resume_replayed_frames_total', help: 'Frames replayed from rings on resume.', registers });
+    this.detachedSessions = new Gauge({ name: 'ep_gw_detached_sessions', help: 'Closed connections whose subscriptions are kept for resume.', registers });
+    this.detachedBytes = new Gauge({ name: 'ep_gw_detached_bytes', help: 'Bytes held for detached sessions (rings + pending), capped by GW_RESUME_MAX_BYTES.', registers });
+    this.resumeEvictions = new Counter({ name: 'ep_gw_resume_evictions_total', help: 'Detached sessions dropped before being resumed: ttl or bytes (the cap).', labelNames: ['reason'], registers });
+    for (const r of ['client', 'overflow']) this.resyncs.labels(r);
     const loop = monitorEventLoopDelay({ resolution: 10 });
     loop.enable();
     this.eventLoopDelay = new Gauge({

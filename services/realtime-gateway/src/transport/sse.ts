@@ -1,6 +1,6 @@
 // Server-Sent Events transport (plan steps 1.3 and 2.5). One-way: the subscriptions are fixed by the URL
 // (`subs` = URL-encoded JSON array of subscribe specs). Every server frame is one event, `event: <frame.type>`,
-// `data: <the same JSON as on WS>` (step 5 adds `id:`). A server-side close is a final event
+// `data: <the same JSON as on WS>`, `id: <boot>.<session>.<seqs>` (step 5: what Last-Event-ID resumes from). A server-side close is a final event
 // `close` { code, reason } (EventSource has no close code), then the stream ends.
 
 import type { ServerResponse } from 'node:http';
@@ -24,10 +24,10 @@ export class SseTransport implements Transport {
     this.res.write('retry: 3000\n\n');
   }
 
-  send(frame: string): void {
+  send(frame: string, id?: string): void {
     if (this.ended) return;
     const type = /^\{"type":"([a-z_]+)"/.exec(frame)?.[1] ?? 'message';
-    this.res.write(`event: ${type}\ndata: ${frame}\n\n`);
+    this.res.write(`${id ? `id: ${id}\n` : ''}event: ${type}\ndata: ${frame}\n\n`);
   }
 
   bufferedBytes(): number {

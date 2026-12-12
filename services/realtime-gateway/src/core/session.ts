@@ -18,6 +18,8 @@ export interface SessionInit {
   now?: () => number;
   /** Every frame sent: its type and size (ep_gw_frames_out_total, ep_gw_bytes_out_total). */
   onSend?: (type: string, bytes: number) => void;
+  /** When the session's authentication began (an SSE reconnect by cookie keeps the first ticket's time): max age. */
+  openedAt?: number;
 }
 
 export class Session {
@@ -37,6 +39,11 @@ export class Session {
   lastHeartbeatAt: number;
   closed = false;
   closeCode: number | null = null;
+  /**
+   * SSE only (step 5.4): the `id:` of the next event, `<boot>.<session>.<seq per subscription, in subs order>`. A replayed
+   * frame passes its own (sub, seq), so a drop in the middle of a replay never claims frames the client did not get.
+   */
+  eventId?: (replay?: { sub: string; seq: number }) => string;
   /** Backpressure (core/backpressure.ts): the client is not reading fast enough; updates go to pending maps. */
   paused = false;
   pausedAt = 0;
@@ -51,7 +58,7 @@ export class Session {
     this.kh = i.kh;
     this.ip = i.ip;
     this.transport = i.transport;
-    this.openedAt = this.now();
+    this.openedAt = i.openedAt ?? this.now();
     this.lastPongAt = this.openedAt;
     this.lastHeartbeatAt = this.openedAt;
     this.msgBucket = new TokenBucket(i.clientMsg, this.now);
@@ -63,11 +70,15 @@ export class Session {
 
   /** Serializes and writes one frame; returns its size in bytes (0 when closed). */
   send(frame: ServerFrame | Record<string, unknown>): number {
+    return this.sendText(JSON.stringify(frame), String((frame as { type?: unknown }).type));
+  }
+
+  /** Writes an already serialized frame (subscription frames are serialized once and kept for resume). */
+  sendText(text: string, type: string, replay?: { sub: string; seq: number }): number {
     if (this.closed) return 0;
-    const text = JSON.stringify(frame);
-    this.transport.send(text);
+    this.transport.send(text, this.eventId?.(replay));
     const bytes = Buffer.byteLength(text);
-    this.onSend?.(String((frame as { type?: unknown }).type), bytes);
+    this.onSend?.(type, bytes);
     return bytes;
   }
 

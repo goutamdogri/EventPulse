@@ -7,3 +7,5 @@ export * from './aggregates.js';
 export * from './admin.js';
 export * from './stack.js';
 export * from './gateway-process.js';
+export * from './drop-proxy.js';
+export * from './resuming-client.js';

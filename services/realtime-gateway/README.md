@@ -105,6 +105,27 @@ aggregates.out (every partition, manual assign, no group)          src/source/ag
   off the same client had 8.7 MB queued after 4 s and growing. 50 healthy clients kept exactly 4 frames/s and the send
   delay p99 stayed <= 5 ms while a stalled client was paused. SSE behaves the same.
 
+## Sequencing, resume and resync (step 5)
+
+- **seq** per subscription: +1 per snapshot / update / resync frame; clients detect gaps with `SeqTracker`
+  (`packages/realtime-protocol`) and send `resync` (answered with a snapshot, at most every
+  `GW_RESYNC_MIN_INTERVAL_MS`, 2 s). Every subscription frame is serialized once and kept in a ring for replay.
+- **Resume:** a closed connection's subscriptions stay **detached** for `GW_RESUME_TTL_MS` (30 s), updates merged into
+  pending. `subscribe` with `resume: {session, boot, seq}` gets `resumed`, the missed frames, one pending update; or a
+  snapshot `resumed:false` with the reason (`other_instance`, `expired`, `tenant_mismatch`, `spec_changed`,
+  `overflow`, `gap_too_old`). Code: `src/core/subscriptions.ts`, `src/core/resume.ts`.
+- **SSE:** event ids `<boot>.<session>.<seqs>`; cookie `ep_rt` (aud `realtime-session`, sliding 15 min, capped by the
+  session age) authenticates `EventSource` reconnects that reuse the spent ticket, and `Last-Event-ID` resumes.
+  `GW_COOKIE_SECURE=1` behind TLS.
+- **Memory:** `GW_RESUME_FRAMES` (64) and `GW_RESUME_RING_BYTES` (256 KB) per subscription, `GW_RESUME_MAX_BYTES`
+  (64 MB) over all detached sessions, oldest dropped first. `GW_RESUME=off` keeps nothing.
+- **Watch:** `ep_gw_resumes_total{transport,result}`, `ep_gw_resyncs_total{reason}`, `ep_gw_detached_sessions`,
+  `ep_gw_detached_bytes`, `ep_gw_resume_evictions_total{reason}`, `ep_gw_resume_replayed_frames_total`. Protocol:
+  [§6](../../docs/realtime-protocol.md#6-sequencing-resume-and-resync).
+- **Tested** (`resume.int-spec.ts`, through an in-process drop proxy): resume after a reset with no gap or duplicate,
+  expiry, tenant mismatch, lost frame -> resync, resync flood, SSE cookie + `Last-Event-ID`, and a seeded property run
+  of resets and lost frames under load that always converges to the state.
+
 ### State and memory
 
 Measured (`node --expose-gc`, 100,000 cells of 1m windows, heap after GC):
