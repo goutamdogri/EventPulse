@@ -112,6 +112,7 @@ jobs:
               - deploy/k3d/**
               - scripts/k8s/validate.sh
               - scripts/envoy-config.sh
+              - tools/rollout-audit/**
             terraform:
               - deploy/terraform/**
               - scripts/ci/terraform-check.sh
@@ -235,6 +236,13 @@ jobs:
       - uses: jdx/mise-action@v2
         with:
           install_args: helm helmfile kubeconform trivy yq
+      # the rollout config check (step 9, tools/rollout-audit) reads the rendered manifests with Node
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter @eventpulse/rollout-audit
       - name: Helm plugins and chart repositories
         run: |
           helm plugin install https://github.com/helm-unittest/helm-unittest --verify=false
@@ -246,7 +254,7 @@ jobs:
           path: ~/.cache/trivy
           key: trivy-db-${{ github.run_id }}
           restore-keys: trivy-db-
-      - name: lint, unittest, kubeconform x 4 environments, trivy config, no secrets; envoy --mode validate
+      - name: lint, unittest, kubeconform x 4 environments, trivy config, no secrets, rollout settings; envoy --mode validate
         run: make ci-charts
       - name: Rendered manifests on failure
         if: failure()

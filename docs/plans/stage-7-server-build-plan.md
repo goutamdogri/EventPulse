@@ -1930,7 +1930,58 @@ Appendix A. Entry points: [envs/account/README.md](../../deploy/terraform/envs/a
 
 ### 9.5 Implementation notes
 
-*(fill in while building)*
+**Built:**
+
+- `tools/rollout-audit`:
+  - `src/cli.ts`: the run.
+  - `src/cluster.ts`: kubectl, the edge, Prometheus, ClickHouse and k6.
+  - `src/components.ts`: COMPONENT → workloads.
+  - `src/verdict.ts`: the pass conditions, unit-tested.
+  - `src/report.ts`: the JSON file, and the report section between markers.
+  - `src/config-check.ts`: rules R1 to R8, unit-tested with each rule broken on purpose.
+  - README.
+- Make targets:
+  - `make rollout-audit [COMPONENT ACTION RATE RUNS VERSION ENV]`;
+  - `make rollout-audit-all`: all of 9.3 in one go;
+  - `make rollout-config-check`.
+- Step 5 of `make k8s-validate`, so the charts job in CI.
+- Migration `db/migrations/0022_rollout_expand_noop.sql`.
+- Reports and docs:
+  - `docs/reports/stage-7-rolling-deploy.md`;
+  - `docs/design/deployment.md` section "why zero-downtime needs several cooperating settings".
+
+**Decisions:**
+
+- **The audit is inline, not `tools/audit start`.**
+  - The run creates its own tenant, so "every acknowledged event in ClickHouse" is exact: `uniqExact(event_id)` for the tenant ≥ k6's 202 count.
+  - Extra rows are allowed only up to the answers without a verdict (5xx, network errors).
+  - Duplicates are `count()` − distinct before the merge. The bound is max(50, 2 % of the 202s), and the 2 % is to be tightened from the measured runs.
+  - This is the same reconciliation as the step 6 KEDA test, and it needs no audit session state across the rollout.
+- **Endpoint propagation (9.2 first bullet).**
+  - Envoy resolves the headless Services with `respect_dns_ttl`. CoreDNS answers with a 5 s TTL (the kubernetes plugin default).
+  - Bound = 5 s + 1 s endpoint propagation + 1 s margin = 7 s, so preStop stays at 8 s. R2 checks this on every environment.
+  - The real time from pod deletion to Envoy's last request is what a failed run's k6 log shows (each failure with its time). If a run fails on it, the measured value replaces the estimate here.
+- **The negative control differs from the plan's wording on purpose.**
+  - It uses `preStop.sleepSeconds: 0` + `SHUTDOWN_DEADLINE_MS=1`, set by `helm upgrade --reuse-values` with no load, then a restart under load, then `helm rollback`.
+  - The plan's "readiness flip off" is not a values knob: the lifecycle package always flips readiness first. A 1 ms deadline is the closest equivalent: in-flight requests are cut, and Envoy does not retry them (`reset-before-request` only, R7).
+- **Consumers keep eager rebalancing.**
+  - Cooperative-sticky needs incremental assign / unassign in every custom `rebalance_cb` (sink lanes, processor checkpoint restore and fencing, notifier, config invalidator).
+  - It is recorded as the fix to make if measured duplicates exceed the bound. Every run records rebalances (`ep_consumer_rebalances_total`) and duplicates.
+  - The final commit before leaving the group, and the processor checkpoint on revoke, exist since S3/S4. Grace 40 s > preStop 8 + deadline 25 s is R3.
+- **`COMPONENT=all ACTION=upgrade` also applies ep-jobs.** Its pre-upgrade migration hooks then run under the same load.
+- **`COMPONENT=data`** rolls PgBouncer, and the brokers through the `strimzi.io/manual-rolling-update` annotation, one broker at a time.
+
+**Checked here:**
+
+- vitest: 24 tests (verdict, report, config check); tsc and oxlint clean.
+- `make rollout-config-check`: rules hold on local 58/58, ci 57/57, cloud-test 60/60, demo 54/54.
+- actionlint and shellcheck pass.
+- `DRY_RUN=1` prints the plan, and the guards reject a bad negative or upgrade.
+
+**Not run yet (needs the cluster, about 2 h on k3d):**
+
+- `make rollout-audit-all`. The Done-when boxes stay open until it runs.
+- Fixes found by those runs go into the report's table and here.
 
 ---
 
@@ -2116,7 +2167,7 @@ Everything below is built and verified locally as far as possible; these runs ne
 | `make cloud-up` estimate vs the billed cost per hour (`make cloud-cost-report` the next day) | real bills | 8b |
 | Cost per session and per million events (Stage 8 preview) | real bills | 8b |
 | `deploy.yml` to `cloud-test` with smoke, bake and rollback | real cluster | 7b |
-| Rolling deploy under load in the cloud (S7-F5 again: real network, real DNS and LB timings) | timings differ | 9 |
+| Rolling deploy under load in the cloud (S7-F5 again: real network, real DNS and LB timings): `make rollout-audit-all ENV=cloud-test EP_KUBE_CONTEXT=... EDGE_URL= PROM_URL=` | timings differ | 9 |
 | HPA scale-up times with real nodes; spot node interruption via the termination handler | real nodes | 6a, 8a |
 | Envoy behind the cloud edge (NodePort / LB), TLS listener | real edge | 5 |
 | Chaos re-runs where cloud behaves differently: I1, I2, I3, I5, I8, I11, I13 (per the stage-order decision) | real nodes, disks, network | 10 |

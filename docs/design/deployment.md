@@ -192,3 +192,31 @@ Host: 2.9 GB still available (`free`) with the browser and editor open. **It fit
 use less than estimated (an idle pipeline: they grow under load, step 9 re-measures), observability more (Prometheus
 with every ServiceMonitor, Grafana and its sidecars). The cuts of the budget table still apply in that order if load
 tests need room; the quotas (requests 4/6/3/1 GiB per namespace) hold with ~10% to spare.
+
+## Why zero-downtime needs several cooperating settings (step 9)
+
+A rolling deploy under load loses requests unless every link below holds. Each one alone looks sufficient, and none
+is. `make rollout-config-check` (also step 5 of `make k8s-validate`, so CI) checks rules R1 to R8 on every rendered
+environment. `make rollout-audit` proves them under load:
+[docs/reports/stage-7-rolling-deploy.md](../reports/stage-7-rolling-deploy.md).
+
+| # | Setting | What breaks without it | Where |
+| --- | --- | --- | --- |
+| R1 | `maxSurge: 1, maxUnavailable: 0` | the old pod goes before the new one is ready: less capacity, 503s at the edge | ep-service `_defaults.tpl` |
+| R4 | readiness = producer connected / consumer joined (`/readyz`) | a new pod gets requests it cannot serve (503 burst on new pods) | `packages/lifecycle`, step 1b |
+| R2 | `preStop.sleep` 8 s ≥ DNS TTL 5 s + 1 s propagation + 1 s margin | Envoy still sends requests to a pod that has started closing: refused connections, resets | ep-service, Envoy `respect_dns_ttl` |
+| (1b) | on SIGTERM: `/readyz` 503 at once, `Connection: close` on every response, idle connections closed after 250 ms | keep-alive connections stay pinned to the dying pod until it exits: resets | `packages/lifecycle/src/http.ts` |
+| R3 | `terminationGracePeriodSeconds` 40 > preStop 8 + shutdown deadline 25 | SIGKILL while requests are in flight or a consumer is committing | ep-service guardrail (template `fail`) |
+| R6 | Envoy upstream `idle_timeout` 60 s < Node `keepAliveTimeout` 65 s | Envoy reuses a connection Node just closed: a reset on an idle connection | envoy values |
+| R7 | ingest retries only `connect-failure, refused-stream, reset-before-request` | without them, a draining pod's refused connection is a failure; with `5xx`/`reset`, a POST the app may have processed is sent twice | envoy values |
+| R5 | PDB `maxUnavailable: 1` | a node drain during the rollout takes several pods at once | ep-service |
+| R8 | quota ≥ every app Deployment at its minimum + one surge pod each | the surge pod stays Pending: the rollout stalls, or HPA scale-up competes with it | ep-cluster quota |
+| - | Envoy: preStop 8 s, then `--drain-time-s 15 --drain-strategy gradual`, grace 30 s | rolling Envoy itself drops the connections it holds | envoy chart |
+| - | consumers: final commit before leaving the group; the processor checkpoints on revoke | a rolled consumer's uncommitted batch is re-read: duplicates (bounded, never loss) | sink, processor (S3/S4) |
+| - | migrations are `pre-upgrade` hooks of ep-jobs, expand-only within a release | new code against an old schema, or the old pods against a contracted one | ep-jobs, migration 0022 (no-op drill) |
+
+Consumers keep librdkafka's default (eager) assignment. Moving to `cooperative-sticky` would cut the pause and the
+re-reads of a rebalance. But the sink, processor and notifier rebalance callbacks assign and unassign whole
+assignments (lanes, checkpoint restore, fencing), so it means incremental assign / unassign in each of them. It is
+a fix to make only if the rollout audit measures duplicates above the bound; until then the audit records the
+rebalances and duplicates of every run.

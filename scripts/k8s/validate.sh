@@ -5,6 +5,8 @@
 #      manifests use (Strimzi, Prometheus Operator, KEDA: extracted from the pinned charts into .run/k8s/schemas)
 #   3. trivy config on the rendered manifests of our own charts: no CRITICAL misconfiguration
 #   4. no secret in the repo's deploy/ tree (trivy secret scan)
+#   5. the settings a zero-downtime rollout needs, on every rendered environment (step 9: tools/rollout-audit
+#      config check: maxUnavailable 0, preStop vs DNS propagation, grace, readiness, PDB, keep-alive, retries, quota)
 # Writes .run/k8s/validate/<env>.yaml (the rendered environments).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -17,7 +19,7 @@ fail=0
 charts=(deploy/helm/ep-cluster deploy/helm/ep-data deploy/helm/ep-observability deploy/helm/ep-jobs)
 for d in deploy/helm/*/; do [ -f "$d/Chart.yaml" ] && grep -q 'name: ep-service$' "$d/Chart.yaml" 2>/dev/null && charts+=("${d%/}"); done
 
-log "1/4 helm lint + unittest (${#charts[@]} charts)"
+log "1/5 helm lint + unittest (${#charts[@]} charts)"
 for c in "${charts[@]}"; do
   grep -q '^dependencies:' "$c/Chart.yaml" && { helm dependency build "$c" >/dev/null 2>&1 || { log "FAIL dependency build $c"; fail=1; continue; }; }
   helm lint "$c" --quiet >/dev/null 2>"$OUT/lint.err" || { log "FAIL lint $c"; grep -v 'symbolic link' "$OUT/lint.err" >&2; fail=1; }
@@ -27,7 +29,7 @@ for c in "${charts[@]}"; do
   fi
 done
 
-log "2/4 CRD schemas (pinned charts) + helmfile template x 4 environments -> kubeconform"
+log "2/5 CRD schemas (pinned charts) + helmfile template x 4 environments -> kubeconform"
 if [ ! -f "$SCHEMAS/.done" ]; then
   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
   helm template s strimzi/strimzi-kafka-operator --version 1.3.1 --include-crds >"$tmp/crds.yaml" 2>/dev/null
@@ -60,7 +62,7 @@ for env in local ci cloud-test demo; do
   printf '  %-11s %s\n' "$env" "$(grep '^Summary' <<<"$res")"
 done
 
-log "3/4 trivy config (our charts, rendered for local and cloud-test): no CRITICAL"
+log "3/5 trivy config (our charts, rendered for local and cloud-test): no CRITICAL"
 mkdir -p "$OUT/ours"
 for env in local cloud-test; do
   python3 - "$OUT/$env.yaml" "$OUT/ours/$env" <<'PY'
@@ -82,9 +84,12 @@ done
 if ! trivy config --quiet --severity CRITICAL --exit-code 1 "$OUT/ours" >"$OUT/trivy-config.txt" 2>&1; then log "FAIL trivy config"; cat "$OUT/trivy-config.txt" >&2; fail=1
 else log "  no CRITICAL misconfiguration ($(find "$OUT/ours" -name '*.yaml' | wc -l) manifests)"; fi
 
-log "4/4 no secrets in deploy/"
+log "4/5 no secrets in deploy/"
 if ! trivy fs --quiet --scanners secret --exit-code 1 deploy/ >"$OUT/trivy-secrets.txt" 2>&1; then log "FAIL secret found"; cat "$OUT/trivy-secrets.txt" >&2; fail=1
 else log "  none"; fi
+
+log "5/5 rollout settings (tools/rollout-audit config check) x 4 environments"
+node tools/rollout-audit/src/config-check-cli.ts local ci cloud-test demo || { log "FAIL rollout settings"; fail=1; }
 
 [ $fail = 0 ] && log "PASSED" || log "FAILED"
 exit $fail

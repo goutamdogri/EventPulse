@@ -475,6 +475,21 @@ k8s-deploy: ## S7-F7: deploy VERSION (default the tree's tag), smoke, 3-min SLO 
 rollback-drill: ## S7-F7 test: a deliberately bad ingest-api (crashloop|notready|slow|errors|leak) deployed under load; detect + rollback times -> docs/generated/rollback-drill.json [MODE=all]
 	MODE=$(or $(MODE),all) scripts/k8s/rollback-drill.sh
 
+# S7 step 9 (S7-F5): rolling deployment under load, proven by the audit (tools/rollout-audit). Needs a running cluster
+# (make k8s-up), k6 and kubectl; results -> docs/generated/rolling-deploy.json, docs/reports/stage-7-rolling-deploy.md.
+.PHONY: rollout-audit rollout-config-check rollout-audit-all
+rollout-audit: ## S7-F5: a rollout under constant load, judged: 0 failed requests, 0 lost, duplicates bounded, lag back, no page [COMPONENT=ingest-api|apis|consumers|all|data] [ACTION=restart|upgrade|delete-pod|negative] [RATE=200] [RUNS=1] [VERSION=sha-...]
+	COMPONENT=$(or $(COMPONENT),ingest-api) ACTION=$(or $(ACTION),restart) RATE=$(RATE) RUNS=$(RUNS) VERSION=$(VERSION) ENV=$(or $(ENV),local) node tools/rollout-audit/src/cli.ts
+rollout-config-check: ## S7-F5: the settings zero downtime needs, on the rendered environments (no cluster) [ENVS="local cloud-test"] [RENDER=1]
+	ENVS="$(ENVS)" RENDER=$(RENDER) VERBOSE=$(VERBOSE) node tools/rollout-audit/src/config-check-cli.ts
+rollout-audit-all: ## S7-F5 (step 9.3, ~2 h on k3d): 5 x ingest-api, 3 x consumers, 3 x all, delete-pod (api, consumers), the negative control
+	$(MAKE) -s rollout-audit COMPONENT=ingest-api ACTION=restart RUNS=5
+	$(MAKE) -s rollout-audit COMPONENT=consumers ACTION=restart RUNS=3
+	$(MAKE) -s rollout-audit COMPONENT=all ACTION=restart RUNS=3
+	$(MAKE) -s rollout-audit COMPONENT=ingest-api ACTION=delete-pod
+	$(MAKE) -s rollout-audit COMPONENT=consumers ACTION=delete-pod
+	$(MAKE) -s rollout-audit COMPONENT=ingest-api ACTION=negative
+
 # S7 step 8b (S7-F3): the cloud environments' lifecycle (deploy/terraform, scripts/cloud). Billed: every cloud-up
 # needs its cloud-down. Order: bootstrap (once) -> envs/account (once, the budget) -> cloud-up / cloud-down per session.
 .PHONY: cloud-up cloud-down cloud-leak-check cloud-cost-estimate cloud-cost-report cloud-scripts-test
