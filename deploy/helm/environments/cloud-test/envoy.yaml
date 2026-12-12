@@ -1,5 +1,6 @@
-# cloud-test: no admin API at the edge (kubectl port-forward to admin-api instead); the exposure (NodePort behind the
-# cloud load balancer, or hostNetwork on edge nodes) is decided in step 8a.
+# cloud-test: no admin API at the edge (kubectl port-forward to admin-api instead). Exposure (step 8a, ADR 0033): the
+# chart's NodePort 30080 on the nodes' public addresses, opened by the security group to edge_cidrs only; no load
+# balancer.
 admin:
   exposed: false
 tracing:

@@ -38,7 +38,8 @@ design docs around it, is in [docs/README.md](../README.md).
 | [0029](0029-cpu-requests-and-limits.md) | CPU requests always, CPU limits off by default (throttling costs p99); memory request and limit always; V8 heap at 75% of the limit; LimitRange and ResourceQuota per namespace |
 | [0030](0030-probe-policy.md) | Liveness only `/healthz` (never a dependency), readiness `/readyz` from background checks, startup 60 s; preStop sleep 8 s; grace > preStop + shutdown deadline, enforced at render time |
 | [0031](0031-envoy-over-nginx.md) | Envoy at the edge: active health checks on /readyz, outlier detection (no un-eject by health checks), retries only on connect failure with an Idempotency-Key, upstream idle timeout below Node's keep-alive, no panic mode; one config template for compose and k8s |
+| [0032](0032-partition-parallel-rule-engine.md) | `aggregates.out` partitioned by `murmur2(tenant) mod P`; the rule engine is a normal group member owning whole partitions, fenced by a per-partition generation (no global leader) |
+| [0033](0033-cloud-and-cluster-choice.md) | AWS; k3s on EC2 (one on-demand server, spot agents for the stateless services, on-demand agents for the data plane), public subnets without a NAT gateway, Envoy on a NodePort behind the security group, EBS gp3 with every volume tagged, secrets in SSM |
 
 Reserved for Stage 7 (Infrastructure and Operations, [plan](../plans/stage-7-server-build-plan.md)); each is written in
-the step that owns it: 0032 partition-parallel rule engine (6c), 0033 cloud and cluster choice (8a),
-0034 autoscaling signals (6b, if `docs/design/autoscaling.md` does not cover it).
+the step that owns it: 0034 autoscaling signals (6b, if `docs/design/autoscaling.md` does not cover it).

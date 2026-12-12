@@ -264,7 +264,9 @@ jobs:
       id-token: write # OIDC to AWS for `plan`, only when AWS_ROLE_ARN is set
     env:
       AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
-      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      AWS_REGION: ${{ vars.AWS_REGION || 'ap-south-1' }}
+      # the state bucket of deploy/terraform/bootstrap (terraform output bucket)
+      TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
@@ -280,19 +282,22 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }} # tflint --init downloads rulesets from GitHub releases
       - name: Notice when plan is skipped
-        if: env.AWS_ROLE_ARN == ''
-        run: echo "::notice title=terraform plan skipped::no cloud credentials (set the repository variable AWS_ROLE_ARN to an OIDC role to plan cloud-test against the real backend)"
+        if: env.AWS_ROLE_ARN == '' || env.TF_STATE_BUCKET == ''
+        run: echo "::notice title=terraform plan skipped::no cloud credentials (set the repository variables AWS_ROLE_ARN to an OIDC role and TF_STATE_BUCKET to the bootstrap bucket to plan cloud-test against the real backend)"
       - name: Cloud credentials (OIDC)
-        if: env.AWS_ROLE_ARN != '' && hashFiles('deploy/terraform/envs/cloud-test/*.tf') != ''
+        if: env.AWS_ROLE_ARN != '' && env.TF_STATE_BUCKET != '' && hashFiles('deploy/terraform/envs/cloud-test/*.tf') != ''
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ env.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
       - name: terraform plan (cloud-test, real backend, read-only)
-        if: env.AWS_ROLE_ARN != '' && hashFiles('deploy/terraform/envs/cloud-test/*.tf') != ''
+        if: env.AWS_ROLE_ARN != '' && env.TF_STATE_BUCKET != '' && hashFiles('deploy/terraform/envs/cloud-test/*.tf') != ''
+        # the session values are placeholders: a plan creates nothing (203.0.113.0/32 is a documentation address)
         run: |
-          terraform -chdir=deploy/terraform/envs/cloud-test init -input=false
-          terraform -chdir=deploy/terraform/envs/cloud-test plan -input=false -lock=false -no-color | tee plan.txt
+          tf() { terraform -chdir=deploy/terraform/envs/cloud-test "$@"; }
+          tf init -input=false -backend-config="bucket=$TF_STATE_BUCKET" -backend-config="region=$AWS_REGION"
+          tf plan -input=false -lock=false -no-color -var "region=$AWS_REGION" -var owner=ci-plan -var session=ci-plan \
+            -var "expires_at=$(date -u -d +8hours +%Y-%m-%dT%H:%M:%SZ)" -var 'operator_cidrs=["203.0.113.0/32"]' | tee plan.txt
           { echo '### terraform plan (cloud-test)'; echo '```'; tail -40 plan.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   image-list:

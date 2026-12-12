@@ -1,0 +1,34 @@
+#!/bin/bash
+# EventPulse k3s agent (Stage 7 step 8a, modules/nodes). A Terraform template: the values in braces were filled in by
+# Terraform; $NAME are this script's own variables. Log: /var/log/eventpulse-k3s.log
+set -euo pipefail
+exec > >(tee -a /var/log/eventpulse-k3s.log) 2>&1
+echo "[k3s-agent] start $(date -u +%FT%TZ) capacity=${capacity}"
+
+imds() { curl -sf -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" "http://169.254.169.254/latest/meta-data/$1"; }
+IMDS_TOKEN=$(curl -sf -X PUT -H "X-aws-ec2-metadata-token-ttl-seconds: 600" http://169.254.169.254/latest/api/token)
+AZ=$(imds placement/availability-zone)
+INSTANCE_ID=$(imds instance-id)
+PRIVATE_IP=$(imds local-ipv4)
+INSTANCE_TYPE=$(imds instance-type)
+
+# the server may still be booting: wait for its API and the token
+for _ in $(seq 1 120); do
+  K3S_TOKEN=$(aws ssm get-parameter --region "${region}" --name "${token_param}" --with-decryption --query Parameter.Value --output text 2>/dev/null) && \
+    curl -sk -o /dev/null "https://${server_ip}:6443/ping" && break
+  sleep 5
+done
+export K3S_TOKEN K3S_URL="https://${server_ip}:6443"
+
+args=(agent
+  --node-ip="$PRIVATE_IP"
+  --node-label="topology.kubernetes.io/zone=$AZ"
+  --node-label="node.kubernetes.io/instance-type=$INSTANCE_TYPE"
+  --node-label="eventpulse.io/capacity=${capacity}"
+  --kubelet-arg="provider-id=aws:///$AZ/$INSTANCE_ID")
+%{ if taint != "" ~}
+args+=(--node-taint="${taint}")
+%{ endif ~}
+
+curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="${k3s_version}" INSTALL_K3S_SKIP_SELINUX_RPM=true sh -s - "$${args[@]}"
+echo "[k3s-agent] joined $(date -u +%FT%TZ)"

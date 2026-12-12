@@ -86,10 +86,20 @@ used as tools are pinned in the Makefile and scripts: `prom/prometheus:v3.15.0` 
 
 ## Terraform in CI
 
-Until step 8a adds `deploy/terraform`, `make terraform-check` prints a notice and passes. After that, it checks every
-root and module without credentials. `terraform plan` against the real S3 backend runs only when the repository
-variable `AWS_ROLE_ARN` names an OIDC role (`aws-actions/configure-aws-credentials`). Without it the job prints a
-notice and skips the plan. No long-lived cloud keys are stored in the repository.
+`make terraform-check` checks every root and module under `deploy/terraform` (step 8a) without credentials:
+
+- `fmt`;
+- `init -backend=false` + `validate`;
+- `tflint` with the AWS ruleset (every taggable resource must set the standard tags);
+- `terraform test` with a mock AWS provider (tags, no NAT gateway, spot agents, the API never open to the internet,
+  expiry on burst environments, IMDSv2, encryption, least-privilege roles);
+- `trivy config` (no CRITICAL);
+- a policy grep (no NAT gateway or EKS cluster).
+
+`terraform plan` of `cloud-test` against the real S3 backend runs only when two repository variables are set:
+`AWS_ROLE_ARN` (an OIDC role, `aws-actions/configure-aws-credentials`) and `TF_STATE_BUCKET` (the bootstrap bucket),
+plus optionally `AWS_REGION` (default `ap-south-1`). Its session values are placeholders: a plan creates nothing.
+Without them the job prints a notice and skips the plan. No long-lived cloud keys are stored in the repository.
 
 ## Gate drill (step 7a test)
 
