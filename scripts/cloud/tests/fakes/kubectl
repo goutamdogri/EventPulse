@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Fake kubectl: reachable when $FAKE/kube_ready exists; nodes from $FAKE/kube_nodes; no PVs / Services.
+set -u
+echo "kubectl $*" >>"$FAKE/calls.log"
+a=" $* "
+case $a in
+  *" --raw /readyz "*) [ -f "$FAKE/kube_ready" ] ;;
+  *" get nodes "*) cat "$FAKE/kube_nodes" 2>/dev/null ;;
+  *" get pv "* | *" get svc "*) echo '{"items":[]}' ;;
+  *) exit 0 ;;
+esac

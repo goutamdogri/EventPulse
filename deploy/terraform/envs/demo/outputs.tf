@@ -21,3 +21,22 @@ output "registry" {
 output "tags" {
   value = module.tags.tags
 }
+
+# for scripts/cloud (step 8b): the demo is always on, so no session or expiry
+output "session" {
+  value = null
+}
+
+output "expires_at" {
+  value = null
+}
+
+output "expected_nodes" {
+  value = 1
+}
+
+output "sizing" {
+  value = {
+    groups = [{ name = "server", capacity = "on-demand", instance_types = [var.instance_type], count = 1, root_volume_gb = var.root_volume_gb }]
+  }
+}

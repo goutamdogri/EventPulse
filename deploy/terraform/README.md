@@ -12,7 +12,9 @@ modules/
   cluster/           the k3s server, join token + kubeconfig in SSM, IAM, EBS CSI driver, ebs-gp3, spot termination handler
   nodes/             one Auto Scaling group of k3s agents: spot (tainted) or on-demand (the data plane)
   storage/           an optional snapshot bucket (3-day expiry)
+  budget/            the budget ($10 / $25 / $50 alerts, $60 hard cap: deny new instances + stop tagged ones)
 envs/
+  account/           always on: the budget and the GitHub OIDC roles (applied once, never destroyed with an env)
   cloud-test/        the burst environment for load and chaos tests (expires_at = now + 8 h)
   demo/              the always-on one-node demo
 ```
@@ -20,9 +22,11 @@ envs/
 ## Order
 
 1. **State bucket, once per AWS account:** [bootstrap/README.md](bootstrap/README.md).
-2. **An environment:** [envs/cloud-test/README.md](envs/cloud-test/README.md) and
-   [envs/demo/README.md](envs/demo/README.md). Step 8b wraps them in `scripts/cloud/create.sh` / `destroy.sh`
-   (budget, kubeconfig, `helmfile -e <env> apply`, leak check).
+2. **The budget and the GitHub roles, once:** [envs/account/README.md](envs/account/README.md).
+3. **A session:** `make cloud-up`, then the tests, then `make cloud-down` (it ends in the leak check), and the next
+   day `make cloud-cost-report`. Or the `cloud-env` workflow (create / destroy / leak-check), which also destroys a
+   forgotten cloud-test every hour once it is past `expires_at`. Details:
+   [envs/cloud-test/README.md](envs/cloud-test/README.md), [envs/demo/README.md](envs/demo/README.md).
 
 ## Rules
 
@@ -46,11 +50,15 @@ envs/
 - `terraform test` in every directory with `tests/` (a mock AWS provider: nothing is created and no credentials are
   needed);
 - `trivy config` (no CRITICAL finding);
-- a policy grep: no NAT gateway and no EKS cluster.
+- a policy grep: no NAT gateway and no EKS cluster;
+- the budget cap Lambda's unit tests and the `scripts/cloud` bats tests (a fake AWS CLI).
 
 What the tests prove: tags on every taggable resource, no NAT gateway, spot for the stateless agents with capacity
 rebalancing, on-demand and untainted nodes for the data plane, the API never open to `0.0.0.0/0`, `expires_at` on
 burst environments, IMDSv2 and encrypted volumes everywhere, least-privilege instance roles, and no token in user
-data.
+data. The budget tests prove alerts at exactly $10 / $25 / $50, the cap action on the deploy role, and a Lambda that
+can only stop or scale down resources tagged `project=eventpulse`. The script tests prove that the leak check finds a
+planted volume, that destroy never ends green with a leak, that create refuses without the budget, and that
+auto-destroy fires only past `expires_at`.
 
 `terraform plan` / `apply` against AWS need credentials and are deferred to the cloud session (plan Appendix A).

@@ -9,3 +9,5 @@ backend.hcl
 # the operator's own values (IP address, owner)
 *.auto.tfvars
 modules/**/.terraform.lock.hcl
+# the budget Lambda zip, built by archive_file at plan time
+modules/budget/.build/

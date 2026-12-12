@@ -12,32 +12,32 @@ passed.
 | network | 3 public subnets, no NAT gateway; API from `operator_cidrs`, Envoy :30080 from `edge_cidrs` |
 | region | `ap-south-1` |
 
-Usually created through `scripts/cloud/create.sh` (step 8b), which sets the variables below, applies, fetches the
-kubeconfig and deploys the charts. By hand:
+One command each (`scripts/cloud`, step 8b). The account root ([../account](../account/README.md)) must exist:
+create refuses without its budget.
 
 ```bash
-cd deploy/terraform/envs/cloud-test
-cp backend.hcl.example backend.hcl                           # values from bootstrap: terraform output backend_hcl
-echo 'owner = "<your handle>"' > owner.auto.tfvars
-terraform init -backend-config=backend.hcl
-terraform apply \
-  -var "session=$(date -u +s%Y%m%d-%H%M)" \
-  -var "expires_at=$(date -u -d +8hours +%Y-%m-%dT%H:%M:%SZ)" \
-  -var "operator_cidrs=[\"$(curl -s https://checkip.amazonaws.com)/32\"]"
-
-# the kubeconfig: written by the server once k3s is up (a few minutes; "pending" before that)
-aws ssm get-parameter --with-decryption --name "$(terraform output -raw kubeconfig_parameter)" \
-  --query Parameter.Value --output text > ~/.kube/eventpulse-cloud-test.yaml
-KUBECONFIG=~/.kube/eventpulse-cloud-test.yaml kubectl --context eventpulse-cloud-test get nodes -L eventpulse.io/capacity,topology.kubernetes.io/zone
-
-# the system: the same charts as local
-EP_IMAGE_TAG=sha-<12 hex> helmfile -f ../../../helmfile.yaml.gotmpl -e cloud-test --kube-context eventpulse-cloud-test apply
+cp backend.hcl.example backend.hcl && echo 'owner = "<your handle>"' > owner.auto.tfvars   # once
+make cloud-up                        # new session, expires_at = now + 8 h (HOURS=...), API open to this machine,
+                                     # kubeconfig, every node Ready, helmfile -e cloud-test, smoke, $/hour estimate
+make cloud-down                      # helmfile destroy, PVCs + load balancers deleted and waited for,
+                                     # terraform destroy, leftover tagged volumes, leak check (fails on any leak)
+make cloud-cost-report               # the next day: billed cost by session -> docs/reports/stage-7-cost.md
 ```
 
-Destroy: delete the `ep-data` and `ep-observability` namespaces first, so the EBS CSI driver deletes the volumes
-(otherwise they outlive the cluster; the tags let step 8b's leak check find them). Then `terraform destroy` with the
-same variables.
+The same from GitHub: the `cloud-env` workflow, action `create` / `destroy` / `leak-check`. Every hour it also
+destroys a cloud-test whose `expires_at` has passed, and fails loudly on leaks or orphans.
+
+- Kubeconfig: `~/.kube/eventpulse-cloud-test.yaml`, context `eventpulse-cloud-test` (from SSM).
+- Record: `.run/cloud/cloud-test/session.json`.
+- To reach the API from another address: `OPERATOR_CIDRS=a.b.c.d/32 make cloud-up`, or
+  `scripts/cloud/runner-access.sh open` (and `close`) for a temporary rule.
+
+By hand, without the scripts: `terraform apply -var session=... -var expires_at=... -var operator_cidrs=[...]`. Then
+read the kubeconfig with `aws ssm get-parameter --with-decryption --name "$(terraform output -raw kubeconfig_parameter)"`.
+Before `terraform destroy`, delete the `ep-data` and `ep-observability` namespaces first: the EBS CSI driver then
+deletes the volumes, which otherwise outlive the cluster.
 
 The images are in GHCR: either the packages are public, or a pull secret is needed in `ep-app` (step 8b's
-`create.sh`). The CD workflow's cloud-test job needs the kubeconfig as the environment secret `CLOUD_TEST_KUBECONFIG`
-(base64), plus required reviewers on the GitHub environment.
+`create.sh`). The CD workflow's cloud-test job reads the kubeconfig from SSM through OIDC (repository variable `AWS_ROLE_ARN`) and
+opens itself the API for the job. Without it, it falls back to the environment secret `CLOUD_TEST_KUBECONFIG`
+(base64). Either way, put required reviewers on the GitHub environment.

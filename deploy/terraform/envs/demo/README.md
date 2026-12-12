@@ -2,7 +2,10 @@
 
 The always-on demo. **One** on-demand instance (`t3a.large`, 8 GiB) runs the k3s server and every workload at
 `values-demo.yaml` sizes, in one zone. There are no agents and no spot nodes: a demo that loses its only node to a
-spot reclaim is down. It is not a burst environment, so it has no `expires_at`; the budget of step 8b caps it.
+spot reclaim is down. It is not a burst environment, so it has no `expires_at`; the account budget ([../account](../account/README.md)) caps it.
+
+`make cloud-up CLOUD_ENV=demo` / `make cloud-down CLOUD_ENV=demo` do the steps below (and the leak check) in one command each;
+the demo is never auto-destroyed.
 
 ```bash
 cd deploy/terraform/envs/demo

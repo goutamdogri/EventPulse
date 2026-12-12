@@ -7,7 +7,8 @@
 #                         smoke -> upgrade to this version under a light k6 load through Envoy -> smoke -> 3-minute
 #                         SLO bake -> on any failure `helm rollback` + smoke again, and the run fails
 #   cloud-test (manual)   the same deploy, bake and rollback against the cluster `cloud-env.yml` (step 8b) created;
-#                         kubeconfig from the environment's secret, required reviewers on the environment
+#                         kubeconfig from SSM through OIDC (vars.AWS_ROLE_ARN; the runner opens itself the API for the
+#                         job) or the environment's secret; required reviewers on the environment
 # Every deploy is a GitHub deployment (environment dev / cloud-test) whose payload holds the version and its image
 # digests: that is how the next run finds "the previous released version", and the deploy frequency.
 name: deploy
@@ -215,6 +216,7 @@ jobs:
       contents: read
       packages: read
       deployments: write
+      id-token: write # OIDC to AWS (kubeconfig from SSM, runner access) when AWS_ROLE_ARN is set
     env:
       VERSION: ${{ needs.gate.outputs.version }}
       GH_TOKEN: ${{ github.token }}
@@ -242,12 +244,28 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Kubeconfig (environment secret CLOUD_TEST_KUBECONFIG, base64)
+      - name: Cloud credentials (OIDC, the account root's deploy role)
+        if: vars.AWS_ROLE_ARN != ''
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-south-1' }}
+      - name: Kubeconfig (SSM through OIDC, else the environment secret CLOUD_TEST_KUBECONFIG, base64)
         env:
           KCFG: ${{ secrets.CLOUD_TEST_KUBECONFIG }}
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          AWS_REGION: ${{ vars.AWS_REGION || 'ap-south-1' }}
+          CLOUD_ENV: cloud-test
         run: |
-          [ -n "$KCFG" ] || { echo "::error::secret CLOUD_TEST_KUBECONFIG is not set on the cloud-test environment (step 8b's cloud-env.yml writes it)"; exit 1; }
-          mkdir -p ~/.kube && umask 077 && echo "$KCFG" | base64 -d > ~/.kube/config
+          mkdir -p ~/.kube && umask 077
+          if [ -n "$AWS_ROLE_ARN" ]; then
+            # the server wrote it (step 8a); the API and the edge are open to operator_cidrs only: open them to this runner
+            aws ssm get-parameter --with-decryption --name /eventpulse/cloud-test/kubeconfig --query Parameter.Value --output text > ~/.kube/config
+            scripts/cloud/runner-access.sh open
+          else
+            [ -n "$KCFG" ] || { echo "::error::set the repository variable AWS_ROLE_ARN (deploy/terraform/envs/account) or the cloud-test environment secret CLOUD_TEST_KUBECONFIG"; exit 1; }
+            echo "$KCFG" | base64 -d > ~/.kube/config
+          fi
           kubectl --context "$EP_KUBE_CONTEXT" get nodes
           owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
           echo "EP_IMAGE_REGISTRY=ghcr.io/$owner" >> "$GITHUB_ENV"
@@ -278,6 +296,12 @@ jobs:
             *) state=error; desc="deploy of $VERSION failed (${{ steps.deploy.outputs.result }})" ;;
           esac
           scripts/ci/deployments.sh status "${{ steps.dep.outputs.id }}" "$state" "$desc"
+      - name: Close the runner's access
+        if: always() && vars.AWS_ROLE_ARN != ''
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION || 'ap-south-1' }}
+          CLOUD_ENV: cloud-test
+        run: scripts/cloud/runner-access.sh close || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:

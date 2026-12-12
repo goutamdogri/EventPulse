@@ -460,7 +460,7 @@ ci-env: ## S7-F7: write the CI env files where missing (infra/compose/.env, the 
 	scripts/ci/env.sh
 ci-integration: ## S7-F7 (CI job integration): compose data plane + test databases, then one suite: make ci-integration SUITE=redis|postgres|lifecycle
 	scripts/ci/integration.sh $(SUITE)
-terraform-check: ## S7-F7 (CI job terraform): fmt, validate, tflint, terraform test (mocks), trivy config (passes with a notice until step 8a)
+terraform-check: ## S7-F7 (CI job terraform): fmt, validate, tflint, terraform test (mocks), trivy config, policy, cost-control tests (Lambda, bats)
 	scripts/ci/terraform-check.sh
 images-sbom: ## S7-F7: SPDX SBOM of every image with syft -> .run/images/<name>.sbom.spdx.json [IMAGES=...] [TAG=sha-...]
 	scripts/k8s/images-sbom.sh $(IMAGES)
@@ -474,6 +474,23 @@ k8s-deploy: ## S7-F7: deploy VERSION (default the tree's tag), smoke, 3-min SLO 
 	ENV=$(or $(ENV),local) VERSION=$(VERSION) PREVIOUS=$(PREVIOUS) scripts/k8s/deploy.sh
 rollback-drill: ## S7-F7 test: a deliberately bad ingest-api (crashloop|notready|slow|errors|leak) deployed under load; detect + rollback times -> docs/generated/rollback-drill.json [MODE=all]
 	MODE=$(or $(MODE),all) scripts/k8s/rollback-drill.sh
+
+# S7 step 8b (S7-F3): the cloud environments' lifecycle (deploy/terraform, scripts/cloud). Billed: every cloud-up
+# needs its cloud-down. Order: bootstrap (once) -> envs/account (once, the budget) -> cloud-up / cloud-down per session.
+.PHONY: cloud-up cloud-down cloud-leak-check cloud-cost-estimate cloud-cost-report cloud-scripts-test
+cloud-up: ## S7-F3: create CLOUD_ENV (cloud-test) with a new session + expiry, kubeconfig, helmfile, smoke, hourly estimate [HOURS=8] [SKIP_DEPLOY=1] [AUTO_APPROVE=1]
+	scripts/cloud/create.sh
+cloud-down: ## S7-F3: cluster cleanup (PVCs, load balancers), terraform destroy, leftover volumes, leak check (fails on any leak) [CLOUD_ENV=cloud-test]
+	scripts/cloud/destroy.sh
+cloud-leak-check: ## S7-F3: is anything of CLOUD_ENV still billed? tagged + by name + usual leakers -> docs/generated/cost/leak-check-<session>.json
+	scripts/cloud/leak-check.sh
+cloud-cost-estimate: ## S7-F3: hourly cost of the applied CLOUD_ENV from AWS prices (instances, volumes, IPv4)
+	scripts/cloud/cost-estimate.sh
+cloud-cost-report: ## S7-F3 (Artifact 7): a session's billed cost from Cost Explorer (a day later) -> docs/reports/stage-7-cost.md [SESSION=...]
+	scripts/cloud/cost-report.sh
+cloud-scripts-test: ## S7-F3 test: the lifecycle scripts against a fake AWS CLI (bats) + the budget cap Lambda's unit tests
+	bats scripts/cloud/tests
+	cd deploy/terraform/modules/budget/lambda && python3 -B -m unittest -q test_stop_tagged
 
 # --- Schemas (S3-F7: schemas/, tools/schema-check, Schema Registry on :8081) ---
 .PHONY: schemas schema-check schema-check-against schema-fixtures

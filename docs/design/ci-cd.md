@@ -97,9 +97,25 @@ used as tools are pinned in the Makefile and scripts: `prom/prometheus:v3.15.0` 
 - a policy grep (no NAT gateway or EKS cluster).
 
 `terraform plan` of `cloud-test` against the real S3 backend runs only when two repository variables are set:
-`AWS_ROLE_ARN` (an OIDC role, `aws-actions/configure-aws-credentials`) and `TF_STATE_BUCKET` (the bootstrap bucket),
-plus optionally `AWS_REGION` (default `ap-south-1`). Its session values are placeholders: a plan creates nothing.
-Without them the job prints a notice and skips the plan. No long-lived cloud keys are stored in the repository.
+`AWS_PLAN_ROLE_ARN` (the read-only OIDC role of `deploy/terraform/envs/account`) and `TF_STATE_BUCKET` (the
+bootstrap bucket), plus optionally `AWS_REGION` (default `ap-south-1`). Its session values are placeholders: a plan
+creates nothing. Without them the job prints a notice and skips the plan. No long-lived cloud keys are stored in the
+repository.
+
+The same job runs the cost-control tests of step 8b: the budget cap Lambda's unit tests, and the `scripts/cloud`
+bats tests against a fake AWS CLI.
+
+## Cloud environments (`cloud-env.yml`, step 8b)
+
+`workflow_dispatch` with `create` / `destroy` / `leak-check` runs `scripts/cloud/{create,destroy,leak-check}.sh`
+(the same as `make cloud-up` / `cloud-down` / `cloud-leak-check`). It runs in the GitHub environment of the same name
+(required reviewers) and uses the deploy role (`AWS_ROLE_ARN`) through OIDC. An hourly schedule runs
+`scripts/cloud/auto-destroy.sh`: it destroys a cloud-test past its `expires_at` (from the state or the instances'
+tags). The run fails, and GitHub emails, when a destroy fails, the leak check finds something, or orphans exist.
+
+A hosted runner has a new address every run, while the k3s API and the edge are open only to `operator_cidrs`.
+`scripts/cloud/runner-access.sh open` adds rules for the runner's /32, tagged with the run id; `close` runs in an
+`if: always()` step. `deploy.yml`'s cloud-test job does the same and reads the kubeconfig from SSM.
 
 ## Gate drill (step 7a test)
 

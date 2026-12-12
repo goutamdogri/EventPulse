@@ -115,6 +115,7 @@ jobs:
             terraform:
               - deploy/terraform/**
               - scripts/ci/terraform-check.sh
+              - scripts/cloud/**
             images:
               - deploy/docker/**
               - packages/**
@@ -263,7 +264,8 @@ jobs:
       contents: read
       id-token: write # OIDC to AWS for `plan`, only when AWS_ROLE_ARN is set
     env:
-      AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+      # the account root's read-only plan role (github_plan_role_arn): pull requests never get the deploy role
+      AWS_ROLE_ARN: ${{ vars.AWS_PLAN_ROLE_ARN }}
       AWS_REGION: ${{ vars.AWS_REGION || 'ap-south-1' }}
       # the state bucket of deploy/terraform/bootstrap (terraform output bucket)
       TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
@@ -271,19 +273,19 @@ jobs:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
         with:
-          install_args: terraform tflint trivy
+          install_args: terraform tflint trivy bats
       - name: Cache tflint plugins
         uses: actions/cache@v4
         with:
           path: ~/.tflint.d/plugins
           key: tflint-${{ hashFiles('deploy/terraform/.tflint.hcl') }}
-      - name: fmt, validate, tflint, terraform test (mocks), trivy config
+      - name: fmt, validate, tflint, terraform test (mocks), trivy config, policy, cost-control tests
         run: make terraform-check
         env:
           GITHUB_TOKEN: ${{ github.token }} # tflint --init downloads rulesets from GitHub releases
       - name: Notice when plan is skipped
         if: env.AWS_ROLE_ARN == '' || env.TF_STATE_BUCKET == ''
-        run: echo "::notice title=terraform plan skipped::no cloud credentials (set the repository variables AWS_ROLE_ARN to an OIDC role and TF_STATE_BUCKET to the bootstrap bucket to plan cloud-test against the real backend)"
+        run: echo "::notice title=terraform plan skipped::no cloud credentials (set the repository variables AWS_PLAN_ROLE_ARN to the read-only OIDC role and TF_STATE_BUCKET to the bootstrap bucket to plan cloud-test against the real backend)"
       - name: Cloud credentials (OIDC)
         if: env.AWS_ROLE_ARN != '' && env.TF_STATE_BUCKET != '' && hashFiles('deploy/terraform/envs/cloud-test/*.tf') != ''
         uses: aws-actions/configure-aws-credentials@v4

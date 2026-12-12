@@ -1786,13 +1786,111 @@ checked locally (below); plan / apply / destroy against AWS are deferred to the 
 
 ### 8b.4 Done when
 
-- [ ] Budgets, hard cap and alarms are code, tested with mocks.
-- [ ] One command creates and one command destroys `cloud-test`; destroy always ends in a leak check.
-- [ ] Auto-destroy workflow and cost report written; the real apply/destroy is listed in Appendix A.
+- [x] Budgets, hard cap and alarms are code, tested with mocks.
+- [x] One command creates and one command destroys `cloud-test`; destroy always ends in a leak check.
+- [x] Auto-destroy workflow and cost report written; the real apply/destroy is listed in Appendix A.
 
 ### 8b.5 Implementation notes
 
-*(fill in while building)*
+Built on 2026-12-12 **without an AWS account**: everything is checked locally (below). Every real run is in
+Appendix A. Entry points: [envs/account/README.md](../../deploy/terraform/envs/account/README.md),
+[envs/cloud-test/README.md](../../deploy/terraform/envs/cloud-test/README.md), `make help | grep cloud-`.
+
+- **`modules/budget`**:
+  - a monthly COST budget filtered on `user:project$eventpulse`;
+  - ACTUAL alerts at exactly **$10 / $25 / $50**, plus FORECASTED and ACTUAL at the cap (**$60**), by email and to
+    SNS. A precondition keeps every alert below the cap.
+  - **Hard cap, two parts:**
+    - a Budgets action (APPLY_IAM_POLICY, automatic) that attaches a deny `ec2:RunInstances` /
+      `ec2:StartInstances` policy to the deploy role (and optional users). Its execution role may attach only that
+      policy, only to those principals.
+    - a Python Lambda on a separate cap topic that sets every Auto Scaling group tagged `project=eventpulse` to 0
+      and stops every tagged instance. Its IAM allows stop / update **only** with the `aws:ResourceTag/project`
+      condition; it can describe anything and never terminates. Zeroing the groups first matters: otherwise the ASG
+      replaces what the Lambda stopped. There is a `dry_run` rehearsal mode.
+  - The topics are unencrypted on purpose: Budgets cannot publish to an `aws/sns` key (trivy ignore with the reason).
+  - Cost allocation tags (`project`, `env`, `session`) are behind a flag: AWS activates a tag only after it has seen
+    it, so it is enabled on the second apply.
+  - A real bug the test caught: `"user:${key}$${value}"` escapes the interpolation (`$${`), so the filter would have
+    been the literal text. Now `format("user:%s$%s", ...)`.
+- **`envs/account`** (always on, own state key):
+  - the budget plus, **beyond the plan, the GitHub OIDC roles**, because cloud-env.yml needs credentials without
+    stored keys;
+  - `eventpulse-github-plan`: ReadOnlyAccess, any ref, used by CI's plan on pull requests;
+  - `eventpulse-github-deploy`: PowerUserAccess plus IAM only on `eventpulse-*` roles and instance profiles, and an
+    explicit deny on itself. Its trust allows only `main` and the `cloud-test` / `demo` GitHub environments. It is
+    the role the cap denies new instances to.
+  - Personal values (emails, owner, repository) live in a gitignored `*.auto.tfvars`.
+- **Scripts** (`scripts/cloud`, shared `lib.sh`, every call names region / directory / context):
+  - `create.sh` (`make cloud-up`), in order:
+    1. refuses without the account budget, or when the env already has resources;
+    2. `session = s<UTC date-time>`, `expires_at = now + HOURS` (default 8), the API open to this machine's /32;
+    3. apply, then the kubeconfig polled from SSM until it is no longer `pending`, written with mode 600;
+    4. waits until `expected_nodes` are Ready;
+    5. `helmfile -l name=ep-cluster`, then `scripts/k8s/secrets.sh` (Secrets generated in the cluster, as locally),
+       then the rest;
+    6. smoke through `envoy_endpoint`, then an estimate from the AWS Price List API and current spot prices (no
+       hard-coded price table), then `.run/cloud/<env>/session.json`.
+
+    It warns when the GHCR packages are not anonymously pullable (no pull secret is created). The plan said
+    infracost or a tfvars price table; live AWS prices need neither.
+  - `destroy.sh` (`make cloud-down`), in order:
+    1. helmfile destroy, deletes Services of type LoadBalancer, deletes every PVC and the app namespaces, and waits
+       for the EBS CSI volumes to disappear;
+    2. `terraform destroy`, retried once;
+    3. deletes "available" volumes tagged project + env (+ session): the cluster-unreachable fallback;
+    4. runs the leak check. The exit code is the leak check's: never green with a leak.
+  - `leak-check.sh`:
+    - finds everything still tagged `project=eventpulse,env=<env>`, **any session**, so an older leak counts too.
+      Each tagged ARN is re-checked with a describe call, because the Tagging API lags behind deletions. Only a
+      NotFound answer drops a finding; a permission error never turns into "clean".
+    - looks by name: IAM roles / instance profiles, SSM `/eventpulse/<env>/`, log groups.
+    - sweeps the usual leakers when they are ours or untagged: available volumes, snapshots, unattached ENIs,
+      unassociated EIPs, ELBv2 / classic load balancers, `k8s-*` security groups.
+    - re-checks RETRIES times before failing. The report goes to `docs/generated/cost/leak-check-<session>.json`
+      **with the account id masked**.
+  - `auto-destroy.sh`: expired when the state's `expires_at` has passed, **or** any tagged instance's `expires_at`
+    tag has (the tags win over a stale state), or resources exist without a valid expiry. Orphans with an empty state
+    fail the run through the leak check. The demo is never auto-destroyed.
+  - `cost-report.sh` (`make cloud-cost-report`): Cost Explorer UnblendedCost filtered by the `session` tag, by
+    service, divided by the hours between created and destroyed. Writes `docs/generated/cost/session-<id>.json`
+    and a row of [docs/reports/stage-7-cost.md](../reports/stage-7-cost.md), replaced when rerun.
+  - `cost-estimate.sh` (`make cloud-cost-estimate`).
+  - `runner-access.sh`: **beyond the plan**. A hosted runner cannot reach an API open only to `operator_cidrs`, so
+    it adds 6443 / 30080 for its own /32, tagged with the run id, and removes them in an `if: always()` step.
+    `deploy.yml`'s cloud-test job now uses it too, and reads the kubeconfig from SSM through OIDC (falling back to
+    the 7b secret).
+- **Workflows**:
+  - `cloud-env.yml`: dispatch `create` / `destroy` / `leak-check` × `cloud-test` / `demo`, in the GitHub
+    environment of the same name. An hourly schedule runs auto-destroy. One operation per env at a time
+    (concurrency, never cancelled). Without the repository variables every job prints a notice.
+  - `ci.yml`: the plan uses `AWS_PLAN_ROLE_ARN`; `bats` is installed; `scripts/cloud/**` triggers the job.
+- **Outputs added to the envs** for the scripts: `session`, `expires_at`, `expected_nodes`, `sizing`.
+- **Tests**:
+  - `terraform test`: budget 6, account 2. Total under `deploy/terraform`: 33.
+  - The Lambda: 4 unittest cases (only tagged instances, only running / pending, dry run, batches of 50).
+  - `scripts/cloud/tests/cloud.bats`: 23 cases against fake `aws` / `terraform` / `kubectl` / `helmfile` / `curl`
+    with canned answers (`CLOUD_FAKE_BIN`):
+    - the leak check finds a planted volume and fails, and ignores another project's volume;
+    - "gone" vs "cannot check" is handled correctly;
+    - no account id in the report; no credentials gives exit 2;
+    - destroy cleans before it destroys and leak-checks last, refuses green with a leak, never succeeds after a
+      failed destroy, and deletes only the session's tagged volumes;
+    - create refuses without the budget or with an existing env, passes session / expiry / CIDR / owner, records
+      the session, and writes the kubeconfig with mode 600;
+    - the cost report's sums and its replaced row;
+    - runner access opens only the runner's /32 and closes only its run's rules;
+    - auto-destroy's four cases and the demo.
+  - LocalStack was not tried. The mock provider covers the plan's logic, and community LocalStack does not cover
+    Budgets or Cost Explorer.
+- **Checked locally** (2026-12-12):
+  - `make terraform-check` passes in about 2 min 45 s: fmt, validate of 10 directories, tflint, 33 terraform tests,
+    trivy (no finding at HIGH or above), policy, Lambda, and bats;
+  - shellcheck on every script; actionlint on the three workflows;
+  - negative control: removing the leak check from `destroy.sh` fails 4 bats cases.
+- **Lock files** were created from a local filesystem mirror, so they hold the linux_amd64 hashes only, which is
+  what CI uses. On another platform run `terraform providers lock -platform=...` once.
+- **To verify in the cloud**: Appendix A rows marked 8b.
 
 ---
 
@@ -2012,8 +2110,10 @@ Everything below is built and verified locally as far as possible; these runs ne
 | --- | --- | --- |
 | `terraform plan` / `apply` / `destroy` of `cloud-test` and `demo` against AWS; no drift on a second plan | real provider | 8a, 8b |
 | Leak check after destroy finds nothing (including CSI volumes and LBs) | real account | 8b |
-| Budget alarm at $10 actually notifies; hard-cap action and Lambda stop tagged instances | real billing | 8b |
-| Auto-destroy workflow destroys an expired env | real env | 8b |
+| Budget alarm at $10 actually notifies; hard-cap action and Lambda stop tagged instances (rehearsal: `cap_dry_run` + `aws sns publish`, envs/account README) | real billing | 8b |
+| Auto-destroy workflow destroys an expired env (`make cloud-up HOURS=1`, wait for the hourly run) | real env | 8b |
+| GitHub OIDC roles: plan on a pull request, create / destroy from `cloud-env.yml`, the runner's temporary API rule opened and closed | real account + GitHub | 8b |
+| `make cloud-up` estimate vs the billed cost per hour (`make cloud-cost-report` the next day) | real bills | 8b |
 | Cost per session and per million events (Stage 8 preview) | real bills | 8b |
 | `deploy.yml` to `cloud-test` with smoke, bake and rollback | real cluster | 7b |
 | Rolling deploy under load in the cloud (S7-F5 again: real network, real DNS and LB timings) | timings differ | 9 |
