@@ -139,3 +139,16 @@ Every sub-step is idempotent; restarting the migrator is always the first move. 
 - `MIGRATION_CAPTURE=off`: writes during the copy are lost on the target (6a test).
 - `MIGRATION_FENCING=off`: no freeze and no moved fence; a router with a stale map writes to the old shard after the
   cutover, and CLEANUP deletes those rows (6b test, `docs/generated/migration-cutover.json`).
+
+## On Kubernetes (Stage 7)
+
+The `make` targets above talk to the compose host ports. Against the k3d cluster (or the cloud, with its context) the
+same checks are:
+
+| Compose | Kubernetes |
+| --- | --- |
+| make migrate-tenant / rebalance (shard-migrator) | as a one-off pod of the shard-migrator image (see redis-add-node); tenant-migrator itself runs as `deploy/tenant-migrator` |
+| make psql-shard | `kubectl --context k3d-eventpulse -n ep-data exec -it pg-shard-2-0 -c postgres -- psql -U eventpulse -d eventpulse` |
+| make shards-show | the shard-migrator `shards show` as a one-off pod, or admin-api `GET /v1/admin/shards` through a port-forward |
+
+Logs of any service: `kubectl --context k3d-eventpulse -n ep-app logs deploy/<service> --tail 200`, or Loki `{service="<service>"}` in Grafana.

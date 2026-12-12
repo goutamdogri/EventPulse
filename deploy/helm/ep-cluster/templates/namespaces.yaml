@@ -1,0 +1,38 @@
+{{- range $name, $ns := .Values.namespaces }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $name }}
+  labels:
+    app.kubernetes.io/part-of: eventpulse
+    eventpulse.io/namespace: {{ $name }}
+  annotations:
+    eventpulse.io/purpose: {{ $ns.purpose | quote }}
+    helm.sh/resource-policy: keep
+---
+# Defaults for containers that set none, so nothing runs BestEffort (first to be evicted, invisible to the quota).
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: defaults
+  namespace: {{ $name }}
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        {{- toYaml $ns.defaultRequest | nindent 8 }}
+      default:
+        {{- toYaml $ns.defaultLimit | nindent 8 }}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: budget
+  namespace: {{ $name }}
+spec:
+  hard:
+    {{- range $k, $v := $ns.quota }}
+    {{ $k }}: {{ $v | quote }}
+    {{- end }}
+{{- end }}

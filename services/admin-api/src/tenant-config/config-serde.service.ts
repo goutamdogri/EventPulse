@@ -6,6 +6,7 @@ import { RegistryClient } from '@eventpulse/schema';
 import { backoffMs } from '@eventpulse/retry';
 import { CONFIG } from '../config.js';
 import type { AppConfig } from '../config.js';
+import { logger } from '../log.js';
 
 @Injectable()
 export class ConfigSerdeService implements OnModuleInit, OnApplicationShutdown {
@@ -28,7 +29,7 @@ export class ConfigSerdeService implements OnModuleInit, OnApplicationShutdown {
       this.lastError = null;
     } catch (e) {
       this.lastError = (e as Error).message;
-      console.error(`[schema] config.changed-value lookup failed (attempt ${n}): ${this.lastError}`);
+      logger.error(`[schema] config.changed-value lookup failed (attempt ${n}): ${this.lastError}`);
       if (!this.stopped) this.timer = setTimeout(() => void this.attempt(n + 1), backoffMs(n, 200, this.cfg.schema.initRetryMaxMs));
     }
   }

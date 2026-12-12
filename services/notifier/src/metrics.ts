@@ -1,11 +1,14 @@
 // ep_notifier_* (S5-F8, step 9b). Endpoint labels bounded: the first ENDPOINT_LABEL_MAX endpoints keep theirs.
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from '@prometheus-io/client';
+import { ALL_TENANTS, tenantLabelsEnabled } from '@eventpulse/metrics';
+import { newRegistry } from '@eventpulse/metrics';
 
 export class NotifierMetrics {
-  readonly registry = new Registry();
+  readonly registry = newRegistry(); // OpenMetrics: exemplars (Stage 7 step 2b)
   readonly attempts: Counter<string>;
   readonly duration: Histogram<string>;
   readonly latency: Histogram<string>;
+  readonly firstAttemptDelay: Histogram<string>;
   readonly duplicates: Counter<string>;
   readonly inflight: Gauge<string>;
   readonly results: Counter<string>;
@@ -24,11 +27,16 @@ export class NotifierMetrics {
   readonly ssrfBlocked: Counter<string>;
   private readonly seen = new Set<string>();
 
+  private readonly endpointLabels = tenantLabelsEnabled();
+
   constructor(readonly endpointLabelMax = 100) {
     const registers = [this.registry];
     collectDefaultMetrics({ register: this.registry });
     this.attempts = new Counter({ name: 'ep_notifier_attempts_total', help: 'Webhook delivery attempts by endpoint and outcome: success | transient | permanent.', labelNames: ['endpoint', 'outcome'], registers });
     this.duration = new Histogram({ name: 'ep_notifier_delivery_duration_seconds', help: 'One HTTP attempt, request to response (or error).', labelNames: ['endpoint'], buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 15], registers });
+    // S7-F9 (step 4a): the notification-delivery SLI. Per action, once: its first attempt (attempt 1) started this long
+    // after the transition (the action's created_at). No endpoint label: the SLO is about the platform, not a receiver.
+    this.firstAttemptDelay = new Histogram({ name: 'ep_notifier_first_attempt_delay_seconds', help: 'From the transition (action created_at) to the start of its first webhook attempt; the notification-delivery SLI (good = within 60 s).', buckets: [0.5, 1, 2, 5, 10, 20, 30, 45, 60, 90, 120, 300, 600], registers });
     this.latency = new Histogram({ name: 'ep_notifier_delivery_latency_seconds', help: 'From the created_at of the action (the transition) to the 2xx: "condition met to webhook received".', buckets: [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120, 300], registers });
     this.duplicates = new Counter({ name: 'ep_notifier_duplicates_suppressed_total', help: 'actions.pending messages whose action was delivered already (action_log): skipped.', registers });
     this.inflight = new Gauge({ name: 'ep_notifier_inflight', help: 'HTTP attempts in flight, by endpoint.', labelNames: ['endpoint'], registers });
@@ -48,6 +56,7 @@ export class NotifierMetrics {
   }
 
   endpoint(id: string): string {
+    if (!this.endpointLabels) return ALL_TENANTS; // METRICS_TENANT_LABELS=off: one series for every endpoint
     if (this.seen.has(id)) return id;
     if (this.seen.size < this.endpointLabelMax) {
       this.seen.add(id);

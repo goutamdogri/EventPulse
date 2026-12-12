@@ -14,6 +14,7 @@
 
 import pg from 'pg';
 import type { Pool, PoolClient } from 'pg';
+import { getLogger } from '@eventpulse/logger';
 
 export type PoolKind = 'txn' | 'session';
 
@@ -55,7 +56,7 @@ export function poolConfig(o: PoolOptions): pg.PoolConfig {
 
 export function createPool(o: PoolOptions): Pool {
   const pool = new pg.Pool(poolConfig(o));
-  const onErr = o.onIdleError ?? ((e: Error) => console.error(`[pg ${o.name}] idle client error: ${e.message}`));
+  const onErr = o.onIdleError ?? ((e: Error) => getLogger().error({ pool: o.name, err: e }, `[pg ${o.name}] idle client error: ${e.message}`));
   pool.on('error', onErr);
   return pool;
 }

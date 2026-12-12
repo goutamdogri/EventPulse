@@ -13,6 +13,7 @@
 
 import { createClient } from '@clickhouse/client';
 import type { ClickHouseClient, ClickHouseSettings } from '@clickhouse/client';
+import { configError } from '@eventpulse/lifecycle';
 
 export interface ChConfig {
   url: string;
@@ -32,7 +33,7 @@ function int(env: Env, key: string, def: number, min: number): number {
   const v = env[key];
   if (v === undefined || v === '') return def;
   const n = Number(v);
-  if (!Number.isInteger(n) || n < min) throw new Error(`${key} must be an integer >= ${min}, got "${v}"`);
+  if (!Number.isInteger(n) || n < min) configError(`${key} must be an integer >= ${min}, got "${v}"`);
   return n;
 }
 
@@ -44,7 +45,7 @@ function int(env: Env, key: string, def: number, min: number): number {
  */
 export function loadChConfig(env: Env = process.env, application = 'eventpulse'): ChConfig {
   const password = env.CLICKHOUSE_PASSWORD;
-  if (password === undefined) throw new Error('CLICKHOUSE_PASSWORD is required (see infra/compose/.env)');
+  if (password === undefined) configError('CLICKHOUSE_PASSWORD is required (see infra/compose/.env)');
   return {
     url: env.CLICKHOUSE_URL || 'http://localhost:8123',
     username: env.CLICKHOUSE_USER || 'eventpulse',

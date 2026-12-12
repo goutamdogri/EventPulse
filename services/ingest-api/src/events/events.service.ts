@@ -15,6 +15,9 @@ import { QUEUE_SHARE } from '../limits/limits.module.js';
 import type { TenantQueueShare } from '../limits/queue-share.js';
 import { SaltingService } from '../salting/salting.module.js';
 import { OccurredAtOutOfRangeError, checkSkew, normalizeOccurredAt } from './event-time.js';
+import { trace } from '@opentelemetry/api';
+import { injectTraceHeaders } from '@eventpulse/kafka-config';
+import { logger } from '../log.js';
 
 const REQUEST_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 
@@ -78,6 +81,9 @@ export class EventsService {
     const ticket = begin.kind === 'new' ? begin.ticket : undefined; // bypass: fail_open / disabled
     this.faults.hit('api:before-produce');
     try {
+      // S7-F9 (step 4a): an injected error here is a 500 (a bad event for the availability SLO): the live alert check
+      // arms it (DEBUG_FAULTS=true, FAULT_ERRORS=api:before-produce=EINJECTEDx*). A no-op when nothing is armed.
+      this.faults.maybeFail('api:before-produce');
       await this.publish(tenantId, e, receivedAt, opts.requestId);
     } catch (err) {
       if (ticket) await this.idem.release(ticket); // the client's retry is then a first attempt
@@ -114,6 +120,18 @@ export class EventsService {
       // (503) before the writer id is known, AvroEncodeError (400) for a value that does not fit the schema.
       ...(this.schema.avro ? { serialize: (env, at) => this.schema.serialize(env, at) } : {}),
     });
+    // S7-F8 (step 2b): the request's trace context rides in the record's headers (the micro-batcher sends later, outside
+    // the request; packages/kafka-config turns it into the `events.raw publish` span); the event id and tenant are on
+    // the request span, so a trace is found by event_id
+    const span = trace.getActiveSpan();
+    if (span?.isRecording()) {
+      span.setAttributes({ 'ep.event_id': e.event_id, 'ep.tenant_id': tenantId, 'ep.event_type': e.type });
+      // a forced trace (x-ep-trace: 1) leaves one info line (with its trace_id); nothing for normal traffic
+      if (span.spanContext().traceState?.get('ep') === 'force') logger.info({ event_id: e.event_id, tenant_id: tenantId }, `traced event ${e.event_id} accepted for ${tenantId}`);
+    }
+    const before = Object.keys(encoded.headers).length;
+    injectTraceHeaders(encoded.headers);
+    if (Object.keys(encoded.headers).length > before) encoded.sizeBytes += 120; // traceparent + tracestate, at most
     this.queueShare?.add(tenantId); // S5-F10: per-tenant share of the producer queue
     try {
       await this.batcher.enqueue({

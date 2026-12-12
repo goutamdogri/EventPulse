@@ -1,0 +1,14 @@
+# ep-data in every environment: storage class and ring sizes from the environment (env.yaml.gotmpl).
+global:
+  storageClass: {{ .Values.storageClass }}
+kafka:
+  # the same number the service charts bound their autoscaling with (_shared/apps.yaml.gotmpl)
+  rawPartitions: {{ .Values | get "kafka.rawPartitions" 6 }}
+redis:
+  rings:
+    limiter:
+      nodes: {{ .Values.rings.limiter.nodes }}
+      spares: {{ .Values.rings.limiter.spares }}
+    cache:
+      nodes: {{ .Values.rings.cache.nodes }}
+      spares: {{ .Values.rings.cache.spares }}

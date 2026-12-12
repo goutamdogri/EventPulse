@@ -46,6 +46,13 @@ export function spawnProcessor(env: Record<string, string>): ProcessorProcess {
       TIMER_TICK_MS: '200',
       CHECKPOINT_INTERVAL_MS: '500',
       WATERMARK_SHARE_INTERVAL_MS: '500',
+      // the stream tests check the emitted aggregates record by record: no watermark punctuation unless a test asks
+      AGG_PUNCTUATION_MS: '0',
+      // the Stage 4 dedup contract (every id kept for the largest window + lateness): golden, recovery and late tests
+      // expect a 1h window to take any event within its hour. The step 6b bounds (10 min, 30 000 ids a partition, which
+      // refuse such an event once it is past them) are covered by the windowing unit tests (dedup.spec.ts).
+      PROCESSOR_DEDUP_HORIZON_MS: String(10 * 365 * 86_400_000),
+      PROCESSOR_DEDUP_MAX_IDS: '100000000',
       METRICS_PORT: String(port),
       PROCESSOR_ID: `t-${(env.CONSUMER_GROUP_ID ?? randomUUID()).slice(-56)}`,
       ...env,

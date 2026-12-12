@@ -23,7 +23,7 @@ CH_ENV        := node --env-file-if-exists=infra/compose/.env
 CH_EXEC       := docker exec -i ep-clickhouse sh -c
 CORRECTNESS   := pnpm --filter @eventpulse/correctness-tests
 STREAM        := pnpm --filter @eventpulse/stream-tests
-UNIT_PACKAGES := --filter "./packages/*" --filter "./services/*" --filter "./tools/*" --filter "./tests/*"
+UNIT_PACKAGES := --filter "./packages/*" --filter "./services/*" --filter "./tools/*" --filter "./tests/*" --filter "./chaos"
 TOXI_URL      ?= http://localhost:8474
 # S3-F9: Vitest JSON of the e2e suites, stamped (commit + source hash) into docs/generated/test-reports/<suite>.json
 # by tools/guarantee-check, which CI checks against the committed source. Stamped also when the suite fails.
@@ -56,7 +56,8 @@ pg-drop-archive: ## DESTRUCTIVE: drop events_stage3_archive (the Stage 1-3 event
 
 # --- Infrastructure ---
 .PHONY: infra-up infra-down runtime-up monitoring-up monitoring-down test-infra-up test-infra-down kafka-up kafka-down toxiproxy
-infra-up: ## All core containers: runtime (Postgres, Redis ep-main + Sentinels, redis-cache, ClickHouse) + monitoring + test tooling (then make toxiproxy)
+infra-up: ## All core containers: runtime (Postgres, Redis ep-main + Sentinels, redis-cache, ClickHouse) + monitoring + test tooling + the edge (Envoy :8080) (then make toxiproxy)
+	scripts/envoy-config.sh >/dev/null
 	$(COMPOSE_CORE) up -d
 infra-down: ## Stop and remove the core containers (data volumes are kept)
 	$(COMPOSE_CORE) down
@@ -303,10 +304,10 @@ pgbouncer-admin: ## PgBouncer admin console (:6432/pgbouncer): make pgbouncer-ad
 	docker exec -it ep-pgbouncer sh -c 'PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1 -p 6432 -U "$$POSTGRES_USER" pgbouncer $(if $(ARGS),-c "$(ARGS)")'
 pgbouncer-pools: ## PgBouncer pools at a glance: clients active/waiting, server connections per database
 	@docker exec ep-pgbouncer sh -c 'PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1 -p 6432 -U "$$POSTGRES_USER" pgbouncer -c "SHOW POOLS"'
-prom-rules-check: ## promtool check rules on infra/compose/prometheus/rules (inside the Prometheus container)
-	docker exec ep-prometheus sh -c 'promtool check rules /etc/prometheus/rules/*.yml'
-prom-rules-test: ## promtool unit tests of the alert and recording rules (infra/compose/prometheus/tests/*.test.yml)
-	docker run --rm -v "$(CURDIR)/infra/compose/prometheus:/w:ro" --entrypoint promtool prom/prometheus:v3.15.0 test rules $$(cd infra/compose/prometheus && ls tests/*.test.yml | sed 's|^|/w/|')
+prom-rules-check: ## promtool check rules on deploy/observability/rules (pinned Prometheus image; no running stack needed)
+	docker run --rm -v "$(CURDIR)/deploy/observability:/w:ro" --entrypoint promtool prom/prometheus:v3.15.0 check rules $$(cd deploy/observability && ls rules/*.yml | sed 's|^|/w/|')
+prom-rules-test: ## promtool unit tests of the alert and recording rules (deploy/observability/tests/*.test.yml; one source for compose and k8s)
+	docker run --rm -v "$(CURDIR)/deploy/observability:/w:ro" --entrypoint promtool prom/prometheus:v3.15.0 test rules $$(cd deploy/observability && ls tests/*.test.yml | sed 's|^|/w/|')
 partition-maint-test-int: ## partition-maint integration tests (S6-F1): create ahead, retention, safety, DEFAULT repair, lock_timeout, on throw-away tables of the test database
 	pnpm --filter @eventpulse/partition-maint build >/dev/null
 	pnpm --filter @eventpulse/partition-maint test:integration
@@ -320,6 +321,227 @@ pg-failover-rebuild: ## Rejoin the fenced old primary as a standby of the new on
 	scripts/pg-failover.sh rebuild-replica
 pg-failover-drill: ## Scripted drill: promote, writes through PgBouncer, old primary refuses to start, rewind, failback, rewind
 	scripts/pg-failover.sh drill
+
+# --- Stage 7 infrastructure and operations (docs/plans/stage-7-server-build-plan.md, deploy/, docs/design/deployment.md) ---
+# Tool pins: mise.toml (checksums in mise.lock). The mise shims go first on PATH so every target uses the pinned
+# versions even in a shell without `mise activate`. The rest of the Stage 7 targets are added by their steps.
+export PATH := $(or $(MISE_DATA_DIR),$(HOME)/.local/share/mise)/shims:$(PATH)
+.PHONY: tools-check tools-install mem-sample
+tools-check: ## S7 step 0: every mise.toml pin installed, plus docker, buildx, the promtool image (Helm plugins reported)
+	scripts/tools-check.sh
+tools-install: ## S7 step 0: mise (if missing), `mise install --locked`, buildx plugin [PLUGINS=1: helm-diff, helm-unittest]
+	PLUGINS=$(PLUGINS) scripts/install-tools.sh
+mem-sample: ## S7 step 0: peak memory of compose containers and make-up services, sampled during DURATION s (default 72); run it next to a load
+	scripts/mem-sample.sh $(or $(DURATION),72) $(or $(INTERVAL),4)
+
+# S7 step 1a (S7-F1): images (deploy/docker/Dockerfile.node, list and budgets in deploy/docker/images.json)
+.PHONY: images images-check images-scan apps-up-containers apps-down-containers apps-ps-containers
+images: ## S7-F1: build every image (tags sha-<git sha>[-dirty] and :local) [IMAGES="ingest-api notifier"] [NO_CACHE=1] [PUSH=1 REGISTRY=...]
+	scripts/k8s/images.sh $(IMAGES)
+images-check: ## S7-F1: every image within its size budget, non-root, starts with a read-only root filesystem [IMAGES=...] [TAG=sha-...]
+	scripts/k8s/images-check.sh $(IMAGES)
+images-scan: ## S7-F1: trivy on every image: no CRITICAL (fixable) vulnerability or baked-in secret without a dated exception (.trivyignore.yaml)
+	scripts/k8s/images-scan.sh $(IMAGES)
+apps-up-containers: ## S7-F1: make up's data plane, migrations and seeds, then the services as containers (deploy/compose/docker-compose.apps.yml)
+	APPS=containers scripts/up.sh
+apps-down-containers: ## S7-F1: stop the service containers (SIGTERM, 30 s grace: the graceful drain)
+	docker compose -f deploy/compose/docker-compose.apps.yml down
+apps-ps-containers: ## S7-F1: the service containers, state and health
+	docker compose -f deploy/compose/docker-compose.apps.yml ps
+
+# S7 step 1b (S7-F1): configuration through the environment, documented from what the code reads
+.PHONY: config-docs config-docs-check lifecycle-e2e
+config-docs: ## S7-F1: regenerate services/<name>/CONFIG.md from the variables each loadConfig reads (build the services first)
+	node tools/config-docs/src/cli.ts
+config-docs-check: ## S7-F1: fail when a CONFIG.md is stale or a variable read has no description comment (CI)
+	node tools/config-docs/src/cli.ts --check
+lifecycle-e2e: ## S7-F1 (G34, G35): liveness independence (Toxiproxy cuts), SIGTERM under load (ingest-api), consumer handover on SIGTERM (test databases); writes the lifecycle-e2e report
+	@mkdir -p $(REPORT_TMP)
+	pnpm --filter @eventpulse/lifecycle-tests pretest:e2e >/dev/null
+	pnpm --filter @eventpulse/lifecycle-tests test:e2e $(call json_report,lifecycle-e2e); $(call stamp,lifecycle-e2e)
+
+# S7 step 2a (S7-F8): structured logs, standard metrics, cardinality guard
+.PHONY: lint-console metrics-lint metrics-lint-cloud observability-int dashboards
+OXLINT := services/ingest-api/node_modules/.bin/oxlint
+lint-console: ## S7-F8: no console.* in service code (CLIs excepted): every line goes through packages/logger
+	$(OXLINT) -A all -D no-console --ignore-pattern '**/*.spec.ts' --ignore-pattern '**/cli.ts' services/*/src
+metrics-lint: ## S7-F8: cardinality guard over the running services (make up): forbidden labels, caps, series budget [ARGS="--budget 2000 url..."]
+	node tools/metrics-lint/src/cli.ts --profile local $(ARGS)
+metrics-lint-cloud: ## S7-F8: the same with the cloud caps (services started with METRICS_TENANT_LABELS=off)
+	node tools/metrics-lint/src/cli.ts --profile cloud $(ARGS)
+observability-int: ## S7-F8: standard metrics, cardinality guard, JSON logs, trace e2e (event + outbox chain), dashboards no-data, tracing overhead (needs make up)
+	pnpm --filter @eventpulse/observability-tests test:int
+dashboards: ## S7-F8: regenerate the Stage 7 Grafana dashboards (deploy/observability/dashboards/stage-7/*.json; Grafana reloads them in 30 s)
+	python3 deploy/observability/dashboards/stage-7/generate.py
+
+# S7 steps 4a / 4b (S7-F9): SLOs, burn-rate alerts, alert routing, runbooks
+.PHONY: slo-gen slo-check alertmanager-test alerting-int
+slo-gen: ## S7-F9: deploy/observability/slo.yaml -> rules/slo.generated.yml + the tables of docs/slo.md and docs/alerts.md
+	node tools/slo-gen/src/cli.ts generate
+slo-check: ## S7-F9 (CI): generated files up to date; every page has a runbook with the required sections; promtool tests
+	node tools/slo-gen/src/cli.ts check
+	$(MAKE) prom-rules-test
+alertmanager-test: ## S7-F9: amtool check-config + routes (page -> pager, ticket -> tickets, Watchdog -> deadman, info -> nowhere)
+	scripts/alertmanager-test.sh
+# S7 step 5 (S7-F6): Envoy at the edge
+.PHONY: envoy-config envoy-validate edge-int
+envoy-config: ## S7-F6: render compose's Envoy config (.run/envoy/envoy.yaml) from deploy/envoy/envoy.yaml (the template shared with k8s)
+	scripts/envoy-config.sh
+envoy-validate: ## S7-F6 (CI): render compose's and the Kubernetes Envoy config and run envoy --mode validate on both
+	VALIDATE=1 scripts/envoy-config.sh
+edge-int: ## S7-F6 live (needs make up): keep-alive reuse, health checks, outlier ejection, retries, timeouts, h2c, overhead
+	pnpm --filter @eventpulse/observability-tests exec vitest run --config ./vitest.config.int.ts test/edge.int-spec.ts
+alerting-int: ## S7-F9 live (needs make up): SLIs with data, canary, a burn-rate page end to end (test profile), inhibition, deadman
+	pnpm --filter @eventpulse/observability-tests exec vitest run --config ./vitest.config.int.ts test/alerting.int-spec.ts
+
+# S7 steps 3a / 3b (S7-F2): the whole system on Kubernetes (local k3d). Not at the same time as make up (RAM budget).
+.PHONY: k8s-cluster-up k8s-up k8s-down k8s-status k8s-secrets k8s-smoke k8s-validate k8s-data-health k8s-pg-failover k8s-pg-failover-drill k8s-diff
+k8s-cluster-up: ## S7-F2: the k3d cluster (1 server + 2 agents, zones, registry :5005); idempotent [FORCE=1: even with compose running]
+	scripts/k8s/cluster-up.sh
+k8s-up: ## S7-F2: ONE command: cluster, images, secrets, helmfile apply (operators, observability, data, jobs, services), smoke [ENV=ci] [SKIP_IMAGES=1]
+	ENV=$(or $(ENV),local) scripts/k8s/up.sh
+k8s-down: ## S7-F2: delete the cluster, its volumes and the registry
+	scripts/k8s/down.sh
+k8s-status: ## S7-F2: releases, pods not ready, restarts, consumer lag, memory per namespace
+	scripts/k8s/status.sh
+k8s-secrets: ## S7-F2: (re)write the cluster's Secrets; generated once per cluster, never printed
+	scripts/k8s/secrets.sh
+k8s-smoke: ## S7-F2: tenant + key via admin-api, one event, raw + 1m aggregate visible within the freshness SLO, groups, no restarts
+	scripts/k8s/smoke.sh
+k8s-diff: ## S7-F2: what helmfile apply would change [ENV=local]
+	helmfile -f deploy/helmfile.yaml.gotmpl -e $(or $(ENV),local) --kube-context k3d-eventpulse diff
+k8s-validate: ## S7-F2: helm lint + unittest, every environment through kubeconform (CRD schemas), trivy config, no secrets (no cluster needed)
+	scripts/k8s/validate.sh
+k8s-data-health: ## S7-F2: data plane in the cluster: topics, replication, Sentinel, ClickHouse [RESILIENCE=1: kill a broker and the PG replica]
+	RESILIENCE=$(RESILIENCE) scripts/k8s/data-health.sh
+k8s-pg-failover: ## S6-F2 on k8s: core Postgres failover [ARGS="status | promote [--force] | rebuild-replica"]
+	scripts/k8s/pg-failover.sh $(or $(ARGS),status)
+k8s-pg-failover-drill: ## S6-F2 on k8s: promote, fence, rebuild, fail back, with checks
+	scripts/k8s/pg-failover.sh drill
+
+# S7 steps 6a-6c (S7-F4): autoscaling. HPA / KEDA tests need the k3d cluster (make k8s-up); io-bound needs compose.
+.PHONY: autoscaling-int autoscaling-hpa autoscaling-keda autoscaling-calibrate autoscaling-io-bound rules-partitioned-e2e
+autoscaling-int: autoscaling-hpa autoscaling-keda ## S7-F4 (k3d): HPA scale-up / scale-down, KEDA lag injection, drain, audit, rule engine scale-out (~40 min)
+autoscaling-hpa: ## S7-F4 (k3d): ingest-api HPA: a load step scales up (< 90 s), back down one pod a minute, no flap, zero failed requests
+	pnpm --filter @eventpulse/autoscaling-tests exec vitest run --config ./vitest.config.int.ts test/hpa.int-spec.ts
+autoscaling-keda: ## S7-F4 (k3d): KEDA render guard, lag injection (sink raw + processor), drain without flapping, audit, rule-engine scale-out
+	pnpm --filter @eventpulse/autoscaling-tests exec vitest run --config ./vitest.config.int.ts test/keda.int-spec.ts
+autoscaling-calibrate: ## S7-F4 (k3d): one ingest pod, rate stepped up: per-pod CPU vs server p99 (sets the HPA target)
+	AUTOSCALING_CALIBRATE=1 pnpm --filter @eventpulse/autoscaling-tests exec vitest run --config ./vitest.config.int.ts test/hpa.int-spec.ts -t calibrate
+autoscaling-io-bound: ## S7-F4 (compose: make infra-up kafka-up toxiproxy): CPU-based HPA vs an I/O-bound slowdown (Redis latency) -> docs/generated/autoscaling-io-bound.json
+	scripts/autoscaling/io-bound.sh
+rules-partitioned-e2e: migrate-test migrate-shards-test ## S7-F4 step 6c (compose): partition-parallel rule engine: claim CAS, golden with 1 / 3 engines, rebalance, zombie fenced
+	pnpm --filter @eventpulse/rules-tests pretest:e2e >/dev/null
+	pnpm --filter @eventpulse/rules-tests exec vitest run --config ./vitest.config.e2e.ts test/partitioned.e2e-spec.ts
+
+# S7 step 7a (S7-F7): continuous integration. Every CI job (.github/workflows/ci.yml) calls one of these targets, so a
+# job can be run on the laptop exactly as CI runs it.
+.PHONY: lint typecheck shellcheck actionlint ci-lint ci-rules ci-charts ci-integration ci-env terraform-check images-sbom ci-gate-drill ci-local
+lint: ## S7-F7: oxlint over every workspace (errors fail; warnings are reported) + lint-console
+	$(OXLINT) packages services tools tests chaos
+	$(MAKE) -s lint-console
+typecheck: ## S7-F7: tsc --noEmit in every workspace project (the shared packages are built first: their .d.ts)
+	pnpm --filter "./packages/*" build >/dev/null
+	pnpm -r --workspace-concurrency=4 --if-present typecheck
+shellcheck: ## S7-F7: shellcheck (warnings and errors) on every script: scripts/, deploy/, infra/
+	shellcheck -S warning $$(find scripts deploy infra chaos -name '*.sh' -not -path '*/node_modules/*' | sort)
+actionlint: ## S7-F7: the GitHub workflows (syntax, expressions, shellcheck of run: blocks) with the pinned actionlint image
+	docker run --rm -v "$(CURDIR):/repo:ro" -w /repo rhysd/actionlint:1.7.7 -color
+ci-lint: lint typecheck shellcheck actionlint ## S7-F7 (CI job lint): lint + typecheck + shellcheck + workflows + CONFIG.md current + chaos experiments valid (builds the services)
+	pnpm --filter "./services/*" build >/dev/null
+	$(MAKE) -s config-docs-check
+	$(MAKE) -s chaos-validate
+ci-rules: ## S7-F7 (CI job rules): generated SLO rules current, runbooks, promtool check + unit tests, Alertmanager routes
+	$(MAKE) -s slo-check
+	$(MAKE) -s prom-rules-check
+	$(MAKE) -s alertmanager-test
+ci-charts: ## S7-F7 (CI job charts): k8s-validate (lint, unittest, kubeconform x 4 envs, trivy config, secrets) + Envoy validate
+	$(MAKE) -s k8s-validate
+	$(MAKE) -s envoy-validate
+ci-env: ## S7-F7: write the CI env files where missing (infra/compose/.env, the .env.test files); never overwrites yours
+	scripts/ci/env.sh
+ci-integration: ## S7-F7 (CI job integration): compose data plane + test databases, then one suite: make ci-integration SUITE=redis|postgres|lifecycle
+	scripts/ci/integration.sh $(SUITE)
+terraform-check: ## S7-F7 (CI job terraform): fmt, validate, tflint, terraform test (mocks), trivy config, policy, cost-control tests (Lambda, bats)
+	scripts/ci/terraform-check.sh
+images-sbom: ## S7-F7: SPDX SBOM of every image with syft -> .run/images/<name>.sbom.spdx.json [IMAGES=...] [TAG=sha-...]
+	scripts/k8s/images-sbom.sh $(IMAGES)
+ci-gate-drill: ## S7-F7 test: break each CI gate on purpose, expect the right failure [GATES="lint charts"] [IMAGES=1] [PUSH=1: draft PRs on GitHub]
+	scripts/ci/gate-drill.sh $(GATES)
+ci-local: ci-lint test ci-rules ci-charts terraform-check ## S7-F7: the no-infrastructure CI jobs on this machine (lint, unit, rules, charts, terraform)
+
+# S7 step 7b (S7-F7): continuous deployment. .github/workflows/deploy.yml calls k8s-deploy; both need a cluster.
+.PHONY: k8s-deploy rollback-drill
+k8s-deploy: ## S7-F7: deploy VERSION (default the tree's tag), smoke, 3-min SLO bake under k6 load, helm rollback on failure [ENV=local] [PREVIOUS=sha-...] [INSTALL_PREVIOUS=1] [FORCE_FAIL=1]
+	ENV=$(or $(ENV),local) VERSION=$(VERSION) PREVIOUS=$(PREVIOUS) scripts/k8s/deploy.sh
+rollback-drill: ## S7-F7 test: a deliberately bad ingest-api (crashloop|notready|slow|errors|leak) deployed under load; detect + rollback times -> docs/generated/rollback-drill.json [MODE=all]
+	MODE=$(or $(MODE),all) scripts/k8s/rollback-drill.sh
+
+# S7 step 11 (S7-F11): incident tooling and postmortems (tools/incident; docs/runbooks/incident-response.md).
+# Times: ISO 8601, now, or -90m / -2h / -1d (UTC). EP_KUBE_CONTEXT, PROM_URL, GRAFANA_URL + GRAFANA_AUTH optional.
+.PHONY: incident-timeline incident-budget incident-actions postmortem-check
+incident-timeline: ## S7-F11: the incident's timeline from alerts, k8s events, Helm, deploys, rollouts, chaos runs, notes [FROM=-2h] [TO=now] [SAVE=file] [SOURCES=alert,k8s,...]
+	node tools/incident/src/cli.ts timeline --from "$(or $(FROM),-2h)" --to "$(or $(TO),now)" $(if $(SAVE),--save $(SAVE),) $(if $(SOURCES),--sources $(SOURCES),)
+incident-budget: ## S7-F11: error budget consumed in a window [SLO=ingest-availability] [FROM=-2h] [TO=now]
+	node tools/incident/src/cli.ts budget --slo $(or $(SLO),ingest-availability) --from "$(or $(FROM),-2h)" --to "$(or $(TO),now)"
+incident-actions: ## S7-F11: a postmortem's action items as GitHub issues (dry run; CREATE=1 opens them) or CHECKLIST=1: FILE=docs/postmortems/<file>.md
+	@test -n "$(FILE)" || { echo "FILE=docs/postmortems/<file>.md"; exit 2; }
+	node tools/incident/src/cli.ts actions $(FILE) $(if $(filter 1,$(CREATE)),--create,) $(if $(filter 1,$(CHECKLIST)),--checklist,)
+postmortem-check: ## S7-F11: every postmortem has the PRD sections; every action item an owner and a due date, and once due, a verification
+	node tools/incident/src/cli.ts check
+
+# S7 step 10 (S7-F10): the chaos experiment suite (chaos/: experiments, runner, injectors; docs/chaos-report.md).
+# Kube context: EP_KUBE_CONTEXT (default k3d-eventpulse), only the contexts in CHAOS_CONTEXTS. Before a game day:
+# docs/runbooks/chaos-game-day.md.
+.PHONY: chaos chaos-list chaos-validate chaos-self-test chaos-revert-all chaos-note chaos-report
+chaos: ## S7-F10: run one experiment: make chaos EXP=I1-pod-kill [DRY_RUN=1] (preflight, load, inject, abort, revert, record)
+	@test -n "$(EXP)" || { echo "EXP=<id> (make chaos-list)"; exit 2; }
+	node chaos/runner/cli.ts run $(EXP) $(if $(filter 1,$(DRY_RUN)),--dry-run,)
+chaos-list: ## S7-F10: the experiments, their status and latest result
+	node chaos/runner/cli.ts list
+chaos-validate: ## S7-F10 (CI): every experiment file against the schema and the injectors' checks; the catalog I1-I14 complete; docs/chaos-report.md current
+	node chaos/runner/cli.ts validate
+	node chaos/runner/cli.ts report --check
+chaos-self-test: ## S7-F10: every injector against chaos-target (ep-chaos-test), then the runner self-tests [ONLY=a,b] [NODES=1] [KEEP=1]
+	NODES=$(NODES) KEEP=$(KEEP) node chaos/runner/cli.ts self-test $(if $(ONLY),--only $(ONLY),)
+chaos-revert-all: ## S7-F10: undo every fault a crashed run left (the lock's reverts + anything labelled chaos.eventpulse/run)
+	node chaos/runner/cli.ts revert-all
+chaos-note: ## S7-F10: a note on the running experiment: make chaos-note TEXT="..." [HUMAN=1] (HUMAN=1: a human had to act)
+	node chaos/runner/cli.ts note $(if $(filter 1,$(HUMAN)),--human,) "$(TEXT)"
+chaos-report: ## S7-F10: regenerate docs/chaos-report.md from the experiments, chaos/results and chaos/predictions.md
+	node chaos/runner/cli.ts report
+
+# S7 step 9 (S7-F5): rolling deployment under load, proven by the audit (tools/rollout-audit). Needs a running cluster
+# (make k8s-up), k6 and kubectl; results -> docs/generated/rolling-deploy.json, docs/reports/stage-7-rolling-deploy.md.
+.PHONY: rollout-audit rollout-config-check rollout-audit-all
+rollout-audit: ## S7-F5: a rollout under constant load, judged: 0 failed requests, 0 lost, duplicates bounded, lag back, no page [COMPONENT=ingest-api|apis|consumers|all|data] [ACTION=restart|upgrade|delete-pod|negative] [RATE=200] [RUNS=1] [VERSION=sha-...]
+	COMPONENT=$(or $(COMPONENT),ingest-api) ACTION=$(or $(ACTION),restart) RATE=$(RATE) RUNS=$(RUNS) VERSION=$(VERSION) ENV=$(or $(ENV),local) node tools/rollout-audit/src/cli.ts
+rollout-config-check: ## S7-F5: the settings zero downtime needs, on the rendered environments (no cluster) [ENVS="local cloud-test"] [RENDER=1]
+	ENVS="$(ENVS)" RENDER=$(RENDER) VERBOSE=$(VERBOSE) node tools/rollout-audit/src/config-check-cli.ts
+rollout-audit-all: ## S7-F5 (step 9.3, ~2 h on k3d): 5 x ingest-api, 3 x consumers, 3 x all, delete-pod (api, consumers), the negative control
+	$(MAKE) -s rollout-audit COMPONENT=ingest-api ACTION=restart RUNS=5
+	$(MAKE) -s rollout-audit COMPONENT=consumers ACTION=restart RUNS=3
+	$(MAKE) -s rollout-audit COMPONENT=all ACTION=restart RUNS=3
+	$(MAKE) -s rollout-audit COMPONENT=ingest-api ACTION=delete-pod
+	$(MAKE) -s rollout-audit COMPONENT=consumers ACTION=delete-pod
+	$(MAKE) -s rollout-audit COMPONENT=ingest-api ACTION=negative
+
+# S7 step 8b (S7-F3): the cloud environments' lifecycle (deploy/terraform, scripts/cloud). Billed: every cloud-up
+# needs its cloud-down. Order: bootstrap (once) -> envs/account (once, the budget) -> cloud-up / cloud-down per session.
+.PHONY: cloud-up cloud-down cloud-leak-check cloud-cost-estimate cloud-cost-report cloud-scripts-test
+cloud-up: ## S7-F3: create CLOUD_ENV (cloud-test) with a new session + expiry, kubeconfig, helmfile, smoke, hourly estimate [HOURS=8] [SKIP_DEPLOY=1] [AUTO_APPROVE=1]
+	scripts/cloud/create.sh
+cloud-down: ## S7-F3: cluster cleanup (PVCs, load balancers), terraform destroy, leftover volumes, leak check (fails on any leak) [CLOUD_ENV=cloud-test]
+	scripts/cloud/destroy.sh
+cloud-leak-check: ## S7-F3: is anything of CLOUD_ENV still billed? tagged + by name + usual leakers -> docs/generated/cost/leak-check-<session>.json
+	scripts/cloud/leak-check.sh
+cloud-cost-estimate: ## S7-F3: hourly cost of the applied CLOUD_ENV from AWS prices (instances, volumes, IPv4)
+	scripts/cloud/cost-estimate.sh
+cloud-cost-report: ## S7-F3 (Artifact 7): a session's billed cost from Cost Explorer (a day later) -> docs/reports/stage-7-cost.md [SESSION=...]
+	scripts/cloud/cost-report.sh
+cloud-scripts-test: ## S7-F3 test: the lifecycle scripts against a fake AWS CLI (bats) + the budget cap Lambda's unit tests
+	bats scripts/cloud/tests
+	cd deploy/terraform/modules/budget/lambda && python3 -B -m unittest -q test_stop_tagged
 
 # --- Schemas (S3-F7: schemas/, tools/schema-check, Schema Registry on :8081) ---
 .PHONY: schemas schema-check schema-check-against schema-fixtures
@@ -426,13 +648,18 @@ stage5-unit: ## Stage 5 unit tables that prove guarantees (G19 limiter propertie
 	pnpm --filter @eventpulse/ratelimit --filter @eventpulse/ssrf-guard build >/dev/null
 	pnpm --filter @eventpulse/ratelimit test $(call json_report,ratelimit-unit); $(call stamp,ratelimit-unit)
 	pnpm --filter @eventpulse/ssrf-guard test $(call json_report,ssrf-guard-unit); $(call stamp,ssrf-guard-unit)
-test-all: test stream-test stage5-unit test-e2e stream-e2e correctness ## Everything above, in order (Stage 5: + rules-e2e, isolation-e2e SHORT=1; Stage 6: + sharding-int, migration-int, skew-int, prom-rules-test), then guarantees
+test-all: test stream-test stage5-unit test-e2e stream-e2e correctness ## Everything above, in order (Stage 5: + rules-e2e, isolation-e2e SHORT=1; Stage 6: + sharding-int, migration-int, skew-int, prom-rules-test), then guarantees (Stage 7: + lifecycle-e2e, config-docs-check, lint-console, observability-int, metrics-lint)
 	$(MAKE) rules-e2e
 	$(MAKE) isolation-e2e SHORT=1
 	$(MAKE) sharding-int
 	$(MAKE) migration-int
 	$(MAKE) skew-int
 	$(MAKE) prom-rules-test
+	$(MAKE) lifecycle-e2e
+	$(MAKE) config-docs-check
+	$(MAKE) lint-console
+	$(MAKE) observability-int
+	$(MAKE) metrics-lint
 	$(MAKE) guarantees
 guarantees: ## Every claim of docs/delivery-guarantees.md proved by a passing, current test; crash matrix complete; no Postgres events outside the archive (what CI runs)
 	pnpm --filter @eventpulse/fault-injector build >/dev/null

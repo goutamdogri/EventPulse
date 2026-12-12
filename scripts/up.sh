@@ -8,15 +8,27 @@
 #   skips it).
 # The Node processes run in the background; pids and logs go to .run/. Stop them with make down (scripts/down.sh).
 # Uses each service's .env (services/<name>/.env).
+# APPS=containers (make apps-up-containers, Stage 7 step 1a): the same data plane, migrations and seeds, then the
+# services as containers (deploy/compose/docker-compose.apps.yml, images from make images) instead of host processes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 RUN=.run; mkdir -p "$RUN"
 
 running() { [ -f "$RUN/$1.pid" ] && kill -0 "$(cat "$RUN/$1.pid")" 2>/dev/null; }
+# Stage 7 (RAM budget, docs/design/deployment.md): compose and the k3d cluster never run at the same time
+if [ "${FORCE:-0}" != 1 ] && docker ps --format '{{.Names}}' | grep -q '^k3d-eventpulse-'; then echo "the k3d cluster runs (make k8s-down, or k3d cluster stop eventpulse; FORCE=1 overrides)"; exit 1; fi
 if running ingest-api || running admin-api || running outbox-relay || running sink-clickhouse || running processor || running query-api || running rule-engine || running notifier || running webhook-sim; then echo "already running (make down to stop)"; exit 1; fi
+APPS_COMPOSE=deploy/compose/docker-compose.apps.yml
+if [ -n "$(docker compose -f "$APPS_COMPOSE" ps -q 2>/dev/null)" ]; then echo "the services run as containers (make apps-down-containers to stop)"; exit 1; fi
+if [ "${APPS:-processes}" = containers ]; then
+  for img in $(jq -r '.images[].name' deploy/docker/images.json); do
+    docker image inspect "eventpulse/$img:${EP_IMAGE_TAG:-local}" >/dev/null 2>&1 || { echo "image eventpulse/$img:${EP_IMAGE_TAG:-local} missing: make images"; exit 1; }
+  done
+fi
 
 echo "[1/6] Postgres + ClickHouse + observability"
-docker compose -f infra/compose/docker-compose.yml up -d >/dev/null   # runtime + monitoring + test groups (one project)
+scripts/envoy-config.sh >/dev/null   # Stage 7 step 5: the edge's config, from the template shared with Kubernetes
+docker compose -f infra/compose/docker-compose.yml up -d >/dev/null   # runtime + monitoring + test + edge groups (one project)
 echo "[2/6] Kafka (3 brokers) + topics"
 docker compose -f infra/compose/docker-compose.kafka.yml up -d >/dev/null
 for i in $(seq 1 120); do
@@ -45,6 +57,14 @@ pnpm --filter @eventpulse/pg-migrate -s migrate:shards >/dev/null
 pnpm --filter @eventpulse/pg-migrate -s migrate:directory >/dev/null
 pnpm --filter @eventpulse/shard-migrator -s build:deps >/dev/null
 node --env-file-if-exists=infra/compose/.env tools/shard-migrator/src/cli.ts bootstrap >/dev/null   # S6-F5 5c: + existing tenants on s1, keys indexed
+if [ "${APPS:-processes}" = containers ]; then
+  echo "[4/4] services as containers ($APPS_COMPOSE, tag ${EP_IMAGE_TAG:-local})"
+  mapfile -t svcs < <(deploy/compose/apps-env.sh)
+  if printf '%s\n' "${svcs[@]}" | grep -qx notifier && [ "${WEBHOOK_SIM:-1}" != 0 ]; then svcs+=(webhook-sim); fi
+  docker compose -f "$APPS_COMPOSE" up -d --wait --wait-timeout 120 "${svcs[@]}"
+  echo "pipeline up (containers: ${svcs[*]}). logs: docker compose -f $APPS_COMPOSE logs <service>   stop: make apps-down-containers"
+  exit 0
+fi
 echo "[4/6] build"
 pnpm --filter @eventpulse/ingest-api build >/dev/null
 pnpm --filter @eventpulse/admin-api --filter @eventpulse/outbox-relay build >/dev/null
@@ -54,7 +74,9 @@ pnpm --filter @eventpulse/partition-maint build >/dev/null   # S6-F1
 pnpm --filter @eventpulse/tenant-migrator build >/dev/null   # S6-F6
 
 start() { # name dir port
-  (cd "services/$2" && exec node --env-file=.env dist/main.js) >"$RUN/$1.log" 2>&1 &
+  # Stage 7 step 2b: the OpenTelemetry preload (packages/telemetry) patches http/pg/ioredis/undici before the app loads;
+  # traces go to the collector on :4317 (OTEL_SDK_DISABLED=true turns it off)
+  (cd "services/$2" && exec node --import @eventpulse/telemetry/register --env-file=.env dist/main.js) >"$RUN/$1.log" 2>&1 &
   echo $! >"$RUN/$1.pid"
   for i in $(seq 1 60); do curl -sf "localhost:$3/readyz" >/dev/null && return 0; sleep 1; done
   echo "$1 not ready after 60 s, see $RUN/$1.log"; return 1
@@ -79,4 +101,20 @@ if [ "${WEBHOOK_SIM:-1}" != 0 ] && [ "${NODE_ENV:-}" != production ]; then
   echo $! >"$RUN/webhook-sim.pid"
   for i in $(seq 1 30); do curl -sf localhost:8090/_health >/dev/null && break; [ "$i" = 30 ] && echo "webhook-sim not up after 30 s, see $RUN/webhook-sim.log"; sleep 1; done
 fi
+# S7-F9 (steps 4a / 4b): the canary (one traced event every 5 s for the reserved tenant __canary, each acknowledged one
+# checked in ClickHouse: AcknowledgedEventLost) when ingest-api knows a "<key>:__canary" API key, and the deadman checker
+# of the alerting pipeline (Alertmanager's Watchdog -> :8121; silence -> webhook-sim /alerts/deadman). tools/canary.
+canary_key=$(grep -E '^API_KEYS=' services/ingest-api/.env 2>/dev/null | sed 's/^API_KEYS=//; s/["'"'"']//g' | tr ',' '\n' | awk -F: '$2 == "__canary" { print $1; exit }')
+if [ -n "$canary_key" ]; then
+  echo "[+] canary (:8120)"
+  reader_pw=$(grep -E '^CLICKHOUSE_READER_PASSWORD=' infra/compose/.env | cut -d= -f2-)
+  # through the edge (Envoy :8080), like every client from step 5 on
+  (cd tools/canary && INGEST_URL=http://localhost:8080 CANARY_API_KEY="$canary_key" CLICKHOUSE_PASSWORD="$reader_pw" exec node src/main.ts) >"$RUN/canary.log" 2>&1 &
+  echo $! >"$RUN/canary.pid"
+else
+  echo "[skip] canary: no <key>:__canary in the API_KEYS of services/ingest-api/.env (see its .env.example)"
+fi
+echo "[+] deadman (:8121)"
+(cd tools/canary && MODE=deadman DEADMAN_ALERT_URL=http://localhost:8090/alerts/deadman exec node src/main.ts) >"$RUN/deadman.log" 2>&1 &
+echo $! >"$RUN/deadman.pid"
 echo "pipeline up. logs: $RUN/*.log   lag: scripts/lag.sh   audit: make audit   stop: make down"

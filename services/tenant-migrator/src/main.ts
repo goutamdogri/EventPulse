@@ -1,6 +1,9 @@
 // services/tenant-migrator (Stage 6, step 6a, S6-F6): moves tenants between shards online. Plain node:http.
 //
-//   GET  /healthz /readyz (directory answers) /metrics
+//   GET  /healthz /readyz (directory answers: background epoch read every 2 s) /metrics; /healthz is alive, no check
+//                                     (packages/lifecycle); /readyz is 503 as soon as shutdown begins.
+//   Shutdown: readiness false -> stop_workers (finish the current batch, release the leases) -> close_clients ->
+//   drain_http, time-boxed.
 //   GET  /debug/stats                 slots, the migrations being worked on, config
 //   GET|POST|DELETE /debug/faults     crash points migrator:* (DEBUG_FAULTS=true)
 //   POST /migrations                  { tenant_id, target_shard }: a PLANNED migration (201)
@@ -15,7 +18,9 @@
 //   POST /rebalance/plans/:id/(start|pause|resume|abort)   { reason? }
 //   GET  /rebalancer                  leader?, last tick, guard rails and their last values
 // POST needs Authorization: Bearer <MIGRATOR_ADMIN_KEY> when that is set.
+import { debugLog, logger, pinoLogger } from './log.js';
 import { createServer } from 'node:http';
+import { Lifecycle, drainHttpServer, hardenHttpServer, loadConfigOrExit, logHeap } from '@eventpulse/lifecycle';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { FaultConfigError, FaultInjector } from '@eventpulse/fault-injector';
@@ -30,13 +35,19 @@ import { Rebalancer } from './rebalancer.js';
 import { HotDetectMetrics, HotDetector, PrometheusRateSource, RedisUsageRateSource } from './hot-detector.js';
 import type { RateSource } from './hot-detector.js';
 import { createRedis, redisConfigFromEnv } from '@eventpulse/redis';
+import { routeMatcher, standardMetrics } from '@eventpulse/metrics';
+import { slowRequests } from '@eventpulse/logger';
 
-const cfg = loadConfig();
-const log = (s: string) => {
-  if (cfg.logEnabled) console.log(s);
-};
+const cfg = loadConfigOrExit('tenant-migrator', loadConfig);
+logHeap('tenant-migrator');
+const log = debugLog;
 const faults = new FaultInjector(cfg.faults);
 const metrics = new MigratorMetrics();
+const life = new Lifecycle({ service: 'tenant-migrator', registry: metrics.registry });
+// Stage 7 step 2a: ep_build_info, HTTP RED by route template, and (every Kafka client created from here on) the
+// standard consumer / producer metrics (packages/metrics, packages/kafka-config instrumentKafkaClients)
+const std = standardMetrics(metrics.registry, 'tenant-migrator');
+const routeOf = routeMatcher(["/migrations", "/migrations/:id", "/migrations/:id/abort", "/migrations/:id/resume", "/rebalance/plans", "/rebalance/plans/:id", "/rebalance/plans/:id/start", "/rebalance/plans/:id/pause", "/rebalance/plans/:id/resume", "/rebalance/plans/:id/abort", "/rebalancer", "/hot-detector", "/debug/stats", "/debug/faults"]);
 // step 6b: the cutover's directory flip announces config.changed kind=shard_map (the writer schema id is needed:
 // fetched in the background; a flip before it is known fails and is retried)
 const serde = new ConfigChangedSerde(new RegistryClient({ url: cfg.schemaRegistryUrl, timeoutMs: 3_000 }));
@@ -97,17 +108,9 @@ function errorStatus(e: unknown): number {
 async function handle(req: IncomingMessage, res: ServerResponse) {
   const url = new URL(req.url ?? '/', 'http://x');
   const path = url.pathname;
-  if (req.method === 'GET' && path === '/healthz') return json(res, 200, { status: 'ok' });
-  if (req.method === 'GET' && path === '/readyz') {
-    try {
-      await directory.epoch();
-      return json(res, 200, { status: 'ready' });
-    } catch (e) {
-      return json(res, 503, { status: 'not_ready', error: (e as Error).message });
-    }
-  }
+  if (life.handle(req, res)) return;
   if (req.method === 'GET' && path === '/metrics') {
-    res.writeHead(200, { 'content-type': 'text/plain; version=0.0.4' });
+    res.writeHead(200, { 'content-type': metrics.registry.contentType });
     return res.end(await metrics.registry.metrics());
   }
   if (req.method === 'GET' && path === '/debug/stats') {
@@ -187,30 +190,35 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   json(res, 404, { message: 'not found' });
 }
 
-const server = createServer((req, res) => {
-  handle(req, res).catch((e) => json(res, 500, { message: (e as Error).message }));
-});
+life.check('directory', () => directory.epoch().then(() => true), { refreshMs: 2_000, timeoutMs: 1_500 });
+const server = hardenHttpServer(
+  createServer((req, res) => {
+    handle(req, res).catch((e) => json(res, 500, { message: (e as Error).message }));
+  }),
+);
+std.http.instrument(server, (req) => routeOf((req.url ?? '/').split('?')[0]), { onFinish: slowRequests(pinoLogger) });
 
-let stopping = false;
-async function shutdown(signal: string) {
-  if (stopping) return;
-  stopping = true;
-  log(`[migrator] ${signal}: finishing the current batch, releasing leases`);
-  server.close();
-  await worker.stop();
-  await hotDetector.stop();
-  await rebalancer.stop();
-  usageRedis?.disconnect();
-  await router.stop();
-  await directory.o.pool.end().catch(() => undefined);
-  process.exit(0);
-}
-process.on('SIGTERM', () => void shutdown('SIGTERM'));
-process.on('SIGINT', () => void shutdown('SIGINT'));
+life
+  .onShutdown('stop_workers', async () => {
+    log('[migrator] finishing the current batch, releasing leases');
+    await worker.stop();
+    await hotDetector.stop();
+    await rebalancer.stop();
+  }, { timeoutMs: 15_000 })
+  .onShutdown('close_clients', async () => {
+    usageRedis?.disconnect();
+    await router.stop();
+    await directory.o.pool.end().catch(() => undefined);
+  }, { timeoutMs: 5_000 })
+  .onShutdown('drain_http', () => drainHttpServer(server, 2_000), { timeoutMs: 3_000 })
+  .installSignalHandlers();
 
 server.listen(cfg.port, '0.0.0.0', () => {
-  console.log(`tenant-migrator listening on :${cfg.port} pid=${process.pid} id=${cfg.migratorId} slots=${cfg.concurrency} capture=${cfg.capture ? 'on' : 'OFF (experiment)'}${cfg.only.length ? ` only=${cfg.only.join(',')}` : ''}`);
+  logger.info(`tenant-migrator listening on :${cfg.port} pid=${process.pid} id=${cfg.migratorId} slots=${cfg.concurrency} capture=${cfg.capture ? 'on' : 'OFF (experiment)'}${cfg.only.length ? ` only=${cfg.only.join(',')}` : ''}`);
 });
-void router.start().then(() => worker.start());
+void router.start().then(() => {
+  worker.start();
+  life.started();
+});
 hotDetector.start();
 rebalancer.start();

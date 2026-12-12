@@ -1,0 +1,11 @@
+replicas: 3
+resources:
+  # the laptop calibration's request (values.yaml); measure again on the cloud nodes (make autoscaling-calibrate)
+  requests: { cpu: 500m, memory: 256Mi }
+  limits: { memory: 512Mi }
+env:
+  # METRICS_TENANT_LABELS is off in the cloud: the hot-tenant detector reads the usage counters in Redis (step 2a)
+  HOT_RATE_SOURCE: redis
+# step 6a: at least one per zone, room for a load test
+autoscaling:
+  hpa: { minReplicas: 3, maxReplicas: 12 }

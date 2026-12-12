@@ -1,0 +1,20 @@
+suite: namespaces
+tests:
+  - it: every namespace gets a LimitRange and a ResourceQuota
+    template: templates/namespaces.yaml
+    asserts:
+      - hasDocuments: { count: 12 }
+      - containsDocument: { kind: LimitRange, apiVersion: v1, name: defaults, namespace: ep-app, any: true }
+      - containsDocument: { kind: ResourceQuota, apiVersion: v1, name: budget, namespace: ep-data, any: true }
+  - it: the namespace is kept on uninstall (it holds PVCs)
+    template: templates/namespaces.yaml
+    documentIndex: 0
+    asserts:
+      - equal: { path: 'metadata.annotations["helm.sh/resource-policy"]', value: keep }
+  - it: ep-app denies all traffic by default
+    template: templates/networkpolicy.yaml
+    asserts:
+      - isKind: { of: NetworkPolicy }
+      - equal: { path: metadata.namespace, value: ep-app }
+      - equal: { path: spec.podSelector, value: {} }
+      - equal: { path: spec.policyTypes, value: [Ingress, Egress] }

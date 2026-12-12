@@ -56,6 +56,8 @@ import { CHECKPOINT_FORMAT, CheckpointFormatError, decodeCheckpoint, encodeCheck
 import type { CheckpointBody } from './checkpoint/codec.js';
 import { CorruptCheckpointError } from './checkpoint/store.js';
 import type { CheckpointStore } from './checkpoint/store.js';
+import { logger } from './log.js';
+import { isSampled, traceContextOf } from '@eventpulse/kafka-config';
 
 type TopicPartition = { topic: string; partition: number };
 type Admin = ReturnType<ReturnType<typeof createKafka>['admin']>;
@@ -106,7 +108,7 @@ export interface ProcessorDeps {
   serde: Pick<EventSerde, 'prefetch' | 'decode'>;
   dlq?: { sink: DlqSink; recorder: DlqRecorder };
   late: Pick<LatePublisher, 'publish'>;
-  agg: Pick<AggregatePublisher, 'publish'>;
+  agg: Pick<AggregatePublisher, 'publish'> & Partial<Pick<AggregatePublisher, 'punctuate'>>;
   metrics: ProcessorMetrics;
   log: (s: string) => void;
   now?: () => number;
@@ -130,6 +132,10 @@ export class Processor {
   private readonly now: () => number;
   private admin?: Admin;
   private tickTimer?: NodeJS.Timeout;
+  private punctuationTimer?: NodeJS.Timeout;
+  /** the last watermark sent as punctuation (AGG_PUNCTUATION_MS) */
+  private punctuated = Number.NEGATIVE_INFINITY;
+  private punctuating = false;
   private ticking = false;
   private topicPartitions?: number;
   private lastEarlyAt = 0;
@@ -254,6 +260,7 @@ export class Processor {
     });
     this.running = true;
     this.tickTimer = setInterval(() => void this.tick(), this.cfg.timerTickMs);
+    if (this.cfg.emit.punctuationMs > 0 && this.d.agg.punctuate) this.punctuationTimer = setInterval(() => void this.punctuate(), this.cfg.emit.punctuationMs);
     this.log(
       `[processor] ${this.cfg.processorId}: joined group ${this.cfg.consumer.groupId} on ${this.topic}, windows ${this.cfg.windows.map((w) => w.name).join(',')}, out-of-orderness ${this.cfg.watermark.outOfOrdernessMs} ms, lateness ${this.cfg.allowedLatenessMs} ms, idle ${this.cfg.watermark.idleDetection ? `${this.cfg.watermark.idleTimeoutMs} ms` : 'off'}`,
     );
@@ -263,6 +270,7 @@ export class Processor {
     if (!this.running) return;
     this.running = false;
     if (this.tickTimer) clearInterval(this.tickTimer);
+    if (this.punctuationTimer) clearInterval(this.punctuationTimer);
     for (const t of this.pauseTimers) clearTimeout(t);
     await this.consumer.disconnect();
     await this.admin?.disconnect().catch(() => undefined);
@@ -387,6 +395,7 @@ export class Processor {
         continue; // already merged: no contribution, no side output
       }
       merged++;
+      this.rememberTrace(r.event.tenantId, r.event.type, msg.headers);
       for (const w of res.stateLimitWindows) m.stateLimitRejections.labels(w).inc();
       if (res.lateAcceptedWindows.length > 0 || res.beyondWindows.length > 0) m.lateEvents.labels(latenessBucket(res.latenessMs), res.beyondWindows.length > 0 ? 'side_output' : 'accepted').inc();
       const rec = buildLateRecord({ event: r.event, row: r.row, watermark: wm, beyondWindows: res.beyondWindows, stateLimitWindows: res.stateLimitWindows, partitionWasIdle: wasIdle, possibleDuplicate: res.beyondDedupHorizon, processorId: this.cfg.processorId, srcTopic: this.topic, emittedAt: now });
@@ -396,6 +405,22 @@ export class Processor {
     if (dups > 0) m.duplicates.labels(String(lane.partition)).inc(dups);
     for (const [w, n] of Object.entries(lane.engine.assignmentsByWindow)) if (n > (before[w] ?? 0)) m.assignments.labels(w).inc(n - (before[w] ?? 0));
     return { letters, late };
+  }
+
+  /**
+   * S7-F8 (step 2b): the trace context of the last SAMPLED event per (tenant, type), at most 1000 keys. An aggregate has
+   * many parents; it is published as a child of the last sampled event that contributed to its (tenant, type), so a
+   * traced event's trace continues into aggregates.out (the consumer side links the rest). Emission often happens on
+   * the timer, outside the batch that merged the event, hence the map.
+   */
+  private readonly traces = new Map<string, Record<string, unknown>>();
+
+  private rememberTrace(tenantId: string, type: string, headers: Record<string, unknown> | undefined): void {
+    if (!headers || !isSampled(traceContextOf(headers))) return;
+    const key = `${tenantId}|${type}`;
+    this.traces.delete(key);
+    this.traces.set(key, { traceparent: headers.traceparent, ...(headers.tracestate ? { tracestate: headers.tracestate } : {}) });
+    if (this.traces.size > 1000) this.traces.delete(this.traces.keys().next().value!);
   }
 
   private outboxSize(l: Lane): number {
@@ -440,7 +465,7 @@ export class Processor {
         }
         const now = this.now();
         const send = this.cfg.backfill ? batch.filter((r) => this.inRange(r.windowStart)) : batch;
-        if (send.length > 0) await this.d.agg.publish(send, now, this.publishedWatermark());
+        if (send.length > 0) await this.d.agg.publish(send, now, this.publishedWatermark(), (rec) => this.traces.get(`${rec.tenantId}|${rec.type}`));
         lane.engine.pending.ack(batch);
         if (send.length > 0) this.crash('processor:after-emit-before-checkpoint', send.length);
         this.filtered += batch.length - send.length;
@@ -475,6 +500,25 @@ export class Processor {
    * progress: a later message of the same send could carry a partial the stamp claims). Non-finite = null.
    * Several processor instances: this covers this instance's lanes only; RULE_EVAL_GRACE_MS covers the rest.
    */
+  /**
+   * Watermark punctuation (AGG_PUNCTUATION_MS): the published watermark, when it advanced, to every aggregates.out
+   * partition. A failed send is retried at the next interval (nothing depends on one punctuation).
+   */
+  async punctuate(): Promise<void> {
+    const wm = this.publishedWatermark();
+    if (this.punctuating || !this.running || wm === null || wm <= this.punctuated || !this.d.agg.punctuate) return;
+    this.punctuating = true;
+    try {
+      await this.d.agg.punctuate(wm, this.now());
+      this.punctuated = wm;
+      this.d.metrics.punctuations.inc();
+    } catch (e) {
+      this.log(`[processor] watermark punctuation failed (retried in ${this.cfg.emit.punctuationMs} ms): ${(e as Error).message}`);
+    } finally {
+      this.punctuating = false;
+    }
+  }
+
   private publishedWatermark(): number | null {
     let min = Number.POSITIVE_INFINITY;
     for (const l of this.lanes.values()) if (!l.fenced && l.publishedWm < min) min = l.publishedWm;
@@ -585,7 +629,7 @@ export class Processor {
     this.d.metrics.watermarkPartial.set(partial ? 1 : 0);
     if (partial && !this.d.store && !this.partialWarned) {
       this.partialWarned = true;
-      console.warn(
+      logger.warn(
         `[processor] WARNING: this instance owns ${this.lanes.size} of ${offsets.length} partitions of ${this.topic} and CHECKPOINT_ENABLED=false: its watermark ignores the others' event time (watermarks are shared through the checkpoints). Run ONE processor per group without checkpoints.`,
       );
     }
@@ -665,13 +709,13 @@ export class Processor {
   }
 
   private freshEngine(p: number) {
-    return new WindowEngine(p, this.cfg.windows, { maxKeys: this.cfg.maxKeysPerPartition, allowedLatenessMs: this.cfg.allowedLatenessMs, dedup: this.cfg.dedup });
+    return new WindowEngine(p, this.cfg.windows, { maxKeys: this.cfg.maxKeysPerPartition, allowedLatenessMs: this.cfg.allowedLatenessMs, dedup: this.cfg.dedup, dedupHorizonMs: this.cfg.dedupHorizonMs, dedupMaxIds: this.cfg.dedupMaxIds });
   }
 
   private fail(message: string) {
     if (this.fatal) return;
     this.fatal = message;
-    console.error(`[processor] FATAL: ${message}`);
+    logger.error(`[processor] FATAL: ${message}`);
     this.d.onFatal?.(message);
   }
 
@@ -769,7 +813,7 @@ export class Processor {
     } catch {
       /* revoked */
     }
-    console.error(`[processor] p${lane.partition}: FENCED (${why}): another instance owns it now; state dropped, partition paused`);
+    logger.error(`[processor] p${lane.partition}: FENCED (${why}): another instance owns it now; state dropped, partition paused`);
   }
 
   /** Restore -> caught up: record the recovery time and the records replayed. */
@@ -885,7 +929,7 @@ export class Processor {
     this.tracker.add(p, this.now(), body.clock.maxEventTs);
     const o = (await this.admin!.fetchTopicOffsets(this.topic)).find((x) => x.partition === p);
     if (o && BigInt(row.offset) < BigInt(o.low)) {
-      console.error(`[processor] p${p}: WARNING: checkpoint offset ${row.offset} is below the log start ${o.low} (retention deleted records never processed): those events are missing from the aggregates`);
+      logger.error(`[processor] p${p}: WARNING: checkpoint offset ${row.offset} is below the log start ${o.low} (retention deleted records never processed): those events are missing from the aggregates`);
     }
     lane.recovery = { startedAt, from: BigInt(row.offset), target: o ? BigInt(o.high) : BigInt(row.offset) };
     m.restores.labels('restored').inc();

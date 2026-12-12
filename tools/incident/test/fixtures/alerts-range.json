@@ -1,0 +1,6 @@
+{"status":"success","data":{"resultType":"matrix","result":[
+ {"metric":{"__name__":"ALERTS","alertname":"ErrorBudgetFastBurn","alertstate":"firing","severity":"page","slo":"ingest-availability"},
+  "values":[[1765706580,"1"],[1765706595,"1"],[1765706610,"1"],[1765706625,"1"]]},
+ {"metric":{"__name__":"ALERTS","alertname":"CauseHighCpu","alertstate":"firing","severity":"none","namespace":"ep-app","pod":"ingest-api-7d9-abc"},
+  "values":[[1765706520,"1"],[1765706535,"1"],[1765706700,"1"],[1765706715,"1"],[1765706730,"1"]]}
+]}}

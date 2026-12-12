@@ -172,10 +172,15 @@ export class Evaluator {
     return Number.isFinite(start) ? start : null;
   }
 
-  /** Every rule walks its closed windows. Nothing changes here until commit(). */
-  tick(asm: Assembler, evalWm: number): TickResult {
+  /**
+   * Every rule walks its closed windows. Nothing changes here until commit(). `owns` (step 6c): only the rules of the
+   * tenants whose aggregates.out partition this instance owns (another instance evaluates the rest; an absence rule
+   * evaluated without its partition's data would fire falsely).
+   */
+  tick(asm: Assembler, evalWm: number, owns: (tenantId: string) => boolean = () => true, floorOf: (tenantId: string) => number | null = () => null): TickResult {
     const res: TickResult = { transitions: [], writes: [], evaluated: 0, suppressed: { duplicate: 0, cooldown: 0 }, evaluatedEnds: [], gapSkipped: 0, pending: new Map() };
     for (const [id, slot] of this.slots) {
+      if (!owns(slot.rule.tenant_id)) continue;
       const last = this.latestClosed(slot.spec, evalWm);
       if (last === null) continue;
       const slide = slot.spec.slideMs;
@@ -184,7 +189,15 @@ export class Evaluator {
       // evaluated, never stepped again; counted as duplicates.
       if (slot.state.lastWindowStart !== null) res.suppressed.duplicate += asm.countUpTo(slot.series, slot.state.lastWindowStart);
       if (slot.state.lastWindowStart !== null) next = slot.state.lastWindowStart + slide;
-      else next = asm.earliest(slot.series, last) ?? last;
+      else {
+        next = asm.earliest(slot.series, last) ?? last;
+        // step 6c: no cursor (a rule that never left OK has no alerts row) on a partition taken over (rebalance,
+        // restart): the windows closed at the saved evaluation watermark were evaluated by the previous owner and
+        // their data is before the saved offset (not read again): start after them
+        const floor = floorOf(slot.rule.tenant_id);
+        const done = floor === null ? null : this.latestClosed(slot.spec, floor);
+        if (done !== null && next <= done) next = done + slide;
+      }
       if (next > last) continue;
       const behind = (last - next) / slide + 1;
       if (behind > this.maxGapWindows) {
@@ -218,14 +231,27 @@ export class Evaluator {
     this.markPersisted(res.writes);
   }
 
-  /** A write conflicted (someone else changed the row): adopt what is in Postgres and redo the tick. */
-  reset(rows: Map<string, AlertState>): void {
-    this.persistedRows.clear();
+  /**
+   * A write conflicted (someone else changed the row): adopt what is in Postgres and redo the tick. `only` (step 6c):
+   * just these tenants' rules (the tenants of partitions just gained); the others keep their in-memory cursors.
+   */
+  reset(rows: Map<string, AlertState>, only?: (tenantId: string) => boolean): void {
+    if (!only) this.persistedRows.clear();
     for (const slot of this.slots.values()) {
+      if (only && !only(slot.rule.tenant_id)) continue;
       slot.state = initialState();
       slot.persisted = null;
+      this.persistedRows.delete(slot.rule.rule_id);
     }
-    this.seedPersisted(rows);
+    for (const [id, s] of rows) {
+      const slot = this.slots.get(id);
+      if (only && slot && !only(slot.rule.tenant_id)) continue;
+      this.persistedRows.set(id, s);
+      if (slot) {
+        slot.state = structuredClone(s);
+        slot.persisted = structuredClone(s);
+      }
+    }
   }
 
   /** Is a window closed for retirement: closed for every spec (the grace is the same for all). */

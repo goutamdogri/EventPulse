@@ -1,0 +1,29 @@
+# PRD section 8 experiment template (Stage 7 step 10.1): pre-filled, NOT run by this plan (status not-run). Before a
+# game day: review the targets and numbers for the environment, set status: ready, write the prediction in
+# chaos/predictions.md, then: make chaos EXP=<id> (docs/runbooks/chaos-game-day.md).
+# Run it during the other experiments' game day: the cause-based rules stay loaded while I1-I6 run, then compare
+# (ALERTS{style="cause"} vs the burn-rate pages) in the results' alerts_fired series.
+id: I14-alert-styles
+prd: I14
+title: Cause-based alerts next to the burn-rate alerts
+status: not-run
+hypothesis: >
+  Alerts based on causes (CPU, queue depth) fire often without user impact; burn-rate alerts fire only when users are
+  hurt.
+environments: [local, cloud]
+steady_state:
+  - { name: ingest-availability, promql: 'slo:sli_error:ratio_rate5m{slo="ingest-availability"}', max: 0.001 }
+  - { name: lag-raw, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"})', max: 50000 }
+  - { name: canary-lost, promql: 'increase(ep_canary_lost_total[5m])', max: 0 }
+load: { rate: 300, duration: 60m }
+blast_radius: { namespaces: [ep-observability] }
+inject:
+  - { at: 1m, action: alert-style, style: cause }
+abort:
+  - name: ingest-errors-5pct
+    promql: '1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])) > 0.05'
+    for: 60s
+  - { name: acknowledged-loss, promql: 'increase(ep_canary_lost_total[5m]) > 0' }
+expect: { alerts: [], recover_within: 120s, audit: reconciles }
+record: [alerts_fired, error_rate, lag]
+notes: The PRD's "a week of normal load and chaos" is the real version; this run is one hour. Count non-actionable cause alerts vs pages.

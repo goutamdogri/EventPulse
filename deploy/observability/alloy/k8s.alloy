@@ -1,0 +1,56 @@
+// Grafana Alloy in Kubernetes (Stage 7 step 3a): the pod logs of the EventPulse namespaces into Loki. Same processing
+// as compose (config.alloy): the line is the JSON packages/logger writes; only low-cardinality labels are promoted
+// (service, level, namespace, source). trace_id, tenant_id, request_id stay in the line (`| json` in LogQL).
+// Logs are read through the Kubernetes API (no host paths mounted), so Alloy runs unprivileged as one Deployment.
+
+discovery.kubernetes "pods" {
+  role = "pod"
+}
+
+discovery.relabel "pods" {
+  targets = discovery.kubernetes.pods.targets
+  rule {
+    source_labels = ["__meta_kubernetes_namespace"]
+    regex         = "ep-app|ep-data|ep-observability|ep-system"
+    action        = "keep"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_namespace"]
+    target_label  = "namespace"
+  }
+  // the service name for non-JSON lines (databases, operators); a JSON line's own "service" field wins below
+  rule {
+    source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_name", "__meta_kubernetes_pod_label_app"]
+    separator     = ""
+    target_label  = "service"
+  }
+  rule {
+    target_label = "source"
+    replacement  = "k8s"
+  }
+}
+
+loki.source.kubernetes "pods" {
+  targets    = discovery.relabel.pods.output
+  forward_to = [loki.process.json.receiver]
+}
+
+loki.process "json" {
+  stage.json {
+    expressions = { service = "service", level = "level", ts = "ts" }
+  }
+  stage.timestamp {
+    source = "ts"
+    format = "RFC3339Nano"
+  }
+  stage.labels {
+    values = { service = "", level = "" }
+  }
+  forward_to = [loki.write.default.receiver]
+}
+
+loki.write "default" {
+  endpoint {
+    url = "http://loki.ep-observability.svc:3100/loki/api/v1/push"
+  }
+}

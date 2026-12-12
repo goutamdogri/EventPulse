@@ -1,10 +1,8 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
-import type { NextFunction, Request, Response } from 'express';
 import {
   Counter,
   Gauge,
-  Histogram,
   Registry,
   collectDefaultMetrics,
 } from '@prometheus-io/client';
@@ -20,15 +18,15 @@ import type { CircuitBreaker } from '../kafka/breaker.js';
 import type { Redis } from 'ioredis';
 import { describeRedis } from '@eventpulse/redis';
 import { SchemaService } from '../schema/schema.service.js';
+import type { HttpMetrics } from '@eventpulse/metrics';
 
 @Injectable()
 export class MetricsService {
   private readonly startedAt = Date.now();
   private readonly loop = monitorEventLoopDelay({ resolution: 10 });
 
-  readonly httpRequests: Counter<string>;
-  readonly httpDuration: Histogram<string>;
-  readonly inFlight: Gauge<string>;
+  /** the standard HTTP metrics (http_server_*, packages/metrics), set by bootstrap; /debug/stats reads them */
+  http?: HttpMetrics;
   readonly connOpen: Gauge<string>;
   readonly connTotal: Counter<string>;
 
@@ -54,29 +52,6 @@ export class MetricsService {
     });
     collectDefaultMetrics({ register: this.registry });
     this.loop.enable();
-
-    this.httpRequests = new Counter({
-      name: 'http_requests_total',
-      help: 'Total number of HTTP requests.',
-      labelNames: ['method', 'route', 'status'],
-      registers,
-    });
-
-    this.httpDuration = new Histogram({
-      name: 'http_request_duration_seconds',
-      help: 'HTTP request duration.',
-      labelNames: ['method', 'route', 'status'],
-      buckets: [
-        0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10,
-      ],
-      registers,
-    });
-
-    this.inFlight = new Gauge({
-      name: 'http_requests_in_flight',
-      help: "Requests currently being handled (Little's Law: rate x latency).",
-      registers,
-    });
 
     this.connOpen = new Gauge({
       name: 'http_connections_open',
@@ -110,27 +85,6 @@ export class MetricsService {
     this.kafka.count503(reason);
   }
 
-  middleware() {
-    return (req: Request, res: Response, next: NextFunction) => {
-      const start = process.hrtime.bigint();
-      this.inFlight.inc();
-      res.once('close', () => {
-        this.inFlight.dec();
-        const labels = {
-          method: req.method,
-          route: req.route?.path ?? 'unmatched',
-          status: String(res.statusCode),
-        };
-        this.httpRequests.inc(labels);
-        this.httpDuration.observe(
-          labels,
-          Number(process.hrtime.bigint() - start) / 1e9,
-        );
-      });
-      next();
-    };
-  }
-
   trackConnections(server: import('node:http').Server) {
     server.on('connection', (socket) => {
       this.connTotal.inc();
@@ -143,12 +97,12 @@ export class MetricsService {
   async snapshot() {
     const byStatus: Record<string, number> = {};
     let requests = 0;
-    for (const v of (await this.httpRequests.get()).values) {
-      const k = String(v.labels.status);
+    for (const v of this.http ? (await this.http.requests.get()).values : []) {
+      const k = String((v.labels as { code?: string }).code);
       byStatus[k] = (byStatus[k] ?? 0) + v.value;
       requests += v.value;
     }
-    const inFlight = (await this.inFlight.get()).values[0]?.value ?? 0;
+    const inFlight = this.http ? ((await this.http.inFlight.get()).values[0]?.value ?? 0) : 0;
     const k = await this.kafka.snapshot();
     const mem = process.memoryUsage();
     return {

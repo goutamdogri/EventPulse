@@ -19,6 +19,8 @@
     "vitest": "^4.1.12"
   },
   "dependencies": {
+    "@eventpulse/lifecycle": "workspace:*",
+    "@eventpulse/logger": "workspace:*",
     "@eventpulse/webhook-signing": "workspace:*"
   }
 }

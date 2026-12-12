@@ -1,0 +1,4 @@
+# ci: one Envoy (the HPA from step 6a is tested locally, not in ci)
+autoscaling:
+  enabled: false
+replicas: 1

@@ -1,0 +1,29 @@
+# One entry per namespace. requests/limits: the LimitRange defaults (so no container is BestEffort); quota: the
+# namespace's share of the RAM budget (docs/design/deployment.md, "Budget for values-local.yaml"). The environment
+# values (deploy/helm/environments/<env>/ep-cluster.yaml) size the quotas; these defaults are the local ones.
+namespaces:
+  ep-system:
+    purpose: operators (Strimzi, KEDA)
+    defaultRequest: { cpu: 25m, memory: 64Mi }
+    defaultLimit: { memory: 256Mi }
+    quota: { requests.cpu: "2", requests.memory: 1Gi, limits.memory: 2Gi, pods: "20" }
+  ep-data:
+    purpose: Kafka, Schema Registry, Postgres, PgBouncer, Redis, ClickHouse
+    defaultRequest: { cpu: 25m, memory: 64Mi }
+    defaultLimit: { memory: 256Mi }
+    quota: { requests.cpu: "6", requests.memory: 6Gi, limits.memory: 10Gi, pods: "60", requests.storage: 60Gi, persistentvolumeclaims: "30" }
+  ep-app:
+    purpose: the EventPulse services and their hook Jobs
+    defaultRequest: { cpu: 25m, memory: 96Mi }
+    defaultLimit: { memory: 256Mi }
+    # memory: every Deployment at its autoscaling maximum needs ~9.3Gi of requests and ~20Gi of limits (step 6b). The
+    # old 4Gi / 8Gi refused pods KEDA asked for long before the maximums. Limits are a ceiling, not a reservation.
+    quota: { requests.cpu: "6", requests.memory: 10Gi, limits.memory: 22Gi, pods: "60" }
+  ep-observability:
+    purpose: Prometheus, Alertmanager, Grafana, OpenTelemetry Collector, Tempo, Loki, Alloy
+    defaultRequest: { cpu: 25m, memory: 64Mi }
+    defaultLimit: { memory: 256Mi }
+    quota: { requests.cpu: "4", requests.memory: 3Gi, limits.memory: 6Gi, pods: "40", requests.storage: 30Gi, persistentvolumeclaims: "10" }
+# Namespaces where every pod is denied ingress and egress unless a NetworkPolicy of its own allows it (the service
+# charts' ep-service NetworkPolicy, ep-jobs' setup-jobs policy).
+defaultDeny: [ep-app]

@@ -23,9 +23,11 @@
 // The capture trigger's own overhead is measured offline (docs/generated/migration-capture.json): a trigger cannot
 // report to this process.
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from '@prometheus-io/client';
+import { ALL_TENANTS, tenantLabelsEnabled } from '@eventpulse/metrics';
+import { newRegistry } from '@eventpulse/metrics';
 
 export class MigratorMetrics {
-  readonly registry = new Registry();
+  readonly registry = newRegistry(); // OpenMetrics: exemplars (Stage 7 step 2b)
   readonly state: Gauge<string>;
   readonly rowsCopied: Counter<string>;
   readonly rowsPerSecond: Gauge<string>;
@@ -68,7 +70,10 @@ export class MigratorMetrics {
     this.handlerErrors = new Counter({ name: 'ep_migration_handler_errors_total', help: 'Handler failures by state (retried after MIGRATION_RETRY_MS).', labelNames: ['state'], registers });
   }
 
-  setState(migration: string, tenant: string, state: string | null) {
+  private readonly tenantLabelsOn = tenantLabelsEnabled();
+
+  setState(migration: string, tenantId: string, state: string | null) {
+    const tenant = this.tenantLabelsOn ? tenantId : ALL_TENANTS; // METRICS_TENANT_LABELS=off: the migration id identifies it
     for (const s of ['PLANNED', 'COPYING', 'DUAL_WRITE', 'VERIFYING', 'CUTOVER', 'CLEANUP', 'DONE', 'ABORTING', 'ABORTED']) this.state.labels(migration, tenant, s).set(s === state ? 1 : 0);
   }
 }

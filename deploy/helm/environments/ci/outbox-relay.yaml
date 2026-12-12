@@ -1,0 +1,2 @@
+# ci: no standby replica here (RAM budget, docs/design/deployment.md); the leader election still runs.
+replicas: 1

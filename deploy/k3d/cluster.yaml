@@ -1,0 +1,78 @@
+# Stage 7 step 3a (S7-F2): the local Kubernetes cluster (k3d = k3s in Docker). make k8s-cluster-up
+# (scripts/k8s/cluster-up.sh) creates it from this file; a second run is a no-op.
+#
+#   1 server + 2 agents     so anti-affinity, drains and topology spread mean something (3 nodes, 3 zones)
+#   zones z1 | z2 | z3      topology.kubernetes.io/zone on each node: topology spread and Kafka rack awareness
+#   registry                k3d-ep-registry.localhost:5005 (make images PUSH=1 pushes there; pods pull from it)
+#   no Traefik, no ServiceLB  Envoy (step 5) is the edge, reached through a NodePort; metrics-server stays (k3s bundles it)
+#   host ports              bound to 127.0.0.1 only, chosen so they never collide with compose (docs/design/deployment.md):
+#                             6550 Kubernetes API   18080 -> Envoy NodePort 30080   13000 -> Grafana NodePort 30300
+#                             19090 -> Prometheus NodePort 30909   19093 -> Alertmanager NodePort 30903
+#
+# k3s version = the kubectl pin of mise.toml (1.37.2): client and server one version apart at most.
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata:
+  name: eventpulse
+servers: 1
+agents: 2
+image: rancher/k3s:v1.37.2-k3s1
+kubeAPI:
+  host: 127.0.0.1
+  hostIP: 127.0.0.1
+  hostPort: "6550"
+ports:
+  - port: 127.0.0.1:18080:30080
+    nodeFilters: [loadbalancer]
+  - port: 127.0.0.1:13000:30300
+    nodeFilters: [loadbalancer]
+  - port: 127.0.0.1:19090:30909
+    nodeFilters: [loadbalancer]
+  - port: 127.0.0.1:19093:30903
+    nodeFilters: [loadbalancer]
+# The registry container: the name is used as given. k3d writes the nodes' containerd mirror for it
+# ("k3d-ep-registry.localhost:5005" -> http://k3d-ep-registry.localhost:5000, the container's own port).
+registries:
+  create:
+    name: k3d-ep-registry.localhost
+    host: 127.0.0.1
+    hostPort: "5005"
+options:
+  k3d:
+    wait: true
+    timeout: 180s
+    disableLoadbalancer: false
+  k3s:
+    extraArgs:
+      - arg: --disable=traefik
+        nodeFilters: [server:*]
+      - arg: --disable=servicelb
+        nodeFilters: [server:*]
+      # the k3s defaults evict at 100Mi free; a laptop under load gets there: evict earlier, before the kernel OOM killer.
+      # imagefs too: its default (15%) tainted every node with disk-pressure on a laptop disk 88% full (step 6a)
+      - arg: --kubelet-arg=eviction-hard=memory.available<300Mi,nodefs.available<5%,imagefs.available<5%
+        nodeFilters: [server:*, agent:*]
+      # and reclaim only 1Gi past the threshold once under pressure (the default 10% kept a node tainted for good
+      # when the disk sat between 5% and 15% free)
+      - arg: --kubelet-arg=eviction-minimum-reclaim=memory.available=0Mi,nodefs.available=1Gi,imagefs.available=1Gi
+        nodeFilters: [server:*, agent:*]
+      # image GC: the kubelet deletes every unused image once the disk passes 85% (to 80%). The seed import (k8s-up)
+      # pushed this laptop's disk to 86% on 2026-12-07 and GC removed all seeded images from every node: Grafana
+      # (1.4 GB) then had to come from Docker Hub and timed out. The node's disk is the host's: GC only near full.
+      - arg: --kubelet-arg=image-gc-high-threshold=95
+        nodeFilters: [server:*, agent:*]
+      - arg: --kubelet-arg=image-gc-low-threshold=90
+        nodeFilters: [server:*, agent:*]
+      # the kubelet pulls one image at a time by default: a first install on a laptop link took minutes per node
+      - arg: --kubelet-arg=serialize-image-pulls=false
+        nodeFilters: [server:*, agent:*]
+    nodeLabels:
+      - label: topology.kubernetes.io/zone=z1
+        nodeFilters: [server:0]
+      - label: topology.kubernetes.io/zone=z2
+        nodeFilters: [agent:0]
+      - label: topology.kubernetes.io/zone=z3
+        nodeFilters: [agent:1]
+  kubeconfig:
+    updateDefaultKubeconfig: true
+    switchCurrentContext: false

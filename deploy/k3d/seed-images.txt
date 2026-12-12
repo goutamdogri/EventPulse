@@ -1,0 +1,7 @@
+# Stage 7 (scripts/k8s/up.sh, first install of a cluster): images the k3d nodes need that no rendered manifest names in
+# an `image:` field, so the automatic list (every `image:` of `helmfile template`) misses them. Each is pulled once on
+# the host and copied into every node with the others.
+# Strimzi starts the brokers, the entity operator and kafka-exporter from images listed in its operator's environment
+# (STRIMZI_KAFKA_IMAGES): the one of deploy/helm/ep-data kafka.version, and the exporter's default.
+quay.io/strimzi/kafka:1.3.1-kafka-4.3.1
+quay.io/strimzi/kafka:1.3.1-kafka-4.3.2

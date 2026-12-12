@@ -47,3 +47,15 @@ Under `FULL_TRANSITIVE` a new version must be readable **in both directions agai
 | Sink `chunk_failures_by_reason.registry_unavailable` rising, lag growing | registry down and records with a new writer id | fix the registry; nothing is dead-lettered, the partition resumes by itself |
 | Sink DLQ records with `dlq.error_code=unknown_schema_id` | a producer used an id this registry does not know (wrong registry / deleted subject) | find the producer; replay the DLQ (`tools/dlq-replay`, Stage 3 step 6) after registering |
 | `incompatible_schema` dead letters | a writer schema the sink's reader cannot resolve (registered with compatibility NONE?) | check `GET /config/events.raw-value` is FULL_TRANSITIVE |
+
+## On Kubernetes (Stage 7)
+
+The `make` targets above talk to the compose host ports. Against the k3d cluster (or the cloud, with its context) the
+same checks are:
+
+| Compose | Kubernetes |
+| --- | --- |
+| make schemas | the `register-schemas` hook of `ep-jobs` runs on every `helmfile apply` |
+| make schema-check-against | on the host against `kubectl --context k3d-eventpulse -n ep-data port-forward svc/schema-registry 8081` |
+
+Logs of any service: `kubectl --context k3d-eventpulse -n ep-app logs deploy/<service> --tail 200`, or Loki `{service="<service>"}` in Grafana.

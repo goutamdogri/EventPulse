@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import pg from 'pg';
+import { logger } from './log.js';
 
 function apiKeys(): string {
   if (process.env.API_KEYS) return process.env.API_KEYS;
@@ -21,24 +22,24 @@ const pairs = apiKeys()
   .filter(([k, t]) => k && t);
 const tenants = [...new Set(pairs.map(([, t]) => t))];
 if (tenants.length === 0) {
-  console.error('no tenants: set API_KEYS=key:tenant,... or services/ingest-api/.env');
+  logger.error('no tenants: set API_KEYS=key:tenant,... or services/ingest-api/.env');
   process.exit(2);
 }
 if (!process.env.DATABASE_URL) {
-  console.error('DATABASE_URL is required');
+  logger.error('DATABASE_URL is required');
   process.exit(2);
 }
 const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
 await client.connect();
 try {
   const r = await client.query('INSERT INTO tenants (tenant_id, name) SELECT t, t FROM unnest($1::text[]) t ON CONFLICT DO NOTHING RETURNING tenant_id', [tenants]);
-  console.log(`tenants: ${tenants.length} known, ${r.rowCount} inserted (${r.rows.map((x) => x.tenant_id).join(', ') || 'none new'})`);
+  logger.info(`tenants: ${tenants.length} known, ${r.rowCount} inserted (${r.rows.map((x) => x.tenant_id).join(', ') || 'none new'})`);
   const hashes = pairs.map(([k]) => createHash('sha256').update(k, 'utf8').digest('hex'));
   const k = await client.query(
     "INSERT INTO api_keys (key_hash, tenant_id, label) SELECT h, t, 'API_KEYS' FROM unnest($1::text[], $2::text[]) AS x(h, t) ON CONFLICT (key_hash) DO NOTHING",
     [hashes, pairs.map(([, t]) => t)],
   );
-  console.log(`api_keys: ${pairs.length} known, ${k.rowCount} inserted (hashed)`);
+  logger.info(`api_keys: ${pairs.length} known, ${k.rowCount} inserted (hashed)`);
 } finally {
   await client.end();
 }

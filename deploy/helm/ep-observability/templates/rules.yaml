@@ -1,0 +1,17 @@
+{{- /* Every rule file of deploy/observability/rules (the same files compose's Prometheus loads) as a PrometheusRule */}}
+{{- if .Values.rules.enabled }}
+{{- range $path, $_ := .Files.Glob "files/alert-rules/*.yml" }}
+{{- $name := base $path | trimSuffix ".yml" | replace "." "-" }}
+{{- if not (has (base $path) $.Values.rules.exclude) }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $name }}
+  labels:
+    app.kubernetes.io/part-of: eventpulse
+spec:
+  {{- $.Files.Get $path | fromYaml | toYaml | nindent 2 }}
+{{- end }}
+{{- end }}
+{{- end }}

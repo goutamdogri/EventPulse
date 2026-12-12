@@ -1,0 +1,22 @@
+{
+  "name": "@eventpulse/slo-gen",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 7 steps 4a / 4b (S7-F9): deploy/observability/slo.yaml -> recording rules, multi-window burn-rate alerts, error budget rules, the SLO and alert tables of docs/slo.md and docs/alerts.md; checks that every page has a runbook with the required sections.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "generate": "node src/cli.ts generate",
+    "check": "node src/cli.ts check",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

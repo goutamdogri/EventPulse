@@ -12,12 +12,18 @@
 //
 // Reserved tenants (RESERVED_TENANTS, "__probe" for the freshness prober) are real tenants for auth, but are left
 // out of tenant-facing metrics and of the audit.
+//
+// API key environment (S4-F8; Stage 7 config docs):
+//   API_KEYS            key:tenant,... the static keys (AUTH_SOURCE=env, or the fallback of postgres); a secret
+//   AUTH_CACHE_TTL_MS   API key lookups cached this long (default 30000)
+//   AUTH_CACHE_JITTER   TTL jitter fraction (default 0.2)
 
 import { createHash } from 'node:crypto';
 import type { Pool } from 'pg';
 import type { ReadRouter } from '@eventpulse/pg';
 import { CacheAside, envNumber, sharedCacheOptions } from '@eventpulse/cache';
 import type { CacheDeps, CacheEnvConfig } from '@eventpulse/cache';
+import { configError } from '@eventpulse/lifecycle';
 
 export const PROBE_TENANT = '__probe';
 export const RESERVED_TENANTS: readonly string[] = [PROBE_TENANT];
@@ -38,7 +44,7 @@ export function parseApiKeys(s: string | undefined): Map<string, string> {
     const i = pair.indexOf(':');
     const key = i > 0 ? pair.slice(0, i).trim() : '';
     const tenant = i > 0 ? pair.slice(i + 1).trim() : '';
-    if (!key || !tenant) throw new Error(`Bad API_KEYS entry: "${pair}"`);
+    if (!key || !tenant) configError(`Bad API_KEYS entry: "${pair}"`);
     m.set(key, tenant);
   }
   return m;
@@ -213,10 +219,10 @@ export type AuthSource = (typeof AUTH_SOURCES)[number];
 export function resolverFor(source: AuthSource, deps: { pool?: Pick<Pool, 'query'>; apiKeys?: ReadonlyMap<string, string>; ttlMs?: number; negativeTtlMs?: number; cache?: CacheAside<string> }): KeyResolver {
   const statik = deps.apiKeys && deps.apiKeys.size > 0 ? new StaticKeyResolver(deps.apiKeys) : undefined;
   if (source === 'env') {
-    if (!statik) throw new Error('AUTH_SOURCE=env needs API_KEYS=key:tenant,...');
+    if (!statik) configError('AUTH_SOURCE=env needs API_KEYS=key:tenant,...');
     return statik;
   }
-  if (!deps.pool) throw new Error('AUTH_SOURCE=postgres needs DATABASE_URL');
+  if (!deps.pool) configError('AUTH_SOURCE=postgres needs DATABASE_URL');
   const pg = new PgKeyResolver(deps.pool, { ttlMs: deps.ttlMs, negativeTtlMs: deps.negativeTtlMs, cache: deps.cache });
   return statik ? new ChainResolver([pg, statik]) : pg;
 }

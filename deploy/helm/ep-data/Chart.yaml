@@ -1,0 +1,6 @@
+apiVersion: v2
+name: ep-data
+description: EventPulse data plane on Kubernetes - Kafka (Strimzi), Schema Registry, Postgres fleet, PgBouncer, Redis (Sentinel + rings), ClickHouse (Stage 7 step 3a, S7-F2)
+type: application
+version: 0.1.0
+appVersion: "stage-7"

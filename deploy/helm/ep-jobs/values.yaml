@@ -1,0 +1,40 @@
+# ep-jobs: the setup steps of `make up` (scripts/up.sh [3/6]) as pre-install / pre-upgrade hook Jobs, in this order
+# (hook weights). Each is idempotent (as in compose), has a retry budget and a deadline, and a failure fails the
+# release (helmfile stops before the apps). Secrets by name only (scripts/k8s/secrets.sh, or SSM in the cloud).
+image:
+  registry: k3d-ep-registry.localhost:5005
+  tag: local
+  pullPolicy: IfNotPresent
+dataNamespace: ep-data
+schemaRegistryUrl: http://schema-registry.ep-data.svc:8081
+clickhouseUrl: http://clickhouse.ep-data.svc:8123
+# host:port of PgBouncer in the shard DSNs the directory registers
+shardDsnHost: pgbouncer.ep-data.svc:6432
+secrets:
+  # DATABASE_URL (PgBouncer, core), DATABASE_URL_DIRECT (core Postgres), DIRECTORY_URL (PgBouncer),
+  # DIRECTORY_URL_DIRECT (pg-directory), SHARD_URLS (s1..sN direct), POSTGRES_USER, POSTGRES_PASSWORD
+  db: ep-db
+  # CLICKHOUSE_USER, CLICKHOUSE_PASSWORD
+  clickhouse: ep-clickhouse
+  # API_KEYS (key:tenant,...: the seeded tenants, the smoke tenant and the freshness prober's __probe)
+  app: ep-app
+jobs:
+  migrateCore: { enabled: true, weight: -20 }
+  migrateShards: { enabled: true, weight: -19 }
+  migrateDirectory: { enabled: true, weight: -18 }
+  chMigrate: { enabled: true, weight: -17 }
+  registerSchemas: { enabled: true, weight: -16 }
+  # local and CI only: tenants from API_KEYS (cloud tenants are created through admin-api)
+  seedTenants: { enabled: true, weight: -15 }
+  bootstrapDirectory: { enabled: true, weight: -14 }
+backoffLimit: 4
+activeDeadlineSeconds: 600
+resources:
+  requests: { cpu: 50m, memory: 128Mi }
+  limits: { memory: 384Mi }
+# The ring seed (the in-cluster infra/compose/redis/rings.json): addresses of every ring node in ep-data, active
+# members = the first <nodes> of each ring. The environment values set the same counts as ep-data's redis.rings.
+rings:
+  limiter: { prefix: redis-rl, nodes: 2, spares: 0 }
+  cache: { prefix: redis-cache, nodes: 2, spares: 0 }
+  vnodesPerWeight: 256

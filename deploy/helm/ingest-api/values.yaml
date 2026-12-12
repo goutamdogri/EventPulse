@@ -1,0 +1,46 @@
+# ingest-api: HTTP ingest (POST /v1/events) -> events.raw.
+# Defaults: deploy/helm/ep-service (templates/_defaults.tpl, ADR 0029/0030); environment values: deploy/helm/environments/<env>/.
+# Configuration reference: services/ingest-api/CONFIG.md.
+image:
+  repository: eventpulse/ingest-api
+replicas: 2
+port: 8000
+env:
+  PORT: '8000'
+  # keys from api_keys (admin-api creates them), API_KEYS as the fallback: the env-only default would refuse every
+  # key created after the deploy
+  AUTH_SOURCE: postgres
+secretEnv:
+  DATABASE_URL:
+    secret: ep-db
+    key: DATABASE_URL
+  API_KEYS:
+    secret: ep-app
+    key: API_KEYS
+# cpu: measured on k3d (make autoscaling-calibrate, 2026-12-07): idle 16m, ~1.3m per event/s, p99 under 50 ms to
+# 600/s (805m) and 438 ms at 800/s (902m): one Node event loop saturates near 850m. The request is what the HPA target
+# is a share of: 100m put the target (60m) at ~40 events/s, so the HPA sat at max for good.
+resources:
+  requests:
+    cpu: 500m
+    memory: 192Mi
+  limits:
+    memory: 384Mi
+service:
+  headless: true
+networkPolicy:
+  fromEnvoy: true
+  from:
+  - query-api
+  - canary
+# Step 6a (S7-F4): HPA on CPU (ingest is CPU bound in Node). The target is a share of the CPU REQUEST, measured: 90%
+# of 500m = 450m (~330 events/s a pod), about half the knee (~850m): a pod absorbs ~2x while the HPA reacts
+# (docs/design/autoscaling.md). Idle is 3% of the request, so it scales back down. replicas above is ignored while
+# the HPA owns the count. New pods take traffic only once ready (the producer connected, step 1b); Envoy's
+# max_connection_duration moves existing connections over to them.
+autoscaling:
+  hpa:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilization: 90

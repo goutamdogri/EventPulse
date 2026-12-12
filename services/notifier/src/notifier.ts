@@ -176,6 +176,8 @@ export class Notifier {
   private async attempt(a: ActionRecord, ep: EndpointRow, br: CircuitBreaker, attempt: number, raw: Raw, st: TierState): Promise<Result> {
     const m = this.d.metrics;
     const label = m.endpoint(ep.endpoint_id);
+    // the notification-delivery SLI: when the FIRST attempt of an action starts (retries are not observed again)
+    if (attempt === 1) m.firstAttemptDelay.observe(Math.max(0, this.now() - a.created_at) / 1000);
     m.inflight.labels(label).inc();
     let r;
     try {

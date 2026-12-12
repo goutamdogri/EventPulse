@@ -1,0 +1,10 @@
+# Copy to backend.tf after the first apply, fill in the bucket, then: terraform init -migrate-state
+terraform {
+  backend "s3" {
+    bucket       = "eventpulse-tfstate-<account id>"
+    key          = "bootstrap/terraform.tfstate"
+    region       = "<region>"
+    encrypt      = true
+    use_lockfile = true
+  }
+}

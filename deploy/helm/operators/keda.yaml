@@ -1,0 +1,18 @@
+# keda 2.21.1 in ep-system: installed now (step 3a), used from step 6b (ScaledObjects on Kafka lag).
+resources:
+  operator:
+    requests: { cpu: 25m, memory: 64Mi }
+    limits: { memory: 192Mi }
+  metricServer:
+    requests: { cpu: 25m, memory: 48Mi }
+    limits: { memory: 128Mi }
+  webhooks:
+    requests: { cpu: 10m, memory: 32Mi }
+    limits: { memory: 96Mi }
+prometheus:
+  operator:
+    enabled: true
+    serviceMonitor: { enabled: true }
+  metricServer:
+    enabled: true
+    serviceMonitor: { enabled: true }

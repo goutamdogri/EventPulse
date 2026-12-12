@@ -93,3 +93,16 @@ epoch that is not above the stored one.
 Alert `LimiterStateMoveFailing`: moved tenants could not take their bucket along (the old or the new owner failing
 during the window). Each starts with a full bucket. Check both nodes (`make ring-show`), then the window ends by
 itself (60 s).
+
+## On Kubernetes (Stage 7)
+
+The `make` targets above talk to the compose host ports. Against the k3d cluster (or the cloud, with its context) the
+same checks are:
+
+| Compose | Kubernetes |
+| --- | --- |
+| make ring-show / ring (shard-migrator) | run the tool in the cluster: `kubectl --context k3d-eventpulse -n ep-app run ring-show --rm -it --restart=Never --image=k3d-ep-registry.localhost:5005/eventpulse/shard-migrator:<tag> --env DIRECTORY_URL=... -- ring show` (DIRECTORY_URL from the `ep-db` Secret) |
+| a new ring node | raise `rings.<ring>.spares` in `deploy/helm/environments/<env>/env.yaml.gotmpl` (ep-data renders the node, ep-jobs its address), apply, then `ring add` |
+| make redis-ring-cli | `kubectl --context k3d-eventpulse -n ep-data exec -it redis-rl-1-0 -c redis -- redis-cli` |
+
+Logs of any service: `kubectl --context k3d-eventpulse -n ep-app logs deploy/<service> --tail 200`, or Loki `{service="<service>"}` in Grafana.

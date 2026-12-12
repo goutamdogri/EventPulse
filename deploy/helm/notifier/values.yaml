@@ -1,0 +1,47 @@
+# notifier: actions.pending -> webhooks (retries, breakers, bulkheads).
+# Defaults: deploy/helm/ep-service (templates/_defaults.tpl, ADR 0029/0030); environment values: deploy/helm/environments/<env>/.
+# Configuration reference: services/notifier/CONFIG.md.
+image:
+  repository: eventpulse/notifier
+replicas: 1
+port: 8070
+env:
+  PORT: '8070'
+secretEnv:
+  DATABASE_URL:
+    secret: ep-db
+    key: DATABASE_URL
+  WEBHOOK_SECRET_KEY:
+    secret: ep-app
+    key: WEBHOOK_SECRET_KEY
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 256Mi
+networkPolicy:
+  to:
+  - webhook-sim
+  extraEgress:
+  - to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+        - 10.0.0.0/8
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+        - 169.254.0.0/16
+    ports:
+    - port: 443
+    - port: 8443
+consumer:
+  partitions: 6
+# Step 6b (S7-F4): KEDA on the notifier group's lag on actions.pending. The retry tiers (actions.retry.N) are
+# consumers of the same process: they scale with it, never on their own (docs/design/autoscaling.md).
+autoscaling:
+  keda:
+    enabled: true
+    topic: actions.pending
+    consumerGroup: notifier
+    lagThreshold: 300

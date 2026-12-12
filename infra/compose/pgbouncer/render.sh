@@ -7,6 +7,10 @@ CORE_PRIMARY=postgres
 CORE_REPLICA=postgres-replica
 # shellcheck disable=SC1091
 [ -f /state/core-hosts ] && . /state/core-hosts
+# Stage 7 (Kubernetes): /state is a ConfigMap there, which reaches a running pod only after up to a minute;
+# scripts/k8s/pg-failover.sh also writes the new hosts here for an immediate RELOAD (never present in compose)
+# shellcheck disable=SC1091
+[ -f /tmp/pgbouncer/core-hosts ] && . /tmp/pgbouncer/core-hosts
 mkdir -p /tmp/pgbouncer
 umask 077
 printf '"%s" "%s"\n' "$POSTGRES_USER" "$POSTGRES_PASSWORD" > /tmp/pgbouncer/userlist.txt

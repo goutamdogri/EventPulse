@@ -1,0 +1,43 @@
+# Experiment I14 (chaos injector alert-style, style: cause): CAUSE-based alerts, the kind the SLO policy does not
+# page on (docs/alerts.md). Applied next to the symptom-based burn-rate alerts during a run, labelled severity=none
+# (Alertmanager's blackhole: they never notify) and style=cause, so the run's ALERTS series show which style fired,
+# when, and whether users were hurt at the time. Thresholds are the usual "sensible looking" ones on purpose.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: chaos-cause-alerts
+  labels:
+    app.kubernetes.io/part-of: eventpulse
+spec:
+  groups:
+    - name: chaos-cause-alerts
+      rules:
+        - alert: CauseHighCpu
+          expr: sum by (namespace, pod) (rate(container_cpu_usage_seconds_total{namespace="ep-app",container!=""}[2m])) > 0.8
+          for: 2m
+          labels: { severity: none, style: cause }
+          annotations: { summary: "a pod above 0.8 CPU for 2 minutes" }
+        - alert: CauseHighMemory
+          expr: max by (namespace, pod) (container_memory_working_set_bytes{namespace="ep-app",container!=""} / container_spec_memory_limit_bytes{namespace="ep-app",container!=""} < +Inf) > 0.8
+          for: 2m
+          labels: { severity: none, style: cause }
+          annotations: { summary: "a container above 80% of its memory limit" }
+        - alert: CauseConsumerLag
+          expr: sum by (consumergroup) (kafka_consumergroup_lag) > 10000
+          for: 1m
+          labels: { severity: none, style: cause }
+          annotations: { summary: "a consumer group more than 10k messages behind" }
+        - alert: CausePodRestarted
+          expr: increase(kube_pod_container_status_restarts_total{namespace=~"ep-app|ep-data"}[5m]) > 0
+          labels: { severity: none, style: cause }
+          annotations: { summary: "a container restarted in the last 5 minutes" }
+        - alert: CauseCpuThrottled
+          expr: sum by (pod) (rate(container_cpu_cfs_throttled_periods_total{namespace="ep-app"}[2m])) / sum by (pod) (rate(container_cpu_cfs_periods_total{namespace="ep-app"}[2m])) > 0.25
+          for: 2m
+          labels: { severity: none, style: cause }
+          annotations: { summary: "a pod throttled in more than 25% of CPU periods" }
+        - alert: CauseReplicasBelowDesired
+          expr: kube_deployment_status_replicas_available{namespace="ep-app"} < kube_deployment_spec_replicas{namespace="ep-app"}
+          for: 1m
+          labels: { severity: none, style: cause }
+          annotations: { summary: "a Deployment with fewer available replicas than desired" }

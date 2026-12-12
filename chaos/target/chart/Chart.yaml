@@ -1,0 +1,6 @@
+apiVersion: v2
+name: chaos-target
+description: Stage 7 step 10.5 - a throw-away target for the chaos framework's self-tests (namespace ep-chaos-test); never part of the system.
+type: application
+version: 0.1.0
+appVersion: "1"

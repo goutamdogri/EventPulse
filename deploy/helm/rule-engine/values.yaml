@@ -1,0 +1,29 @@
+# rule-engine: rules over aggregates.out -> alerts, actions (outbox).
+# Defaults: deploy/helm/ep-service (templates/_defaults.tpl, ADR 0029/0030); environment values: deploy/helm/environments/<env>/.
+# Configuration reference: services/rule-engine/CONFIG.md.
+image:
+  repository: eventpulse/rule-engine
+replicas: 1
+port: 8060
+env:
+  PORT: '8060'
+secretEnv:
+  DATABASE_URL:
+    secret: ep-db
+    key: DATABASE_URL
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 256Mi
+consumer:
+  partitions: 6
+# Step 6c (S7-F4): partition-parallel (ADR 0032): every replica owns some aggregates.out partitions, so KEDA can scale
+# it on the group's lag, up to the partitions.
+autoscaling:
+  keda:
+    enabled: true
+    topic: aggregates.out
+    consumerGroup: rule-engine
+    lagThreshold: 2000

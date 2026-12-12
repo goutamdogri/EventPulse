@@ -34,6 +34,11 @@ describe('agg role decoder', () => {
     expect([!a.ok && a.letter.errorCode, !b.ok && b.letter.errorCode]).toEqual(['unknown_window', 'not_avro']);
   });
 
+  it("the processor's watermark punctuation: skipped (no row, no dead letter)", () => {
+    const d = aggDecoder(serde, DEFAULT_AGG_TABLES).decode(msg(rec({ kind: 'watermark', tenant_id: '', type: '', window: '', window_start: 0, window_end: 0, src_partition: -1, cnt: 0, value_cnt: 0, sum_value: 0, min_value: null, max_value: null, max_received_at: null, contributions: 0, version: 0, is_final: false })));
+    expect(d).toEqual({ ok: false, skip: true });
+  });
+
   it('AGG_TABLES: window=table pairs, identifiers checked', () => {
     expect(parseAggTables(undefined)).toEqual(DEFAULT_AGG_TABLES);
     expect(parseAggTables('1m=t_1m')).toEqual({ '1m': 't_1m' });

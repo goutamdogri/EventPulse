@@ -43,6 +43,9 @@ export interface AggregateRecord {
 /** tenant | type | window: the series a rule watches. */
 export const seriesKey = (tenant: string, type: string, window: string) => `${tenant}\u0000${type}\u0000${window}`;
 
+/** The tenant of a series key (step 6c: which instance owns it). */
+export const tenantOfSeries = (series: string) => series.slice(0, series.indexOf('\u0000'));
+
 interface OpenWindow {
   start: number;
   end: number;
@@ -71,6 +74,8 @@ export class Assembler {
   private readonly series = new Map<string, Map<number, OpenWindow>>();
   /** series -> the latest window_start already retired (evaluated): anything at or before it is a late update */
   private readonly retiredUpTo = new Map<string, number>();
+  /** step 6c: series -> the aggregates.out partitions it was read from (to forget a series when they are revoked) */
+  private readonly seriesParts = new Map<string, Set<number>>();
   private open = 0;
 
   constructor(readonly maxOpenWindows = 100_000) {}
@@ -81,6 +86,9 @@ export class Assembler {
 
   add(r: AggregateRecord, kafkaPartition: number, offset: bigint): AddOutcome {
     const sk = seriesKey(r.tenant_id, r.type, r.window);
+    let parts = this.seriesParts.get(sk);
+    if (!parts) this.seriesParts.set(sk, (parts = new Set()));
+    parts.add(kafkaPartition);
     const retired = this.retiredUpTo.get(sk);
     if (retired !== undefined && r.window_start <= retired) return 'late';
     let byStart = this.series.get(sk);
@@ -163,6 +171,27 @@ export class Assembler {
     return min;
   }
 
+  /**
+   * Step 6c: partitions revoked from this instance: forget every series read from one of them (its open windows and
+   * its retired marker: a later owner re-reads them from the saved offsets). Returns the windows dropped.
+   */
+  dropPartitions(partitions: Iterable<number>): number {
+    const gone = new Set(partitions);
+    let n = 0;
+    for (const [sk, parts] of this.seriesParts) {
+      if (![...parts].some((p) => gone.has(p))) continue;
+      const byStart = this.series.get(sk);
+      if (byStart) {
+        n += byStart.size;
+        this.open -= byStart.size;
+        this.series.delete(sk);
+      }
+      this.retiredUpTo.delete(sk);
+      this.seriesParts.delete(sk);
+    }
+    return n;
+  }
+
   /** The smallest offset an open window still needs on this partition; null = none (everything read is done). */
   lowWater(kafkaPartition: number): bigint | null {
     let min: bigint | null = null;
@@ -187,8 +216,13 @@ export class EvalWatermark {
 
   constructor(readonly idleMs: number) {}
 
-  /** On assignment. `empty`: nothing to read on this partition right now (start offset = high watermark). */
+  /**
+   * On assignment. `empty`: nothing to read on this partition right now (start offset = high watermark). Step 6c: a
+   * partition that already delivered (the client hands over the first batches before the assign callback finishes)
+   * keeps what it saw.
+   */
   assign(p: number, now: number, empty: boolean): void {
+    if (this.parts.has(p)) return;
     this.parts.set(p, { wm: null, lastSeenAt: now, empty });
   }
 
@@ -204,11 +238,24 @@ export class EvalWatermark {
     this.parts.set(p, s);
   }
 
-  /** Recompute; null until every non-idle partition has a watermark. */
-  value(now: number): number | null {
+  /**
+   * Step 6c: partitions were gained (a rebalance). The new ones may be far behind the ones already owned: the
+   * watermark is computed again from scratch (it may go back; the rules' own cursors never do), so a gained
+   * partition's windows are not closed before its records are read.
+   */
+  rewind(): void {
+    this.current = null;
+  }
+
+  /**
+   * Recompute; null until every non-idle partition has a watermark. `only` (step 6c): the owned partitions (a batch
+   * delivered before its assignment completed is remembered, but does not move the watermark yet).
+   */
+  value(now: number, only?: ReadonlySet<number>): number | null {
     let min: number | null = null;
     let any = false;
-    for (const s of this.parts.values()) {
+    for (const [p, s] of this.parts) {
+      if (only && !only.has(p)) continue;
       const idle = s.empty || now - s.lastSeenAt >= this.idleMs;
       if (idle && s.wm === null) continue; // never delivered and idle / empty: ignore
       if (s.wm === null) return this.current; // may be about to deliver: hold

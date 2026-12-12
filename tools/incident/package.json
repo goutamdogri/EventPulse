@@ -1,0 +1,21 @@
+{
+  "name": "@eventpulse/incident",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 7 step 11 (S7-F11): incident tooling: a timeline merged from real sources (alert history, Kubernetes events, Helm history, deploys, rollouts, chaos runs, working notes), the error budget a window consumed, action items as GitHub issues or a checklist, and the postmortem check.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "incident": "node src/cli.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

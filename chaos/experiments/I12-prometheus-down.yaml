@@ -1,0 +1,25 @@
+# PRD section 8 experiment template (Stage 7 step 10.1): pre-filled, NOT run by this plan (status not-run). Before a
+# game day: review the targets and numbers for the environment, set status: ready, write the prediction in
+# chaos/predictions.md, then: make chaos EXP=<id> (docs/runbooks/chaos-game-day.md).
+# Variants: alert-misroute (pages to the blackhole: only the deadman notices); metric-label (per-tenant labels on
+# ingest-api with a load spread over many tenants: watch prometheus_tsdb_head_series and Prometheus memory).
+id: I12-prometheus-down
+prd: I12
+title: Stop Prometheus - who watches the watchers
+status: not-run
+hypothesis: >
+  Adding a high-cardinality label (such as a tenant id) to a hot metric blows up Prometheus memory; a down Prometheus or
+  Alertmanager leaves you blind unless something watches the watchers.
+environments: [local, cloud]
+steady_state:
+  - { name: prometheus-up, promql: 'up{job=~".*prometheus"}', min: 1 }
+load: { rate: 100, duration: 12m }
+blast_radius: { namespaces: [ep-observability], cluster_wide: true }
+inject:
+  - { at: 2m, action: stop-component, component: prometheus, duration: 6m }
+abort:
+  - { name: acknowledged-loss, promql: 'increase(ep_canary_lost_total[10m]) > 0' }
+expect: { alerts: [], recover_within: 300s, audit: reconciles }
+slos: []
+record: [prom_series, alerts_fired]
+notes: The runner is blind while Prometheus is stopped (it tolerates that only for this injector). Detection is the deadman's notification (webhook-sim / the deadman service), recorded with chaos note.

@@ -15,6 +15,7 @@ import { KafkaUnavailableError, OverloadedError } from '../kafka/errors.js';
 import { BatcherClosedError, MessageTooLargeError } from '../kafka/micro-batcher.js';
 import { MetricsService } from '../observability/metrics.service.js';
 import { InvalidOccurredAtError, OccurredAtOutOfRangeError } from '../events/event-time.js';
+import { logger } from '../log.js';
 
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
@@ -111,7 +112,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
           reason,
         });
     }
-    console.error('[unhandled]', err);
+    logger.error('[unhandled]', err);
     return res
       .status(500)
       .json({ statusCode: 500, error: 'Internal Server Error' });

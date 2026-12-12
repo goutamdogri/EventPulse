@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Fake terraform: state from $FAKE/tf_state (one address per line), outputs from $FAKE/tf_outputs.json, exit codes
+# from $FAKE/tf_<command>.rc. A successful destroy empties the state; a successful apply fills it.
+set -u
+[[ ${1:-} == -chdir=* ]] && shift
+echo "terraform $*" >>"$FAKE/calls.log"
+cmd=$1; shift
+rc=$(cat "$FAKE/tf_$cmd.rc" 2>/dev/null || echo 0)
+case $cmd in
+  state) cat "$FAKE/tf_state" 2>/dev/null ;;
+  output) cat "$FAKE/tf_outputs.json" 2>/dev/null || echo '{}' ;;
+  apply) [ "$rc" = 0 ] && printf 'module.network.aws_vpc.this\n' >"$FAKE/tf_state" ;;
+  destroy) [ "$rc" = 0 ] && : >"$FAKE/tf_state" ;;
+esac
+exit "$rc"

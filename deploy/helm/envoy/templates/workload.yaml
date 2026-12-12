@@ -1,0 +1,168 @@
+{{- $v := .Values }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: envoy
+  labels: { app.kubernetes.io/part-of: eventpulse, app.kubernetes.io/name: envoy }
+spec:
+  {{- if not $v.autoscaling.enabled }}
+  replicas: {{ $v.replicas }}
+  {{- end }}
+  strategy:
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  selector:
+    matchLabels: { app.kubernetes.io/part-of: eventpulse, app.kubernetes.io/name: envoy }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/part-of: eventpulse, app.kubernetes.io/name: envoy }
+      annotations:
+        checksum/config: {{ tpl (.Files.Get "files/envoy.yaml") . | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ $v.terminationGracePeriodSeconds }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: { app.kubernetes.io/name: envoy }
+      containers:
+        - name: envoy
+          image: {{ $v.image }}
+          # one worker per CPU it may use, not per CPU of the node (Envoy's default)
+          args: ["-c", "/etc/envoy/envoy.yaml", "--concurrency", "{{ $v.concurrency }}", "--drain-time-s", "{{ $v.drainTimeSeconds }}", "--drain-strategy", "gradual", "--log-level", "warn"]
+          ports:
+            - { name: http, containerPort: 8080 }
+            - { name: metrics, containerPort: 9902 }
+          readinessProbe:
+            httpGet: { path: /ready, port: metrics }
+            periodSeconds: 2
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /healthz, port: metrics }
+            periodSeconds: 10
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              sleep: { seconds: {{ $v.preStopSleepSeconds }} }
+          resources:
+            {{- toYaml $v.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: config, mountPath: /etc/envoy }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: config
+          configMap: { name: envoy }
+        - name: tmp
+          emptyDir: { sizeLimit: 16Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: envoy
+  labels: { app.kubernetes.io/part-of: eventpulse, app.kubernetes.io/name: envoy }
+spec:
+  type: {{ $v.service.type }}
+  selector: { app.kubernetes.io/name: envoy }
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      {{- if and (eq $v.service.type "NodePort") $v.service.nodePort }}
+      nodePort: {{ $v.service.nodePort }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: envoy-metrics
+  labels: { app.kubernetes.io/part-of: eventpulse, app.kubernetes.io/name: envoy, eventpulse.io/metrics: "true" }
+spec:
+  selector: { app.kubernetes.io/name: envoy }
+  ports:
+    - { name: metrics, port: 9902, targetPort: metrics }
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: envoy
+  labels: { app.kubernetes.io/part-of: eventpulse, app.kubernetes.io/name: envoy }
+spec:
+  selector:
+    matchLabels: { app.kubernetes.io/name: envoy, eventpulse.io/metrics: "true" }
+  endpoints:
+    - port: metrics
+      path: /stats/prometheus
+      interval: 15s
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: envoy
+  labels: { app.kubernetes.io/part-of: eventpulse, app.kubernetes.io/name: envoy }
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: envoy }
+{{- if $v.autoscaling.enabled }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: envoy
+  labels: { app.kubernetes.io/part-of: eventpulse, app.kubernetes.io/name: envoy }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: envoy }
+  minReplicas: {{ $v.autoscaling.minReplicas }}
+  maxReplicas: {{ $v.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: {{ $v.autoscaling.targetCPUUtilization }} }
+  {{- with $v.autoscaling.behavior }}
+  behavior:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}
+---
+# the edge: client traffic from anywhere on 8080, metrics from the monitoring namespace; out to the three APIs,
+# DNS and the collector only
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: envoy
+  labels: { app.kubernetes.io/part-of: eventpulse, app.kubernetes.io/name: envoy }
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: envoy }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports: [{ port: 8080 }]
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: ep-observability }
+      ports: [{ port: 9902 }]
+  egress:
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels: { k8s-app: kube-dns }
+      ports: [{ port: 53, protocol: UDP }, { port: 53, protocol: TCP }]
+    - to:
+        - podSelector:
+            matchExpressions:
+              - { key: app.kubernetes.io/name, operator: In, values: [ingest-api, query-api, admin-api] }
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: ep-observability }
+      ports: [{ port: 4317 }]

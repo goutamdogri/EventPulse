@@ -39,6 +39,7 @@ import type { KafkaClientConfig } from '@eventpulse/kafka-config';
 import { AUTH_SOURCES, apiKeyCacheConfigFromEnv, parseApiKeys } from '@eventpulse/tenant-auth';
 import type { ApiKeyCacheConfig, AuthSource } from '@eventpulse/tenant-auth';
 import type { Limits } from './query/range.js';
+import { configError } from '@eventpulse/lifecycle';
 
 export const CONFIG = Symbol('CONFIG');
 
@@ -62,14 +63,14 @@ export interface AppConfig {
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
   const source = envEnum(env, 'AUTH_SOURCE', AUTH_SOURCES, 'postgres');
   const apiKeys = parseApiKeys(env.API_KEYS);
-  if (source === 'postgres' && !env.DATABASE_URL) throw new Error('AUTH_SOURCE=postgres needs DATABASE_URL (api_keys)');
-  if (source === 'env' && apiKeys.size === 0) throw new Error('AUTH_SOURCE=env needs API_KEYS=key:tenant,...');
+  if (source === 'postgres' && !env.DATABASE_URL) configError('AUTH_SOURCE=postgres needs DATABASE_URL (api_keys)');
+  if (source === 'env' && apiKeys.size === 0) configError('AUTH_SOURCE=env needs API_KEYS=key:tenant,...');
   const ch = loadChConfig({ ...env, CLICKHOUSE_USER: env.CLICKHOUSE_QUERY_USER || 'query_api', CLICKHOUSE_PASSWORD: env.CLICKHOUSE_QUERY_PASSWORD }, 'query-api');
   const h = 3_600_000;
   const generated = !env.CURSOR_SECRET;
   const cursorSecret = env.CURSOR_SECRET || randomBytes(24).toString('hex');
   const probeEnabled = envBool(env, 'FRESHNESS_PROBE', false);
-  if (probeEnabled && !env.PROBE_API_KEY) throw new Error('FRESHNESS_PROBE=true needs PROBE_API_KEY (the __probe key ingest-api knows)');
+  if (probeEnabled && !env.PROBE_API_KEY) configError('FRESHNESS_PROBE=true needs PROBE_API_KEY (the __probe key ingest-api knows)');
   return {
     port: envInt(env, 'PORT', 8050, 0),
     logEnabled: env.LOG_ENABLED === 'true',
@@ -106,6 +107,12 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   };
 }
 
+let preloaded: AppConfig | undefined;
+/** main.ts loads the config once (every error collected, exit 78: packages/lifecycle) and hands it to the module. */
+export function preloadConfig(c: AppConfig): void {
+  preloaded = c;
+}
+
 @Global()
-@Module({ providers: [{ provide: CONFIG, useFactory: () => loadConfig() }], exports: [CONFIG] })
+@Module({ providers: [{ provide: CONFIG, useFactory: () => preloaded ?? loadConfig() }], exports: [CONFIG] })
 export class ConfigModule {}

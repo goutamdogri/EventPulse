@@ -1,0 +1,56 @@
+# Alertmanager (Stage 7 step 4b, S7-F9): routing by severity. One file for both environments:
+#   compose     mounted as it is (infra/compose/docker-compose.monitoring.yml); receivers on the host (make up)
+#   Kubernetes  kube-prometheus-stack's Alertmanager, from deploy/helm/ep-observability/values/kube-prometheus-stack
+#               (helmfile reads this file and points the receivers at their in-cluster Services)
+# Locally the receivers are webhook-sim paths, so every notification can be inspected
+# (curl localhost:8090/_received?path=/alerts/page); the cloud values swap them for email / Slack (a Secret).
+#
+#   severity=page       -> pager     wakes someone: SLO burn rates, canary loss, data-plane loss (docs/alerts.md)
+#   severity=ticket     -> tickets   next working day: causes without user impact by themselves
+#   severity=info|none  -> nowhere   dashboard only
+#   alertname=Watchdog  -> deadman   every minute; its absence there is the alarm (tools/canary MODE=deadman)
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: tickets
+  group_by: [alertname, slo]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 24h
+  routes:
+    # the heartbeat first, and alone: continue=false keeps it out of the other receivers
+    - matchers: ['alertname="Watchdog"']
+      receiver: deadman
+      group_wait: 0s
+      group_interval: 1m
+      repeat_interval: 1m
+    - matchers: ['severity="page"']
+      receiver: pager
+      group_wait: 30s
+      repeat_interval: 4h
+    - matchers: ['severity="ticket"']
+      receiver: tickets
+    - matchers: ['severity=~"info|none"']
+      receiver: blackhole
+
+receivers:
+  - name: pager
+    webhook_configs:
+      - url: http://host.docker.internal:8090/alerts/page
+        send_resolved: true
+  - name: tickets
+    webhook_configs:
+      - url: http://host.docker.internal:8090/alerts/ticket
+        send_resolved: true
+  - name: deadman
+    webhook_configs:
+      - url: http://host.docker.internal:8121/heartbeat
+        send_resolved: false
+  - name: blackhole
+
+# One page that names the cause instead of four symptoms: while the data plane is down (Kafka below min ISR, the core
+# Postgres primary unreachable) the SLO burn-rate pages and the canary page it causes are held back.
+inhibit_rules:
+  - source_matchers: ['cause="data-plane"', 'severity="page"']
+    target_matchers: ['severity="page"', 'alertname=~"ErrorBudgetFastBurn|ErrorBudgetSlowBurn|AcknowledgedEventLost"']

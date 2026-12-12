@@ -1,0 +1,30 @@
+# cloud-test: stateful systems on on-demand nodes only, production-like sizes (still small: a test cluster)
+global:
+  nodeSelector: { eventpulse.io/capacity: on-demand }
+kafka:
+  heap: 1g
+  storage: { size: 20Gi }
+  resources:
+    requests: { cpu: 500m, memory: 1536Mi }
+    limits: { memory: 2Gi }
+postgres:
+  core:
+    storage: 20Gi
+    sharedBuffers: 512MB
+    resources:
+      requests: { cpu: 500m, memory: 1Gi }
+      limits: { memory: 2Gi }
+    replicaResources:
+      requests: { cpu: 250m, memory: 1Gi }
+      limits: { memory: 2Gi }
+redis:
+  main:
+    maxmemory: 1gb
+    resources:
+      requests: { cpu: 250m, memory: 1Gi }
+      limits: { memory: 1280Mi }
+clickhouse:
+  storage: 50Gi
+  resources:
+    requests: { cpu: 1, memory: 4Gi }
+    limits: { memory: 6Gi }

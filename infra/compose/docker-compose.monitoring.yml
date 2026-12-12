@@ -21,7 +21,8 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - ./prometheus-config.yml:/etc/prometheus/prometheus.yml:ro
-      - ./prometheus/rules:/etc/prometheus/rules:ro   # Stage 6: rule_files (a directory mount: edits are seen on reload)
+      # rule_files: one source for compose and Kubernetes (Stage 7 step 4a; a directory mount: edits are seen on reload)
+      - ../../deploy/observability/rules:/etc/prometheus/rules:ro
       - prom-data:/prometheus
     command:
       - --config.file=/etc/prometheus/prometheus.yml
@@ -30,6 +31,29 @@ services:
       - --web.enable-remote-write-receiver   # k6 pushes metrics here
       - --web.enable-lifecycle               # lets you reload config: curl -X POST localhost:9090/-/reload
       - --enable-feature=native-histograms   # needed for k6 native-histogram latency
+      - --enable-feature=exemplar-storage    # Stage 7 step 2b: trace_id exemplars on the services' latency histograms
+    restart: unless-stopped
+
+  # Stage 7 step 4b (S7-F9): routes the alerts of deploy/observability/rules by severity (page -> pager, ticket ->
+  # tickets) and sends the always-firing Watchdog to the deadman checker every minute. The same config file as the
+  # Kubernetes Alertmanager (deploy/observability/alertmanager/config.yml); here the receivers are on the host
+  # (webhook-sim :8090, the deadman :8121, both started by make up). Same version as kube-prometheus-stack's.
+  alertmanager:
+    image: prom/alertmanager:v0.35.0
+    container_name: ep-alertmanager
+    cpuset: *monitoring-cpus
+    mem_limit: 128m
+    ports:
+      - "9093:9093"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ../../deploy/observability/alertmanager/config.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager-data:/alertmanager
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --data.retention=48h
     restart: unless-stopped
 
   node-exporter:
@@ -78,9 +102,73 @@ services:
       - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
       - ./grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
       - ./grafana/ui-dashboards:/etc/grafana/ui-dashboards:ro
+      - ../../deploy/observability/dashboards/stage-7:/etc/grafana/stage-7:ro   # Stage 7 step 2c (generated)
     depends_on:
       - prom-server
       - renderer
+    restart: unless-stopped
+
+  # Stage 7 step 2b (S7-F8): traces. Every service sends OTLP to the collector (host :4317 for make up's processes,
+  # otel-collector:4317 for the containers); the collector tail-samples (deploy/observability/otel/collector.yaml)
+  # and forwards to Tempo (query API :3200, Grafana's Tempo datasource). Memory-limited: the 15 GB laptop.
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.165.0
+    container_name: ep-otel-collector
+    cpuset: *monitoring-cpus
+    mem_limit: 300m
+    command: ["--config=/etc/otelcol/collector.yaml"]
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+    volumes:
+      - ../../deploy/observability/otel/collector.yaml:/etc/otelcol/collector.yaml:ro
+    depends_on:
+      - tempo
+    restart: unless-stopped
+
+  tempo:
+    image: grafana/tempo:2.10.10
+    container_name: ep-tempo
+    cpuset: *monitoring-cpus
+    mem_limit: 512m
+    user: "0"                                    # writes /var/tempo on the named volume
+    command: ["-config.file=/etc/tempo/tempo.yaml"]
+    ports:
+      - "3200:3200"
+    volumes:
+      - ../../deploy/observability/tempo/tempo.yaml:/etc/tempo/tempo.yaml:ro
+      - tempo-data:/var/tempo
+    restart: unless-stopped
+
+  # Stage 7 step 2c (S7-F8): logs. Alloy tails make up's .run/*.log and the app containers' Docker logs, parses the
+  # JSON lines and pushes them to Loki (:3100, 3 days); Grafana links trace_id in a line to the trace in Tempo.
+  loki:
+    image: grafana/loki:3.7.10
+    container_name: ep-loki
+    cpuset: *monitoring-cpus
+    mem_limit: 384m
+    user: "0"
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    ports:
+      - "3100:3100"
+    volumes:
+      - ../../deploy/observability/loki/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki-data:/loki
+    restart: unless-stopped
+
+  alloy:
+    image: grafana/alloy:v1.22.0
+    container_name: ep-alloy
+    cpuset: *monitoring-cpus
+    mem_limit: 256m
+    command: ["run", "--server.http.listen-addr=0.0.0.0:12345", "--storage.path=/var/lib/alloy/data", "/etc/alloy/config.alloy"]
+    volumes:
+      - ../../deploy/observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - ../../.run:/eventpulse-run:ro            # make up's service logs
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy-data:/var/lib/alloy/data
+    depends_on:
+      - loki
     restart: unless-stopped
 
   # B2: Postgres metrics (connections by state, commits, settings...) from the prometheus-community exporter.
@@ -163,3 +251,11 @@ volumes:
     name: eventpulse-prom-data
   grafana-data:
     name: eventpulse-grafana-data
+  tempo-data:
+    name: eventpulse-tempo-data
+  loki-data:
+    name: eventpulse-loki-data
+  alloy-data:
+    name: eventpulse-alloy-data
+  alertmanager-data:
+    name: eventpulse-alertmanager-data

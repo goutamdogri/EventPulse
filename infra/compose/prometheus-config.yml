@@ -2,9 +2,16 @@ global:
   scrape_interval: 1s
   evaluation_interval: 5s
 
-# Stage 6 (step 0): recording rules and alerts, one file per stage (infra/compose/prometheus/rules, mounted read-only).
+# Recording rules and alerts: deploy/observability/rules (Stage 6 per-stage files, Stage 7 slo.generated.yml), mounted
+# read-only; the same files the Kubernetes Prometheus loads (ep-observability chart).
 rule_files:
   - /etc/prometheus/rules/*.yml
+
+# Stage 7 step 4b: alerts go to Alertmanager (pages, tickets, the Watchdog heartbeat)
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
 
 scrape_configs:
   # Node app (prom-client). 2s instead of 1s: /metrics runs on the same single thread you are saturating.
@@ -57,7 +64,7 @@ scrape_configs:
     static_configs:
       - targets: ["host.docker.internal:8070"]
 
-  # Stage 5 (S5-F7): the rule engine (ep_rule_*, ep_rule_engine_is_leader); 8061 = a standby.
+  # Stage 5 (S5-F7): the rule engine (ep_rule_*); 8061 = a second instance (Stage 7 step 6c: both active, each owns partitions).
   # Stage 6 (S6-F1, step 3b): partition-maint
   - job_name: eventpulse-partition-maint
     scrape_interval: 15s
@@ -91,6 +98,44 @@ scrape_configs:
     scrape_interval: 5s
     static_configs:
       - targets: ["localhost:9090"]
+
+  # Stage 7 step 4a / 4b: Alertmanager itself, the canary (acknowledged-event loss, :8120) and the deadman checker of
+  # the alerting pipeline (:8121), both started by make up (tools/canary)
+  # Stage 7 step 5: Envoy's stats (the edge: requests, upstream health, retries, ejections)
+  - job_name: envoy
+    scrape_interval: 5s
+    metrics_path: /stats/prometheus
+    static_configs:
+      - targets: ["envoy:9902"]
+  - job_name: alertmanager
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["alertmanager:9093"]
+  - job_name: eventpulse-canary
+    scrape_interval: 5s
+    static_configs:
+      - targets: ["host.docker.internal:8120", "host.docker.internal:8121"]
+
+  # Stage 7 (steps 2b / 2c): the traces and logs pipeline's own health
+  - job_name: otel-collector
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["otel-collector:8888"]
+
+  - job_name: tempo
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["tempo:3200"]
+
+  - job_name: loki
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["loki:3100"]
+
+  - job_name: alloy
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["alloy:12345"]
 
   # B2: Postgres exporter (same compose network as Prometheus, so the service name works here)
   - job_name: postgres

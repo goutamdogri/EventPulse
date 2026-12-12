@@ -33,3 +33,13 @@ design docs around it, is in [docs/README.md](../README.md).
 | [0025](0025-tenant-migration-and-fencing.md) | Tenant moves by change capture in the source (trigger + changelog queue), SQL checksum verification, a short write freeze at cutover, storage-level fences (EP001 moved / EP002 frozen) that make stale routers fail loudly and correct themselves; safety period before the old copy is deleted |
 | [0026](0026-kafka-hot-partition-mitigation.md) | Hot tenants salted at the producer (`tenant:bucket`, murmur3(event_id) mod K) from a directory hot list (auto + manual); windows merged from per-partition partials; the processor stamps its published watermark so no partial arrives after its window closes |
 | [0027](0027-what-we-did-not-shard-and-why.md) | What Stage 6 did not shard (ClickHouse, Kafka beyond partitions, processor state, the directory) and when each sharded mechanism would be worth it in production |
+
+| [0028](0028-stateful-systems-on-kubernetes.md) | Kafka on the Strimzi operator; Postgres, Redis, ClickHouse as StatefulSets with the Stage 6 configs and failover procedure unchanged (names as in compose); external mode per system; no PDB on single-pod systems |
+| [0029](0029-cpu-requests-and-limits.md) | CPU requests always, CPU limits off by default (throttling costs p99); memory request and limit always; V8 heap at 75% of the limit; LimitRange and ResourceQuota per namespace |
+| [0030](0030-probe-policy.md) | Liveness only `/healthz` (never a dependency), readiness `/readyz` from background checks, startup 60 s; preStop sleep 8 s; grace > preStop + shutdown deadline, enforced at render time |
+| [0031](0031-envoy-over-nginx.md) | Envoy at the edge: active health checks on /readyz, outlier detection (no un-eject by health checks), retries only on connect failure with an Idempotency-Key, upstream idle timeout below Node's keep-alive, no panic mode; one config template for compose and k8s |
+| [0032](0032-partition-parallel-rule-engine.md) | `aggregates.out` partitioned by `murmur2(tenant) mod P`; the rule engine is a normal group member owning whole partitions, fenced by a per-partition generation (no global leader) |
+| [0033](0033-cloud-and-cluster-choice.md) | AWS; k3s on EC2 (one on-demand server, spot agents for the stateless services, on-demand agents for the data plane), public subnets without a NAT gateway, Envoy on a NodePort behind the security group, EBS gp3 with every volume tagged, secrets in SSM |
+
+Reserved for Stage 7 (Infrastructure and Operations, [plan](../plans/stage-7-server-build-plan.md)); each is written in
+the step that owns it: 0034 autoscaling signals (6b, if `docs/design/autoscaling.md` does not cover it).

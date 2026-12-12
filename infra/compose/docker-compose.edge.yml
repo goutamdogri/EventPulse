@@ -1,0 +1,25 @@
+# Stage 7 step 5 (S7-F6): Envoy, the edge, in front of the APIs that make up runs on the host (ingest-api :8000-8002,
+# query-api :8050, admin-api :8020). Clients use :8080. The config is rendered from the one template shared with
+# Kubernetes (deploy/envoy/envoy.yaml) by scripts/envoy-config.sh (make up does it) into .run/envoy/envoy.yaml.
+#   :8080   the edge (HTTP/1.1 and h2c)
+#   :9902   stats (/stats/prometheus), readiness (/ready); bound to localhost on the host; the admin API (:9901) never
+#           leaves the container
+name: eventpulse
+
+services:
+  envoy:
+    image: envoyproxy/envoy:distroless-v1.40.2
+    container_name: ep-envoy
+    # --concurrency = the CPU limit: Envoy starts one worker per HOST CPU otherwise (12 here), and every cluster update
+    # (an ejection, a health change) must reach each worker (docs/design/edge.md)
+    command: ["-c", "/etc/envoy/envoy.yaml", "--concurrency", "2", "--drain-time-s", "15", "--drain-strategy", "gradual", "--log-level", "warn"]
+    cpus: 2
+    mem_limit: 256m
+    ports:
+      - "8080:8080"
+      - "127.0.0.1:9902:9902"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ../../.run/envoy/envoy.yaml:/etc/envoy/envoy.yaml:ro
+    restart: unless-stopped

@@ -1,0 +1,25 @@
+# canary (tools/canary, MODE=canary): one traced event every 5 s for the reserved tenant __canary, each acknowledged one
+# looked up in ClickHouse (read-only user); ep_canary_lost_total pages (AcknowledgedEventLost). The second release of
+# this chart, deadman, uses values-deadman.yaml. Defaults: deploy/helm/ep-service; environments: deploy/helm/environments.
+image:
+  repository: eventpulse/canary
+replicas: 1
+port: 8120
+env:
+  MODE: canary
+  PORT: '8120'
+  # through the edge, like every client (step 5)
+  INGEST_URL: http://envoy:8080
+  CANARY_TENANT: __canary
+  CLICKHOUSE_USER: eventpulse_reader
+secretEnv:
+  CANARY_API_KEY: { secret: ep-app, key: CANARY_API_KEY }
+  CLICKHOUSE_PASSWORD: { secret: ep-clickhouse, key: CLICKHOUSE_READER_PASSWORD }
+resources:
+  requests: { cpu: 10m, memory: 64Mi }
+  limits: { memory: 128Mi }
+# one replica, nothing to drain to: no PDB (it would only block drains)
+pdb:
+  enabled: false
+networkPolicy:
+  to: [ingest-api, envoy]

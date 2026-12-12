@@ -4,6 +4,7 @@
 // usage counters in Redis, which have no such limit).
 import { Counter, Histogram } from '@prometheus-io/client';
 import type { Registry } from '@prometheus-io/client';
+import { ALL_TENANTS, tenantLabelsEnabled } from '@eventpulse/metrics';
 
 export type LimitOutcome = 'allowed' | 'rate_limited' | 'payload_too_large' | 'inflight' | 'unauthorized' | 'store_error' | 'limiter_error' | 'limiter_unavailable' | 'disabled';
 /** inflight: the per-node bulkhead (step 7). */
@@ -14,8 +15,13 @@ export const OTHER_TENANT = '__other__';
 /** The first `max` tenants seen keep their own label value; later ones share OTHER_TENANT. */
 export class TenantLabels {
   private readonly seen = new Set<string>();
-  constructor(readonly max: number) {}
+  /** enabled: METRICS_TENANT_LABELS (on locally, off in the cloud values: every tenant folds into "__all__"). */
+  constructor(
+    readonly max: number,
+    readonly enabled: boolean = tenantLabelsEnabled(),
+  ) {}
   label(tenant: string): string {
+    if (!this.enabled) return ALL_TENANTS;
     if (this.seen.has(tenant)) return tenant;
     if (this.seen.size < this.max) {
       this.seen.add(tenant);

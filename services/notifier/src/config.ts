@@ -29,6 +29,12 @@
 //       WEBHOOK_DENY_CIDRS / WEBHOOK_ALLOW_CIDRS (dev only) / WEBHOOK_MAX_REDIRECTS (2) / WEBHOOK_FAKE_DNS (tests only):
 //       packages/ssrf-guard, checked at connect time and on every redirect hop
 //   SCHEMA_REGISTRY_URL, KAFKA_*, LOG_ENABLED, DEBUG_FAULTS / FAULTS (notifier:* crash points)
+//
+// Also read (Stage 7 config docs):
+//   ACTION_RETRY_DELAYS_MS             delay of each retry tier, comma list (default 10000,60000,300000; one per ACTION_RETRY_TOPICS)
+//   NOTIFIER_PARTITIONS_CONCURRENTLY   partitions processed concurrently per consumer (default 3)
+//   NOTIFIER_RETRY_AFTER_MAX_MS        a webhook's Retry-After is honoured up to this (default 3600000)
+//   TENANT_CAP_CACHE_MS                per-tenant concurrency caps cached this long (default 60000)
 import { hostname } from 'node:os';
 import { readRoutingFromEnv } from '@eventpulse/pg';
 import type { ReadRoutingConfig } from '@eventpulse/pg';
@@ -44,6 +50,7 @@ import { loadResolver, loadSsrfPolicy } from '@eventpulse/ssrf-guard';
 import type { Resolver, SsrfPolicy } from '@eventpulse/ssrf-guard';
 import { parseMasterKey } from '@eventpulse/webhook-signing';
 import type { MasterKey } from '@eventpulse/webhook-signing';
+import { configError } from '@eventpulse/lifecycle';
 
 export interface NotifierConfig {
   databaseUrl: string;
@@ -88,7 +95,7 @@ export interface NotifierConfig {
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): NotifierConfig {
   const databaseUrl = env.DATABASE_URL;
-  if (!databaseUrl) throw new Error('DATABASE_URL is required');
+  if (!databaseUrl) configError('DATABASE_URL is required');
   return {
     databaseUrl,
     readRouting: readRoutingFromEnv(env),

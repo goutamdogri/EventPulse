@@ -1,9 +1,9 @@
 {
   "suite": "stream-e2e",
-  "generatedAt": "2026-12-05T15:58:30.741Z",
-  "commit": "dfc8a362",
+  "generatedAt": "2026-12-07T08:18:08.556Z",
+  "commit": "cb2953ef",
   "dirty": true,
-  "sourceHash": "20ce72b7f24ed59877db6f895112fa768304c38abd1b8982f95632ea2f4ce2fd",
+  "sourceHash": "a45ee7327190dbc5f3efbd816c1b692a906dcc7218a54d1b0068cc4ac13edb1b",
   "success": true,
   "numTotalTests": 52,
   "tests": [

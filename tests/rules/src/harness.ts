@@ -4,7 +4,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { EMPTY_TOTALS, run } from '@eventpulse/rules';
 import type { EvalRule, RuleDefinition, WindowTotals } from '@eventpulse/rules';
-import { createKafka, loadKafkaClientConfig } from '@eventpulse/kafka-config';
+import { HEADER_AGG_PARTITIONING, createKafka, loadKafkaClientConfig, tenantPartition } from '@eventpulse/kafka-config';
 import { RecordSerde, RegistryClient, SUBJECT_AGGREGATES_OUT, latestSchema } from '@eventpulse/schema';
 import { ADMIN_KEY, OutboxLane, spawnService, waitHttpReady } from '../../correctness/src/outbox.js';
 import type { NodeProcess } from '../../correctness/src/outbox.js';
@@ -32,7 +32,7 @@ export interface Agg {
   contributions: number; version: number; is_final: boolean; kind: string; watermark_ms: number | null; emitted_at: number; processor_id: string;
 }
 
-const agg = (tenant: string, type: string, i: number, src: number, cnt: number, kind: 'early' | 'final' | 'late_update', wm: number): Agg => {
+const agg = (tenant: string, type: string, i: number, src: number, cnt: number, kind: 'early' | 'final' | 'late_update', wm: number | null): Agg => {
   const start = T0 + i * MIN;
   const final = kind !== 'early';
   return { tenant_id: tenant, type, window: '1m', window_start: start, window_end: start + MIN, src_partition: src, cnt, value_cnt: cnt, sum_value: cnt, min_value: 1, max_value: 1, max_received_at: start + 1_000, contributions: cnt, version: 2 * cnt + (final ? 1 : 0) + (kind === 'late_update' ? 1_000 : 0), is_final: final, kind, watermark_ms: wm, emitted_at: Date.now(), processor_id: 'rules-e2e' };
@@ -44,28 +44,54 @@ export interface Placed {
 }
 
 /**
- * The scripted stream: per window, early sub-aggregates (watermark = window start), then the finals (watermark = window
- * end), then one __probe final on EVERY partition (watermark = window end) so each partition's watermark moves even
- * where the tenant has nothing (that is what closes windows for the absence rule).
+ * The scripted stream: per window, early sub-aggregates, then the finals, then one __probe final on EVERY partition
+ * (watermark = window end) so each partition's watermark moves even where the tenant has nothing (that is what closes
+ * windows for the absence rule).
+ *
+ * Stage 7 step 6c: every record of the tenant on the tenant's partition (murmur2(tenant) mod partitions), as the
+ * processor writes them now. `windows` (default all) cuts the script: [from, to).
+ *
+ * Watermarks follow the processor's contract (S6-F7 step 7b, processor.ts publishedWatermark): a record stamped W is
+ * published after every final of every window ending at or before W. So a window's own finals carry the window START
+ * (the previous window's end), never its end: on one partition, the first final stamped with its own end would close
+ * the window before its sibling partials (src partitions, heartbeat) are read. Until step 6c each partition carried
+ * one record per window, which hid it. Window 0's records carry no watermark (null: nothing published before them,
+ * as the processor stamps before its first flush), so no window before T0 is ever closed: the golden starts at 0.
  */
-export function script(tenant: string): Placed[] {
+export function script(tenant: string, partitions = PARTITIONS, windows: [number, number] = [0, WINDOWS]): Placed[] {
   const out: Placed[] = [];
-  for (let i = 0; i < WINDOWS; i++) {
+  const tp = tenantPartition(tenant, partitions);
+  for (let i = windows[0]; i < windows[1]; i++) {
     const start = T0 + i * MIN;
-    const end = start + MIN;
-    FAILED[i].forEach((c, src) => out.push({ partition: src % PARTITIONS, record: agg(tenant, 'order.failed', i, src, Math.ceil(c / 2), 'early', start) }));
-    FAILED[i].forEach((c, src) => out.push({ partition: src % PARTITIONS, record: agg(tenant, 'order.failed', i, src, c, 'final', end) }));
-    if (HEARTBEAT[i] > 0) out.push({ partition: 2, record: agg(tenant, 'heartbeat', i, 0, HEARTBEAT[i], 'final', end) });
-    for (let p = 0; p < PARTITIONS; p++) out.push({ partition: p, record: agg(PROBE, 'probe', i, p, 1, 'final', end) });
+    const wm = i === 0 ? null : start;
+    FAILED[i].forEach((c, src) => out.push({ partition: tp, record: agg(tenant, 'order.failed', i, src, Math.ceil(c / 2), 'early', wm) }));
+    FAILED[i].forEach((c, src) => out.push({ partition: tp, record: agg(tenant, 'order.failed', i, src, c, 'final', wm) }));
+    if (HEARTBEAT[i] > 0) out.push({ partition: tp, record: agg(tenant, 'heartbeat', i, 0, HEARTBEAT[i], 'final', wm) });
+    out.push(...probes(i, partitions));
   }
   return out;
 }
 
+/** One __probe final per partition closing window i (watermark = its end); `wm` null: a probe that closes nothing. */
+export function probes(i: number, partitions = PARTITIONS, wm: 'end' | null = 'end'): Placed[] {
+  const end = T0 + (i + 1) * MIN;
+  return Array.from({ length: partitions }, (_, p) => ({ partition: p, record: agg(PROBE, 'probe', i, p, 1, 'final', wm === null ? null : end) }));
+}
+
 /** A late update of window 1 (after everything was evaluated) plus probes one window further. */
-export function lateTail(tenant: string): Placed[] {
-  const out: Placed[] = [{ partition: 0, record: agg(tenant, 'order.failed', 1, 0, 500, 'late_update', LAST_END) }];
-  for (let p = 0; p < PARTITIONS; p++) out.push({ partition: p, record: agg(PROBE, 'probe', WINDOWS, p, 1, 'final', LAST_END + MIN) });
+export function lateTail(tenant: string, partitions = PARTITIONS): Placed[] {
+  const out: Placed[] = [{ partition: tenantPartition(tenant, partitions), record: agg(tenant, 'order.failed', 1, 0, 500, 'late_update', LAST_END) }];
+  for (let p = 0; p < partitions; p++) out.push({ partition: p, record: agg(PROBE, 'probe', WINDOWS, p, 1, 'final', LAST_END + MIN) });
   return out;
+}
+
+/** Step 6c: a tenant id (prefix + suffix) whose aggregates.out partition is `partition`. */
+export function tenantOnPartition(prefix: string, partition: number, partitions: number): string {
+  for (let i = 0; i < 100_000; i++) {
+    const t = `${prefix}${i.toString(36)}`;
+    if (tenantPartition(t, partitions) === partition) return t;
+  }
+  throw new Error(`no tenant for partition ${partition}`);
 }
 
 /**
@@ -123,14 +149,15 @@ export async function twoShardCrashRun(point: string): Promise<{ crashed: boolea
   }
 }
 
-export async function produce(topic: string, records: Placed[]): Promise<void> {
+/** `headers`: put on every record (Stage 7 step 2b's trace e2e passes a forced trace context). */
+export async function produce(topic: string, records: Placed[], headers?: Record<string, string>): Promise<void> {
   const serde = new RecordSerde<Agg>(new RegistryClient({ url: process.env.SCHEMA_REGISTRY_URL || 'http://localhost:8081', timeoutMs: 3_000 }), { subject: SUBJECT_AGGREGATES_OUT, schema: latestSchema(SUBJECT_AGGREGATES_OUT).parsed });
   await serde.init();
   const producer = createKafka({ ...loadKafkaClientConfig(process.env, 'rules-e2e'), logLevel: 'error' }).producer({ kafkaJS: { acks: -1, idempotent: true }, 'linger.ms': 0 } as any);
   await producer.connect();
   try {
-    for (const p of [0, 1, 2]) {
-      const msgs = records.filter((r) => r.partition === p).map((r) => ({ partition: p, key: `${r.record.tenant_id}|${r.record.type}|${r.record.window}|${r.record.window_start}|${r.record.src_partition}`, value: serde.encode(r.record) }));
+    for (const p of [...new Set(records.map((r) => r.partition))].sort((a, b) => a - b)) {
+      const msgs = records.filter((r) => r.partition === p).map((r) => ({ partition: p, key: `${r.record.tenant_id}|${r.record.type}|${r.record.window}|${r.record.window_start}|${r.record.src_partition}`, value: serde.encode(r.record), headers: { [HEADER_AGG_PARTITIONING]: 'tenant', ...(headers ?? {}) } }));
       if (msgs.length > 0) await producer.send({ topic, messages: msgs as any });
     }
   } finally {
@@ -174,6 +201,8 @@ export class RulesLane {
     readonly actionsTopic: string,
     /** S5-F9: WEBHOOK_SECRET_KEY of this lane (admin-api encrypts the endpoint secrets with it, the notifier decrypts). */
     readonly secretKey: string,
+    /** Step 6c: partitions of this lane's aggregates.out topic. */
+    readonly partitions = PARTITIONS,
   ) {}
 
   /**
@@ -182,15 +211,15 @@ export class RulesLane {
    */
   static readonly DEV_SSRF = { WEBHOOK_ALLOW_HTTP: 'true', WEBHOOK_ALLOWED_PORTS: 'any', WEBHOOK_ALLOW_CIDRS: '127.0.0.0/8' };
 
-  static async create(o: { adminEnv?: Record<string, string>; defaultEndpointUrl?: string } = {}): Promise<RulesLane> {
+  static async create(o: { adminEnv?: Record<string, string>; defaultEndpointUrl?: string; partitions?: number } = {}): Promise<RulesLane> {
     const lane = await OutboxLane.create(3);
     const secretKey = randomBytes(32).toString('base64');
     const admin = lane.admin({ WEBHOOK_SECRET_KEY: secretKey, ...(o.adminEnv ?? RulesLane.DEV_SSRF) });
     const actionsTopic = await createTopicNamed(`actions-rules-${randomUUID()}`, 3);
     lane.relay({ RELAY_TOPICS: `${lane.topic},${actionsTopic}` });
     await waitHttpReady(admin);
-    const topic = await createTopicNamed(`aggregates-rules-${randomUUID()}`, PARTITIONS);
-    const l = new RulesLane(lane, admin, topic, actionsTopic, secretKey);
+    const topic = await createTopicNamed(`aggregates-rules-${randomUUID()}`, o.partitions ?? PARTITIONS);
+    const l = new RulesLane(lane, admin, topic, actionsTopic, secretKey, o.partitions ?? PARTITIONS);
     const e = await l.call('POST', '/endpoints', { url: o.defaultEndpointUrl ?? 'http://127.0.0.1:9/hook' });
     if (e.status !== 201) throw new Error(`endpoint: ${e.status} ${JSON.stringify(e.body)}`);
     l.endpointId = e.body.endpoint_id;
@@ -213,16 +242,20 @@ export class RulesLane {
     return r.body.rule_id;
   }
 
-  /** The rule-engine process on this lane's topics, tenant and lock. */
-  engine(lockName: string, env: Record<string, string> = {}): NodeProcess {
+  /**
+   * The rule-engine process on this lane's topics and tenant. `group`: its consumer group (Stage 5 called it the lock
+   * name; step 6c: engines with the same group share the partitions, each with a config.changed group of its own).
+   */
+  engine(group: string, env: Record<string, string> = {}): NodeProcess {
     const p = spawnService('rule-engine', 'rule-engine', {
       DATABASE_URL: process.env.DATABASE_URL!,
       RULE_TOPIC: this.topic,
       RULE_ACTIONS_TOPIC: this.actionsTopic,
-      RULE_GROUP_ID: `rules-e2e-${lockName}`,
-      RULE_CONFIG_GROUP_ID: `rules-e2e-cfg-${lockName}`,
-      RULE_LOCK_NAME: lockName,
+      RULE_GROUP_ID: `rules-e2e-${group}`,
+      RULE_CONFIG_GROUP_ID: `rules-e2e-cfg-${group}`,
       RULE_TENANTS: this.tenant,
+      RULE_SESSION_TIMEOUT_MS: '10000',
+      RULE_HEARTBEAT_INTERVAL_MS: '1000',
       CONFIG_TOPIC: this.lane.topic,
       RULE_EVAL_GRACE_MS: '0',
       RULE_IDLE_PARTITION_MS: '3000',
@@ -268,6 +301,29 @@ export class RulesLane {
     return { tenant, shard, rules };
   }
 
+  /**
+   * Step 6c: one more tenant of this lane (on `shard`, default the lane's), with its own endpoint and the two rules
+   * (threshold + absence). Its golden is golden(rules).
+   */
+  async tenantWithRules(tenant: string, shard?: string): Promise<{ tenant: string; rules: { id: string; def: RuleDefinition }[] }> {
+    await this.lane.addTenant(tenant, shard);
+    const e = await this.call('POST', '/endpoints', { url: 'http://127.0.0.1:9/hook' }, tenant);
+    if (e.status !== 201) throw new Error(`endpoint of ${tenant}: ${e.status} ${JSON.stringify(e.body)}`);
+    const rules: { id: string; def: RuleDefinition }[] = [];
+    for (const body of [THRESHOLD_RULE(e.body.endpoint_id), ABSENCE_RULE(e.body.endpoint_id)]) {
+      const r = await this.call('POST', '/rules', body, tenant);
+      if (r.status !== 201) throw new Error(`rule of ${tenant}: ${r.status} ${JSON.stringify(r.body)}`);
+      rules.push({ id: r.body.rule_id, def: r.body.definition ?? r.body });
+    }
+    return { tenant, rules };
+  }
+
+  /** Step 6c: the actions of any tenant of the lane (idempotency keys). */
+  async actionKeysOf(tenant: string): Promise<string[]> {
+    const r = await this.lane.tenants.poolOf(tenant).query("SELECT idempotency_key FROM actions WHERE tenant_id = $1 AND kind = 'alert' ORDER BY idempotency_key", [tenant]);
+    return r.rows.map((x) => x.idempotency_key);
+  }
+
   async states(): Promise<Record<string, string>> {
     const r = await this.lane.tenantPool.query('SELECT rule_id, state FROM alerts WHERE tenant_id = $1', [this.tenant]);
     return Object.fromEntries(r.rows.map((x) => [x.rule_id, x.state]));
@@ -283,6 +339,7 @@ export class RulesLane {
     }
     for (const pool of this.lane.tenants.allPools()) await pool.query('DELETE FROM outbox WHERE topic = $1', [this.actionsTopic]);
     for (const pool of this.lane.tenants.allPools()) await pool.query('DELETE FROM rule_engine_offsets WHERE topic = $1', [this.topic]); // S6-F5: on every shard
+    for (const pool of this.lane.tenants.allPools()) await pool.query('DELETE FROM rule_engine_owners WHERE topic = $1', [this.topic]).catch(() => undefined); // step 6c
   }
 
   /** S5-F8: the actions written for this lane's tenant, and the outbox rows of its actions topic. */

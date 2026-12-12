@@ -27,3 +27,9 @@ __pycache__/
 # node-exporter textfile metrics written at runtime (tools/dlq-replay, scripts/listen-queue-exporter.sh)
 infra/compose/textfile/*.prom
 infra/compose/textfile/*.tmp
+
+# Stage 7 step 3b: helm dependency build output (charts/*.tgz is the vendored ep-service library)
+deploy/helm/*/charts/
+
+# Stage 7 step 4a: the SLO test profile the live alerting test writes into the rules directory while it runs
+deploy/observability/rules/zz-slo-test-profile.yml

@@ -4,6 +4,7 @@ import type { Response } from 'express';
 import { CacheOriginError, CacheOverloadError } from '@eventpulse/cache';
 import { chErrorName } from '@eventpulse/clickhouse';
 import { BadRequest } from '../query/range.js';
+import { logger } from '../log.js';
 
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
@@ -23,7 +24,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
     if (['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'Timeout error.'].includes(err?.code) || /ECONNREFUSED|socket hang up|Timeout error/.test(String(err?.message))) {
       return res.status(503).set('Retry-After', '1').json({ statusCode: 503, error: 'Service Unavailable', message: 'the analytics store is unavailable', reason: 'clickhouse_unavailable' });
     }
-    console.error('[unhandled]', err);
+    logger.error('[unhandled]', err);
     return res.status(500).json({ statusCode: 500, error: 'Internal Server Error' });
   }
 }
