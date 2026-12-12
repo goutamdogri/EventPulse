@@ -6,6 +6,11 @@
 #   scripts/k8s/images.sh ingest-api notifier   only these
 #   PUSH=1 REGISTRY=ghcr.io/me scripts/k8s/images.sh   also push (CI, step 7a); without PUSH the images are --load'ed
 #   NO_CACHE=1                               ignore the build cache (the cold-build measurement)
+# CI (step 7a):
+#   CACHE_FROM=... CACHE_TO=...              extra buildx cache (CI: type=gha,scope=<image>; ,mode=max on CACHE_TO)
+#   LOCAL_TAG=0                              no :local tag (a registry gets only the immutable sha- tag)
+#   PROVENANCE=1                             with PUSH=1: a SLSA provenance attestation pushed with the image
+# Digests of pushed images go to .run/images/digests.json ({name: "<ref>@sha256:..."}): deploys reference digests.
 #
 # Tags: <prefix>eventpulse/<name>:sha-<git short sha>[-dirty-<diff hash>] (dirty = uncommitted changes in the tree) and
 # <prefix>eventpulse/<name>:local (what deploy/compose/docker-compose.apps.yml runs). Prints image, compressed size,
@@ -31,6 +36,8 @@ for n in "${WANT[@]}"; do printf '%s\n' "${ALL[@]}" | grep -qx "$n" || { echo "u
 # compressed size in MB: what a registry stores, close to the sum of the gzip'd layers
 size_mb() { docker save "$1" | gzip -1 | wc -c | awk '{printf "%.1f", $1 / 1048576}'; }
 
+DIGESTS=$OUT/digests.json
+[ "${PUSH:-0}" = 1 ] && { [ -f "$DIGESTS" ] || echo '{}' >"$DIGESTS"; }
 printf '%-18s %-10s %-12s %-8s %s\n' image size_MB user build_s tag | tee "$OUT/last-build.tsv"
 total_start=$(date +%s)
 for n in "${WANT[@]}"; do
@@ -41,14 +48,27 @@ for n in "${WANT[@]}"; do
   args=(buildx build -f deploy/docker/Dockerfile.node
         --build-arg "SERVICE=$path" --build-arg "ENTRY=$entry"
         --build-arg "VERSION=$TAG" --build-arg "REVISION=$SHA$DIRTY" --build-arg "CREATED=$CREATED" --build-arg "SOURCE=$SOURCE"
-        -t "$ref:$TAG" -t "$ref:local")
+        -t "$ref:$TAG" --metadata-file "$OUT/$n.metadata.json")
+  [ "${LOCAL_TAG:-1}" = 1 ] && args+=(-t "$ref:local")
   [ "${NO_CACHE:-0}" = 1 ] && args+=(--no-cache)
-  if [ "${PUSH:-0}" = 1 ]; then args+=(--push); else args+=(--load); fi
+  [ -n "${CACHE_FROM:-}" ] && args+=(--cache-from "$CACHE_FROM")
+  [ -n "${CACHE_TO:-}" ] && args+=(--cache-to "$CACHE_TO")
+  if [ "${PUSH:-0}" = 1 ]; then
+    args+=(--push)
+    if [ "${PROVENANCE:-0}" = 1 ]; then args+=(--provenance=mode=max); else args+=(--provenance=false); fi
+  else
+    args+=(--load)
+  fi
   if ! docker "${args[@]}" . >"$OUT/$n.build.log" 2>&1; then
     echo "build of $n FAILED, see $OUT/$n.build.log"; tail -20 "$OUT/$n.build.log"; exit 1
   fi
   secs=$(( $(date +%s) - start ))
-  if [ "${PUSH:-0}" = 1 ]; then size=-; user=-; else size=$(size_mb "$ref:$TAG"); user=$(docker image inspect -f '{{.Config.User}}' "$ref:$TAG"); fi
+  if [ "${PUSH:-0}" = 1 ]; then
+    size=-; user=-
+    digest=$(jq -r '."containerimage.digest" // empty' "$OUT/$n.metadata.json")
+    [ -n "$digest" ] || { echo "push of $n: no digest in $OUT/$n.metadata.json"; exit 1; }
+    jq --arg n "$n" --arg d "$ref@$digest" '.[$n] = $d' "$DIGESTS" >"$DIGESTS.tmp" && mv "$DIGESTS.tmp" "$DIGESTS"
+  else size=$(size_mb "$ref:$TAG"); user=$(docker image inspect -f '{{.Config.User}}' "$ref:$TAG"); fi
   printf '%-18s %-10s %-12s %-8s %s\n' "$n" "$size" "$user" "$secs" "$ref:$TAG" | tee -a "$OUT/last-build.tsv"
 done
-echo "built ${#WANT[@]} image(s) in $(( $(date +%s) - total_start )) s (tag $TAG; also :local)"
+echo "built ${#WANT[@]} image(s) in $(( $(date +%s) - total_start )) s (tag $TAG$([ "${LOCAL_TAG:-1}" = 1 ] && echo "; also :local"))"

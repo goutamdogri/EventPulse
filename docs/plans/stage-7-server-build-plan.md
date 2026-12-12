@@ -1441,7 +1441,69 @@ Jobs (parallel where independent, path filters to skip unaffected jobs, pnpm and
 
 ### 7a.4 Implementation notes
 
-*(fill in while building)*
+Design, required checks, and the gate-to-target table: [docs/design/ci-cd.md](../design/ci-cd.md). Built on
+2026-12-12 without a GitHub run, because the laptop's resources are limited. Everything that runs without
+GitHub was checked locally (below). The first real runs are listed under "To verify on GitHub".
+
+- **Every job is a make target**: `ci-lint` (`lint` + `typecheck` + `shellcheck` + `actionlint` + `config-docs-check`),
+  `test`, `ci-integration SUITE=...`, `ci-rules`, `ci-charts`, `terraform-check`, plus the image scripts. `make
+  ci-local` runs the jobs that need no infrastructure. `prom-rules-check` now runs promtool in the pinned image
+  instead of `docker exec` into a running Prometheus.
+- **One required check, `ci-ok`**: path filters skip unaffected jobs. A required check that never starts would block
+  merges, so branch protection requires only `ci-ok`, which fails if any job failed or was cancelled.
+- **Integration in CI uses the developer's compose files** (`scripts/ci/integration.sh`), not separate service
+  containers. A generated override drops the dev machine's `cpuset` pins (cores 5, 11 and others do not exist on a
+  4-vCPU runner); without it every container would fail to start. Kafka keeps its 3 brokers (RF 3 topics), not
+  the plan's single broker, to avoid a second Kafka definition. `scripts/ci/env.sh` writes throw-away env files
+  where they are missing. Three matrix suites: `redis`, `postgres`, `lifecycle`. **Deviation:** `observability-int`
+  stays local (it needs the whole pipeline plus Prometheus, Grafana and Tempo) and is covered through its stamped
+  report like the other long suites.
+- **Images**: one matrix job per image of `deploy/docker/images.json`. `images.sh` gained `CACHE_FROM` / `CACHE_TO`
+  (GitHub Actions layer cache per image), `LOCAL_TAG=0`, `PROVENANCE=1` (`--provenance=mode=max` on push) and
+  writes `.run/images/digests.json` from buildx's metadata file. Job `publish` merges the digests into the
+  `image-digests` artifact for step 7b. New `scripts/k8s/images-sbom.sh` (`make images-sbom`, syft SPDX JSON).
+- **Terraform**: `scripts/ci/terraform-check.sh` (fmt, init without a backend + validate per directory, tflint
+  recursive, `terraform test` where `tests/` exists, trivy config). It passes with a notice until step 8a.
+  `plan` runs only with the repository variable `AWS_ROLE_ARN` (OIDC), and otherwise prints a notice.
+- **Found while building** (fixed):
+  - `scripts/reset.sh` assigned to `GROUPS`, a read-only bash variable that holds the user's group IDs. The
+    assignment did nothing, so `make reset` iterated over the numeric group IDs and **never deleted the consumer
+    groups**. Shellcheck found it (SC2178/SC2128); renamed to `KGROUPS`. Also fixed: unused loop variables, an
+    unchecked `cd`, an intended word split annotated (`scripts/down.sh`, `scripts/redis.sh`).
+  - `make lifecycle-e2e` relied on services built earlier: pnpm does not run `pretest:*` hooks by default. It now
+    runs `pretest:e2e` explicitly, like the other e2e targets.
+  - `config-docs-check` reported `processor` stale and crashed on `query-api` because of old `dist/` folders on
+    the laptop. After a fresh `pnpm --filter "./services/*" build` all 10 are current. `ci-lint` builds the services
+    first, so CI never sees stale `dist/`.
+- **Checked locally** (2026-12-12): `make lint` (0 errors; warnings reported, not gated), `make typecheck` (every
+  workspace project, ~15 s), `make shellcheck` (clean), `make ci-rules` (slo-check, promtool check + test, 10
+  Alertmanager routes), `config-docs-check` (10 services current), `make terraform-check` (notice, passes), the
+  compose override (`docker compose config` without any `cpuset` on services), workflow YAML (13 jobs, every `needs`
+  resolves).
+- **Gate drill, local** (`make ci-gate-drill`, without `images`): each gate passed on the unbroken tree and failed
+  on its break with the expected message:
+
+  | Gate | Got |
+  | --- | --- |
+  | lint | `error eslint(no-console)` in services/ingest-api/src/config.ts |
+  | typecheck | `error TS2322` in packages/hashring/src/index.ts |
+  | unit | `src/ci-gate-drill.spec.ts (1 test, 1 failed)` |
+  | schema | `FAIL events.raw-value (FULL_TRANSITIVE)` |
+  | charts | `ingest-api: the liveness probe must be /healthz, got /readyz` |
+  | rules | `STALE deploy/observability/rules/slo.generated.yml` |
+  | terraform | `[terraform-check] FAIL fmt` |
+  | images | not run locally (needs an image build); `IMAGES=1` or on GitHub |
+
+- **`guarantees` is red until the close-out.** The stamped reports date from 2026-12-05 to 2026-12-07, and the
+  source hash covers the whole tree, so every later step leaves them stale (11 reports). By the stage rule they
+  are refreshed once, by `make test-all` in step 12. Until then `ci-ok` is red on every pull request because of
+  that job alone.
+- **To verify on GitHub** (first runs, when the resources allow):
+  - [ ] one full run on a pull request, green except `guarantees`;
+  - [ ] `PUSH=1 make ci-gate-drill`: each draft PR fails its own job (record it here), then `PUSH=1 CLEANUP=1`;
+  - [ ] cache effectiveness: the time of the second `images` run vs the first (plan 7a.2);
+  - [ ] a push to `main`: images in GHCR as `sha-<sha>` with provenance, `image-digests` artifact;
+  - [ ] branch protection set to require `ci-ok`.
 
 ---
 

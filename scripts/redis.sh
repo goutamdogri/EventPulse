@@ -62,7 +62,9 @@ case "${1:-info}" in
     if [ "$(primary_host)" = redis ]; then echo "redis (ep-redis, :6379) is already the primary"; exit 0; fi
     "$0" failover   # retries while ep-redis is still resyncing as a replica
     ;;
-  bench) shift; docker exec "$(container_of "$(primary_host)")" redis-benchmark "${@:--q}" $([ $# -eq 0 ] && echo "-n 100000 -t set,get,evalsha") ;;
+  bench) shift
+    # shellcheck disable=SC2046 # the default arguments are meant to split into words
+    docker exec "$(container_of "$(primary_host)")" redis-benchmark "${@:--q}" $([ $# -eq 0 ] && echo "-n 100000 -t set,get,evalsha") ;;
   -h|--help) sed -n '2,12p' "$0" ;;
   *) echo "unknown command $1 (see --help)" >&2; exit 2 ;;
 esac

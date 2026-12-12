@@ -304,8 +304,8 @@ pgbouncer-admin: ## PgBouncer admin console (:6432/pgbouncer): make pgbouncer-ad
 	docker exec -it ep-pgbouncer sh -c 'PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1 -p 6432 -U "$$POSTGRES_USER" pgbouncer $(if $(ARGS),-c "$(ARGS)")'
 pgbouncer-pools: ## PgBouncer pools at a glance: clients active/waiting, server connections per database
 	@docker exec ep-pgbouncer sh -c 'PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1 -p 6432 -U "$$POSTGRES_USER" pgbouncer -c "SHOW POOLS"'
-prom-rules-check: ## promtool check rules on deploy/observability/rules (inside the Prometheus container)
-	docker exec ep-prometheus sh -c 'promtool check rules /etc/prometheus/rules/*.yml'
+prom-rules-check: ## promtool check rules on deploy/observability/rules (pinned Prometheus image; no running stack needed)
+	docker run --rm -v "$(CURDIR)/deploy/observability:/w:ro" --entrypoint promtool prom/prometheus:v3.15.0 check rules $$(cd deploy/observability && ls rules/*.yml | sed 's|^|/w/|')
 prom-rules-test: ## promtool unit tests of the alert and recording rules (deploy/observability/tests/*.test.yml; one source for compose and k8s)
 	docker run --rm -v "$(CURDIR)/deploy/observability:/w:ro" --entrypoint promtool prom/prometheus:v3.15.0 test rules $$(cd deploy/observability && ls tests/*.test.yml | sed 's|^|/w/|')
 partition-maint-test-int: ## partition-maint integration tests (S6-F1): create ahead, retention, safety, DEFAULT repair, lock_timeout, on throw-away tables of the test database
@@ -356,6 +356,7 @@ config-docs: ## S7-F1: regenerate services/<name>/CONFIG.md from the variables e
 config-docs-check: ## S7-F1: fail when a CONFIG.md is stale or a variable read has no description comment (CI)
 	node tools/config-docs/src/cli.ts --check
 lifecycle-e2e: ## S7-F1: liveness independence (Toxiproxy cuts), SIGTERM under load (ingest-api), consumer handover on SIGTERM (test databases)
+	pnpm --filter @eventpulse/lifecycle-tests pretest:e2e >/dev/null
 	pnpm --filter @eventpulse/lifecycle-tests test:e2e
 
 # S7 step 2a (S7-F8): structured logs, standard metrics, cardinality guard
@@ -431,6 +432,41 @@ autoscaling-io-bound: ## S7-F4 (compose: make infra-up kafka-up toxiproxy): CPU-
 rules-partitioned-e2e: migrate-test migrate-shards-test ## S7-F4 step 6c (compose): partition-parallel rule engine: claim CAS, golden with 1 / 3 engines, rebalance, zombie fenced
 	pnpm --filter @eventpulse/rules-tests pretest:e2e >/dev/null
 	pnpm --filter @eventpulse/rules-tests exec vitest run --config ./vitest.config.e2e.ts test/partitioned.e2e-spec.ts
+
+# S7 step 7a (S7-F7): continuous integration. Every CI job (.github/workflows/ci.yml) calls one of these targets, so a
+# job can be run on the laptop exactly as CI runs it.
+.PHONY: lint typecheck shellcheck actionlint ci-lint ci-rules ci-charts ci-integration ci-env terraform-check images-sbom ci-gate-drill ci-local
+lint: ## S7-F7: oxlint over every workspace (errors fail; warnings are reported) + lint-console
+	$(OXLINT) packages services tools tests
+	$(MAKE) -s lint-console
+typecheck: ## S7-F7: tsc --noEmit in every workspace project (the shared packages are built first: their .d.ts)
+	pnpm --filter "./packages/*" build >/dev/null
+	pnpm -r --workspace-concurrency=4 --if-present typecheck
+shellcheck: ## S7-F7: shellcheck (warnings and errors) on every script: scripts/, deploy/, infra/
+	shellcheck -S warning $$(find scripts deploy infra -name '*.sh' -not -path '*/node_modules/*' | sort)
+actionlint: ## S7-F7: the GitHub workflows (syntax, expressions, shellcheck of run: blocks) with the pinned actionlint image
+	docker run --rm -v "$(CURDIR):/repo:ro" -w /repo rhysd/actionlint:1.7.7 -color
+ci-lint: lint typecheck shellcheck actionlint ## S7-F7 (CI job lint): lint + typecheck + shellcheck + workflows + CONFIG.md current (builds the services)
+	pnpm --filter "./services/*" build >/dev/null
+	$(MAKE) -s config-docs-check
+ci-rules: ## S7-F7 (CI job rules): generated SLO rules current, runbooks, promtool check + unit tests, Alertmanager routes
+	$(MAKE) -s slo-check
+	$(MAKE) -s prom-rules-check
+	$(MAKE) -s alertmanager-test
+ci-charts: ## S7-F7 (CI job charts): k8s-validate (lint, unittest, kubeconform x 4 envs, trivy config, secrets) + Envoy validate
+	$(MAKE) -s k8s-validate
+	$(MAKE) -s envoy-validate
+ci-env: ## S7-F7: write the CI env files where missing (infra/compose/.env, the .env.test files); never overwrites yours
+	scripts/ci/env.sh
+ci-integration: ## S7-F7 (CI job integration): compose data plane + test databases, then one suite: make ci-integration SUITE=redis|postgres|lifecycle
+	scripts/ci/integration.sh $(SUITE)
+terraform-check: ## S7-F7 (CI job terraform): fmt, validate, tflint, terraform test (mocks), trivy config (passes with a notice until step 8a)
+	scripts/ci/terraform-check.sh
+images-sbom: ## S7-F7: SPDX SBOM of every image with syft -> .run/images/<name>.sbom.spdx.json [IMAGES=...] [TAG=sha-...]
+	scripts/k8s/images-sbom.sh $(IMAGES)
+ci-gate-drill: ## S7-F7 test: break each CI gate on purpose, expect the right failure [GATES="lint charts"] [IMAGES=1] [PUSH=1: draft PRs on GitHub]
+	scripts/ci/gate-drill.sh $(GATES)
+ci-local: ci-lint test ci-rules ci-charts terraform-check ## S7-F7: the no-infrastructure CI jobs on this machine (lint, unit, rules, charts, terraform)
 
 # --- Schemas (S3-F7: schemas/, tools/schema-check, Schema Registry on :8081) ---
 .PHONY: schemas schema-check schema-check-against schema-fixtures
