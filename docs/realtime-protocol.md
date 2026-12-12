@@ -6,9 +6,10 @@ receives snapshots and throttled updates over WebSocket or Server-Sent Events. T
 Each section is filled by the build step that implements it ([plan](plans/stage-9-server-build-plan.md)); the
 close-out step checks this document against the package.*
 
-Status: **step 5**. Endpoints, authentication, limits, close codes, and the data frames (`snapshot` then `update`,
+Status: **step 6**. Endpoints, authentication, limits, close codes, and the data frames (`snapshot` then `update`,
 over WebSocket and SSE from one core), sequencing, resume and resync (§6), throttling and per-key conflation (§7),
-backpressure and the slow-client policy (§8). Data age and status (§9) come next.
+backpressure and the slow-client policy (§8), status, data age and stale data (§9). The alerts channel (step 7) comes
+next.
 
 ## 1. Endpoints
 
@@ -17,7 +18,7 @@ backpressure and the slow-client policy (§8). Data age and status (§9) come ne
 | `POST /v1/realtime/ticket` | query-api (`:8050`) | tenant API key -> short-lived ticket (step 1) |
 | `GET /v1/realtime/ws?ticket=` | gateway (`:8120`, `:8121`) | WebSocket upgrade (steps 1, 2) |
 | `GET /v1/realtime/sse?ticket=&subs=` | gateway | Server-Sent Events (steps 1, 2, 5) |
-| `GET /v1/realtime/status` | gateway | instance and pipeline status, no tenant data (step 6) |
+| `GET /v1/realtime/status` | gateway | instance and pipeline status, no tenant data (§9.3) |
 | `GET /healthz`, `/readyz`, `/metrics`, `/debug/stats` | gateway | operations (step 0); not routed by the edge |
 
 Through the edge (step 8) everything is one origin, `http://localhost:8080`.
@@ -112,7 +113,7 @@ Caps 2 and 8 count connections being admitted too, so concurrent handshakes cann
 JSON text frames, types in [`frames.ts`](../packages/realtime-protocol/src/frames.ts). Client frames are validated
 strictly by `parseClientFrame`: an unknown type or field, or a wrong value type, is `error bad_request`.
 
-*Still to come: step 6 `status`, `idle`; step 7 the `alerts` channel and `top`; step 8
+*Still to come: step 7 the `alerts` channel and `top`; step 8
 `goaway`; step 10 the `usage` channel.*
 
 ### 4.1 Server -> client
@@ -149,6 +150,7 @@ oldest first, types in name order.
 | `ws` | window start, epoch ms UTC; the window is `[ws, ws + size)` of the subscription's window spec |
 | `v` | the metric's value: `count`, `value_count`, `sum`, `min`, `max`, `avg` (= sum / value_count). `null` when it has no meaning (min / max / avg of a window without values) |
 | `f` | final: every partial of the window is final. It changes again only by a late update (allowed lateness, 2 min) |
+| `dts` | data timestamp, epoch ms: the newest `emitted_at` of the processor partials behind the cell. Data age = gateway now - `dts` (§9) |
 
 Retention per window spec (`GW_RETAIN_*`): `1m` 60 windows (1 h), `5m_s1m` 60 slides (1 h), `1h` 24 windows. A client
 that keeps exactly the snapshot's cells, applies updates by key and deletes `remove` keys has the server's view.
@@ -168,6 +170,22 @@ series as resyncing until the snapshot arrives.
 **`resumed`** `{ "type": "resumed", "sub": "s1", "from": 41 }`: a `subscribe` with `resume` was honored. No seq of its
 own: the frames after it continue the subscription from `from + 1` (first the frames the client missed, as first
 sent, then one `update` with what changed since). No snapshot.
+
+`snapshot`, `update` and `resync` carry `ts`: the gateway's send time (epoch ms) for the clock offset (§9); a frame
+replayed on resume keeps its first `ts`.
+
+**`status`**, connection-level (no `sub`): right after `hello`, on every change of `pipeline` or `gateway.draining`,
+and every `GW_STATUS_INTERVAL_MS` (5 s). §9.
+
+```json
+{ "type": "status", "ts": 1765461080000, "server_time": 1765461080000, "pipeline": "live",
+  "watermark_ms": 1765461071000, "last_probe_at": 1765461078500, "last_record_at": 1765461079900,
+  "gateway": { "instance": "gw-1", "draining": false }, "freshness": { "p50_s": 0.9, "p99_s": 2.4 } }
+```
+
+**`idle`** `{ "type": "idle", "sub": "s1", "since": <ms of its last data frame>, "ts": <ms> }`: once, when no cell of the
+subscription changed for `GW_SUB_IDLE_MS` (30 s) while the pipeline is `live`. Cleared by the next `update` (and sent
+again after the next quiet period). No seq.
 
 **`pong`** `{ "type": "pong", "ts": <echoed client ts>, "server_time": <ms> }`.
 
@@ -431,7 +449,79 @@ The thresholds are per gateway (`GW_BUFFER_*`, `GW_SLOW_GRACE_MS`); the numbers 
 
 ## 9. Status and data age
 
-*(step 6)*
+Code: [`status.ts`](../packages/realtime-protocol/src/status.ts) (client rules: `uiState`, `ClockOffset`, shared with
+the dashboard), [`pipeline-status.ts`](../services/realtime-gateway/src/state/pipeline-status.ts) and
+[`status.ts`](../services/realtime-gateway/src/core/status.ts) (gateway).
+
+The UI must tell apart "live", "no new data", "the pipeline is stalled" and "the gateway is gone", and never draw a
+flat line for data that simply stopped coming.
+
+### 9.1 Pipeline status
+
+The query-api freshness prober posts a marker event every 5 s as the reserved tenant `__probe`; the processor
+aggregates it like any event, so a `__probe` aggregate keeps reaching the gateway only while ingest, Kafka and the
+processor all work. Each gateway derives, from what it reads itself:
+
+| `pipeline` | Condition (first match) | Meaning |
+| --- | --- | --- |
+| `lagging` | warm-up not done, or the gateway's own consumer lag >= `GW_PIPELINE_LAG_MAX` (1000 records) | values are late because of this gateway |
+| `unknown` | no probe aggregate since start | the gateway cannot tell (prober off: `FRESHNESS_PROBE=false`). Never `live` without a probe |
+| `stalled` | newest probe aggregate older than `GW_PIPELINE_STALE_MS` (15 s) | ingest, Kafka or the processor stopped: values are not moving |
+| `live` | otherwise | |
+
+Other `status` fields: `watermark_ms` (min over the active source partitions, those with a record in the last 5 min,
+of the newest event-time watermark the processor stamped; an idle partition holds nothing that can be late),
+`last_probe_at`, `last_record_at` (newest `emitted_at` of any tenant), `gateway.draining` (reconnect soon, step 8),
+`freshness` (the prober's end-to-end p50 / p99 of the processor path, seconds, fetched from query-api every 10 s;
+`null` when query-api is unreachable or the prober is off: never an old number shown as current).
+
+### 9.2 What the client derives
+
+- **Clock:** `ClockOffset.observe(frame.ts or server_time, localReceivedAt)` on every frame that has one; gateway now =
+  local now + offset.
+- **Data age** of a series = gateway now - its newest `dts`.
+- **Offline:** no frame of any kind (data, status, pong, heartbeat: WS ping or SSE comment) for 2 x
+  `hello.heartbeat_ms`. Heartbeats and the 5 s `status` keep coming when there is no data, so silence means the
+  connection is dead, not that the tenant is quiet.
+- **Stale:** data age > 2 x the 5 s freshness SLO while the pipeline is `live` and the series is not `idle`.
+
+`uiState(...)` in the package implements it, first match:
+
+| State | Condition | The UI shows |
+| --- | --- | --- |
+| `offline` | no frame for 2 x heartbeat | "Reconnecting...", values greyed with their age; reconnect with backoff and resume (§6) |
+| `unknown` | no `status` yet, or `pipeline: unknown` | values without a live badge, "status unknown" |
+| `stalled` | `pipeline: stalled` | "Pipeline stalled since <last_probe_at>", values greyed, the line stops (no flat extension) |
+| `lagging` | `pipeline: lagging` | "Catching up", values shown with their age |
+| `no_new_data` | `live` and the series got `idle` | "No new events since <since>": a quiet tenant, not a failure |
+| `stale` | `live`, data age > 10 s, not idle | the series' age in amber |
+| `live` | otherwise | live badge, data age |
+
+```
+client                           gateway                      pipeline
+  |<-- hello, status live ---------|                             |
+  |<-- update (dts=t1) ------------|<---- aggregates ------------|
+  |<-- status live (every 5 s) ----|                             x  processor stops
+  |<-- status live ----------------|   probe age 10 s, 15 s ...  |
+  |<-- status stalled -------------|   > GW_PIPELINE_STALE_MS    |
+  |    (heartbeats go on: online, stalled)                       |  processor back
+  |<-- status live ----------------|<---- probe aggregate -------|
+  |<-- update (dts=t2) ------------|<---- held events -----------|
+```
+
+### 9.3 `GET /v1/realtime/status`
+
+On every gateway, no auth, no tenant data (edge health checks, the demo script, the tests):
+
+```json
+{ "instance": "gw-1", "boot": "1e15a0e1d7e1", "ready": true, "draining": false, "pipeline": "live",
+  "watermark_ms": 1765461071000, "last_probe_at": 1765461078500, "connections": 12,
+  "warmup_done_at": "2026-12-12T03:13:59.681Z", "freshness": { "p50_s": 0.9, "p99_s": 2.4 } }
+```
+
+Metrics: `ep_gw_pipeline_status{status}` (1 for the current one), `ep_gw_probe_age_seconds`,
+`ep_gw_data_age_seconds`, `ep_gw_status_broadcasts_total{cause}`, `ep_gw_idle_frames_total`,
+`ep_gw_freshness_fetches_total{result}`. Alert `GatewayPipelineStalled` (stalled for 1 m).
 
 ## 10. Fan-out
 

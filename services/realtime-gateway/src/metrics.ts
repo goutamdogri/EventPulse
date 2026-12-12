@@ -34,7 +34,7 @@
 
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from '@prometheus-io/client';
-import { PROTOCOL_VERSION } from '@eventpulse/realtime-protocol';
+import { PIPELINE_STATES, PROTOCOL_VERSION } from '@eventpulse/realtime-protocol';
 
 export const VERSION = '0.0.1';
 export const OTHER_TENANT = '__other__';
@@ -102,6 +102,12 @@ export class GatewayMetrics {
   readonly detachedSessions: Gauge;
   readonly detachedBytes: Gauge;
   readonly resumeEvictions: Counter<'reason'>;
+  readonly pipelineStatus: Gauge<'status'>;
+  readonly dataAge: Gauge;
+  readonly probeAge: Gauge;
+  readonly statusFrames: Counter<'cause'>;
+  readonly idleFrames: Counter;
+  readonly freshnessFetches: Counter<'result'>;
   readonly eventLoopDelay: Gauge<'quantile'>;
   readonly tenants: TenantLabels;
 
@@ -164,6 +170,17 @@ export class GatewayMetrics {
     this.detachedBytes = new Gauge({ name: 'ep_gw_detached_bytes', help: 'Bytes held for detached sessions (rings + pending), capped by GW_RESUME_MAX_BYTES.', registers });
     this.resumeEvictions = new Counter({ name: 'ep_gw_resume_evictions_total', help: 'Detached sessions dropped before being resumed: ttl or bytes (the cap).', labelNames: ['reason'], registers });
     for (const r of ['client', 'overflow']) this.resyncs.labels(r);
+    // Step 6: pipeline status and data age.
+    this.pipelineStatus = new Gauge({ name: 'ep_gw_pipeline_status', help: 'Pipeline status as this gateway sees it: 1 for the current one of live, stalled, lagging, unknown.', labelNames: ['status'], registers });
+    for (const st of PIPELINE_STATES) this.pipelineStatus.labels(st).set(0);
+    this.dataAge = new Gauge({ name: 'ep_gw_data_age_seconds', help: 'Seconds since the newest emitted_at of any tenant aggregate read (NaN before the first).', registers });
+    this.probeAge = new Gauge({ name: 'ep_gw_probe_age_seconds', help: 'Seconds since the newest pipeline probe aggregate (NaN before the first).', registers });
+    this.dataAge.set(NaN);
+    this.probeAge.set(NaN);
+    this.statusFrames = new Counter({ name: 'ep_gw_status_broadcasts_total', help: 'Status broadcasts to all connections: change (pipeline or draining changed) or interval.', labelNames: ['cause'], registers });
+    this.idleFrames = new Counter({ name: 'ep_gw_idle_frames_total', help: 'idle frames sent (a subscription quiet while the pipeline is live).', registers });
+    this.freshnessFetches = new Counter({ name: 'ep_gw_freshness_fetches_total', help: 'GET /v1/freshness from query-api: ok or error.', labelNames: ['result'], registers });
+    for (const r of ['ok', 'error']) this.freshnessFetches.labels(r);
     const loop = monitorEventLoopDelay({ resolution: 10 });
     loop.enable();
     this.eventLoopDelay = new Gauge({

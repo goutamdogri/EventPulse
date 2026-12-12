@@ -54,3 +54,26 @@ tests:
             exp_annotations:
               summary: 'realtime gateway gw-1 holds 200MiB for clients that are not reading'
               runbook: docs/runbooks/realtime-gateway.md#gateway-memory-rising
+
+  # Step 6: gw-1 stalled for 3 minutes (fires after 1 m), gw-2 stalled for 40 s only (does not), gw-3 unknown.
+  - interval: 20s
+    input_series:
+      - series: 'ep_gw_pipeline_status{instance="gw-1",status="stalled"}'
+        values: '0 0 0 1x9'
+      - series: 'ep_gw_pipeline_status{instance="gw-2",status="stalled"}'
+        values: '0 0 0 1 1 0x7'
+      - series: 'ep_gw_pipeline_status{instance="gw-3",status="unknown"}'
+        values: '1x12'
+      - series: 'ep_gw_pipeline_status{instance="gw-3",status="stalled"}'
+        values: '0x12'
+    alert_rule_test:
+      - eval_time: 1m40s
+        alertname: GatewayPipelineStalled
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: GatewayPipelineStalled
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: gw-1 }
+            exp_annotations:
+              summary: 'realtime gateway gw-1 sees no pipeline probe: live dashboards are stalled'
+              runbook: docs/runbooks/realtime-gateway.md#pipeline-stalled

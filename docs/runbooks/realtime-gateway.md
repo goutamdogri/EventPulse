@@ -2,7 +2,7 @@
 
 The gateway streams tenant aggregates to browsers over WebSocket and SSE
 ([protocol](../realtime-protocol.md), [service README](../../services/realtime-gateway/README.md)). Each section starts
-from an alert or a symptom. Later steps add sections (pipeline status, fan-out, budget).
+from an alert or a symptom. Later steps add sections (fan-out, budget).
 
 Tools for every section:
 
@@ -82,3 +82,47 @@ climbing.
 `make gw-logs | grep 'slow client closed'` gives tenant, transport and reason. The client did not read for
 `GW_SLOW_GRACE_MS` while its queue was above `GW_BUFFER_LOW`. It should reconnect with backoff and gets a fresh
 snapshot. If one tenant hits it constantly, its dashboards subscribe to more than their devices can render.
+
+## Pipeline stalled
+
+Alert `GatewayPipelineStalled`: a gateway has seen no `__probe` aggregate for `GW_PIPELINE_STALE_MS` (15 s) for a
+minute. Every live dashboard on it shows "Pipeline stalled" ([protocol §9](../realtime-protocol.md#9-status-and-data-age)).
+The probe is the query-api prober's marker: ingest-api -> events.raw -> processor -> aggregates.out -> gateway.
+
+### 1. One gateway or all of them
+
+```bash
+for p in 8120 8121; do curl -s localhost:$p/v1/realtime/status | jq -c '{instance, pipeline, last_probe_at, watermark_ms}'; done
+curl -s localhost:8120/metrics | grep -E '^ep_gw_(pipeline_status|probe_age|data_age|consumer_lag)'
+```
+
+- **All gateways stalled:** the pipeline. Go to 2.
+- **One gateway stalled, the others live:** its own reader. Check `ep_gw_consumer_lag` and `/debug/stats`
+  (`source.partitions`), and its log for consume errors; restart that gateway (clients resume elsewhere).
+
+### 2. Which stage stopped
+
+```bash
+make freshness KEY=<any API key>   # the prober: are rounds running, timeouts per path (processor / mv / raw)?
+make proc-stats                    # the processor: assigned partitions, lag, position moving?
+make lag GROUP=processor           # the processor's consumer lag on events.raw
+```
+
+- Prober timeouts on every path, ingest errors: ingest-api or Kafka. Prober not running (`enabled: false`, query-api
+  down): no marker is sent, so the gateways also show `stalled` (the last probe they saw gets old). Nothing is wrong
+  with the data path then: turn the prober back on. A gateway started after that shows `unknown` once no probe is left
+  in its warm-up horizon.
+- `raw` path fine but `processor` times out: the processor (stuck, crashed, rebalancing). Its log, then restart.
+- Lag growing on aggregates.out but the processor emits: the gateway readers (see 1).
+
+### 3. After the fix
+
+The status goes back to `live` within one probe interval (5 s) on the same connections; held events arrive as
+updates. Nothing to do on the clients.
+
+## Status shows `unknown`
+
+No probe aggregate since the gateway started (none in its warm-up replay either): the query-api prober is off (`FRESHNESS_PROBE=false`, or
+`PROBE_INTERVAL_MS` very large) or query-api is down. Dashboards show values without a live badge. Turn the prober on.
+`freshness: null` in `status` alone (pipeline `live`) means the gateway cannot reach query-api's `/v1/freshness`
+(`GW_QUERY_API_URL`, `GW_QUERY_API_KEY`; `ep_gw_freshness_fetches_total{result="error"}`).

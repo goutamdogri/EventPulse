@@ -23,7 +23,7 @@ import type { Duplex } from 'node:stream';
 import type { AddressInfo } from 'node:net';
 import { randomBytes } from 'node:crypto';
 import type { WebSocketServer } from 'ws';
-import { CloseCode, MAX_TYPES_PER_SUB, PATH_SSE, PATH_WS, PROTOCOL_VERSION, formatEventId, parseClientFrame, parseEventId } from '@eventpulse/realtime-protocol';
+import { CloseCode, MAX_TYPES_PER_SUB, PATH_SSE, PATH_STATUS, PATH_WS, PIPELINE_STATES, PROTOCOL_VERSION, formatEventId, parseClientFrame, parseEventId } from '@eventpulse/realtime-protocol';
 import { AUD_SESSION, signTicket, verifyTicket } from '@eventpulse/realtime-ticket';
 import type { TicketClaims } from '@eventpulse/realtime-ticket';
 import type { HelloFrame, SubscribeFrame } from '@eventpulse/realtime-protocol';
@@ -37,6 +37,9 @@ import { SessionRegistry } from './core/registry.js';
 import { Session } from './core/session.js';
 import { SubscriptionIndex } from './core/subscriptions.js';
 import { SeriesStore } from './state/series-store.js';
+import { FreshnessClient } from './state/freshness.js';
+import { PipelineStatus } from './state/pipeline-status.js';
+import { StatusBroadcaster } from './core/status.js';
 import type { Logger } from './log.js';
 import { Backpressure } from './core/backpressure.js';
 import type { SlowReason } from './core/backpressure.js';
@@ -51,13 +54,17 @@ export const MAX_SSE_SUBS_CHARS = 64 * 1024;
 /** The data source (aggregates.out in production; none in unit tests, which feed the store directly). */
 export interface DataSource {
   readonly warmedUp: boolean;
+  /** When warm-up finished (epoch ms), null before. */
+  readonly warmedAtMs?: number | null;
   start(): Promise<void>;
   stop(): Promise<void>;
   stats(): unknown;
 }
 
 export interface GatewayDeps {
-  source?: (store: SeriesStore, metrics: GatewayMetrics) => DataSource;
+  source?: (store: SeriesStore, metrics: GatewayMetrics, pipeline: PipelineStatus) => DataSource;
+  /** Tests: the freshness fetch. */
+  fetch?: typeof fetch;
   /** Or a factory, given the gateway's metrics (so a Redis client can put ep_redis_* on the same registry). */
   replay: ReplayGuard | ((m: GatewayMetrics) => ReplayGuard);
   now?: () => number;
@@ -75,6 +82,9 @@ export class Gateway {
   readonly index: SubscriptionIndex;
   readonly backpressure: Backpressure;
   readonly source: DataSource | null;
+  readonly pipeline: PipelineStatus;
+  readonly freshness: FreshnessClient;
+  readonly status: StatusBroadcaster;
   private readonly frames: FrameHandler;
   private readonly server: Server;
   private readonly wss: WebSocketServer;
@@ -144,7 +154,32 @@ export class Gateway {
     });
     this.index.backpressure = this.backpressure;
     this.frames = new FrameHandler(cfg, this.metrics, log, this.index, this.now);
-    this.source = deps.source ? deps.source(this.store, this.metrics) : null;
+    // Step 6: pipeline status (probe aggregates, watermarks, own lag), freshness from query-api, status / idle frames.
+    this.pipeline = new PipelineStatus({ staleMs: cfg.pipeline.staleMs, lagMax: cfg.pipeline.lagMax }, this.now);
+    this.source = deps.source ? deps.source(this.store, this.metrics, this.pipeline) : null;
+    if (!this.source) this.pipeline.setConsumer(0, true); // unit tests feed the store directly: nothing to lag behind
+    const m6 = this.metrics;
+    this.freshness = new FreshnessClient(cfg.freshness, { onFetch: (r) => r !== 'disabled' && m6.freshnessFetches.labels(r).inc() }, this.now, deps.fetch);
+    this.status = new StatusBroadcaster(
+      { instance: cfg.instanceId, statusIntervalMs: cfg.pipeline.statusIntervalMs, subIdleMs: cfg.pipeline.subIdleMs },
+      {
+        pipeline: this.pipeline,
+        freshness: this.freshness,
+        index: this.index,
+        sessions: () => this.sessions.all(),
+        draining: () => this.draining,
+        now: this.now,
+        hooks: {
+          onTick: (p) => {
+            for (const st of PIPELINE_STATES) m6.pipelineStatus.labels(st).set(st === p.state ? 1 : 0);
+            m6.probeAge.set(p.probeAgeS ?? NaN);
+            m6.dataAge.set(p.dataAgeS ?? NaN);
+          },
+          onBroadcast: (changed) => m6.statusFrames.labels(changed ? 'change' : 'interval').inc(),
+          onIdle: () => m6.idleFrames.inc(),
+        },
+      },
+    );
     // No client connects before the start replay is done: a half-built snapshot would look like missing data.
     this.readiness.register('warmup', () => this.source?.warmedUp ?? true);
     // Single use is a security property: with the closed policy a node that cannot reach Redis takes no new connections.
@@ -179,6 +214,8 @@ export class Gateway {
         this.sweepTimer.unref();
         this.index.start();
         this.backpressure.start();
+        this.freshness.start();
+        this.status.start();
         resolve(port);
       });
     });
@@ -212,6 +249,9 @@ export class Gateway {
     if (this.sweepTimer) clearInterval(this.sweepTimer);
     this.index.stop();
     this.backpressure.stop();
+    this.freshness.stop();
+    this.status.stop();
+    this.status.tick(); // draining: true to every connection before the closes
     const sourceStopped = this.source?.stop().catch((e) => this.log.warn('source stop failed', { error: (e as Error).message }));
     // Step 1: close the sessions now (1001 going away); step 8 replaces this with goaway + spread-out closes.
     for (const s of [...this.sessions.all()]) this.closeSession(s, CloseCode.GOING_AWAY, 'server shutting down');
@@ -387,6 +427,7 @@ export class Gateway {
       limits: { max_subs: l.maxSubsPerConn, max_types_per_sub: MAX_TYPES_PER_SUB, max_frame_bytes: l.maxClientFrameBytes, client_msg_rate: l.clientMsg.ratePerS },
     };
     s.send(hello);
+    this.status.sendTo(s);
   }
 
   /**
@@ -474,10 +515,28 @@ export class Gateway {
           sessions: this.sessions.stats(),
           state: { cells: this.store.cells, tenants: this.store.tenantCount, approx_bytes: this.store.approxBytes(), subscriptions: this.index.size, groups: this.index.scheduler.groupCount, rate_hz: this.cfg.rateHz },
           backpressure: { enabled: this.cfg.backpressure.enabled, paused: this.backpressure.pausedCount },
+          pipeline: { ...this.pipeline.snapshot(), probe_age_s: this.pipeline.probeAgeS(), data_age_s: this.pipeline.dataAgeS(), freshness_enabled: this.freshness.enabled },
           resume: { enabled: this.cfg.resume.enabled, detached_sessions: this.index.resumes.size, detached_bytes: this.index.resumes.bytes(), ttl_ms: this.cfg.resume.ttlMs },
           source: this.source?.stats() ?? null,
           handshake: this.handshake.stats(),
           memory: { rss: mem.rss, heap_used: mem.heapUsed, heap_total: mem.heapTotal, external: mem.external },
+        });
+      }
+      case PATH_STATUS: {
+        // Step 6.3: no auth, no tenant data. Edge health checks (step 8), the demo script, the e2e tests.
+        const p = this.pipeline.snapshot();
+        const warmedAt = this.source ? (this.source.warmedAtMs ?? null) : this.startedAt;
+        return json(res, 200, {
+          instance: this.cfg.instanceId,
+          boot: this.boot,
+          ready: (await this.readiness.evaluate()).ready,
+          draining: this.draining,
+          pipeline: p.pipeline,
+          watermark_ms: p.watermark_ms,
+          last_probe_at: p.last_probe_at,
+          connections: this.sessions.size,
+          warmup_done_at: warmedAt === null ? null : new Date(warmedAt).toISOString(),
+          freshness: this.freshness.current(),
         });
       }
       case PATH_SSE:

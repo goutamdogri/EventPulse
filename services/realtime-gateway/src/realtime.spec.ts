@@ -333,12 +333,12 @@ describe('SSE (step 1)', () => {
   });
 
   it('revocation ends the stream with a close event carrying 4010', async () => {
-    const p = sse(`/v1/realtime/sse?ticket=${encodeURIComponent(ticketFor())}&subs=${subs([spec])}`, {}, 3); // hello, snapshot, close
+    const p = sse(`/v1/realtime/sse?ticket=${encodeURIComponent(ticketFor())}&subs=${subs([spec])}`, {}, 4); // hello, status, snapshot, close
     await new Promise((r) => setTimeout(r, 100));
     expect(gw.revoke({ keyHash: '0123456789abcdef' + '0'.repeat(48), tenant: 'acme' })).toBe(1);
     const r = await p;
-    expect(r.events.map((e) => e.event)).toEqual(['hello', 'snapshot', 'close']);
-    expect(r.events[2]).toEqual({ event: 'close', data: { type: 'close', code: 4010, reason: 'api key revoked' } });
+    expect(r.events.map((e) => e.event)).toEqual(['hello', 'status', 'snapshot', 'close']);
+    expect(r.events[3]).toEqual({ event: 'close', data: { type: 'close', code: 4010, reason: 'api key revoked' } });
     await new Promise((r) => setTimeout(r, 50));
     expect(gw.sessions.size).toBe(0);
   });
@@ -559,7 +559,7 @@ describe('resume and resync in-process (step 5)', () => {
     const two = sse(path, { cookie, 'last-event-id': last.id! });
     await two.until(() => two.events.filter((e) => e.event === 'update').length === 2);
     expect(two.status).toBe(200);
-    expect(two.events.map((e) => e.event)).toEqual(['hello', 'resumed', 'update', 'resumed', 'update']);
+    expect(two.events.map((e) => e.event)).toEqual(['hello', 'status', 'resumed', 'update', 'resumed', 'update']);
     expect(two.events.filter((e) => e.event === 'update').map((e) => [e.data.sub, e.data.seq])).toEqual([['a', 3], ['b', 3]]);
     expect(two.events.at(-1)!.id).toBe(`${gw.boot}.${two.events[0].data.session}.3,3`);
     two.cut();
@@ -586,8 +586,77 @@ describe('resume and resync in-process (step 5)', () => {
     other.cut();
     const mix = sse(`/v1/realtime/sse?ticket=used&subs=${subs}`, { cookie, 'last-event-id': victimId });
     await mix.until(() => mix.events.some((e) => e.event === 'snapshot'));
-    expect(mix.events.map((e) => e.event)).toEqual(['hello', 'snapshot']); // a plain snapshot: no resume was attempted
-    expect(mix.events[1].data.resumed).toBeUndefined();
+    expect(mix.events.map((e) => e.event)).toEqual(['hello', 'status', 'snapshot']); // a plain snapshot: no resume was attempted
+    expect(mix.events[2].data.resumed).toBeUndefined();
     mix.cut();
+  });
+});
+
+describe('status and data age in-process (step 6)', () => {
+  let gw: Gateway;
+  let port: number;
+  const M = 60_000;
+  const T0 = 1_800_000_000_000 - (1_800_000_000_000 % M);
+  const probe = (emitted_at: number) => ({ tenant_id: '__probe', type: 'freshness_marker', window: '1m', window_start: T0, window_end: T0 + M, src_partition: 0, cnt: 1, value_cnt: 0, sum_value: 0, min_value: null, max_value: null, version: 2, is_final: false, watermark_ms: emitted_at - 1500, emitted_at });
+  const freshnessCalls: string[] = [];
+  const fakeFetch = (async (url: string, init: RequestInit) => {
+    freshnessCalls.push(`${url} ${new Headers(init.headers).get('authorization') === 'Bearer qk' ? 'auth' : 'noauth'}`);
+    return new Response(JSON.stringify({ enabled: true, paths: { processor: { p50_s: 0.8, p99_s: 2.1 } } }), { status: 200 });
+  }) as unknown as typeof fetch;
+
+  beforeEach(async () => {
+    freshnessCalls.length = 0;
+    ({ gw } = testGateway({ GW_QUERY_API_URL: 'http://qa.test', GW_QUERY_API_KEY: 'qk' }, [], fakeFetch));
+    port = await gw.start();
+    await new Promise((r) => setTimeout(r, 20)); // the first freshness poll
+  });
+  afterEach(async () => {
+    await gw.stop('test');
+  });
+
+  it('WS: status right after hello; data frames carry ts and cells dts', async () => {
+    gw.pipeline.onRecord(probe(Date.now()) as any, true);
+    const c = await open(port);
+    const st = await c.next((f) => f.type === 'status');
+    expect(st).toMatchObject({ pipeline: 'live', watermark_ms: expect.any(Number), gateway: { instance: expect.any(String), draining: false }, freshness: { p50_s: 0.8, p99_s: 2.1 } });
+    expect(Math.abs(st.ts - Date.now())).toBeLessThan(1000);
+    expect(freshnessCalls).toEqual(['http://qa.test/v1/freshness auth']);
+    gw.store.apply({ tenant_id: 'acme', type: 'order.created', window: '1m', window_start: T0, window_end: T0 + M, src_partition: 0, cnt: 3, value_cnt: 0, sum_value: 0, min_value: null, max_value: null, version: 2, is_final: false, watermark_ms: null, emitted_at: T0 + 777 } as any);
+    c.send(sub('s1'));
+    const snap = await c.next((f) => f.type === 'snapshot');
+    expect(snap.ts).toEqual(expect.any(Number));
+    expect(snap.data[0].dts).toBe(T0 + 777);
+  });
+
+  it('SSE: status is the second event', async () => {
+    const res = await fetch(`http://127.0.0.1:${port}/v1/realtime/sse?ticket=${encodeURIComponent(ticketFor())}&subs=${encodeURIComponent(JSON.stringify([{ id: 'a', metric: 'count', window: '1m', types: ['x'] }]))}`);
+    const reader = res.body!.getReader();
+    let text = '';
+    while (!text.includes('event: snapshot')) text += new TextDecoder().decode((await reader.read()).value);
+    await reader.cancel();
+    expect([...text.matchAll(/^event: (\w+)$/gm)].map((m) => m[1])).toEqual(['hello', 'status', 'snapshot']);
+    expect(text).toMatch(/"pipeline":"unknown"/); // no probe seen
+  });
+
+  it('GET /v1/realtime/status: no auth, no tenant data', async () => {
+    gw.pipeline.onRecord(probe(Date.now()) as any, true);
+    const c = await open(port);
+    const res = await fetch(`http://127.0.0.1:${port}/v1/realtime/status`);
+    const body = await res.json();
+    expect(res.status).toBe(200);
+    expect(body).toEqual({
+      instance: expect.any(String), boot: gw.boot, ready: true, draining: false, pipeline: 'live', watermark_ms: expect.any(Number),
+      last_probe_at: expect.any(Number), connections: 1, warmup_done_at: expect.any(String), freshness: { p50_s: 0.8, p99_s: 2.1 },
+    });
+    c.ws.terminate();
+  });
+
+  it('metrics: pipeline status gauge, probe age, data age', async () => {
+    gw.pipeline.onRecord(probe(Date.now() - 3000) as any, true);
+    gw.status.tick();
+    expect(await metric(port, /^ep_gw_pipeline_status\{status="live"\}/)).toBe(1);
+    expect(await metric(port, /^ep_gw_pipeline_status\{status="stalled"\}/)).toBe(0);
+    expect(await metric(port, /^ep_gw_probe_age_seconds/)).toBeGreaterThanOrEqual(3);
+    expect(await metric(port, /^ep_gw_freshness_fetches_total\{result="ok"\}/)).toBe(1);
   });
 });

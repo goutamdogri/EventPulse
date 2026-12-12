@@ -63,10 +63,16 @@ export class GatewayProcess {
     throw new Error(`gateway not ready within ${timeoutMs} ms: ${this.log.slice(-5).join('\n')}`);
   }
 
+  /** SIGSTOP / SIGCONT: a frozen gateway sends nothing and keeps its sockets open (a dead peer, no close). */
+  signal(sig: 'SIGSTOP' | 'SIGCONT'): void {
+    this.child?.kill(sig);
+  }
+
   async stop(): Promise<void> {
     const c = this.child;
     if (!c || c.exitCode !== null) return;
     const exited = new Promise((r) => c.once('exit', r));
+    c.kill('SIGCONT'); // in case a test froze it
     c.kill('SIGTERM');
     await Promise.race([exited, new Promise((r) => setTimeout(r, 10_000))]);
     if (c.exitCode === null) c.kill('SIGKILL');

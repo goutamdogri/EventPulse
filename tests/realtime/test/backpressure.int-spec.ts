@@ -188,18 +188,24 @@ describe('backpressure (real sockets)', () => {
     const stalled = await heavyClient(gwA);
     socketOf(stalled).pause();
     const stop = startLoad();
-    await sleep(1500); // the stalled client fills its socket and is paused
+    // Until the stalled client is paused: how long its socket takes to fill depends on the kernel's loopback buffers
+    // (a fixed 1.5 s was not always enough), then a 2 s window, inside the 3 s grace.
+    const t0 = Date.now();
+    while (value(await metrics(gwA), 'ep_gw_paused_connections') !== 1) {
+      if (Date.now() - t0 > 8_000) throw new Error('the stalled client was never paused');
+      await sleep(100);
+    }
     const m0 = await metrics(gwA);
     const counts0 = healthy.map((h) => h.frames.filter((f) => f.type === 'update').length);
-    await sleep(2500); // inside the grace: the stalled client is paused, not yet closed
+    await sleep(2000); // inside the grace: the stalled client is paused, not yet closed
     const m1 = await metrics(gwA);
     const counts1 = healthy.map((h) => h.frames.filter((f) => f.type === 'update').length);
     await stop();
     const perClient = counts1.map((n, i) => n - counts0[i]);
     const delayP99 = p99(m0, m1, 'ep_gw_send_delay_seconds');
-    console.log(`[bp] isolation: healthy frames in 2.5 s min ${Math.min(...perClient)} max ${Math.max(...perClient)}, send delay p99 <= ${delayP99 * 1000} ms, paused ${value(m1, 'ep_gw_paused_connections')}`);
+    console.log(`[bp] isolation: paused after ${Date.now() - t0 - 2000} ms; healthy frames in 2 s min ${Math.min(...perClient)} max ${Math.max(...perClient)}, send delay p99 <= ${delayP99 * 1000} ms, paused ${value(m1, 'ep_gw_paused_connections')}`);
     expect(value(m1, 'ep_gw_paused_connections')).toBe(1);
-    expect(Math.min(...perClient)).toBeGreaterThanOrEqual(8); // 4 Hz x 2.5 s = 10, one late tick at each end
+    expect(Math.min(...perClient)).toBeGreaterThanOrEqual(6); // 4 Hz x 2 s = 8, one late tick at each end
     expect(delayP99).toBeLessThanOrEqual(0.05);
     for (const h of healthy) h.close();
     stalled.ws.terminate();

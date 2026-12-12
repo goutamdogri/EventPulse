@@ -6,6 +6,7 @@ import { SubscriptionIndex } from './subscriptions.js';
 
 const M = 60_000;
 const T0 = 1_800_000_000_000 - (1_800_000_000_000 % M);
+const NOW = T0 + 5 * M;
 
 const rec = (o: Partial<AggregateIn> = {}): AggregateIn => ({
   tenant_id: 'acme', type: 'a', window: '1m', window_start: T0, window_end: T0 + M, src_partition: 0, cnt: 1, value_cnt: 1, sum_value: 10,
@@ -21,7 +22,7 @@ function session(tenant: string) {
 function setup() {
   const store = new SeriesStore([{ name: '1m', slideMs: M, retain: 3 }, { name: '1h', slideMs: 60 * M, retain: 24 }]);
   const snaps: number[] = [];
-  const index = new SubscriptionIndex(store, null, { onSnapshot: (x) => snaps.push(x.cells) });
+  const index = new SubscriptionIndex(store, null, { onSnapshot: (x) => snaps.push(x.cells) }, { now: () => NOW });
   return { store, index, snaps };
 }
 const sub = (id: string, o: Record<string, unknown> = {}) => ({ type: 'subscribe' as const, id, channel: 'aggregates' as const, metric: 'count' as const, window: '1m', types: ['a'], ...o });
@@ -31,16 +32,16 @@ describe('SubscriptionIndex', () => {
     const { store, index, snaps } = setup();
     store.apply(rec({ type: 'a', window_start: T0 + M, cnt: 2 }));
     store.apply(rec({ type: 'a', window_start: T0, cnt: 1, is_final: true, version: 3 }));
-    store.apply(rec({ type: 'b', cnt: 7 }));
+    store.apply(rec({ type: 'b', cnt: 7, emitted_at: T0 + 1234 }));
     store.apply(rec({ type: 'zzz', cnt: 9 })); // not in the filter
     const { s, out } = session('acme');
     index.subscribe(s, sub('s1', { types: ['b', 'a', 'missing'] }));
     expect(out[0]).toEqual({
-      type: 'snapshot', sub: 's1', seq: 1, window: '1m', metric: 'count', rate_hz: 0, truncated: false,
+      type: 'snapshot', sub: 's1', seq: 1, ts: NOW, window: '1m', metric: 'count', rate_hz: 0, truncated: false,
       data: [
-        { key: `a|${T0}`, t: 'a', ws: T0, v: 1, f: true },
-        { key: `a|${T0 + M}`, t: 'a', ws: T0 + M, v: 2, f: false },
-        { key: `b|${T0}`, t: 'b', ws: T0, v: 7, f: false },
+        { key: `a|${T0}`, t: 'a', ws: T0, v: 1, f: true, dts: T0 },
+        { key: `a|${T0 + M}`, t: 'a', ws: T0 + M, v: 2, f: false, dts: T0 },
+        { key: `b|${T0}`, t: 'b', ws: T0, v: 7, f: false, dts: T0 + 1234 }, // dts: the newest emitted_at behind the cell
       ],
     });
     expect(snaps).toEqual([3]);
@@ -58,8 +59,8 @@ describe('SubscriptionIndex', () => {
     store.apply(rec({ cnt: 5, version: 3 }));
     const ups = a.out.filter((f) => f.type === 'update');
     expect(ups).toEqual([
-      { type: 'update', sub: 's1', seq: 2, data: [{ key: `a|${T0}`, t: 'a', ws: T0, v: 4, f: false }] },
-      { type: 'update', sub: 's1', seq: 3, data: [{ key: `a|${T0}`, t: 'a', ws: T0, v: 5, f: false }] },
+      { type: 'update', sub: 's1', seq: 2, ts: NOW, data: [{ key: `a|${T0}`, t: 'a', ws: T0, v: 4, f: false, dts: T0 }] },
+      { type: 'update', sub: 's1', seq: 3, ts: NOW, data: [{ key: `a|${T0}`, t: 'a', ws: T0, v: 5, f: false, dts: T0 }] },
     ]);
     expect(b.out.filter((f) => f.type === 'update')).toEqual([]);
   });

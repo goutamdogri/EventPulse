@@ -30,3 +30,17 @@ groups:
         annotations:
           summary: 'realtime gateway {{ $labels.instance }} holds {{ $value | humanize1024 }}B for clients that are not reading'
           runbook: docs/runbooks/realtime-gateway.md#gateway-memory-rising
+
+  # Step 6 (S9-F8): the pipeline behind the live dashboards stopped. The gateway sees no __probe aggregate (the
+  # query-api prober's marker, aggregated by the processor) for GW_PIPELINE_STALE_MS: ingest, Kafka or the processor
+  # is down, and every dashboard shows "stalled". Per gateway instance; all instances firing at once = the pipeline,
+  # one alone = that gateway's Kafka reader. Not raised for `unknown` (prober off) or `lagging` (the gateway itself).
+  - name: realtime-gateway-pipeline
+    rules:
+      - alert: GatewayPipelineStalled
+        expr: max by (instance) (ep_gw_pipeline_status{status="stalled"}) == 1
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: 'realtime gateway {{ $labels.instance }} sees no pipeline probe: live dashboards are stalled'
+          runbook: docs/runbooks/realtime-gateway.md#pipeline-stalled

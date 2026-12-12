@@ -24,7 +24,7 @@ const log = createLogger(cfg.instanceId, cfg.logLevel);
 // Hot profile: a handshake waits for this SET NX, so it fails fast (REDIS_COMMAND_TIMEOUT_MS) instead of queueing.
 const redisLog = { log: (m: string) => log.info(m), warn: (m: string) => log.warn(m) };
 const gw = new Gateway(cfg, log, {
-  source: (store, metrics) =>
+  source: (store, metrics, pipeline) =>
     new AggregatesSource(
       {
         instance: cfg.instanceId,
@@ -34,6 +34,7 @@ const gw = new Gateway(cfg, log, {
         horizonMs: cfg.source.horizonMs,
         batch: cfg.source.batch,
         isReserved: (t) => RESERVED_TENANTS.includes(t),
+        pipeline,
       },
       store,
       metrics,

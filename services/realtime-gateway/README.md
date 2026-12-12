@@ -126,6 +126,23 @@ aggregates.out (every partition, manual assign, no group)          src/source/ag
   expiry, tenant mismatch, lost frame -> resync, resync flood, SSE cookie + `Last-Event-ID`, and a seeded property run
   of resets and lost frames under load that always converges to the state.
 
+## Status, data age and stale data (step 6)
+
+- **Pipeline status** (`src/state/pipeline-status.ts`) from what the gateway reads: `__probe` aggregates (the query-api
+  prober's marker, every 5 s), every record's `emitted_at` and watermark, its own lag. `live`, `stalled` (no probe for
+  `GW_PIPELINE_STALE_MS`, 15 s), `lagging` (warm-up or own lag >= `GW_PIPELINE_LAG_MAX`), `unknown` (no probe yet:
+  needs `FRESHNESS_PROBE=true` on query-api).
+- **Frames** (`src/core/status.ts`): `status` after `hello`, on change, every `GW_STATUS_INTERVAL_MS` (5 s), with the
+  query-api freshness p50 / p99 (`GW_QUERY_API_URL`, `GW_QUERY_API_KEY`; null when unreachable); `idle` once per quiet
+  subscription (`GW_SUB_IDLE_MS`, 30 s, only while `live`); `dts` on every cell, `ts` on every data frame.
+- **`GET /v1/realtime/status`**: instance, boot, ready, draining, pipeline, watermark, connections, warm-up time.
+- **Watch:** `ep_gw_pipeline_status{status}`, `ep_gw_probe_age_seconds`, `ep_gw_data_age_seconds`. Alert
+  `GatewayPipelineStalled`; runbook [Pipeline stalled](../../docs/runbooks/realtime-gateway.md#pipeline-stalled).
+- **Measured** (`status.int-spec.ts`, processor frozen with SIGSTOP, stale threshold 10 s in the test): `stalled` over
+  WS and SSE 7.5 s after the freeze (10 s after the last probe), heartbeats kept coming; `live` again 1 s after
+  SIGCONT on the same connections and the event held meanwhile arrived. A frozen gateway (heartbeat 2 s) was called
+  offline by the client rule 4.05 s after its last frame.
+
 ### State and memory
 
 Measured (`node --expose-gc`, 100,000 cells of 1m windows, heap after GC):

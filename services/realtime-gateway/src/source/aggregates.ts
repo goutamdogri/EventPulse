@@ -10,7 +10,8 @@
 // horizon. After warm-up the same consumer keeps reading live.
 //
 // A record that does not decode is counted and skipped (the gateway is a reader: the DLQ belongs to producers).
-// Reserved tenants (__probe) never enter the tenant state (step 6 uses them for the pipeline status).
+// Reserved tenants (__probe) never enter the tenant state; their records feed the pipeline status (step 6), as do the
+// emitted_at / watermark of every record and this reader's own lag.
 
 import { randomUUID } from 'node:crypto';
 import Confluent from '@confluentinc/kafka-javascript';
@@ -18,6 +19,7 @@ import type { KafkaClientConfig } from '@eventpulse/kafka-config';
 import { RecordSerde, RegistryClient, SUBJECT_AGGREGATES_OUT, latestSchema } from '@eventpulse/schema';
 import type { Logger } from '../log.js';
 import type { GatewayMetrics } from '../metrics.js';
+import type { PipelineStatus } from '../state/pipeline-status.js';
 import type { AggregateIn, SeriesStore } from '../state/series-store.js';
 
 type Cb<T> = (err: unknown, v: T) => void;
@@ -32,6 +34,7 @@ export interface AggregatesSourceOptions {
   /** Records per consume() call. */
   batch?: number;
   isReserved: (tenant: string) => boolean;
+  pipeline?: PipelineStatus;
 }
 
 interface PartitionState {
@@ -183,7 +186,9 @@ export class AggregatesSource {
           this.metrics.decodeErrors.inc();
         }
         if (r) {
-          if (this.o.isReserved(r.tenant_id)) this.metrics.recordsDropped.labels('reserved_tenant').inc();
+          const reserved = this.o.isReserved(r.tenant_id);
+          this.o.pipeline?.onRecord(r, reserved);
+          if (reserved) this.metrics.recordsDropped.labels('reserved_tenant').inc();
           else {
             const out = this.store.apply(r);
             if (out === 'applied') this.metrics.cellsChanged.inc();
@@ -217,17 +222,28 @@ export class AggregatesSource {
     this.warmedAt = Date.now();
     const seconds = (this.warmedAt - this.warmStartedAt) / 1000;
     this.metrics.warmupSeconds.set(seconds);
+    this.o.pipeline?.setConsumer(0, true);
     this.log.info('warm-up complete', { seconds, records: this.warmRecords, cells: this.store.cells, tenants: this.store.tenantCount });
   }
 
   private async updateLag(): Promise<void> {
+    let total = 0;
+    let known = true;
     for (const [p, s] of this.parts) {
       try {
         const w: any = await call((cb) => this.consumer.queryWatermarkOffsets(this.o.topic, p, 2_000, cb));
-        this.metrics.consumerLag.labels(String(p)).set(Math.max(0, Number(w.highOffset) - s.position));
+        const lag = Math.max(0, Number(w.highOffset) - s.position);
+        this.metrics.consumerLag.labels(String(p)).set(lag);
+        total += lag;
       } catch {
-        /* next round */
+        known = false; // next round
       }
     }
+    if (known) this.o.pipeline?.setConsumer(total, this.warmedUp);
+  }
+
+  /** When warm-up finished (epoch ms), null before. */
+  get warmedAtMs(): number | null {
+    return this.warmedAt;
   }
 }

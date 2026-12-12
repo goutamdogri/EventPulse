@@ -737,13 +737,23 @@ On the gateway (no auth, no tenant data): `{instance, boot, ready, draining, pip
 
 ### 6.8 Implementation notes
 
-*(fill in while building)*
+- **Probe time:** `last_probe_at` is the probe aggregate's `emitted_at` (processor clock), not when the gateway read it, so a gateway that is behind does not look live; probes replayed at warm-up are old and give `stalled` until a new one arrives, `unknown` only when none is in the warm-up horizon.
+- **`lagging` wins** over the probe check: warm-up not done, or own lag >= `GW_PIPELINE_LAG_MAX` (1000). Lag is the sum the source already measured every 5 s (`ep_gw_consumer_lag`); a unit-test gateway without a source is never lagging.
+- **Watermark over active partitions only** (a record emitted in the last 5 min). Found on the dev stack: the plain min over partitions was 5.5 days old, held back by events.raw partitions without events (a watermark only moves with events).
+- **Freshness:** `GW_QUERY_API_KEY` is any key query-api accepts; dev uses the `__probe` key (copied into the local gateway `.env`, never printed). The processor path's p50 / p99 (the path behind aggregates.out). A failed fetch nulls it at once; a value older than 3 polls is null.
+- **One timer** (1 s) for status broadcasts, idle checks and the pipeline gauges (`src/core/status.ts`). Status is serialized once per broadcast and sent even to paused connections (about 300 bytes per 5 s). Shutdown sends one last status with `draining: true` before the closes.
+- **`idle`** is a control frame without seq (like `resumed`), for attached subscriptions with nothing pending; `since` = the last data frame's time. Not sent unless the pipeline is `live`.
+- **`ts`** on snapshot / update / resync (a frame replayed on resume keeps its first `ts`); `hello` and `pong` already had `server_time`. `dts` is the cell's existing `dataTs` (newest partial `emitted_at`).
+- **Client rules in the package** (`uiState`, `dataAgeS`, `ClockOffset`, `packages/realtime-protocol/src/status.ts`), tested, so the dashboard uses the same table as the docs.
+- **Stopping the processor in tests:** SIGSTOP / SIGCONT on the process `make up` started (`tests/realtime/src/pipeline-control.ts`, always resumed in `afterAll` and on exit): nothing lost, no state rebuilt. The gateway-offline e2e freezes a gateway of its own the same way (no close frame, like a dead host), then replaces it.
+- **Also changed:** the step 4 isolation test now waits for `ep_gw_paused_connections = 1` instead of a fixed 1.5 s (it failed twice in full runs: the loopback buffers took longer to fill), then measures a 2 s window inside the 3 s grace.
+- **Measured:** stalled 7.5 s after the freeze with a 10 s threshold (the last probe was 2.5 s old), live again 1 s after resume; offline called 4.05 s after the last frame with a 2 s heartbeat.
 
 ### Done when
 
-- [ ] Pipeline status derived from probe aggregates; `status`/`idle` frames, `dts`/`ts` on data.
-- [ ] Stopped processor shows `stalled` over WS and SSE; recovery shows `live` without reconnecting.
-- [ ] `/v1/realtime/status` live; alert with rule test.
+- [x] Pipeline status derived from probe aggregates; `status`/`idle` frames, `dts`/`ts` on data.
+- [x] Stopped processor shows `stalled` over WS and SSE; recovery shows `live` without reconnecting.
+- [x] `/v1/realtime/status` live; alert with rule test.
 
 ---
 

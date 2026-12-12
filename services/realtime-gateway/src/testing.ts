@@ -15,10 +15,10 @@ export function testEnv(env: Record<string, string> = {}): Record<string, string
   return { PORT: '0', GW_INSTANCE_ID: 'gw-test', REALTIME_TICKET_KEYS: TEST_KEYS, GW_REVOCATION: 'off', ...env };
 }
 
-export function testGateway(env: Record<string, string> = {}, lines: string[] = []) {
+export function testGateway(env: Record<string, string> = {}, lines: string[] = [], fetchFn?: typeof fetch) {
   const replay = new MemoryReplayGuard();
   const log = createLogger('test', 'debug', (l) => lines.push(l));
-  const gw = new Gateway(loadConfig(testEnv(env)), log, { replay });
+  const gw = new Gateway(loadConfig(testEnv(env)), log, { replay, fetch: fetchFn });
   return { gw, replay, lines };
 }
 

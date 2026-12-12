@@ -227,13 +227,13 @@ describe('resume decision table', () => {
 
 describe('resume memory bound', () => {
   it('above GW_RESUME_MAX_BYTES the oldest detached sessions are dropped first', () => {
-    const { store, index, evicted, drop } = setup({ maxBytes: 1500 });
+    const { store, index, evicted, drop } = setup({ maxBytes: 1800 });
     const cs = [conn(), conn(), conn()];
     for (const c of cs) index.subscribe(c.s, sub('s'));
     for (let i = 1; i <= 5; i++) store.apply(rec({ cnt: i, version: 2 * i }));
     const ring = index.sub(cs[0].s, 's')!.ringBytes;
-    expect(ring).toBeGreaterThan(500); // two fit in 1500, three do not
-    expect(2 * ring).toBeLessThanOrEqual(1500);
+    expect(ring).toBeGreaterThan(600); // two fit in 1800, three do not
+    expect(2 * ring).toBeLessThanOrEqual(1800);
     drop(cs[0]);
     drop(cs[1]);
     expect(index.resumes.size).toBe(2);
@@ -242,7 +242,7 @@ describe('resume memory bound', () => {
     expect(index.resumes.get(cs[0].s.id)).toBeUndefined();
     expect(index.resumes.get(cs[2].s.id)).toBeDefined();
     expect(evicted).toEqual(['bytes']);
-    expect(index.resumes.bytes()).toBeLessThanOrEqual(1500);
+    expect(index.resumes.bytes()).toBeLessThanOrEqual(1800);
   });
 
   it('the ring is bounded by frames and by bytes', () => {

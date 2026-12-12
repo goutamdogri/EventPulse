@@ -96,6 +96,8 @@ export interface WireCell {
   v: number | null;
   /** final: every partial of the window is final (changes again only by a late update) */
   f: boolean;
+  /** data timestamp, epoch ms: the newest emitted_at of the processor partials behind this cell (step 6). Data age = now - dts */
+  dts: number;
 }
 
 /** The subscription's current state: every retained window of every type in its filter. First frame of a subscription. */
@@ -103,6 +105,8 @@ export interface SnapshotFrame {
   type: 'snapshot';
   sub: string;
   seq: number;
+  /** gateway send time, epoch ms */
+  ts: number;
   window: string;
   metric: Metric;
   /** Update frames per second at most for this subscription: max_hz clamped to [0.2, hello.max_hz]; 0 = every change. */
@@ -130,6 +134,7 @@ export interface ResyncFrame {
   type: 'resync';
   sub: string;
   seq: number;
+  ts: number;
   reason: SnapshotReason;
 }
 
@@ -148,6 +153,8 @@ export interface UpdateFrame {
   type: 'update';
   sub: string;
   seq: number;
+  /** gateway send time, epoch ms (clock offset estimate; a replayed frame keeps its first send time) */
+  ts: number;
   data: WireCell[];
   /** Cell keys the server no longer keeps: drop them. Absent when empty. */
   remove?: string[];
@@ -159,7 +166,40 @@ export interface CloseFrame {
   code: number;
   reason: string;
 }
-export type ServerFrame = HelloFrame | PongFrame | ErrorFrame | CloseFrame | SnapshotFrame | UpdateFrame | ResyncFrame | ResumedFrame;
+/** Pipeline state as the gateway sees it (step 6), see docs/realtime-protocol.md §9. */
+export const PIPELINE_STATES = ['live', 'stalled', 'lagging', 'unknown'] as const;
+export type PipelineState = (typeof PIPELINE_STATES)[number];
+
+/**
+ * Connection-level (no `sub`): on connect, on every change of `pipeline` or `gateway.draining`, and every
+ * GW_STATUS_INTERVAL_MS (5 s).
+ */
+export interface StatusFrame {
+  type: 'status';
+  ts: number;
+  server_time: number;
+  pipeline: PipelineState;
+  /** min over aggregates.out source partitions of the newest stamped watermark; null when none seen */
+  watermark_ms: number | null;
+  /** emitted_at of the newest pipeline probe aggregate; null when none seen since start */
+  last_probe_at: number | null;
+  /** newest emitted_at of any tenant's aggregate (not only yours); null when none seen */
+  last_record_at: number | null;
+  gateway: { instance: string; draining: boolean };
+  /** end-to-end freshness from the query-api prober (processor path), seconds; null when not known right now */
+  freshness: { p50_s: number | null; p99_s: number | null } | null;
+}
+
+/** Once per quiet period: no cell of the subscription changed for GW_SUB_IDLE_MS while the pipeline was live. */
+export interface IdleFrame {
+  type: 'idle';
+  sub: string;
+  /** when the subscription's last data frame (snapshot or update) was sent */
+  since: number;
+  ts: number;
+}
+
+export type ServerFrame = HelloFrame | PongFrame | ErrorFrame | CloseFrame | SnapshotFrame | UpdateFrame | ResyncFrame | ResumedFrame | StatusFrame | IdleFrame;
 
 // --- validation ---
 

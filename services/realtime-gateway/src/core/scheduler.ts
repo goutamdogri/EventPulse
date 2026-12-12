@@ -21,7 +21,7 @@ import type { Cell, CellChange } from '../state/series-store.js';
 import { cellKey, project } from '../state/series-store.js';
 import type { Subscription } from './subscriptions.js';
 
-export const toWire = (c: Cell, metric: Metric): WireCell => ({ key: cellKey(c.type, c.start), t: c.type, ws: c.start, v: project(c.merged, metric), f: c.final });
+export const toWire = (c: Cell, metric: Metric): WireCell => ({ key: cellKey(c.type, c.start), t: c.type, ws: c.start, v: project(c.merged, metric), f: c.final, dts: c.dataTs });
 
 export const MIN_RATE_HZ = 0.2;
 

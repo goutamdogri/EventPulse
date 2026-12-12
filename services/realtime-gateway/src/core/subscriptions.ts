@@ -59,6 +59,10 @@ export interface Subscription {
   detached: boolean;
   /** Last client-requested resync (rate limit). */
   lastResyncAt: number;
+  /** When the last data frame (snapshot or update) was sent (step 6 idle). */
+  lastDataAt: number;
+  /** `idle` was sent since that frame. */
+  idleSent: boolean;
 }
 
 export interface ThrottleConfig {
@@ -181,6 +185,7 @@ export class SubscriptionIndex {
     const sub: Subscription = {
       id: f.id, session, channel: 'aggregates', spec: f.window, metric: f.metric, types: new Set(f.types), rateHz, seq: 0,
       pending: new Map(), pendingRemove: new Set(), needsSnapshot: false, ring: [], ringBytes: 0, detached: false, lastResyncAt: 0,
+      lastDataAt: this.now(), idleSent: false,
     };
     this.attach(session, sub);
     // Snapshot first, then join the group: nothing can be sent between the two (same tick of the event loop). On a
@@ -343,7 +348,7 @@ export class SubscriptionIndex {
     const data: WireCell[] = [];
     for (const type of [...sub.types].sort()) for (const c of this.store.cellsOf(sub.session.tenant, sub.spec, type)) data.push(toWire(c, sub.metric));
     sub.seq++;
-    const frame: Record<string, unknown> = { type: 'snapshot', sub: sub.id, seq: sub.seq, window: sub.spec, metric: sub.metric, rate_hz: sub.rateHz, data, truncated: this.store.truncated(sub.session.tenant, sub.spec) };
+    const frame: Record<string, unknown> = { type: 'snapshot', sub: sub.id, seq: sub.seq, ts: this.now(), window: sub.spec, metric: sub.metric, rate_hz: sub.rateHz, data, truncated: this.store.truncated(sub.session.tenant, sub.spec) };
     if (extra?.reason) frame.reason = extra.reason;
     if (extra?.resumed === false) frame.resumed = false;
     this.emit(sub, 'snapshot', frame);
@@ -352,21 +357,43 @@ export class SubscriptionIndex {
 
   private sendResync(sub: Subscription, reason: SnapshotReason): void {
     sub.seq++;
-    this.emit(sub, 'resync', { type: 'resync', sub: sub.id, seq: sub.seq, reason });
+    this.emit(sub, 'resync', { type: 'resync', sub: sub.id, seq: sub.seq, ts: this.now(), reason });
     this.hooks.onResync?.(reason);
   }
 
   private writeUpdate(sub: Subscription, data: WireCell[], remove: string[]): void {
     if (sub.session.closed) return;
     sub.seq++;
-    const frame: Record<string, unknown> = { type: 'update', sub: sub.id, seq: sub.seq, data };
+    const frame: Record<string, unknown> = { type: 'update', sub: sub.id, seq: sub.seq, ts: this.now(), data };
     if (remove.length) frame.remove = remove;
     const bytes = this.emit(sub, 'update', frame);
     this.hooks.onUpdate?.(sub, bytes);
   }
 
+  /**
+   * Step 6: `idle` once to every attached subscription that has had no data frame for `idleMs` and nothing pending.
+   * The caller only calls this while the pipeline is live (quiet = the tenant has no new events). Returns how many.
+   */
+  sendIdle(now: number, idleMs: number): number {
+    let n = 0;
+    for (const mine of this.bySession.values()) {
+      for (const sub of mine.values()) {
+        if (sub.idleSent || sub.session.closed || sub.needsSnapshot || sub.pending.size || sub.pendingRemove.size) continue;
+        if (now - sub.lastDataAt < idleMs) continue;
+        sub.idleSent = true;
+        sub.session.send({ type: 'idle', sub: sub.id, since: sub.lastDataAt, ts: now });
+        n++;
+      }
+    }
+    return n;
+  }
+
   /** Serialize once, send, keep in the ring (oldest dropped beyond GW_RESUME_FRAMES or the ring's byte cap). */
   private emit(sub: Subscription, type: string, frame: Record<string, unknown>): number {
+    if (type !== 'resync') {
+      sub.lastDataAt = this.now();
+      sub.idleSent = false;
+    }
     const text = JSON.stringify(frame);
     const bytes = sub.session.sendText(text, type);
     const cfg = this.resumes.cfg;

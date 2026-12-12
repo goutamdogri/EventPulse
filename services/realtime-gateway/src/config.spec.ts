@@ -150,6 +150,17 @@ describe('realtime-gateway config', () => {
     expect(() => loadConfig({ ...K, GW_RESUME_TTL_MS: '10' })).toThrow();
   });
 
+  it('step 6 variables: pipeline status, status frames, idle, freshness', () => {
+    const d = loadConfig(K);
+    expect(d.pipeline).toEqual({ staleMs: 15_000, lagMax: 1_000, statusIntervalMs: 5_000, subIdleMs: 30_000 });
+    expect(d.freshness).toEqual({ url: 'http://localhost:8050', key: undefined, pollMs: 10_000, timeoutMs: 2_000 });
+    const c = loadConfig({ ...K, GW_PIPELINE_STALE_MS: '6000', GW_PIPELINE_LAG_MAX: '50', GW_STATUS_INTERVAL_MS: '1000', GW_SUB_IDLE_MS: '2000', GW_QUERY_API_URL: 'http://q:1', GW_QUERY_API_KEY: 'k', GW_FRESHNESS_POLL_MS: '2000' });
+    expect(c.pipeline).toEqual({ staleMs: 6_000, lagMax: 50, statusIntervalMs: 1_000, subIdleMs: 2_000 });
+    expect(c.freshness).toMatchObject({ url: 'http://q:1', key: 'k', pollMs: 2_000 });
+    expect(() => loadConfig({ ...K, GW_QUERY_API_URL: 'not a url' })).toThrow(/GW_QUERY_API_URL/);
+    expect(() => loadConfig({ ...K, GW_PIPELINE_STALE_MS: '10' })).toThrow();
+  });
+
   it('dev-only knobs are accepted outside production', () => {
     expect(loadConfig({ ...K, TICKET_SINGLE_USE: 'false', CORS_ORIGINS: '*' })).toMatchObject({ tickets: { singleUse: false }, corsOrigins: ['*'] });
   });

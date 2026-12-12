@@ -42,6 +42,13 @@
 //   GW_RESYNC_MIN_INTERVAL_MS  client resync requests per subscription at most every (2000): error resync_limited
 //   GW_SSE_SESSION_TTL_S     SSE session cookie (ep_rt) lifetime, sliding, never past GW_MAX_SESSION_AGE_MS (900)
 //   GW_COOKIE_SECURE         1: the cookie gets Secure (behind TLS). Default 1 with NODE_ENV=production, else 0
+//   GW_PIPELINE_STALE_MS     no pipeline probe aggregate for longer -> status stalled (15000)
+//   GW_PIPELINE_LAG_MAX      the gateway's own consumer lag (records) at or above which status is lagging (1000)
+//   GW_STATUS_INTERVAL_MS    status frame to every connection at least this often (5000)
+//   GW_SUB_IDLE_MS           a subscription without a data frame for this long, pipeline live -> `idle` once (30000)
+//   GW_QUERY_API_URL         query-api, for GET /v1/freshness (http://localhost:8050)
+//   GW_QUERY_API_KEY         an API key query-api accepts (dev: the __probe key); empty -> freshness null in status
+//   GW_FRESHNESS_POLL_MS     freshness fetch interval (10000)
 //   GW_TICK_MS               scheduler tick (25): due groups are flushed on the next tick, so frames are up to one
 //                            tick late and spread over the period (1 to 1000)
 //   GW_HEARTBEAT_MS          WS ping / SSE comment interval; no pong for 2x -> the connection is dead (15000)
@@ -112,6 +119,8 @@ export interface GatewayConfig {
   rateHz: number;
   tickMs: number;
   resume: { enabled: boolean; ttlMs: number; frames: number; ringBytes: number; maxBytes: number };
+  pipeline: { staleMs: number; lagMax: number; statusIntervalMs: number; subIdleMs: number };
+  freshness: { url: string; key: string | undefined; pollMs: number; timeoutMs: number };
   resyncMinIntervalMs: number;
   sseSession: { ttlS: number; cookieSecure: boolean };
   backpressure: { enabled: boolean; highBytes: number; lowBytes: number; hardBytes: number; graceMs: number; pendingMaxCells: number; totalMaxBytes: number };
@@ -217,6 +226,18 @@ export function loadConfig(env: Env = process.env): GatewayConfig {
     tickMs,
     resume,
     resyncMinIntervalMs: envInt(env, 'GW_RESYNC_MIN_INTERVAL_MS', 2_000, 0),
+    pipeline: {
+      staleMs: envInt(env, 'GW_PIPELINE_STALE_MS', 15_000, 1_000),
+      lagMax: envInt(env, 'GW_PIPELINE_LAG_MAX', 1_000, 1),
+      statusIntervalMs: envInt(env, 'GW_STATUS_INTERVAL_MS', 5_000, 500),
+      subIdleMs: envInt(env, 'GW_SUB_IDLE_MS', 30_000, 1_000),
+    },
+    freshness: {
+      url: httpUrl(env, 'GW_QUERY_API_URL', 'http://localhost:8050'),
+      key: env.GW_QUERY_API_KEY || undefined,
+      pollMs: envInt(env, 'GW_FRESHNESS_POLL_MS', 10_000, 1_000),
+      timeoutMs: 2_000,
+    },
     sseSession,
     backpressure,
     heartbeatMs: envInt(env, 'GW_HEARTBEAT_MS', DEFAULT_HEARTBEAT_MS, 100),
@@ -238,4 +259,16 @@ export function loadConfig(env: Env = process.env): GatewayConfig {
       registry: { url: env.SCHEMA_REGISTRY_URL || 'http://localhost:8081', timeoutMs: envInt(env, 'SCHEMA_REGISTRY_TIMEOUT_MS', 2_000, 1) },
     },
   };
+}
+
+function httpUrl(env: Record<string, string | undefined>, name: string, def: string): string {
+  const v = env[name] || def;
+  let u: URL;
+  try {
+    u = new URL(v);
+  } catch {
+    throw new Error(`${name} must be an http(s) URL`);
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error(`${name} must be an http(s) URL`);
+  return v;
 }
