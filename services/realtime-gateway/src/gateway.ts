@@ -38,6 +38,7 @@ import { Session } from './core/session.js';
 import { SubscriptionIndex } from './core/subscriptions.js';
 import { SeriesStore } from './state/series-store.js';
 import { FreshnessClient } from './state/freshness.js';
+import { AlertStore } from './state/alert-store.js';
 import { PipelineStatus } from './state/pipeline-status.js';
 import { StatusBroadcaster } from './core/status.js';
 import type { Logger } from './log.js';
@@ -63,6 +64,8 @@ export interface DataSource {
 
 export interface GatewayDeps {
   source?: (store: SeriesStore, metrics: GatewayMetrics, pipeline: PipelineStatus) => DataSource;
+  /** Step 7: the alerts.changed reader (none in unit tests, which feed the alert store directly). */
+  alerts?: (store: AlertStore, metrics: GatewayMetrics) => DataSource;
   /** Tests: the freshness fetch. */
   fetch?: typeof fetch;
   /** Or a factory, given the gateway's metrics (so a Redis client can put ep_redis_* on the same registry). */
@@ -82,6 +85,8 @@ export class Gateway {
   readonly index: SubscriptionIndex;
   readonly backpressure: Backpressure;
   readonly source: DataSource | null;
+  readonly alertStore = new AlertStore();
+  readonly alertsSource: DataSource | null;
   readonly pipeline: PipelineStatus;
   readonly freshness: FreshnessClient;
   readonly status: StatusBroadcaster;
@@ -135,7 +140,7 @@ export class Gateway {
       },
       onPendingOverflow: () => m.pendingOverflow.inc(),
       onResumeEvicted: (reason) => m.resumeEvictions.labels(reason).inc(),
-    }, { boot: this.boot, resume: cfg.resume, pendingMaxCells: cfg.backpressure.pendingMaxCells, now: this.now });
+    }, { boot: this.boot, resume: cfg.resume, pendingMaxCells: cfg.backpressure.pendingMaxCells, now: this.now, alerts: { store: this.alertStore, recentMs: cfg.alerts.recentMs } });
     this.backpressure = new Backpressure(cfg.backpressure, {
       now: this.now,
       sessions: () => this.sessions.all(),
@@ -158,6 +163,7 @@ export class Gateway {
     this.pipeline = new PipelineStatus({ staleMs: cfg.pipeline.staleMs, lagMax: cfg.pipeline.lagMax }, this.now);
     this.source = deps.source ? deps.source(this.store, this.metrics, this.pipeline) : null;
     if (!this.source) this.pipeline.setConsumer(0, true); // unit tests feed the store directly: nothing to lag behind
+    this.alertsSource = deps.alerts && cfg.alerts.enabled ? deps.alerts(this.alertStore, this.metrics) : null;
     const m6 = this.metrics;
     this.freshness = new FreshnessClient(cfg.freshness, { onFetch: (r) => r !== 'disabled' && m6.freshnessFetches.labels(r).inc() }, this.now, deps.fetch);
     this.status = new StatusBroadcaster(
@@ -182,6 +188,8 @@ export class Gateway {
     );
     // No client connects before the start replay is done: a half-built snapshot would look like missing data.
     this.readiness.register('warmup', () => this.source?.warmedUp ?? true);
+    // Step 7: an alerts snapshot after a restart must list every firing alert: the compacted topic is read first.
+    this.readiness.register('alerts_warmup', () => this.alertsSource?.warmedUp ?? true);
     // Single use is a security property: with the closed policy a node that cannot reach Redis takes no new connections.
     if (cfg.tickets.singleUse && cfg.tickets.replayPolicy === 'closed') this.readiness.register('ticket_store', () => this.replay.healthy());
     this.wss = createWsServer(cfg.limits.maxClientFrameBytes);
@@ -252,7 +260,10 @@ export class Gateway {
     this.freshness.stop();
     this.status.stop();
     this.status.tick(); // draining: true to every connection before the closes
-    const sourceStopped = this.source?.stop().catch((e) => this.log.warn('source stop failed', { error: (e as Error).message }));
+    const sourceStopped = Promise.all([
+      this.source?.stop().catch((e) => this.log.warn('source stop failed', { error: (e as Error).message })),
+      this.alertsSource?.stop().catch((e) => this.log.warn('alerts source stop failed', { error: (e as Error).message })),
+    ]);
     // Step 1: close the sessions now (1001 going away); step 8 replaces this with goaway + spread-out closes.
     for (const s of [...this.sessions.all()]) this.closeSession(s, CloseCode.GOING_AWAY, 'server shutting down');
     const closed = new Promise<void>((resolve) => this.server.close(() => resolve()));
@@ -518,6 +529,7 @@ export class Gateway {
           pipeline: { ...this.pipeline.snapshot(), probe_age_s: this.pipeline.probeAgeS(), data_age_s: this.pipeline.dataAgeS(), freshness_enabled: this.freshness.enabled },
           resume: { enabled: this.cfg.resume.enabled, detached_sessions: this.index.resumes.size, detached_bytes: this.index.resumes.bytes(), ttl_ms: this.cfg.resume.ttlMs },
           source: this.source?.stats() ?? null,
+          alerts: this.alertsSource?.stats() ?? { enabled: false, alerts: this.alertStore.size },
           handshake: this.handshake.stats(),
           memory: { rss: mem.rss, heap_used: mem.heapUsed, heap_total: mem.heapTotal, external: mem.external },
         });

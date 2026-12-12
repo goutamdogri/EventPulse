@@ -4,7 +4,7 @@ import type { OnApplicationShutdown } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { Registry } from '@prometheus-io/client';
 import { LimiterMetrics, ResilientLimiter, createLimiter } from '@eventpulse/ratelimit';
-import { RedisMetrics, SingleRedis, closeRedis, createRedis } from '@eventpulse/redis';
+import { SingleRedis, closeRedis, createRedis } from '@eventpulse/redis';
 import type { Redis } from '@eventpulse/redis';
 import { ApiKeyGuard, TenantId } from '../common/auth.guard.js';
 import { CONFIG } from '../config.js';
@@ -43,7 +43,7 @@ export class TicketIssuerHolder implements OnApplicationShutdown {
     if (!rt.keys) log.warn('REALTIME_TICKET_KEYS unset: POST /v1/realtime/ticket answers 503 realtime_not_configured');
     if (rt.keys && rt.limiter.enabled) {
       const registry: Registry = m.registry;
-      this.redis = createRedis(rt.limiter.redis, { profile: 'hot', name: 'ticket-limiter', metrics: new RedisMetrics(registry), log: { log: (s) => log.log(s), warn: (s) => log.warn(s) } });
+      this.redis = createRedis(rt.limiter.redis, { profile: 'hot', name: 'ticket-limiter', metrics: m.redis, log: { log: (s) => log.log(s), warn: (s) => log.warn(s) } });
       const metrics = new LimiterMetrics(registry);
       const inner = createLimiter('token', { backend: 'redis', redis: new SingleRedis(this.redis), metrics });
       this.issuer = new TicketIssuer(rt, new ResilientLimiter(inner, { ...rt.limiter.failure, name: 'ticket', metrics }));

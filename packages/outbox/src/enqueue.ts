@@ -22,7 +22,8 @@ export interface OutboxMessage {
   topic: string;
   /** Kafka key: one key = one partition = order kept for that aggregate. */
   key: string;
-  payload: Buffer;
+  /** null: a Kafka tombstone (Stage 9, alerts.changed: a deleted rule leaves the compacted topic). */
+  payload: Buffer | null;
   headers?: Record<string, string>;
 }
 

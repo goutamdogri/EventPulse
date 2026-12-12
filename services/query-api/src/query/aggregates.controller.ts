@@ -5,7 +5,7 @@ import { CONFIG } from '../config.js';
 import type { AppConfig } from '../config.js';
 import { QueryMetrics } from '../observability/metrics.js';
 import { QueryRepository } from './repository.js';
-import { iso, parseAggregatesQuery, parseTopTypesQuery } from './range.js';
+import { iso, parseAggregatesQuery, parseTopTypesQuery, parseTypesQuery } from './range.js';
 import type { QueryStats } from '@eventpulse/clickhouse';
 
 export function meta(route: string, m: QueryMetrics, stats: QueryStats, t0: number, extra: Record<string, unknown> = {}) {
@@ -47,5 +47,24 @@ export class AggregatesController {
     const p = parseTopTypesQuery(q, this.cfg.limits);
     const r = await this.repo.topTypes(tenant, p.source, p.from, p.to, p.limit);
     return { source: p.source, from: iso(p.from), to: iso(p.to), requested: { from: iso(p.requested.from), to: iso(p.requested.to) }, types: r.rows, meta: meta('top_types', this.m, r.stats, t0, { source: p.source }) };
+  }
+}
+
+/** Stage 9 (S9-F7): GET /v1/types?from=&to=[&window=1m][&limit=200]: the tenant's event types in the range, for pickers. */
+@Controller('v1/types')
+@UseGuards(ApiKeyGuard)
+export class TypesController {
+  constructor(
+    private readonly repo: QueryRepository,
+    private readonly m: QueryMetrics,
+    @Inject(CONFIG) private readonly cfg: AppConfig,
+  ) {}
+
+  @Get()
+  async types(@TenantId() tenant: string, @Query() q: Record<string, unknown>) {
+    const t0 = performance.now();
+    const p = parseTypesQuery(q, this.cfg.limits);
+    const r = await this.repo.types(tenant, p.window.name, p.from, p.to, p.limit);
+    return { window: p.window.name, from: iso(p.from), to: iso(p.to), requested: { from: iso(p.requested.from), to: iso(p.requested.to) }, types: r.rows, meta: meta('types', this.m, r.stats, t0, { source: 'processor', truncated: r.rows.length === p.limit }) };
   }
 }

@@ -19,12 +19,14 @@
 //   RULE_REDIS_MIRROR          mirror alert states to Redis alert:{tenant}:{rule_id} (default true); REDIS_*
 //   RULE_MIRROR_REFRESH_MS     copy every state from Postgres to the mirror again this often (60000; 0 = only at start)
 //   RULE_ACTIONS_TOPIC         S5-F8: FIRING / RESOLVED actions go there through the outbox (actions.pending)
+//   RULE_ALERTS_TOPIC          Stage 9: every committed transition goes there through the outbox (alerts.changed);
+//                              'off' writes none
 //   ACTION_RATE_LIMIT_ENABLED  per-tenant outbound action rate (tenant_limits.action_rate_per_min; default true)
 //   LIMITER_FAILURE_POLICY ... the action limiter's failure policy (ADR 0016), default OPEN here; LIMITER_TIMEOUT_MS ...
 //   SCHEMA_REGISTRY_URL, KAFKA_*, LOG_ENABLED, DEBUG_FAULTS / FAULTS (rule-engine:* crash points)
 import { envBool, envInt, envList, loadKafkaClientConfig } from '@eventpulse/kafka-config';
 import type { KafkaClientConfig } from '@eventpulse/kafka-config';
-import { GROUP_RULE_ENGINE, GROUP_RULE_ENGINE_CONFIG, TOPIC_ACTIONS_PENDING, TOPIC_AGGREGATES_OUT } from '@eventpulse/kafka-config';
+import { GROUP_RULE_ENGINE, GROUP_RULE_ENGINE_CONFIG, TOPIC_ACTIONS_PENDING, TOPIC_AGGREGATES_OUT, TOPIC_ALERTS_CHANGED } from '@eventpulse/kafka-config';
 import { resilientConfigFromEnv } from '@eventpulse/ratelimit';
 import type { ResilientConfig } from '@eventpulse/ratelimit';
 import { loadFaultConfig } from '@eventpulse/fault-injector';
@@ -60,6 +62,8 @@ export interface EngineConfig {
   redis: RedisConfig;
   registryUrl: string;
   actionsTopic: string;
+  /** null: RULE_ALERTS_TOPIC=off */
+  alertsTopic: string | null;
   actionRateLimit: boolean;
   actionLimiter: ResilientConfig;
   /** S6-F5: the action limiter's buckets on the limiter ring (REDIS_RINGS); rule state stays on ep-main. */
@@ -98,6 +102,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     redis: redisConfigFromEnv(env),
     registryUrl: env.SCHEMA_REGISTRY_URL || 'http://localhost:8081',
     actionsTopic: env.RULE_ACTIONS_TOPIC || TOPIC_ACTIONS_PENDING,
+    alertsTopic: env.RULE_ALERTS_TOPIC === 'off' ? null : env.RULE_ALERTS_TOPIC || TOPIC_ALERTS_CHANGED,
     actionRateLimit: envBool(env, 'ACTION_RATE_LIMIT_ENABLED', true),
     actionLimiter: resilientConfigFromEnv(env, 'open'),
     rings: ringsConfigFromEnv(env),

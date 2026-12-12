@@ -28,9 +28,13 @@ export interface TenantTransition extends Transition {
   endpoint_id: string;
   severity: string;
   rule_version: number;
+  /** The rule's name (Stage 9: alerts.changed carries it for the dashboard). */
+  rule_name: string;
   reason?: 'rule_disabled';
   /** rule_changed: the series of a FIRING rule changed (window, metric or event type). */
   changeReason?: 'rule_changed';
+  /** Stage 9: the rule was deleted; after its alerts.changed record a tombstone for the rule follows. */
+  ruleDeleted?: boolean;
 }
 
 /** The alerts row a tick wants written: `expected` = the row as last persisted (null = no row yet). */
@@ -68,7 +72,7 @@ interface RuleSlot {
 }
 
 /** The rule fields every transition of it carries. */
-const ruleRef = (r: LoadedRule) => ({ tenant_id: r.tenant_id, endpoint_id: r.def.action.endpoint_id, severity: r.def.severity, rule_version: r.version });
+const ruleRef = (r: LoadedRule) => ({ tenant_id: r.tenant_id, endpoint_id: r.def.action.endpoint_id, severity: r.def.severity, rule_version: r.version, rule_name: r.def.name });
 
 const toEvalRule = (r: LoadedRule): EvalRule => ({ rule_id: r.rule_id, metric: r.def.metric, condition: r.def.condition, for_windows: r.def.for_windows, clear_windows: r.def.clear_windows, cooldown_s: r.def.cooldown_s });
 

@@ -18,10 +18,10 @@ const TENANT_SQL = new RegExp(`\\b(FROM|INTO|UPDATE|JOIN)\\s+(${TENANT_TABLES.jo
 
 /** file -> how its tenant SQL reaches the tenant's shard */
 const REVIEWED: Record<string, string> = {
+  'packages/alert-reads/src/index.ts': "Stage 9: every read through the caller's TenantDb (TenantReader.read(tenantId, ...)): admin-api TENANT_DB, query-api the key cache's TenantDb",
   'packages/ssrf-guard/src/audit.ts': 'writeAudit(pool): callers pass the tenant shard pool (notifier store and admin endpoints: db.retryFenced)',
   'packages/tenant-auth/src/index.ts': 'API_KEY_SQL runs through apiKeyReads: api_key_index (directory) -> the tenant shard',
   'packages/tenant-config/src/snapshot.ts': 'SNAPSHOT_SQL through tenantScopedReads (the shard of $1) or on the caller\'s shard transaction',
-  'services/admin-api/src/alerts/alerts.service.ts': 'TENANT_DB read(tenantId, ...)',
   'services/admin-api/src/api-keys/api-keys.service.ts': 'TENANT_DB + TenantWriteService (shard tx) + KeyIndex (directory)',
   'services/admin-api/src/common/tenant-write.service.ts': 'the shard transaction: TENANT_DB poolFor(tenantId)',
   'services/admin-api/src/cross-tenant/cross-tenant.controller.ts': 'scatter over every shard (TenantDb.scatter), rows kept on their placement',

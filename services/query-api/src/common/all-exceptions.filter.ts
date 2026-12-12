@@ -10,7 +10,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
   catch(err: any, host: ArgumentsHost) {
     const res = host.switchToHttp().getResponse<Response>();
     if (err instanceof HttpException) return res.status(err.getStatus()).json(err.getResponse());
-    if (err instanceof BadRequest) return res.status(400).json({ statusCode: 400, error: 'Bad Request', message: err.message });
+    if (err instanceof BadRequest) return res.status(400).json({ statusCode: 400, error: 'Bad Request', message: err.message, ...err.extra });
     // S5-F5: the API key store (Postgres through the cache) failed and no cached answer exists. Before the
     // ClickHouse checks: a pg ECONNREFUSED is not the analytics store.
     if (err instanceof CacheOriginError || err instanceof CacheOverloadError) {

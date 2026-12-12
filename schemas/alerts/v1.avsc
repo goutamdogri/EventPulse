@@ -1,0 +1,23 @@
+{
+  "type": "record",
+  "name": "AlertChanged",
+  "namespace": "eventpulse.alerts",
+  "doc": "alerts.changed (S9-F7): one committed alert transition, written by the rule engine through the shard outbox in the transaction that inserted the alert_transitions row (a replayed transition writes nothing). Key: tenant_id|rule_id; the topic is compacted, so the newest record per rule is its current alert state. A deleted rule is a tombstone (null value) under its key, written by admin-api in the delete transaction and by the rule engine after the rule's last transition.",
+  "fields": [
+    { "name": "tenant_id", "type": "string" },
+    { "name": "rule_id", "type": "string" },
+    { "name": "rule_name", "type": "string" },
+    { "name": "rule_version", "type": "long" },
+    { "name": "alert_id", "type": "string", "doc": "rule_id:window_start of the episode's first breaching window" },
+    { "name": "seq", "type": "int", "doc": "transition number within the episode (PENDING 1, FIRING 2, RESOLVED 3)" },
+    { "name": "transition", "type": "string", "doc": "PENDING | PENDING_CANCELLED | FIRING | RESOLVED" },
+    { "name": "state", "type": "string", "doc": "the rule's alert state after it: PENDING | OK | FIRING | RESOLVED" },
+    { "name": "window_start", "type": { "type": "long", "logicalType": "timestamp-millis" } },
+    { "name": "window_end", "type": { "type": "long", "logicalType": "timestamp-millis" } },
+    { "name": "value", "type": ["null", "double"], "default": null },
+    { "name": "threshold", "type": ["null", "double"], "default": null },
+    { "name": "reason", "type": ["null", "string"], "default": null, "doc": "rule_disabled | rule_changed: not caused by a window" },
+    { "name": "severity", "type": "string", "doc": "warning | critical (the rule's)" },
+    { "name": "occurred_at", "type": { "type": "long", "logicalType": "timestamp-millis" }, "doc": "when the rule engine committed it" }
+  ]
+}

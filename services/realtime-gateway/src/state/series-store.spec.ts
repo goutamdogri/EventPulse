@@ -1,5 +1,6 @@
 import type { AggregateIn, CellChange } from './series-store.js';
 import { SeriesStore, cellKey, project } from './series-store.js';
+import { TOTAL_TYPE } from '@eventpulse/realtime-protocol';
 
 const M = 60_000;
 const T0 = 1_800_000_000_000 - (1_800_000_000_000 % M);
@@ -30,8 +31,9 @@ const rec = (o: Partial<AggregateIn> = {}): AggregateIn => ({
 function setup(maxTypes = 200) {
   const s = new SeriesStore(SPECS, maxTypes, () => 42);
   const changes: CellChange[] = [];
-  s.onChange((c) => changes.push(c));
-  return { s, changes };
+  const totals: CellChange[] = [];
+  s.onChange((c) => (c.type === TOTAL_TYPE ? totals : changes).push(c));
+  return { s, changes, totals };
 }
 
 describe('SeriesStore apply rule', () => {
@@ -169,5 +171,61 @@ describe('project()', () => {
     const k = cellKey('a|b', T0);
     expect(k).toBe(`a|b|${T0}`);
     expect(Number(k.slice(k.lastIndexOf('|') + 1))).toBe(T0);
+  });
+});
+
+describe('SeriesStore __total__ (step 7)', () => {
+  it('one total cell per window = the sum over the types; reported after each type change', () => {
+    const { s, totals } = setup();
+    s.apply(rec({ type: 'a', cnt: 2, value_cnt: 2, sum_value: 10, min_value: 1, max_value: 9, version: 4, emitted_at: T0 + 1 }));
+    s.apply(rec({ type: 'b', cnt: 3, value_cnt: 1, sum_value: 5, min_value: -2, max_value: 5, version: 6, emitted_at: T0 + 9, is_final: true }));
+    const t = s.cellsOf('acme', '1m', TOTAL_TYPE);
+    expect(t).toHaveLength(1);
+    expect(t[0]).toMatchObject({ type: TOTAL_TYPE, start: T0, merged: { cnt: 5, value_cnt: 3, sum: 15, min: -2, max: 9 }, version: 10, final: false, dataTs: T0 + 9 });
+    expect(totals).toHaveLength(2); // one per type change (the cell is updated in place)
+    expect(s.typesOf('acme', '1m')).toEqual(['a', 'b']); // not a type
+    expect(s.cells).toBe(2); // type cells only
+    s.apply(rec({ type: 'a', cnt: 2, value_cnt: 2, sum_value: 10, min_value: 1, max_value: 9, version: 5, is_final: true }));
+    expect(s.cell('acme', '1m', TOTAL_TYPE, T0)!.final).toBe(true);
+  });
+
+  it('keeps RETAIN windows and reports its own evictions; a stale record changes nothing', () => {
+    const { s, totals } = setup();
+    for (let i = 0; i < 5; i++) s.apply(rec({ type: i % 2 ? 'a' : 'b', window_start: T0 + i * M, window_end: T0 + (i + 1) * M }));
+    expect(s.cellsOf('acme', '1m', TOTAL_TYPE).map((c) => (c.start - T0) / M)).toEqual([2, 3, 4]);
+    expect(totals.flatMap((c) => c.removed)).toEqual([T0, T0 + M]);
+    const n = totals.length;
+    expect(s.apply(rec({ type: 'b', window_start: T0 + 4 * M, window_end: T0 + 5 * M }))).toBe('stale');
+    expect(totals).toHaveLength(n);
+  });
+
+  it('records of a real type named __total__ or __other__ are dropped (reserved)', () => {
+    const { s, changes } = setup();
+    expect(s.apply(rec({ type: '__total__' }))).toBe('reserved_type');
+    expect(s.apply(rec({ type: '__other__' }))).toBe('reserved_type');
+    expect(changes).toHaveLength(0);
+  });
+
+  it('property: total = sum of the types for count / value_count / sum, min of mins, max of maxes, whatever the order', () => {
+    let seed = 11;
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
+    for (let round = 0; round < 100; round++) {
+      const { s } = setup();
+      const recs: AggregateIn[] = [];
+      for (let i = 0; i < 40; i++) {
+        const v = Math.round(rnd() * 100) - 50;
+        recs.push(rec({ type: `t${Math.floor(rnd() * 6)}`, src_partition: Math.floor(rnd() * 3), window_start: T0 + Math.floor(rnd() * 3) * M, window_end: T0 + M, cnt: 1 + Math.floor(rnd() * 9), value_cnt: 1, sum_value: v, min_value: v, max_value: v + 1, version: 1 + Math.floor(rnd() * 20) }));
+      }
+      for (const r of recs.sort(() => rnd() - 0.5)) s.apply(r);
+      for (const t of s.cellsOf('acme', '1m', TOTAL_TYPE)) {
+        const cells = s.typesOf('acme', '1m').map((ty) => s.cell('acme', '1m', ty, t.start)).filter((c) => c !== undefined);
+        expect(t.merged.cnt).toBe(cells.reduce((a, c) => a + c.merged.cnt, 0));
+        expect(t.merged.value_cnt).toBe(cells.reduce((a, c) => a + c.merged.value_cnt, 0));
+        expect(t.merged.sum).toBe(cells.reduce((a, c) => a + c.merged.sum, 0));
+        expect(t.merged.min).toBe(Math.min(...cells.map((c) => c.merged.min!)));
+        expect(t.merged.max).toBe(Math.max(...cells.map((c) => c.merged.max!)));
+        expect(t.version).toBe(cells.reduce((a, c) => a + c.version, 0));
+      }
+    }
   });
 });

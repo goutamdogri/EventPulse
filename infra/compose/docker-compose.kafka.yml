@@ -160,6 +160,10 @@ services:
         done
         $$T --bootstrap-server "$$BOOTSTRAP" --create --if-not-exists --topic actions.dlq \
           --partitions 3 --replication-factor 3 --config min.insync.replicas=2
+        # Stage 9 (S9-F7): committed alert transitions (rule engine, shard outbox) for the realtime gateway; key
+        # tenant|rule_id. Compacted: the newest record per rule is its current state; a deleted rule is a tombstone.
+        $$T --bootstrap-server "$$BOOTSTRAP" --create --if-not-exists --topic alerts.changed \
+          --partitions 6 --replication-factor 3 --config min.insync.replicas=2 --config cleanup.policy=compact
         $$T --bootstrap-server "$$BOOTSTRAP" --describe --topic events.raw
         $$T --bootstrap-server "$$BOOTSTRAP" --describe --topic events.dlq
 

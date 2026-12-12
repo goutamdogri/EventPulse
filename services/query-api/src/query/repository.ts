@@ -131,6 +131,13 @@ export class QueryRepository implements OnModuleDestroy {
     return { rows: r.rows.map((x) => ({ type: x.type, cnt: Number(x.cnt) })), stats: r.stats };
   }
 
+  /** Stage 9 (S9-F7): the tenant's types in [from, to) with counts (clickhouse/queries/path_b/types.sql). */
+  async types(tenant: string, window: string, from: number, to: number, limit: number): Promise<Result<{ type: string; cnt: number; last_window_start: string }>> {
+    const table = window === '1h' ? 'agg_1h' : 'agg_1m';
+    const r = await this.run<{ type: string; cnt: string | number; last_window_start: string }>(tenant, 'path_b/types.sql', { table, from: chTime(from), to: chTime(to), limit });
+    return { rows: r.rows.map((x) => ({ type: x.type, cnt: Number(x.cnt), last_window_start: isoFromCh(x.last_window_start) })), stats: r.stats };
+  }
+
   async event(tenant: string, eventId: string): Promise<Result<RawEvent>> {
     const r = await this.run<any>(tenant, 'raw/event_by_id.sql', { event_id: eventId });
     return { rows: r.rows.map(toEvent), stats: r.stats };

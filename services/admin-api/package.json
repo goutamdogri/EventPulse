@@ -6,16 +6,17 @@
   "license": "UNLICENSED",
   "type": "module",
   "scripts": {
-    "build": "pnpm --filter @eventpulse/pg --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/outbox --filter @eventpulse/rules --filter @eventpulse/tenant-config --filter @eventpulse/webhook-signing --filter @eventpulse/ssrf-guard --filter @eventpulse/redis --filter @eventpulse/ratelimit --filter @eventpulse/hashring --filter @eventpulse/shard-router build && nest build",
+    "build": "pnpm --filter @eventpulse/alert-reads --filter @eventpulse/pg --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/outbox --filter @eventpulse/rules --filter @eventpulse/tenant-config --filter @eventpulse/webhook-signing --filter @eventpulse/ssrf-guard --filter @eventpulse/redis --filter @eventpulse/ratelimit --filter @eventpulse/hashring --filter @eventpulse/shard-router build && nest build",
     "start": "nest start",
     "start:prod": "node --env-file=.env dist/main.js",
     "seed": "node --env-file-if-exists=.env dist/seed.js",
-    "pretest": "pnpm --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/outbox --filter @eventpulse/rules --filter @eventpulse/tenant-config --filter @eventpulse/webhook-signing --filter @eventpulse/ssrf-guard --filter @eventpulse/redis --filter @eventpulse/ratelimit build",
+    "pretest": "pnpm --filter @eventpulse/alert-reads --filter @eventpulse/kafka-config --filter @eventpulse/fault-injector --filter @eventpulse/schema --filter @eventpulse/retry --filter @eventpulse/outbox --filter @eventpulse/rules --filter @eventpulse/tenant-config --filter @eventpulse/webhook-signing --filter @eventpulse/ssrf-guard --filter @eventpulse/redis --filter @eventpulse/ratelimit build",
     "test": "vitest run",
     "test:integration": "vitest run --config ./vitest.config.integration.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "@eventpulse/alert-reads": "workspace:*",
     "@eventpulse/fault-injector": "workspace:*",
     "@eventpulse/hashring": "workspace:*",
     "@eventpulse/kafka-config": "workspace:*",

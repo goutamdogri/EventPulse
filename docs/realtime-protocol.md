@@ -113,8 +113,7 @@ Caps 2 and 8 count connections being admitted too, so concurrent handshakes cann
 JSON text frames, types in [`frames.ts`](../packages/realtime-protocol/src/frames.ts). Client frames are validated
 strictly by `parseClientFrame`: an unknown type or field, or a wrong value type, is `error bad_request`.
 
-*Still to come: step 7 the `alerts` channel and `top`; step 8
-`goaway`; step 10 the `usage` channel.*
+*Still to come: step 8 `goaway`; step 10 the `usage` channel.*
 
 ### 4.1 Server -> client
 
@@ -208,10 +207,11 @@ server ends the stream (EventSource has no close code).
 | Field | Rule |
 | --- | --- |
 | `id` | 1-32 of `A-Z a-z 0-9 _ -`, unique in the connection (a duplicate is `bad_request`) |
-| `channel` | `aggregates` (default); `alerts` (step 7), `usage` (step 10) |
+| `channel` | `aggregates` (default); `alerts` (§4.5); `usage` (step 10) |
 | `metric` | `count`, `value_count`, `sum`, `avg`, `min`, `max` |
 | `window` | one of the gateway's window specs (`GW_WINDOWS`: `1m`, `5m_s1m`, `1h`) |
-| `types` | 1-50 distinct event types, each 1-100 characters (`"*"` in step 7) |
+| `types` | 1-50 distinct event types, each 1-100 characters; `__total__` for the tenant's total (§4.6); `["*"]` (alone, with `top`) for every type (§4.6). `__other__` is reserved (server only) |
+| `top` | optional, an integer 1-20, only with `types: ["*"]` (and `["*"]` only with `top`): the subscription carries the `top` busiest types and `__other__` (§4.6) |
 | `max_hz` | optional, > 0: the most update frames per second this subscription wants. Clamped to `[0.2, hello.max_hz]`; the result is `rate_hz` in the snapshot (§7) |
 | `resume` | optional, after a reconnect: `{ "session": hello.session, "boot": hello.boot, "seq": <last seq applied> }` of the **previous** connection (§6) |
 
@@ -245,6 +245,68 @@ one-way, so the subscriptions are fixed per connection (changing them = a new co
 `subscribe` frames, at most `max_subs` of them. Every server frame is one event: `event: <frame type>`, `data: <the
 same JSON as on WebSocket>`, `id: <boot>.<session>.<seq of each subscription, in subs order>` (§6.4). Headers: `text/event-stream`, `Cache-Control: no-cache, no-transform`,
 `X-Accel-Buffering: no`; first line `retry: 3000`; a comment `: hb <time>` every heartbeat.
+
+### 4.5 The `alerts` channel (Stage 9 step 7, S9-F7)
+
+`{ "type": "subscribe", "id": "al", "channel": "alerts" }`: the tenant's alert states, live, for the Overview's alert
+strip and the Alerts view. `metric`, `window`, `types` and `top` are refused on this channel (`bad_request`); `max_hz`
+and `resume` work as for aggregates, and so do seq, resync, backpressure and status (§6-§9).
+
+Source: the rule engine writes one `alerts.changed` record per alert transition in the transaction that commits the
+transition (the shard outbox, [rule-engine.md](rule-engine.md#alerts-changed-stage-9)). The topic is compacted on
+`tenant|rule_id`, so it holds the latest transition of every rule; a deleted rule leaves a tombstone. The gateway
+reads it from the beginning at start (readiness `alerts_warmup`) and keeps the latest alert per rule.
+
+**Snapshot**: the PENDING and FIRING alerts, and the RESOLVED ones whose transition is newer than `recent_ms`
+(`GW_ALERT_RECENT_MS`, 1 h), newest first. A rule that never left OK, or whose pending alert was cancelled, is not
+listed.
+
+```json
+{ "type": "snapshot", "sub": "al", "seq": 1, "ts": 1765461080000, "channel": "alerts", "rate_hz": 4, "recent_ms": 3600000,
+  "data": [ { "key": "r_8f2c", "rule_id": "r_8f2c", "rule_name": "orders failing", "alert_id": "r_8f2c:1765447200000",
+    "seq": 2, "transition": "FIRING", "state": "FIRING", "window_start": 1765447260000, "window_end": 1765447320000,
+    "value": 131, "threshold": 100, "reason": null, "severity": "critical", "occurred_at": 1765447325120 } ] }
+```
+
+**Update**: the alerts that changed since the previous frame, the latest per rule (conflated like cells, keyed by
+`rule_id`), and `remove`: the rule ids of deleted rules.
+
+| Alert field | Meaning |
+| --- | --- |
+| `key` | the rule id (one alert per rule at a time) |
+| `alert_id` | the episode: `<rule_id>:<window_start of its PENDING>`; a new PENDING starts a new episode |
+| `seq` | transition number within the episode (PENDING 1, FIRING 2, RESOLVED 3; PENDING_CANCELLED 2) |
+| `transition` | `PENDING`, `PENDING_CANCELLED`, `FIRING`, `RESOLVED` |
+| `state` | the state after it: `PENDING`, `FIRING`, `RESOLVED`, or `OK` (a cancelled pending alert: drop it from an active list) |
+| `window_start`, `window_end` | the window that caused the transition |
+| `value`, `threshold` | the window's value and the threshold crossed; `null` for an absence rule or a transition without a window |
+| `reason` | `null` for a transition caused by a window; `rule_disabled` / `rule_changed` when the rule was disabled or edited |
+| `occurred_at` | when the rule engine committed it, epoch ms |
+
+Ordering: a record older than the one held (same episode with a lower or equal `seq`, or an episode that started
+earlier) is ignored, so a replayed or reordered record never moves an alert back. The channel is a view, not the
+history: `GET /v1/alerts/history` is the record of every transition.
+
+### 4.6 `__total__`, `top` and `__other__` (Stage 9 step 7)
+
+- **`__total__`**: a pseudo type, the merge of every type of the tenant in the window (the gateway sums the cells of
+  all its tracked types; additive metrics are exact, `min` / `max` are the extremes, `avg` = sum / value_count).
+  Subscribe to it like any type: `types: ["__total__"]`, alone or with others.
+- **`top`**: `types: ["*"], "top": N` carries the N busiest types. The ranking is by the metric's value in the newest
+  **final** `__total__` window (the newest window when none is final yet), descending; a type without a cell in it
+  counts 0 for additive metrics and ranks last otherwise; ties by name. The snapshot carries `"top": [...]` (the
+  types, in rank order) and their cells. The membership is recomputed on every flush: an update whose membership
+  changed carries `"top_changed": true` and the new `"top"`, the cells of the types that entered, and the keys of the
+  types that left in `remove`.
+- **`__other__`**: with `top` and an additive metric (`count`, `value_count`, `sum`), every window also has an
+  `__other__` cell: the sum of the types outside the top. Not sent for `min`, `max`, `avg` (it would not be a
+  meaningful sum). A client must not subscribe to `__other__` itself.
+
+```json
+{ "type": "update", "sub": "t5", "seq": 9, "top_changed": true, "top": ["order.created", "order.paid", "cart.add"],
+  "data": [ { "key": "cart.add|1765447260000", "t": "cart.add", "ws": 1765447260000, "v": 77, "f": true }, ... ],
+  "remove": ["page.view|1765447260000"] }
+```
 
 ## 5. Close codes and error codes
 

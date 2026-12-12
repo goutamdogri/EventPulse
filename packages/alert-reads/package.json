@@ -1,0 +1,25 @@
+{
+  "name": "@eventpulse/alert-reads",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 9 (S9-F7): tenant-scoped reads of alert state, alert history and rules, shared by admin-api (/v1/admin/tenants/:id/alerts) and query-api (/v1/alerts, /v1/rules). Current state from the rule engine's Redis mirror alert:{tenant}:{rule_id}, Postgres (the tenant's shard) when it misses.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { queriesDir } from '@eventpulse/agg-queries';
 
-const FILES = ['path_b/windows.sql', 'path_b/top_types.sql', 'path_b/watermark.sql', 'path_a/tumbling.sql', 'path_a/sliding.sql', 'path_a/top_types.sql', 'raw/event_by_id.sql', 'raw/events_page.sql'];
+const FILES = ['path_b/windows.sql', 'path_b/top_types.sql', 'path_b/watermark.sql', 'path_b/types.sql', 'path_a/tumbling.sql', 'path_a/sliding.sql', 'path_a/top_types.sql', 'raw/event_by_id.sql', 'raw/events_page.sql'];
 const strip = (s: string) => s.replace(/--.*$/gm, '');
 
 describe('query-api SQL', () => {

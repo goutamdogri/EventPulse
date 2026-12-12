@@ -12,6 +12,40 @@ import type { LoadedRule, StateWrite, TenantTransition } from './evaluator.js';
 export interface ActionOutbox {
   topic: string;
   encode(a: ActionRecord): Buffer;
+  /** Stage 9 (S9-F7): every NEW transition as an alerts.changed outbox row (key tenant|rule_id). */
+  alerts?: { topic: string; encode(a: AlertChangedRecord): Buffer };
+}
+
+/** alerts.changed-value (schemas/alerts/v1.avsc). */
+export interface AlertChangedRecord {
+  tenant_id: string;
+  rule_id: string;
+  rule_name: string;
+  rule_version: number;
+  alert_id: string;
+  seq: number;
+  transition: string;
+  state: string;
+  window_start: number;
+  window_end: number;
+  value: number | null;
+  threshold: number | null;
+  reason: string | null;
+  severity: string;
+  occurred_at: number;
+}
+
+/** The alert state a transition leaves the rule in. */
+export const STATE_AFTER: Record<string, string> = { PENDING: 'PENDING', PENDING_CANCELLED: 'OK', FIRING: 'FIRING', RESOLVED: 'RESOLVED' };
+
+export const alertKey = (tenantId: string, ruleId: string) => `${tenantId}|${ruleId}`;
+
+export function alertChanged(t: TenantTransition, now: number): AlertChangedRecord {
+  return {
+    tenant_id: t.tenant_id, rule_id: t.rule_id, rule_name: t.rule_name ?? '', rule_version: t.rule_version, alert_id: t.alert_id, seq: t.seq, transition: t.transition,
+    state: STATE_AFTER[t.transition] ?? t.transition, window_start: t.window_start, window_end: t.window_end, value: t.value, threshold: t.threshold,
+    reason: t.changeReason ?? t.reason ?? null, severity: t.severity, occurred_at: now,
+  };
 }
 
 export interface PersistResult {
@@ -100,6 +134,8 @@ export class RuleStore {
    *   INSERT alert_transitions ... ON CONFLICT DO NOTHING        -> only a new transition makes an action
    *   INSERT actions ... ON CONFLICT (idempotency_key) DO NOTHING -> one logical action per transition
    *   if inserted and pending: enqueue(tx, actions.pending, key = endpoint_id)
+   *   Stage 9: every inserted transition -> enqueue(tx, alerts.changed, key = tenant|rule_id), in order; a deleted
+   *            rule's (ruleDeleted) last one is followed by a tombstone (null payload) under the same key
    *   offsets (S6-F5 step 5c): rule_engine_offsets of this database, IN this transaction
    *   beforeCommit()                                             -> crash point rule-engine:after-tx-before-commit
    */
@@ -117,6 +153,22 @@ export class RuleStore {
           [t.rule_id, t.alert_id, t.seq, t.transition, t.tenant_id, new Date(t.window_start), new Date(t.window_end), t.value, t.threshold, t.changeReason ?? t.reason ?? null],
         );
         if ((r.rowCount ?? 0) > 0) inserted.push(t);
+      }
+      // Stage 9 (S9-F7): only rows really inserted: a replayed transition writes nothing, so the topic has exactly one
+      // record per committed transition (and none without its row: same transaction).
+      const al = out?.alerts;
+      if (al && inserted.length > 0) {
+        const now = Date.now();
+        const deleted = new Set<string>();
+        for (const t of inserted) {
+          const key = alertKey(t.tenant_id, t.rule_id);
+          await enqueue(c, { aggregateId: t.tenant_id, topic: al.topic, key, payload: al.encode(alertChanged(t, now)), headers: { kind: 'alert_changed', transition: t.transition, rule_id: t.rule_id, alert_id: t.alert_id, seq: String(t.seq) } });
+          if (t.ruleDeleted) deleted.add(key);
+        }
+        for (const key of deleted) {
+          const [tenant, rule] = [key.slice(0, key.lastIndexOf('|')), key.slice(key.lastIndexOf('|') + 1)];
+          await enqueue(c, { aggregateId: tenant, topic: al.topic, key, payload: null, headers: { kind: 'alert_tombstone', rule_id: rule } });
+        }
       }
       for (const w of writes) {
         const s = w.state;

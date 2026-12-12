@@ -5,7 +5,8 @@ import { FreshnessController } from './freshness/freshness.controller.js';
 import { FreshnessProber } from './freshness/prober.js';
 import { QueryMetrics } from './observability/metrics.js';
 import { ObservabilityController } from './observability/observability.controller.js';
-import { AggregatesController } from './query/aggregates.controller.js';
+import { AggregatesController, TypesController } from './query/aggregates.controller.js';
+import { AlertReads, AlertsController } from './alerts/alerts.controller.js';
 import { EventsController } from './query/events.controller.js';
 import { QueryRepository } from './query/repository.js';
 import { TenantCacheController, tenantCacheProviders } from './tenant-cache/tenant-cache.js';
@@ -13,7 +14,7 @@ import { RealtimeController, realtimeProviders } from './realtime/realtime.contr
 
 @Module({
   imports: [ConfigModule],
-  controllers: [AggregatesController, EventsController, FreshnessController, ObservabilityController, TenantCacheController, RealtimeController],
-  providers: [ApiKeyGuard, QueryMetrics, QueryRepository, FreshnessProber, ...tenantCacheProviders, ...realtimeProviders],
+  controllers: [AggregatesController, TypesController, AlertsController, EventsController, FreshnessController, ObservabilityController, TenantCacheController, RealtimeController],
+  providers: [ApiKeyGuard, QueryMetrics, QueryRepository, FreshnessProber, AlertReads, ...tenantCacheProviders, ...realtimeProviders],
 })
 export class AppModule {}

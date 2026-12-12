@@ -12,8 +12,15 @@
 // Retention per (tenant, spec, type): the newest window and RETAIN - 1 slides before it. A record older than that is
 // dropped (it never resurrects an evicted window); a newer window evicts what falls out, and the eviction is reported
 // so subscribers can drop the same keys. Cardinality: at most maxTypesPerTenant types per (tenant, spec).
+//
+// Step 7: `__total__` per (tenant, spec): one cell per window = the sum over every type's cell of that window,
+// recomputed at merge time (after the type's change, reported as a change of type `__total__`). Its version is the sum
+// of the type cells' versions (monotonic: type cells only grow, and none of a retained total window is evicted before
+// it, since the total ring's newest window is the newest of all types). Not counted against the type cap. Records of a
+// real type named `__total__` or `__other__` are dropped (reserved_type): the names belong to the synthetic series.
 
 import { combine } from '@eventpulse/rules';
+import { OTHER_TYPE, TOTAL_TYPE } from '@eventpulse/realtime-protocol';
 
 /** The aggregates.out-value record as decoded (schemas/aggregates, the fields the gateway uses). */
 export interface AggregateIn {
@@ -86,7 +93,7 @@ export interface CellChange {
   removed: number[];
 }
 
-export type ApplyOutcome = 'applied' | 'stale' | 'beyond_retention' | 'type_cap' | 'unknown_window';
+export type ApplyOutcome = 'applied' | 'stale' | 'beyond_retention' | 'type_cap' | 'unknown_window' | 'reserved_type';
 
 export const METRICS_PROJECTED = ['count', 'value_count', 'sum', 'avg', 'min', 'max'] as const;
 export type ProjectedMetric = (typeof METRICS_PROJECTED)[number];
@@ -119,6 +126,8 @@ interface Ring {
 
 interface TenantSpec {
   types: Map<string, Ring>;
+  /** Step 7: `__total__` (sum over the types, per window). */
+  total: Ring;
   /** A type was refused by the cap. */
   truncated: boolean;
 }
@@ -131,6 +140,8 @@ export class SeriesStore {
   private readonly data = new Map<string, TenantSpec>();
   private readonly specs: Map<string, SpecConfig>;
   private cellCount = 0;
+  /** `__total__` cells (not in `cells`, which counts the cells of real types). */
+  private totalCount = 0;
   private partialCount = 0;
   private readonly tenants = new Set<string>();
   readonly listeners: ((c: CellChange) => void)[] = [];
@@ -156,7 +167,7 @@ export class SeriesStore {
   }
 
   approxBytes(): number {
-    return this.cellCount * CELL_BYTES + this.partialCount * PARTIAL_BYTES;
+    return (this.cellCount + this.totalCount) * CELL_BYTES + this.partialCount * PARTIAL_BYTES;
   }
 
   spec(name: string): SpecConfig | undefined {
@@ -166,6 +177,7 @@ export class SeriesStore {
   apply(r: AggregateIn): ApplyOutcome {
     const spec = this.specs.get(r.window);
     if (!spec) return 'unknown_window';
+    if (r.type === TOTAL_TYPE || r.type === OTHER_TYPE) return 'reserved_type';
     const tsKey = `${r.tenant_id}\u0000${r.window}`;
     let ts = this.data.get(tsKey);
     let ring = ts?.types.get(r.type);
@@ -176,7 +188,7 @@ export class SeriesStore {
       }
       ring = { cells: new Map(), newest: r.window_start };
       if (!ts) {
-        ts = { types: new Map(), truncated: false };
+        ts = { types: new Map(), total: { cells: new Map(), newest: r.window_start }, truncated: false };
         this.data.set(tsKey, ts);
         this.tenants.add(r.tenant_id);
       }
@@ -224,12 +236,68 @@ export class SeriesStore {
     }
     const change: CellChange = { tenant: r.tenant_id, spec: r.window, type: r.type, cell, removed };
     for (const l of this.listeners) l(change);
+    const total = this.updateTotal(ts!, spec, r.window_start, cell.end);
+    if (total) {
+      const tc: CellChange = { tenant: r.tenant_id, spec: r.window, type: TOTAL_TYPE, cell: total.cell, removed: total.removed };
+      for (const l of this.listeners) l(tc);
+    }
     return 'applied';
+  }
+
+  /** Recomputes `__total__` of one window from the type cells; null when the window is beyond the total's retention. */
+  private updateTotal(ts: TenantSpec, spec: SpecConfig, start: number, end: number): { cell: Cell; removed: number[] } | null {
+    const ring = ts.total;
+    const floor = (newest: number) => newest - (spec.retain - 1) * spec.slideMs;
+    if (start < floor(ring.newest)) return null;
+    let cell = ring.cells.get(start);
+    if (!cell) {
+      cell = { type: TOTAL_TYPE, start, end, partials: new Map(), merged: { cnt: 0, value_cnt: 0, sum: 0, min: null, max: null }, final: false, version: 0, dataTs: 0, updatedAt: 0 };
+      ring.cells.set(start, cell);
+      this.totalCount++;
+    }
+    const m: Merged = { cnt: 0, value_cnt: 0, sum: 0, min: null, max: null };
+    let version = 0;
+    let final = true;
+    let dataTs = 0;
+    let n = 0;
+    for (const tr of ts.types.values()) {
+      const c = tr.cells.get(start);
+      if (!c) continue;
+      n++;
+      m.cnt += c.merged.cnt;
+      m.value_cnt += c.merged.value_cnt;
+      m.sum += c.merged.sum;
+      if (c.merged.min !== null && (m.min === null || c.merged.min < m.min)) m.min = c.merged.min;
+      if (c.merged.max !== null && (m.max === null || c.merged.max > m.max)) m.max = c.merged.max;
+      version += c.version;
+      if (!c.final) final = false;
+      if (c.dataTs > dataTs) dataTs = c.dataTs;
+    }
+    cell.merged = m;
+    cell.version = version;
+    cell.final = n > 0 && final;
+    cell.dataTs = dataTs;
+    cell.updatedAt = this.now();
+    const removed: number[] = [];
+    if (start > ring.newest) {
+      ring.newest = start;
+      const f = floor(start);
+      for (const st of ring.cells.keys()) {
+        if (st < f) {
+          ring.cells.delete(st);
+          this.totalCount--;
+          removed.push(st);
+        }
+      }
+      removed.sort((a, b) => a - b);
+    }
+    return { cell, removed };
   }
 
   /** Retained cells of (tenant, spec, type), oldest first. */
   cellsOf(tenant: string, spec: string, type: string): Cell[] {
-    const ring = this.data.get(`${tenant}\u0000${spec}`)?.types.get(type);
+    const ts = this.data.get(`${tenant}\u0000${spec}`);
+    const ring = type === TOTAL_TYPE ? ts?.total : ts?.types.get(type);
     if (!ring) return [];
     return [...ring.cells.values()].sort((a, b) => a.start - b.start);
   }
@@ -239,6 +307,13 @@ export class SeriesStore {
     return this.data.get(`${tenant}\u0000${spec}`)?.truncated ?? false;
   }
 
+  /** The cell of one window of one type (or `__total__`), if retained. */
+  cell(tenant: string, spec: string, type: string, start: number): Cell | undefined {
+    const ts = this.data.get(`${tenant}\u0000${spec}`);
+    return (type === TOTAL_TYPE ? ts?.total : ts?.types.get(type))?.cells.get(start);
+  }
+
+  /** Real types of (tenant, spec), without `__total__`. */
   typesOf(tenant: string, spec: string): string[] {
     return [...(this.data.get(`${tenant}\u0000${spec}`)?.types.keys() ?? [])];
   }

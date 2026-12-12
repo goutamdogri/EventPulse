@@ -74,9 +74,15 @@
 //                            its window size, 25 h with the defaults). Readiness waits for it
 //   GW_MAX_TYPES_PER_TENANT  event types kept per (tenant, spec) (200); more are dropped, snapshots say truncated
 //   GW_SOURCE_BATCH          records per consume call (500)
+//
+// Step 7 (S9-F7: alerts channel, top-N):
+//   GW_ALERTS                on (default) | off: read alerts.changed (from the beginning, every partition) for the
+//                            `alerts` channel; off = alerts snapshots are empty and readiness does not wait for it
+//   GW_ALERTS_TOPIC          alerts.changed
+//   GW_ALERT_RECENT_MS       how long a RESOLVED alert stays in `alerts` snapshots (3600000 = 1 h)
 
 import { hostname } from 'node:os';
-import { envBool, envEnum, envInt, envList, envNum, loadKafkaClientConfig } from '@eventpulse/kafka-config';
+import { TOPIC_ALERTS_CHANGED, envBool, envEnum, envInt, envList, envNum, loadKafkaClientConfig } from '@eventpulse/kafka-config';
 import type { Env, KafkaClientConfig } from '@eventpulse/kafka-config';
 import { DEFAULT_HEARTBEAT_MS, DEFAULT_RATE_HZ, MAX_CLIENT_FRAME_BYTES } from '@eventpulse/realtime-protocol';
 import { parseKeyRing } from '@eventpulse/realtime-ticket';
@@ -116,6 +122,7 @@ export interface GatewayConfig {
   /** The specs of `windows`, with retention. */
   windowSpecs: WindowConfig[];
   source: { topic: string; horizonMs: number; batch: number; maxTypesPerTenant: number };
+  alerts: { enabled: boolean; topic: string; recentMs: number };
   rateHz: number;
   tickMs: number;
   resume: { enabled: boolean; ttlMs: number; frames: number; ringBytes: number; maxBytes: number };
@@ -221,6 +228,11 @@ export function loadConfig(env: Env = process.env): GatewayConfig {
       horizonMs: envInt(env, 'GW_WARMUP_HORIZON_MS', defaultHorizon, 0),
       batch: envInt(env, 'GW_SOURCE_BATCH', 500, 1),
       maxTypesPerTenant: envInt(env, 'GW_MAX_TYPES_PER_TENANT', 200, 1),
+    },
+    alerts: {
+      enabled: envEnum(env, 'GW_ALERTS', ['on', 'off'] as const, 'on') === 'on',
+      topic: env.GW_ALERTS_TOPIC || TOPIC_ALERTS_CHANGED,
+      recentMs: envInt(env, 'GW_ALERT_RECENT_MS', 3_600_000, 0),
     },
     rateHz,
     tickMs,

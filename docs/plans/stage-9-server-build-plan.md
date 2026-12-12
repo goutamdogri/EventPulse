@@ -809,13 +809,22 @@ Overview: `aggregates` subscription with `types:"*", top:8` on `1m` + `__total__
 
 ### 7.7 Implementation notes
 
-*(fill in while building)*
+- **Record shape:** `transition` is the evaluator's (`PENDING | PENDING_CANCELLED | FIRING | RESOLVED`), `state` the state after it (PENDING_CANCELLED leaves `OK`); `rule_version` added. `reason` is the change reason (`rule_disabled`, `rule_changed`), `null` for a window.
+- **Tombstones from two places:** admin-api's delete transaction writes one, and the rule engine writes one more after the deleted rule's final `rule_disabled` RESOLVED (it sees the delete later, through config.changed), so the RESOLVED never outlives the delete in the compacted topic. The shard outbox's `payload` became nullable (shard migration `0008_outbox_tombstones`); the relay publishes NULL as a tombstone.
+- **Crash matrix:** the `rule-engine` scenario's lane writes its alerts.changed rows to a lane topic (`<actions topic>.alerts`, `RULE_ALERTS_TOPIC`, not relayed) and asserts after each restart that the outbox rows equal the `alert_transitions` rows (key `rule_id|alert_id|seq|transition`).
+- **`__total__`** is kept per tenant and window spec in `SeriesStore` (`updateTotal` after each type cell change, emitted as a cell change of type `__total__`), not counted against `GW_MAX_TYPES_PER_TENANT`. A record whose type is `__total__` / `__other__` is dropped (`reserved_type`).
+- **Top-N ranking:** by the newest **final** `__total__` window (the newest window when none is final yet), so a half-filled current minute does not reshuffle the list every flush; ties by name; a missing cell is 0 for additive metrics, last otherwise. `__other__` for `count`, `value_count`, `sum` only. The membership is recomputed per flush (`core/top.ts`); a membership change sends the entering types' cells and the leaving types' keys in `remove`.
+- **Alerts in the gateway:** `AlertsSource` reads `alerts.changed` from the low watermark of each partition on every start (manual assignment, no group), `AlertStore` holds the latest alert per rule (ignores a lower seq of the same episode or an older episode). Groups of the alerts channel are per tenant; conflation per rule id.
+- **Shared reads:** `packages/alert-reads` holds the alert/rule reads (`listAlerts`, `alertHistory`, `listRules`), used by admin-api and query-api through structural interfaces (no Nest dependency). query-api reads the main Redis mirror (lazy connection `alert-mirror`) and the tenant's shard through `TENANT_CACHES.tenantDb`.
+- **History cursor:** signed (the existing cursor key) and bound to `from`, `to` and `rule_id`; keyset on `(window_start, rule_id, alert_id, seq)` descending, fetched `limit + 1`.
+- **`max_points`:** windows (aligned) × max(1, types); `suggested_window` = the finest coarser spec in which the points fit AND the range is allowed, else `null`. `5m_s1m` has a 1-minute slide, so it is never suggested over `1m`.
+- **Integration tests:** rules need an endpoint, and the stack's admin-api accepts public https destinations only, so `alerts.int-spec` registers the endpoints through an admin-api process of its own with the dev SSRF settings (webhook-sim on :8090) and stops it. The windows are written straight to `aggregates.out` (final, a few minutes old), so the stack's rule engine closes them at once.
 
 ### Done when
 
-- [ ] `alerts.changed` written transactionally by the rule engine and consumed by the gateway; `alerts` channel works with snapshot, updates, resume.
-- [ ] Top-N, `__total__`, `__other__` on the Overview subscription.
-- [ ] Query API alerts, history, rules, types endpoints, `max_points`, CORS; tests green.
+- [x] `alerts.changed` written transactionally by the rule engine and consumed by the gateway; `alerts` channel works with snapshot, updates, resume.
+- [x] Top-N, `__total__`, `__other__` on the Overview subscription.
+- [x] Query API alerts, history, rules, types endpoints, `max_points`, CORS; tests green.
 
 ---
 

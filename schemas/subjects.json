@@ -35,6 +35,12 @@
         "actions/v1.avsc"
       ],
       "compatibility": "FULL_TRANSITIVE"
+    },
+    "alerts.changed-value": {
+      "files": [
+        "alerts/v1.avsc"
+      ],
+      "compatibility": "FULL_TRANSITIVE"
     }
   }
 }

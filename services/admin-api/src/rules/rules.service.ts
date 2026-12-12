@@ -16,6 +16,8 @@ import type { Pool, PoolClient } from 'pg';
 import { RULE_ID_RE, newRuleId, parseRule } from '@eventpulse/rules';
 import type { RuleDefinition } from '@eventpulse/rules';
 import { effectiveLimits } from '@eventpulse/tenant-config';
+import { TOPIC_ALERTS_CHANGED } from '@eventpulse/kafka-config';
+import { enqueue } from '@eventpulse/outbox';
 import { invalid, isPlainObject } from '../common/http.js';
 import { TenantWriteService } from '../common/tenant-write.service.js';
 import { ifMatchOk } from '../tenant-config/if-match.js';
@@ -128,6 +130,10 @@ export class RulesService {
       const cur = await this.current(tx, tenantId, id, ifMatch);
       await tx.query('UPDATE rules SET deleted_at = now(), enabled = false, version = version + 1, updated_at = now() WHERE rule_id = $1', [id]);
       await emit({ kind: 'rule', entityId: id, entityVersion: cur + 1, deleted: true });
+      // Stage 9 (S9-F7): the rule leaves the compacted alerts.changed topic (the gateway's alerts channel): a tombstone
+      // under its key, in this transaction. The rule engine writes one more after the rule's last transition (it
+      // reacts later, to config.changed), so a rule_disabled RESOLVED never outlives the delete.
+      await enqueue(tx, { aggregateId: tenantId, topic: TOPIC_ALERTS_CHANGED, key: `${tenantId}|${id}`, payload: null, headers: { kind: 'alert_tombstone', rule_id: id } });
     });
     return { rule_id: id, deleted: true, ...meta(events[0]) };
   }

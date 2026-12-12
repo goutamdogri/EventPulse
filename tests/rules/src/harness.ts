@@ -162,6 +162,11 @@ export function golden(rules: { id: string; def: RuleDefinition }[]): Row[] {
 export const sortRows = (rs: Row[]) => [...rs].sort((a, b) => a.rule_id.localeCompare(b.rule_id) || a.window_start - b.window_start || a.seq - b.seq);
 
 export class RulesLane {
+  /** Stage 9 (S9-F7): the outbox topic of this lane's alerts.changed rows (never relayed: RELAY_TOPICS excludes it). */
+  get alertsTopic(): string {
+    return `${this.actionsTopic}.alerts`;
+  }
+
   private engines: NodeProcess[] = [];
   readonly rules: { id: string; def: RuleDefinition }[] = [];
   endpointId = '';
@@ -219,6 +224,7 @@ export class RulesLane {
       DATABASE_URL: process.env.DATABASE_URL!,
       RULE_TOPIC: this.topic,
       RULE_ACTIONS_TOPIC: this.actionsTopic,
+      RULE_ALERTS_TOPIC: this.alertsTopic, // Stage 9: this lane's alerts.changed rows (outbox only, not relayed)
       RULE_GROUP_ID: `rules-e2e-${lockName}`,
       RULE_CONFIG_GROUP_ID: `rules-e2e-cfg-${lockName}`,
       RULE_LOCK_NAME: lockName,
@@ -281,7 +287,7 @@ export class RulesLane {
       await pool.query('DELETE FROM alerts WHERE tenant_id = $1', [t]);
       await pool.query('DELETE FROM actions WHERE tenant_id = $1', [t]);
     }
-    for (const pool of this.lane.tenants.allPools()) await pool.query('DELETE FROM outbox WHERE topic = $1', [this.actionsTopic]);
+    for (const pool of this.lane.tenants.allPools()) await pool.query('DELETE FROM outbox WHERE topic = ANY($1)', [[this.actionsTopic, this.alertsTopic]]);
     for (const pool of this.lane.tenants.allPools()) await pool.query('DELETE FROM rule_engine_offsets WHERE topic = $1', [this.topic]); // S6-F5: on every shard
   }
 

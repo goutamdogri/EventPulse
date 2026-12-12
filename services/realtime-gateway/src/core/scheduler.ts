@@ -15,13 +15,22 @@
 //
 // A new member gets its snapshot from the store and then the group's next frames. The pending dirty map may hold cells
 // the snapshot already has (sent again, same value) or removes of keys the snapshot never had (a no-op for a client).
+//
+// Step 7: a `top` group (types ["*"]) takes every type's change and `__total__`'s, and builds its frame with
+// flushTop() (core/top.ts): the top N, `__other__`, and top_changed when the membership moves. An `alerts` group is
+// routed by tenant alone; its dirty map holds the latest state per rule (null = the rule was deleted).
 
-import type { Metric, WireCell } from '@eventpulse/realtime-protocol';
-import type { Cell, CellChange } from '../state/series-store.js';
-import { cellKey, project } from '../state/series-store.js';
+import type { Metric, WireAlert, WireCell } from '@eventpulse/realtime-protocol';
+import type { AlertChange } from '../state/alert-store.js';
+import type { Cell, CellChange, SeriesStore } from '../state/series-store.js';
+import { cellKey } from '../state/series-store.js';
 import type { Subscription } from './subscriptions.js';
+import { flushTop, rankTop, toWireCell } from './top.js';
 
-export const toWire = (c: Cell, metric: Metric): WireCell => ({ key: cellKey(c.type, c.start), t: c.type, ws: c.start, v: project(c.merged, metric), f: c.final, dts: c.dataTs });
+export const toWire = toWireCell;
+
+/** What a subscription's frames carry: aggregate cells, or alerts (both replace by `key`). */
+export type WireItem = WireCell | WireAlert;
 
 export const MIN_RATE_HZ = 0.2;
 
@@ -51,14 +60,21 @@ export interface SchedulerOptions {
   now?: () => number;
   random?: () => number;
   hooks?: SchedulerHooks;
+  /** Step 7: the store, for top groups (ranking, `__other__`). */
+  store?: SeriesStore;
 }
 
-type Send = (sub: Subscription, data: WireCell[], remove: string[]) => void;
+/** `top` set: the top N of a top group changed (the new list). */
+type Send = (sub: Subscription, data: WireItem[], remove: string[], top?: string[]) => void;
 
 export class Group {
   readonly members = new Set<Subscription>();
   readonly dirty = new Map<string, Cell>();
   readonly removed = new Set<string>();
+  /** alerts groups: latest state per rule id since the last frame; null = removed. */
+  readonly alertDirty = new Map<string, WireAlert | null>();
+  /** top groups: the top N as last sent (members' snapshots use it too). */
+  lastTop: string[] = [];
   /** Due time on the phase grid of the next frame; null while not scheduled. */
   due: number | null = null;
   /** Grid slot of the last frame (no two frames on one slot). */
@@ -73,6 +89,9 @@ export class Group {
     readonly types: ReadonlySet<string>,
     readonly rate: number,
     readonly phase: number,
+    readonly channel: 'aggregates' | 'alerts' = 'aggregates',
+    /** 0 = not a top group */
+    readonly top = 0,
   ) {
     this.period = rate > 0 ? 1000 / rate : 0;
   }
@@ -85,8 +104,11 @@ export class Group {
   }
 }
 
-export const groupKey = (tenant: string, channel: string, spec: string, metric: string, types: Iterable<string>, rate: number) =>
-  [tenant, channel, spec, metric, [...types].sort().join('\u0001'), String(rate)].join('\u0000');
+export const groupKey = (tenant: string, channel: string, spec: string, metric: string, types: Iterable<string>, rate: number, top = 0) =>
+  [tenant, channel, spec, metric, [...types].sort().join('\u0001'), String(rate), String(top)].join('\u0000');
+
+/** The routing key of a group: (tenant, spec) for aggregates, the tenant for alerts. */
+const routeKey = (tenant: string, channel: string, spec: string) => (channel === 'alerts' ? `${tenant}\u0000\u0001alerts` : `${tenant}\u0000${spec}`);
 
 export class GroupScheduler {
   private readonly groups = new Map<string, Group>();
@@ -134,19 +156,21 @@ export class GroupScheduler {
     this.timer = null;
   }
 
-  add(sub: Subscription, rate: number): void {
-    const key = groupKey(sub.session.tenant, sub.channel, sub.spec, sub.metric, sub.types, rate);
+  add(sub: Subscription, rate: number): Group {
+    const key = groupKey(sub.session.tenant, sub.channel, sub.spec, sub.metric, sub.types, rate, sub.top);
     let g = this.groups.get(key);
     if (!g) {
-      g = new Group(key, sub.session.tenant, sub.spec, sub.metric, sub.types, rate, rate > 0 ? this.random() * (1000 / rate) : 0);
+      g = new Group(key, sub.session.tenant, sub.spec, sub.metric, sub.types, rate, rate > 0 ? this.random() * (1000 / rate) : 0, sub.channel, sub.top);
+      if (g.top > 0 && this.o.store) g.lastTop = rankTop(this.o.store, g.tenant, g.spec, g.metric, g.top);
       this.groups.set(key, g);
-      const tk = `${g.tenant}\u0000${g.spec}`;
+      const tk = routeKey(g.tenant, g.channel, g.spec);
       let set = this.byTenantSpec.get(tk);
       if (!set) this.byTenantSpec.set(tk, (set = new Set()));
       set.add(g);
     }
     g.members.add(sub);
     this.groupOf.set(sub, g);
+    return g;
   }
 
   forget(sub: Subscription): void {
@@ -157,7 +181,7 @@ export class GroupScheduler {
     g.members.delete(sub);
     if (g.members.size > 0) return;
     this.groups.delete(g.key);
-    const tk = `${g.tenant}\u0000${g.spec}`;
+    const tk = routeKey(g.tenant, g.channel, g.spec);
     const set = this.byTenantSpec.get(tk);
     set?.delete(g);
     if (set?.size === 0) this.byTenantSpec.delete(tk);
@@ -170,7 +194,7 @@ export class GroupScheduler {
     if (!set) return;
     const key = cellKey(c.type, c.cell.start);
     for (const g of set) {
-      if (!g.types.has(c.type)) continue;
+      if (g.top === 0 && !g.types.has(c.type)) continue;
       this.hooks.onIn?.();
       for (const start of c.removed) {
         const rk = cellKey(c.type, start);
@@ -184,6 +208,19 @@ export class GroupScheduler {
       }
       g.dirty.set(key, c.cell);
       g.removed.delete(key);
+      if (g.rate === 0) this.flush(g);
+      else this.schedule(g);
+    }
+  }
+
+  /** Step 7: one rule's alert changed (or was deleted): to every alerts group of the tenant, latest per rule. */
+  alertChanged(c: AlertChange): void {
+    const set = this.byTenantSpec.get(routeKey(c.tenant, 'alerts', ''));
+    if (!set) return;
+    for (const g of set) {
+      this.hooks.onIn?.();
+      if (g.alertDirty.has(c.ruleId)) this.hooks.onConflated?.();
+      g.alertDirty.set(c.ruleId, c.alert);
       if (g.rate === 0) this.flush(g);
       else this.schedule(g);
     }
@@ -227,17 +264,32 @@ export class GroupScheduler {
 
   /** One frame from the group's dirty state, to every member; then the state is clear. */
   private flush(g: Group): void {
-    if (g.dirty.size === 0 && g.removed.size === 0) return;
-    const data: WireCell[] = [];
-    for (const c of g.dirty.values()) data.push(toWire(c, g.metric));
-    const remove = [...g.removed];
-    g.dirty.clear();
-    g.removed.clear();
+    let data: WireItem[] = [];
+    let remove: string[] = [];
+    let top: string[] | undefined;
+    if (g.channel === 'alerts') {
+      if (g.alertDirty.size === 0) return;
+      for (const [rule, a] of g.alertDirty) {
+        if (a) data.push(a);
+        else remove.push(rule);
+      }
+      g.alertDirty.clear();
+    } else {
+      if (g.dirty.size === 0 && g.removed.size === 0) return;
+      if (g.top > 0 && this.o.store) ({ data, remove, top } = flushTop(this.o.store, g));
+      else {
+        for (const c of g.dirty.values()) data.push(toWire(c, g.metric));
+        remove = [...g.removed];
+      }
+      g.dirty.clear();
+      g.removed.clear();
+      if (data.length === 0 && remove.length === 0 && !top) return; // e.g. only types outside the top changed
+    }
     const now = this.now();
     const start = this.tickStart ?? performance.now();
     for (const sub of g.members) {
       const last = this.lastSentAt.get(sub);
-      this.send(sub, data, remove);
+      this.send(sub, data, remove, top);
       this.lastSentAt.set(sub, now);
       this.hooks.onSent?.(data.length, last === undefined ? null : now - last, performance.now() - start);
     }

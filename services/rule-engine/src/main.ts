@@ -21,7 +21,7 @@ import { openRing } from '@eventpulse/redis-ring';
 import { ShardRouter, ShardedTenantDb, SingleTenantDb, openDirectory } from '@eventpulse/shard-router';
 import type { TenantDb } from '@eventpulse/shard-router';
 import { directoryUrlFromEnv } from '@eventpulse/pg';
-import { RecordSerde, RegistryClient, SUBJECT_ACTIONS_PENDING, SUBJECT_AGGREGATES_OUT, latestSchema } from '@eventpulse/schema';
+import { RecordSerde, RegistryClient, SUBJECT_ACTIONS_PENDING, SUBJECT_AGGREGATES_OUT, SUBJECT_ALERTS_CHANGED, latestSchema } from '@eventpulse/schema';
 import { ActionLimiter } from './action-limiter.js';
 import type { ActionRecord } from './actions.js';
 import type { AggregateRecord } from './assembler.js';
@@ -29,7 +29,7 @@ import { loadConfig } from './config.js';
 import { RuleEngine } from './engine.js';
 import { EngineMetrics } from './metrics.js';
 import { LeaderLock, RuleStore } from './store.js';
-import type { EngineStore } from './store.js';
+import type { AlertChangedRecord, EngineStore } from './store.js';
 import { ShardedRuleStore } from './sharded-store.js';
 
 const cfg = loadConfig();
@@ -56,6 +56,8 @@ redis?.on('error', () => undefined);
 // S5-F8: actions.pending-value (the writer id is looked up at start; `make schemas` registers it) and the per-tenant
 // action rate limiter: its own hot Redis client with the limiter's timeout budget, policy OPEN (ADR 0016).
 const actionSerde = new RecordSerde<ActionRecord>(registry, { subject: SUBJECT_ACTIONS_PENDING, schema: latestSchema(SUBJECT_ACTIONS_PENDING).parsed });
+// Stage 9 (S9-F7): alerts.changed-value, one record per committed transition (the realtime gateway's alerts channel)
+const alertSerde = new RecordSerde<AlertChangedRecord>(registry, { subject: SUBJECT_ALERTS_CHANGED, schema: latestSchema(SUBJECT_ALERTS_CHANGED).parsed });
 // S6-F5 (step 5a): with REDIS_RINGS=on the buckets (rl:tb:{act:<tenant>}) live on the limiter ring, one breaker per node.
 const limiterRedisCfg = { ...cfg.redis, commandTimeoutMs: cfg.actionLimiter.timeoutMs };
 // S6-F5 (step 5b): memberships from pg-directory (RING_SOURCE=directory, DIRECTORY_URL or derived from DATABASE_URL)
@@ -87,7 +89,7 @@ const engine = new RuleEngine(cfg, {
   serde,
   configSerde,
   redis,
-  actions: { outbox: { topic: cfg.actionsTopic, encode: (a) => actionSerde.encode(a) }, allow: (t) => (actionLimiter ? actionLimiter.allow(t) : Promise.resolve(true)) },
+  actions: { outbox: { topic: cfg.actionsTopic, encode: (a) => actionSerde.encode(a), alerts: cfg.alertsTopic ? { topic: cfg.alertsTopic, encode: (a) => alertSerde.encode(a) } : undefined }, allow: (t) => (actionLimiter ? actionLimiter.allow(t) : Promise.resolve(true)) },
   log,
   onRingChanged: () => void limiterRing?.poll(true),
   onShardMapChanged: (epoch) => void shardRouter?.onEvent(epoch).catch(() => undefined),
@@ -161,6 +163,7 @@ async function becomeLeader() {
         metrics.isLeader.set(1);
         log(`[rule-engine] acquired the lock "${cfg.lockName}"`);
         await actionSerde.init(); // the writer schema id of actions.pending-value (throws if not registered)
+        if (cfg.alertsTopic) await alertSerde.init(); // alerts.changed-value (make schemas)
         await shardRouter?.start(); // S6-F5: the shard map before the first rule load (retried by its poll)
         await engine.start();
         return;

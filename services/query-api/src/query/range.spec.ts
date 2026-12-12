@@ -1,4 +1,4 @@
-import { BadRequest, list, parseAggregatesQuery, parseEventId, parseEventsQuery, parseTime, parseTopTypesQuery } from './range.js';
+import { BadRequest, DEFAULT_LIMITS, list, parseAggregatesQuery, parseAlertState, parseEventId, parseEventsQuery, parseHistoryQuery, parseTime, parseTopTypesQuery, parseTypesQuery } from './range.js';
 import { CursorCodec } from './cursor.js';
 
 const T = (s: string) => Date.parse(s);
@@ -100,3 +100,61 @@ describe('cursor', () => {
     expect(() => new CursorCodec('short')).toThrow(/16/);
   });
 });
+
+describe('Stage 9: max_points, /v1/types, /v1/alerts/history', () => {
+  const day = (n: number) => new Date(Date.parse('2026-11-01T00:00:00Z') + n * 86_400_000).toISOString();
+  const err = (f: () => unknown) => {
+    try {
+      f();
+    } catch (e) {
+      return e as BadRequest;
+    }
+    throw new Error('no error');
+  };
+
+  it('max_points: windows x types over QUERY_MAX_POINTS is a 400 with the finest coarser window that fits', () => {
+    // 2 days of 1m = 2880 windows: 6 types fit (17280), 7 do not (20160) -> 1h (48 x 7 = 336)
+    expect(() => parseAggregatesQuery({ window: '1m', from: day(0), to: day(2), type: 'a,b,c,d,e,f' })).not.toThrow();
+    const e = err(() => parseAggregatesQuery({ window: '1m', from: day(0), to: day(2), type: 'a,b,c,d,e,f,g' }));
+    expect(e).toBeInstanceOf(BadRequest);
+    expect(e.extra).toEqual({ reason: 'too_many_points', points: 20160, max_points: 20000, suggested_window: '1h' });
+    // no type filter counts as one type
+    expect(() => parseAggregatesQuery({ window: '1m', from: day(0), to: day(2) })).not.toThrow();
+    // 7 days of 5m_s1m (slide 1m) x 3 types: too many; 1h fits
+    expect(err(() => parseAggregatesQuery({ window: '5m_s1m', from: day(0), to: day(7), type: 'a,b,c' })).extra!.suggested_window).toBe('1h');
+    // nothing coarser fits: null
+    const tight = { ...DEFAULT_LIMITS, maxPoints: 100 };
+    expect(err(() => parseAggregatesQuery({ window: '1h', from: day(0), to: day(30), type: 'a' }, tight)).extra!.suggested_window).toBeNull();
+  });
+
+  it('/v1/types: window default 1m, its widest range, aligned; limit 1-1000 (200)', () => {
+    const r = parseTypesQuery({ from: '2026-11-28T10:00:30Z', to: '2026-11-28T11:00:10Z' });
+    expect([r.window.name, r.from, r.to, r.limit]).toEqual(['1m', T('2026-11-28T10:00:00Z'), T('2026-11-28T11:01:00Z'), 200]);
+    expect(() => parseTypesQuery({ from: day(0), to: day(3) })).toThrow(/range too wide for window 1m/);
+    expect(parseTypesQuery({ window: '1h', from: day(0), to: day(30) }).window.name).toBe('1h');
+    expect(() => parseTypesQuery({ from: day(0), to: day(1), limit: '1001' })).toThrow(/limit/);
+    expect(() => parseTypesQuery({ window: '10s', from: day(0), to: day(1) })).toThrow(/window must be one of/);
+  });
+
+  it('/v1/alerts/history: range required and <= 30 days, rule_id shape, limit 1-500 (100)', () => {
+    expect(parseHistoryQuery({ from: day(0), to: day(30) })).toEqual({ from: T(day(0)), to: T(day(30)), ruleId: undefined, limit: 100, cursor: undefined });
+    expect(() => parseHistoryQuery({ to: day(1) })).toThrow(/from is required/);
+    expect(() => parseHistoryQuery({ from: day(0), to: day(31) })).toThrow(/at most 30 days/);
+    expect(() => parseHistoryQuery({ from: day(0), to: day(1), rule_id: 'r_bad' })).toThrow(/rule_id/);
+    expect(parseHistoryQuery({ from: day(0), to: day(1), rule_id: 'r_01J9ZQ4Y3K8V7W6X5T4S3R2P1N', limit: '500' })).toMatchObject({ ruleId: 'r_01J9ZQ4Y3K8V7W6X5T4S3R2P1N', limit: 500 });
+    expect(() => parseHistoryQuery({ from: day(0), to: day(1), limit: '501' })).toThrow(/limit/);
+    expect(parseAlertState(undefined)).toBeUndefined();
+    expect(parseAlertState('FIRING')).toBe('FIRING');
+    expect(() => parseAlertState('firing')).toThrow(/state must be one of/);
+  });
+
+  it('cursor objects: round trip under their kind; another kind, a changed byte or another secret is invalid', () => {
+    const c = new CursorCodec('0123456789abcdef0123');
+    const t = c.encodeObject('alert_history', { f: 1, t: 2, r: null, a: { seq: 3 } });
+    expect(c.decodeObject('alert_history', t)).toEqual({ f: 1, t: 2, r: null, a: { seq: 3 } });
+    expect(() => c.decodeObject('other', t)).toThrow(/invalid cursor/);
+    expect(() => c.decodeObject('alert_history', `x${t}`)).toThrow(/invalid cursor/);
+    expect(() => new CursorCodec('another-secret-xyz').decodeObject('alert_history', t)).toThrow(/invalid cursor/);
+  });
+});
+

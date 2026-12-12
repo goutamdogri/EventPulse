@@ -7,6 +7,7 @@ import { RedisReplayGuard } from './auth/replay-guard.js';
 import { RESERVED_TENANTS } from './auth/handshake.js';
 import { RevocationListener } from './auth/revocation.js';
 import { AggregatesSource } from './source/aggregates.js';
+import { AlertsSource } from './source/alerts.js';
 import { loadConfig } from './config.js';
 import { Gateway } from './gateway.js';
 import { createLogger } from './log.js';
@@ -36,6 +37,13 @@ const gw = new Gateway(cfg, log, {
         isReserved: (t) => RESERVED_TENANTS.includes(t),
         pipeline,
       },
+      store,
+      metrics,
+      log,
+    ),
+  alerts: (store, metrics) =>
+    new AlertsSource(
+      { instance: cfg.instanceId, topic: cfg.alerts.topic, kafka: cfg.revocation.kafka, registry: cfg.revocation.registry, isReserved: (t) => RESERVED_TENANTS.includes(t) },
       store,
       metrics,
       log,
@@ -92,6 +100,15 @@ gw.start().then(
       });
     };
     startSource();
+    // Step 7: alerts.changed from the beginning; readiness (alerts_warmup) waits for it. Same retry as the source.
+    const startAlerts = (): void => {
+      gw.alertsSource?.start().catch((e) => {
+        log.error('alerts source failed to start, retrying in 5 s', { error: (e as Error).message });
+        void gw.alertsSource!.stop().finally(() => setTimeout(startAlerts, 5_000).unref());
+      });
+    };
+    startAlerts();
+    if (!cfg.alerts.enabled) log.warn('GW_ALERTS=off: alerts snapshots are empty');
     if (revocation) {
       // Not fatal: readiness stays 503 until the consumer has its partitions, and the client retries.
       revocation.start().catch((e) => log.error('revocation listener failed to start', { error: (e as Error).message }));

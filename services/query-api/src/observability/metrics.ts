@@ -1,5 +1,6 @@
 // query-api metrics (S4-F8). No tenant label (cardinality, and the reserved __probe tenant stays out of tenant views).
 import { Injectable } from "@nestjs/common";
+import { RedisMetrics } from "@eventpulse/redis";
 import {
   Counter,
   Histogram,
@@ -13,6 +14,11 @@ export type FreshnessPath = (typeof FRESHNESS_PATHS)[number];
 @Injectable()
 export class QueryMetrics {
   readonly registry = new Registry();
+  private redisMetricsOnce?: RedisMetrics;
+  /** ep_redis_* on this registry, one instance for every Redis client of the process (ticket limiter, alert mirror). */
+  get redis(): RedisMetrics {
+    return (this.redisMetricsOnce ??= new RedisMetrics(this.registry));
+  }
   readonly requests: Counter;
   readonly requestSeconds: Histogram;
   readonly readRows: Histogram;

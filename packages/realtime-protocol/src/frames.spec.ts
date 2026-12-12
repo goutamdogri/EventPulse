@@ -32,7 +32,7 @@ describe('parseClientFrame', () => {
     ['unknown field', { ...sub, extra: 1 }, /unknown field "extra"/],
     ['bad id', { ...sub, id: 'a b' }, /id must be/],
     ['id too long', { ...sub, id: 'x'.repeat(33) }, /id must be/],
-    ['bad channel', { ...sub, channel: 'alerts' }, /channel must be one of aggregates/],
+    ['bad channel', { ...sub, channel: 'usage' }, /channel must be one of aggregates, alerts/],
     ['bad metric', { ...sub, metric: 'p99' }, /metric must be one of/],
     ['bad window', { ...sub, window: '10s' }, /window must be one of 1m, 5m_s1m, 1h/],
     ['types missing', { ...sub, types: undefined }, /non-empty array/],
@@ -58,6 +58,30 @@ describe('parseClientFrame', () => {
     for (let i = 0; i < 1000; i++) deep = { a: deep };
     expect(() => p({ type: 'ping', x: deep })).not.toThrow();
     expect(p('"string"').ok).toBe(false);
+  });
+});
+
+describe('step 7: alerts channel and top', () => {
+  const opts = { windows: ['1m', '5m_s1m', '1h'] };
+  const parse = (f: object) => parseClientFrame(JSON.stringify(f), opts);
+
+  it('alerts: id (and max_hz) only, normalized to an empty spec', () => {
+    expect(parse({ type: 'subscribe', id: 'a', channel: 'alerts', max_hz: 2 })).toEqual({ ok: true, frame: { type: 'subscribe', id: 'a', channel: 'alerts', metric: 'count', window: '', types: [], max_hz: 2 } });
+    for (const k of ['metric', 'window', 'types', 'top']) {
+      const r = parse({ type: 'subscribe', id: 'a', channel: 'alerts', [k]: k === 'top' ? 3 : k === 'types' ? ['x'] : '1m' });
+      expect(r).toMatchObject({ ok: false, code: 'bad_request', message: `"${k}" is not used by the alerts channel` });
+    }
+  });
+
+  it('top: types ["*"] with top 1-20; the two go together', () => {
+    const base = { type: 'subscribe', id: 's', metric: 'count', window: '1m' };
+    expect(parse({ ...base, types: ['*'], top: 8 })).toEqual({ ok: true, frame: { type: 'subscribe', id: 's', channel: 'aggregates', metric: 'count', window: '1m', types: ['*'], top: 8 } });
+    expect(parse({ ...base, types: ['*'] })).toMatchObject({ ok: false, message: /top goes with types/ });
+    expect(parse({ ...base, types: ['a'], top: 3 })).toMatchObject({ ok: false, message: /top goes with types/ });
+    expect(parse({ ...base, types: ['*', 'a'], top: 3 })).toMatchObject({ ok: false, message: /only type of a top/ });
+    for (const top of [0, 21, 2.5, '3']) expect(parse({ ...base, types: ['*'], top })).toMatchObject({ ok: false, message: /top must be an integer in \[1, 20\]/ });
+    expect(parse({ ...base, types: ['__other__'] })).toMatchObject({ ok: false, message: /comes only with top/ });
+    expect(parse({ ...base, types: ['__total__', 'a'] })).toMatchObject({ ok: true });
   });
 });
 

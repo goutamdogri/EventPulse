@@ -73,7 +73,8 @@ export const DEFAULT_RELAY_OPTIONS: RelayOptions = {
 
 export interface RelayMessage {
   key: string;
-  value: Buffer;
+  /** null: a tombstone (Stage 9, alerts.changed) */
+  value: Buffer | null;
   headers: Record<string, string>;
 }
 
@@ -106,7 +107,7 @@ export interface OutboxRow {
   id: string;
   topic: string;
   msg_key: string;
-  payload: Buffer;
+  payload: Buffer | null;
   headers: Record<string, string>;
   created_at: Date;
   /** created_at as exact text (S6-F1: the partition key, matched by MARK_SQL). */

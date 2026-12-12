@@ -11,8 +11,21 @@ export const METRICS = ['count', 'value_count', 'sum', 'avg', 'min', 'max'] as c
 export type Metric = (typeof METRICS)[number];
 
 /** Channels a client may subscribe to. Step 7 adds "alerts", step 10 "usage". */
-export const CHANNELS = ['aggregates'] as const;
+export const CHANNELS = ['aggregates', 'alerts'] as const;
 export type Channel = (typeof CHANNELS)[number];
+
+/**
+ * Step 7: synthetic series of an `aggregates` subscription. `__total__`: the sum over every type of the tenant, per
+ * window (subscribe to it like a type). `__other__`: in a `top` subscription, the sum of the types outside the top N
+ * (additive metrics only). Records of real event types with these names are not kept by the gateway.
+ */
+export const TOTAL_TYPE = '__total__';
+export const OTHER_TYPE = '__other__';
+/** `types: ["*"]` = every type of the tenant; only with `top`. */
+export const ALL_TYPES = '*';
+export const TOP_MAX = 20;
+/** Metrics for which `__other__` is a sum of the rest (count, value_count, sum). */
+export const ADDITIVE_METRICS: readonly Metric[] = ['count', 'value_count', 'sum'];
 
 /** Field names a client might use to pick a tenant. Never accepted, anywhere in a frame. */
 export const TENANT_FIELDS = ['tenant', 'tenant_id', 'tenantId', 'tid'] as const;
@@ -26,9 +39,12 @@ export interface SubscribeFrame {
   type: 'subscribe';
   id: string;
   channel: Channel;
+  /** aggregates only; an `alerts` subscription is normalized to metric "count", window "", types []. */
   metric: Metric;
   window: string;
   types: string[];
+  /** Step 7, aggregates only, with types ["*"]: the N (1-20) types with the highest value, plus `__other__`. */
+  top?: number;
   /** At most the server's rate (clamped, step 3). */
   max_hz?: number;
   /** Step 5: continue a subscription of an earlier connection instead of starting from a snapshot. */
@@ -118,6 +134,57 @@ export interface SnapshotFrame {
   reason?: SnapshotReason;
   /** Present (false) when the subscribe asked to resume and it could not be honored; `reason` says why. */
   resumed?: false;
+  /** Step 7, `top` subscriptions: the top types, highest first (data has their cells and `__other__`). */
+  top?: string[];
+}
+
+/**
+ * Step 7: one rule's current alert state (the rule engine's last committed transition, alerts.changed). `key` is the
+ * rule id: updates replace by it, `remove` drops it (the rule was deleted).
+ */
+export interface WireAlert {
+  key: string;
+  rule_id: string;
+  rule_name: string;
+  alert_id: string;
+  /** transition number within the episode (PENDING 1, FIRING 2, RESOLVED 3) */
+  seq: number;
+  transition: 'PENDING' | 'PENDING_CANCELLED' | 'FIRING' | 'RESOLVED';
+  /** OK: the pending alert was cancelled (drop it from an "active" list) */
+  state: 'PENDING' | 'FIRING' | 'RESOLVED' | 'OK';
+  window_start: number;
+  window_end: number;
+  value: number | null;
+  threshold: number | null;
+  /** rule_disabled | rule_changed: not caused by a window */
+  reason: string | null;
+  severity: string;
+  /** when the rule engine committed the transition, epoch ms */
+  occurred_at: number;
+}
+
+/** Step 7: snapshot of an `alerts` subscription: PENDING and FIRING alerts, and RESOLVED ones of the last `recent_ms`. */
+export interface AlertsSnapshotFrame {
+  type: 'snapshot';
+  sub: string;
+  seq: number;
+  ts: number;
+  channel: 'alerts';
+  rate_hz: number;
+  recent_ms: number;
+  data: WireAlert[];
+  reason?: SnapshotReason;
+  resumed?: false;
+}
+
+/** Step 7: alert changes since the last frame, latest per rule; `remove` = rule ids of deleted rules. */
+export interface AlertsUpdateFrame {
+  type: 'update';
+  sub: string;
+  seq: number;
+  ts: number;
+  data: WireAlert[];
+  remove?: string[];
 }
 
 /**
@@ -158,6 +225,10 @@ export interface UpdateFrame {
   data: WireCell[];
   /** Cell keys the server no longer keeps: drop them. Absent when empty. */
   remove?: string[];
+  /** Step 7, `top` subscriptions: the top N changed. `top` is the new list; data has every cell of the types that
+   *  entered and all `__other__` cells, remove has the cells of the types that left. */
+  top_changed?: true;
+  top?: string[];
 }
 
 /** SSE only: EventSource has no close code, so a server-side close is this last event, then the stream ends. */
@@ -199,7 +270,19 @@ export interface IdleFrame {
   ts: number;
 }
 
-export type ServerFrame = HelloFrame | PongFrame | ErrorFrame | CloseFrame | SnapshotFrame | UpdateFrame | ResyncFrame | ResumedFrame | StatusFrame | IdleFrame;
+export type ServerFrame =
+  | HelloFrame
+  | PongFrame
+  | ErrorFrame
+  | CloseFrame
+  | SnapshotFrame
+  | UpdateFrame
+  | AlertsSnapshotFrame
+  | AlertsUpdateFrame
+  | ResyncFrame
+  | ResumedFrame
+  | StatusFrame
+  | IdleFrame;
 
 // --- validation ---
 
@@ -277,22 +360,36 @@ export function parseClientFrame(raw: string, opts: ParseOptions): ParseResult {
 
 function parseSubscribe(v: Record<string, unknown>, opts: ParseOptions): ParseResult {
   const id = typeof v.id === 'string' && SUB_ID_PATTERN.test(v.id) ? v.id : undefined;
-  const extra = onlyFields(v, ['type', 'id', 'channel', 'metric', 'window', 'types', 'max_hz', 'resume']);
+  const extra = onlyFields(v, ['type', 'id', 'channel', 'metric', 'window', 'types', 'top', 'max_hz', 'resume']);
   if (extra) return bad(`unknown field "${extra}"`, id);
   if (!id) return bad('id must be 1-32 of A-Z a-z 0-9 _ -');
   const channel = v.channel ?? 'aggregates';
   if (!(CHANNELS as readonly unknown[]).includes(channel)) return bad(`channel must be one of ${CHANNELS.join(', ')}`, id);
-  if (!(METRICS as readonly unknown[]).includes(v.metric)) return bad(`metric must be one of ${METRICS.join(', ')}`, id);
-  if (typeof v.window !== 'string' || !opts.windows.includes(v.window)) return bad(`window must be one of ${opts.windows.join(', ')}`, id);
-  if (!Array.isArray(v.types) || v.types.length === 0) return bad('types must be a non-empty array of event types', id);
-  if (v.types.length > MAX_TYPES_PER_SUB) return bad(`at most ${MAX_TYPES_PER_SUB} types per subscription`, id);
-  for (const t of v.types) {
-    if (typeof t !== 'string' || t.length === 0 || t.length > TYPE_MAX) return bad(`every type is a string of 1-${TYPE_MAX} characters`, id);
-  }
-  const types = [...new Set(v.types as string[])];
-  if (types.length !== v.types.length) return bad('types must be unique', id);
   if (v.max_hz !== undefined && !(typeof v.max_hz === 'number' && v.max_hz > 0 && Number.isFinite(v.max_hz))) return bad('max_hz must be a positive number', id);
-  const frame: SubscribeFrame = { type: 'subscribe', id, channel: channel as Channel, metric: v.metric as Metric, window: v.window, types };
+  let frame: SubscribeFrame;
+  if (channel === 'alerts') {
+    // Step 7: every alert of the session's tenant; nothing to choose but the rate.
+    const f = ['metric', 'window', 'types', 'top'].find((k) => v[k] !== undefined);
+    if (f) return bad(`"${f}" is not used by the alerts channel`, id);
+    frame = { type: 'subscribe', id, channel: 'alerts', metric: 'count', window: '', types: [] };
+  } else {
+    if (!(METRICS as readonly unknown[]).includes(v.metric)) return bad(`metric must be one of ${METRICS.join(', ')}`, id);
+    if (typeof v.window !== 'string' || !opts.windows.includes(v.window)) return bad(`window must be one of ${opts.windows.join(', ')}`, id);
+    if (!Array.isArray(v.types) || v.types.length === 0) return bad('types must be a non-empty array of event types', id);
+    if (v.types.length > MAX_TYPES_PER_SUB) return bad(`at most ${MAX_TYPES_PER_SUB} types per subscription`, id);
+    for (const t of v.types) {
+      if (typeof t !== 'string' || t.length === 0 || t.length > TYPE_MAX) return bad(`every type is a string of 1-${TYPE_MAX} characters`, id);
+    }
+    const types = [...new Set(v.types as string[])];
+    if (types.length !== v.types.length) return bad('types must be unique', id);
+    const all = types.includes(ALL_TYPES);
+    if (all && types.length > 1) return bad('"*" is the only type of a top subscription', id);
+    if (types.includes(OTHER_TYPE)) return bad(`"${OTHER_TYPE}" comes only with top`, id);
+    if (v.top !== undefined && !(Number.isInteger(v.top) && (v.top as number) >= 1 && (v.top as number) <= TOP_MAX)) return bad(`top must be an integer in [1, ${TOP_MAX}]`, id);
+    if (all !== (v.top !== undefined)) return bad('top goes with types ["*"], and "*" with top', id);
+    frame = { type: 'subscribe', id, channel: 'aggregates', metric: v.metric as Metric, window: v.window, types };
+    if (v.top !== undefined) frame.top = v.top as number;
+  }
   if (v.max_hz !== undefined) frame.max_hz = v.max_hz as number;
   if (v.resume !== undefined) {
     const r = parseResume(v.resume);

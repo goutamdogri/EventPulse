@@ -1,9 +1,9 @@
 {
   "suite": "rules-e2e",
-  "generatedAt": "2026-12-05T16:33:07.960Z",
-  "commit": "dfc8a362",
+  "generatedAt": "2026-12-12T04:32:43.774Z",
+  "commit": "c681c3a4",
   "dirty": true,
-  "sourceHash": "20ce72b7f24ed59877db6f895112fa768304c38abd1b8982f95632ea2f4ce2fd",
+  "sourceHash": "b5793396ab81676b0b9eaea6659f2693e319c399e0b7c89d687b1138a2beb8a4",
   "success": true,
   "numTotalTests": 25,
   "tests": [

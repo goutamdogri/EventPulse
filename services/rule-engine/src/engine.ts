@@ -354,6 +354,8 @@ export class RuleEngine {
       const row = await this.d.store.loadRule(ruleId);
       const live = row && row.enabled && !row.deleted && row.rule && (!this.tenants || this.tenants.includes(row.tenant_id));
       const r = live ? this.evaluator.upsert(row!.rule!) : this.evaluator.remove(ruleId);
+      // Stage 9: a deleted rule's last transitions are followed by its alerts.changed tombstone (store.persist)
+      if (!live && (!row || row.deleted)) for (const t of r.transitions) t.ruleDeleted = true;
       await this.applyChange(r.transitions, r.writes);
       this.d.metrics.reloads.labels(source).inc();
       this.d.metrics.rulesLoaded.set(this.evaluator.rulesLoaded);
@@ -382,6 +384,10 @@ export class RuleEngine {
       for (const id of this.evaluator.ruleIds()) {
         if (live.has(id)) continue;
         const r = this.evaluator.remove(id);
+        if (r.transitions.length > 0) {
+          const row = await this.d.store.loadRule(id); // disabled or deleted? (rare: a lost config.changed)
+          if (!row || row.deleted) for (const t of r.transitions) t.ruleDeleted = true;
+        }
         await this.applyChange(r.transitions, r.writes);
       }
       for (const row of rows) {

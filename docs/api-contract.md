@@ -337,11 +337,62 @@ working within that time.
   at or before it are as complete as the lateness policy allows. `null` for `mv`, or when there is no data yet.
 - `meta.read_rows`, `read_bytes` and `elapsed_ms` are ClickHouse's own numbers for the query. `query_ms` is the API's
   wall time.
+- **`max_points`** (Stage 9, S9-F7): windows in the range × types requested (1 without a type filter) above
+  `QUERY_MAX_POINTS` (20000) is a 400 `reason: too_many_points` with `points`, `max_points` and `suggested_window`:
+  the finest coarser window in which the same range fits (`null`: narrow the range or the types). The dashboard's
+  range picker switches to it instead of downloading a huge array.
 
 ### `GET /v1/aggregates/top-types`
 
 `from`, `to` (aligned to the minute), `limit` (1–100, default 10), `source`. 200: `{ source, from, to, requested,
 types: [{type, cnt}], meta }`, ordered by `cnt` descending, then by type.
+
+### `GET /v1/types` (Stage 9, S9-F7)
+
+The Explore view's type picker: every event type with windows starting in the range, from the processor's tables.
+`window` (`1m` default, `5m_s1m`, `1h`; `1m` and `5m_s1m` read the 1-minute table, `1h` the hourly one), `from`,
+`to` (the range limits of that window), `limit` (1–1000, default 200). 200: `{ window, from, to, requested,
+types: [{type, cnt, last_window_start}], meta }` ordered by `cnt` descending, then type; `meta.truncated` when
+`limit` was reached.
+
+### `GET /v1/alerts` (Stage 9, S9-F7)
+
+The tenant's rules and their current alert state (the Alerts view's table), the same read as the admin API's
+`GET /alerts`, shared in `packages/alert-reads`: the rule engine's Redis mirror, Postgres for a rule not mirrored.
+`state` optional (`OK`, `PENDING`, `FIRING`, `RESOLVED`). 200:
+
+```json
+{ "counts": { "OK": 3, "PENDING": 0, "FIRING": 1, "RESOLVED": 0 },
+  "alerts": [ { "rule_id": "r_8f2c", "name": "orders failing", "severity": "critical", "enabled": true, "state": "FIRING",
+    "alert_id": "r_8f2c:2026-11-28T10:00:00.000Z", "transition_seq": 2, "breach_streak": 3, "clear_streak": 0,
+    "last_window_start": "2026-11-28T10:02:00.000Z", "cooldown_until": null, "source": "redis" } ],
+  "meta": { "query_ms": 4, "state": null, "sources": { "redis": 4, "postgres": 0, "none": 0 } } }
+```
+
+`counts` are over every rule, before the `state` filter. Live changes come over the realtime `alerts` channel
+([realtime-protocol.md](realtime-protocol.md) §4.5).
+
+### `GET /v1/alerts/history` (Stage 9, S9-F7)
+
+Every alert transition (`alert_transitions`), newest first. `from`, `to` (required, RFC 3339; at most
+`ALERT_HISTORY_MAX_DAYS`, 30 d, apart), `rule_id` optional, `limit` (1–500, default 100), `cursor`. The range selects by
+the transition's window start. 200: `{ from, to, rule_id, transitions: [{rule_id, alert_id, seq, transition,
+window_start, window_end, value, threshold, reason, created_at}], next_cursor, meta }`. Pages are keyset on
+`(window_start, rule_id, alert_id, seq)`; `next_cursor` is signed and bound to `from`, `to` and `rule_id` (a cursor
+of another query is a 400); `null` on the last page.
+
+### `GET /v1/rules` (Stage 9, S9-F7)
+
+The tenant's live rules (not deleted), for labels and the Alerts view's filter: `{ rules: [{rule_id, name,
+description, enabled, severity, event_type, metric, window, op, threshold, clear_value, for_windows, clear_windows,
+version, updated_at}], meta }`. Read-only; rules are changed through the admin API.
+
+### CORS (Stage 9, S9-F7)
+
+The dashboard's origins (`CORS_ORIGINS`, comma list; default `http://localhost:5173,http://localhost:8080`) may call
+the Query API from a browser: methods `GET, POST`; request headers `authorization, content-type, x-request-id`;
+exposed `x-request-id, retry-after`; preflight cached 600 s. Another origin gets no CORS headers (the browser blocks
+the response). CORS is not authentication: every request still needs a key.
 
 ### `GET /v1/events/:event_id`
 
@@ -420,9 +471,10 @@ The format of every EventPulse API: `{ statusCode, error, message, reason? }`.
 
 | Status | When |
 | --- | --- |
-| 400 | invalid or missing parameter, range too wide, a time without a zone, a bad cursor, an event id that is not a UUID |
+| 400 | invalid or missing parameter, range too wide, a time without a zone, a bad cursor, an event id that is not a UUID; `reason: too_many_points` (+ `suggested_window`) |
 | 401 | no key, or an unknown or revoked key |
 | 404 | no such event (for this tenant) |
+| 503 `reason: tenant_store_unavailable` | `/v1/alerts*`, `/v1/rules` without a tenant database configured |
 | 422 `reason: result_too_large` | the result exceeds `QUERY_MAX_RESULT_ROWS`: narrow the range or the types |
 | 504 `reason: query_timeout` | the query took longer than `QUERY_MAX_EXECUTION_S` (5 s) |
 | 503 `reason: clickhouse_unavailable` + `Retry-After` | ClickHouse is unreachable. Retry |

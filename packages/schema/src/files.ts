@@ -13,6 +13,8 @@ export const SUBJECT_EVENTS_LATE = 'events.late-value';
 export const SUBJECT_AGGREGATES_OUT = 'aggregates.out-value';
 /** Stage 5 (S5-F8): alert actions from the rule engine (outbox) to the notifier. */
 export const SUBJECT_ACTIONS_PENDING = 'actions.pending-value';
+/** Stage 9 (S9-F7): committed alert transitions from the rule engine (via the shard outbox), read by the gateway. */
+export const SUBJECT_ALERTS_CHANGED = 'alerts.changed-value';
 
 /** schemas/ at the repo root (packages/schema/dist -> ../../../schemas), or SCHEMAS_DIR. */
 export function schemasDir(env: Record<string, string | undefined> = process.env): string {

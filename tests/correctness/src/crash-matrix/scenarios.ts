@@ -623,6 +623,16 @@ async function ruleEngineScenario(point: CrashPointInfo): Promise<CrashResult> {
     const gotKeys = got.map(key);
     const duplicates = await metricValue(engine, 'ep_rule_suppressed_total');
     await engine.stop();
+    // Stage 9 (S9-F7): the alerts.changed outbox rows are written in the same transaction as the transition rows, so
+    // after any crash there is exactly one per transition row: none without its row, none missing, none twice.
+    const ac = await l.lane.tenantPool.query(
+      `SELECT headers->>'rule_id' AS rule_id, headers->>'alert_id' AS alert_id, (headers->>'seq')::int AS seq, headers->>'transition' AS transition
+         FROM outbox WHERE topic = $1 AND aggregate_id = $2 AND payload IS NOT NULL`, [l.alertsTopic, l.tenant]);
+    const acKeys = (ac.rows as { rule_id: string; alert_id: string; seq: number; transition: string }[]).map(key).sort();
+    const rowKeys = [...gotKeys].sort();
+    if (JSON.stringify(acKeys) !== JSON.stringify(rowKeys)) {
+      throw new Error(`${point.name}: alerts.changed outbox rows differ from alert_transitions rows\n  outbox: ${acKeys.join(', ')}\n  transitions: ${rowKeys.join(', ')}`);
+    }
     return {
       point: point.name,
       component: point.component,
@@ -636,7 +646,7 @@ async function ruleEngineScenario(point: CrashPointInfo): Promise<CrashResult> {
       lost: [...wantKeys].filter((k) => !gotKeys.includes(k)).length,
       recoveryMs,
       crashed,
-      notes: `transitions at crash ${atCrash} of ${want.length}; restarted engine skipped ${duplicates} re-read windows`,
+      notes: `transitions at crash ${atCrash} of ${want.length}; restarted engine skipped ${duplicates} re-read windows; alerts.changed rows = transition rows (${acKeys.length})`,
     };
   } finally {
     await l.cleanup();

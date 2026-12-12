@@ -153,10 +153,11 @@ here and gone from the code, fails it).
 | `api_keys.tenant_exists` | admin-api | admin | primaryOnEmpty | as above |
 | `api_keys.list` | admin-api | admin | | read-your-writes |
 | `usage.tenant_exists` | admin-api (usage dashboard) | tolerant | primaryOnEmpty | dashboard; a new tenant is not a 404 |
-| `alerts.tenant_exists` | admin-api (alerts dashboard) | tolerant | primaryOnEmpty | as above |
-| `alerts.rules` | admin-api | tolerant | | dashboard: seconds of staleness are fine |
-| `alerts.current` | admin-api | tolerant | | dashboard |
-| `alerts.transitions` | admin-api | tolerant | | dashboard (history) |
+| `alerts.tenant_exists` | admin-api, query-api (packages/alert-reads, Stage 9) | tolerant | primaryOnEmpty | as above |
+| `alerts.rules` | admin-api, query-api | tolerant | | dashboard: seconds of staleness are fine |
+| `alerts.current` | admin-api, query-api (`/v1/alerts`, Redis mirror miss) | tolerant | | dashboard |
+| `alerts.transitions` | admin-api, query-api (`/v1/alerts/history`) | tolerant | | dashboard (history) |
+| `rules.summary` | query-api (`/v1/rules`, Stage 9) | tolerant | | dashboard labels: a rule created a moment ago may show a few seconds late |
 | `endpoints.health_breakers` | admin-api (endpoint health) | tolerant | | dashboard |
 | `endpoints.health_deliveries` | admin-api | tolerant | | dashboard |
 | `endpoints.health_last_error` | admin-api | tolerant | | dashboard |

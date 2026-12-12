@@ -32,6 +32,15 @@
 //   GW_PUBLIC_WS_URL / GW_PUBLIC_SSE_URL   returned with the ticket (ws://localhost:8120/v1/realtime/ws,
 //                            http://localhost:8120/v1/realtime/sse; the edge URL from step 8)
 //   GW_HEARTBEAT_MS          returned with the ticket (15000), informational
+//   --- dashboard reads (Stage 9, S9-F7): src/alerts, /v1/types, max_points, CORS ---
+//   QUERY_MAX_POINTS         /v1/aggregates: windows x types above this is a 400 with suggested_window (20000)
+//   ALERT_HISTORY_MAX_DAYS   /v1/alerts/history widest range (30); page size at most 500
+//   REDIS_*                  the main Redis, read only: the rule engine's alert:{tenant}:{rule_id} mirror for
+//                            /v1/alerts (Postgres on the tenant's shard when it misses or Redis is down)
+//   CORS_ORIGINS             browser origins allowed to call this API (comma list; default
+//                            http://localhost:5173,http://localhost:8080 = the dashboard dev server and the edge); "*"
+//                            = any; empty = none. Methods GET, POST; headers authorization, content-type, x-request-id;
+//                            preflight cached 600 s
 
 import { ringsConfigFromEnv } from '@eventpulse/redis-ring';
 import type { RingsEnvConfig } from '@eventpulse/redis-ring';
@@ -109,6 +118,10 @@ export interface AppConfig {
   cursorSecretGenerated: boolean;
   probe: { enabled: boolean; intervalMs: number; timeoutMs: number; pollMs: number; samples: number; ingestUrl: string; apiKey?: string };
   realtime: RealtimeConfig;
+  /** Stage 9: browser origins (lowercased); ['*'] = any. */
+  corsOrigins: string[];
+  /** Stage 9: the main Redis for the alert mirror (read only). */
+  alertsRedis: RedisConfig;
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
@@ -143,6 +156,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       maxRawRangeMs: envInt(env, 'MAX_RAW_RANGE_HOURS', 24, 1) * h,
       maxRawLimit: 1000,
       maxTopTypes: 100,
+      maxPoints: envInt(env, 'QUERY_MAX_POINTS', 20_000, 100),
+      maxTypes: 1000,
+      maxHistoryLimit: 500,
+      maxHistoryRangeMs: envInt(env, 'ALERT_HISTORY_MAX_DAYS', 30, 1) * 24 * h,
     },
     cursorSecret,
     cursorSecretGenerated: generated,
@@ -156,6 +173,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       apiKey: env.PROBE_API_KEY || undefined,
     },
     realtime: realtimeConfigFromEnv(env),
+    corsOrigins: (env.CORS_ORIGINS ?? 'http://localhost:5173,http://localhost:8080').split(',').map((o) => o.trim().toLowerCase().replace(/\/$/, '')).filter(Boolean),
+    alertsRedis: redisConfigFromEnv(env, 'REDIS'),
   };
 }
 

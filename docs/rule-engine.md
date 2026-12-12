@@ -199,6 +199,36 @@ exactly once: a replay of `aggregates.out`, a restarted engine or a second engin
 and since 9a there is exactly one `actions` row per key (unique); the notifier (9b) delivers each action and
 records the delivery against it. `seq` orders the transitions within an episode.
 
+## alerts.changed (Stage 9, S9-F7) {#alerts-changed-stage-9}
+
+The dashboard's live alerts (the realtime gateway's `alerts` channel, [realtime-protocol.md](realtime-protocol.md))
+come from the compacted topic `alerts.changed`, written through the same shard outbox and in the **same
+transaction** as the transitions:
+
+```
+BEGIN
+  INSERT alert_transitions ... ON CONFLICT DO NOTHING
+  ... alerts, actions (above)
+  for each transition INSERTED: outbox -> alerts.changed, key = tenant|rule_id   (Avro alerts.changed-value, schemas/alerts/v1.avsc)
+  for each rule deleted since its last batch: outbox -> alerts.changed, key = tenant|rule_id, payload NULL (tombstone)
+COMMIT
+```
+
+- **One record per committed transition.** A replayed transition inserts no row, so it writes no record; a crash
+  before the commit leaves neither (crash matrix `rule-engine` checks the outbox rows equal the transitions at every
+  point). Order per rule follows the commit order (one rule is evaluated by one engine, key = `tenant|rule_id`).
+- **Record:** `tenant_id, rule_id, rule_name, rule_version, alert_id, seq, transition, state` (the state after it;
+  PENDING_CANCELLED leaves `OK`)`, window_start, window_end, value, threshold, reason, severity, occurred_at`. Headers
+  `kind: alert_changed, transition, rule_id, alert_id, seq`.
+- **Tombstones.** Deleting a rule writes a tombstone in admin-api's delete transaction, and the engine writes one more
+  after the rule's final transition (`rule_disabled` RESOLVED, it reacts to config.changed later), so a deleted rule
+  leaves the compacted topic for good. The outbox payload column is nullable since shard migration 0007; the relay
+  publishes a NULL payload as a Kafka tombstone.
+- **Settings:** `RULE_ALERTS_TOPIC` (default `alerts.changed`; `off` writes nothing). Tests point it at a lane topic
+  of their own.
+- **Topic:** 6 partitions, RF 3, `min.insync.replicas` 2, `cleanup.policy=compact`, created by kafka-init. The
+  gateway reads it from the beginning at every start: the latest transition of every live rule.
+
 ## Tests
 
 `tests/rules` (`make rules-e2e`) runs a scripted `aggregates.out` stream: 12 one-minute windows with two source

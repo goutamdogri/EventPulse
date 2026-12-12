@@ -108,6 +108,8 @@ export class GatewayMetrics {
   readonly statusFrames: Counter<'cause'>;
   readonly idleFrames: Counter;
   readonly freshnessFetches: Counter<'result'>;
+  readonly alertRecords: Counter<'outcome'>;
+  readonly alertsHeld: Gauge<'state'>;
   readonly eventLoopDelay: Gauge<'quantile'>;
   readonly tenants: TenantLabels;
 
@@ -181,6 +183,10 @@ export class GatewayMetrics {
     this.idleFrames = new Counter({ name: 'ep_gw_idle_frames_total', help: 'idle frames sent (a subscription quiet while the pipeline is live).', registers });
     this.freshnessFetches = new Counter({ name: 'ep_gw_freshness_fetches_total', help: 'GET /v1/freshness from query-api: ok or error.', labelNames: ['result'], registers });
     for (const r of ['ok', 'error']) this.freshnessFetches.labels(r);
+    // Step 7: alerts.changed
+    this.alertRecords = new Counter({ name: 'ep_gw_alert_records_total', help: 'alerts.changed records read, by outcome: applied, stale (relay duplicate), removed / absent (tombstone), decode_error.', labelNames: ['outcome'], registers });
+    for (const o of ['applied', 'stale', 'removed', 'absent', 'decode_error']) this.alertRecords.labels(o);
+    this.alertsHeld = new Gauge({ name: 'ep_gw_alerts', help: 'Rules with an alert state held for the alerts channel (all tenants), by state.', labelNames: ['state'], registers });
     const loop = monitorEventLoopDelay({ resolution: 10 });
     loop.enable();
     this.eventLoopDelay = new Gauge({
@@ -195,8 +201,9 @@ export class GatewayMetrics {
         loop.reset();
       },
     });
-    for (const r of ['stale', 'beyond_retention', 'type_cap', 'unknown_window', 'reserved_tenant']) this.recordsDropped.labels(r).inc(0);
+    for (const r of ['stale', 'beyond_retention', 'type_cap', 'unknown_window', 'reserved_tenant', 'reserved_type']) this.recordsDropped.labels(r).inc(0);
     for (const t of ['ws', 'sse']) this.connections.labels(t).set(0);
     this.subscriptions.labels('aggregates').set(0);
+    this.subscriptions.labels('alerts').set(0);
   }
 }
