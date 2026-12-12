@@ -476,6 +476,19 @@ k8s-deploy: ## S7-F7: deploy VERSION (default the tree's tag), smoke, 3-min SLO 
 rollback-drill: ## S7-F7 test: a deliberately bad ingest-api (crashloop|notready|slow|errors|leak) deployed under load; detect + rollback times -> docs/generated/rollback-drill.json [MODE=all]
 	MODE=$(or $(MODE),all) scripts/k8s/rollback-drill.sh
 
+# S7 step 11 (S7-F11): incident tooling and postmortems (tools/incident; docs/runbooks/incident-response.md).
+# Times: ISO 8601, now, or -90m / -2h / -1d (UTC). EP_KUBE_CONTEXT, PROM_URL, GRAFANA_URL + GRAFANA_AUTH optional.
+.PHONY: incident-timeline incident-budget incident-actions postmortem-check
+incident-timeline: ## S7-F11: the incident's timeline from alerts, k8s events, Helm, deploys, rollouts, chaos runs, notes [FROM=-2h] [TO=now] [SAVE=file] [SOURCES=alert,k8s,...]
+	node tools/incident/src/cli.ts timeline --from "$(or $(FROM),-2h)" --to "$(or $(TO),now)" $(if $(SAVE),--save $(SAVE),) $(if $(SOURCES),--sources $(SOURCES),)
+incident-budget: ## S7-F11: error budget consumed in a window [SLO=ingest-availability] [FROM=-2h] [TO=now]
+	node tools/incident/src/cli.ts budget --slo $(or $(SLO),ingest-availability) --from "$(or $(FROM),-2h)" --to "$(or $(TO),now)"
+incident-actions: ## S7-F11: a postmortem's action items as GitHub issues (dry run; CREATE=1 opens them) or CHECKLIST=1: FILE=docs/postmortems/<file>.md
+	@test -n "$(FILE)" || { echo "FILE=docs/postmortems/<file>.md"; exit 2; }
+	node tools/incident/src/cli.ts actions $(FILE) $(if $(filter 1,$(CREATE)),--create,) $(if $(filter 1,$(CHECKLIST)),--checklist,)
+postmortem-check: ## S7-F11: every postmortem has the PRD sections; every action item an owner and a due date, and once due, a verification
+	node tools/incident/src/cli.ts check
+
 # S7 step 10 (S7-F10): the chaos experiment suite (chaos/: experiments, runner, injectors; docs/chaos-report.md).
 # Kube context: EP_KUBE_CONTEXT (default k3d-eventpulse), only the contexts in CHAOS_CONTEXTS. Before a game day:
 # docs/runbooks/chaos-game-day.md.

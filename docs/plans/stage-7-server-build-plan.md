@@ -2150,7 +2150,48 @@ record: [error_rate, p99, lag, restarts, alerts_fired]
 
 ### 11.5 Implementation notes
 
-*(fill in while building)*
+**Built:**
+
+- `tools/incident`: a workspace tool, in `make test` and `lint`. Commands `timeline`, `budget`, `actions`, `check`, from `src/cli.ts`; pure modules `timeline.ts`, `sources.ts` (parsers), `budget.ts`, `postmortem.ts`, `time.ts`; README.
+- Make targets: `incident-timeline`, `incident-budget`, `incident-actions`, `postmortem-check`.
+- `docs/postmortems/`: `TEMPLATE.md` (the PRD's sections), `working-notes.md`, README (the index).
+- `docs/runbooks/incident-response.md`: when to declare, roles, the first 10 minutes, the comms template, when a postmortem is due, how to write one.
+
+**Decisions:**
+
+- **The alert history is Prometheus's `ALERTS{alertstate="firing"}` over the window, not Alertmanager.** Alertmanager's API returns only the alerts active now.
+  - Firing / resolved times come from the series' runs.
+  - A gap longer than two steps splits them.
+  - An alert still firing at the window's end gets no "resolved" line.
+- **Kubernetes events expire after about an hour.** The timeline also reads every container's `lastState.terminated` (OOMKilled, Error), which stays on the pod. `SAVE=` keeps a copy. Only Warnings and lifecycle reasons are kept (`--all-events` for everything).
+- **Deploy annotations come from the `deploy.sh` records**, which hold the same events as the Grafana annotations:
+  - `docs/generated/deploys.json`, and `.run/k8s/deploy/*/deploy.json` for runs with RECORD=0: start, detection, result and rollback;
+  - Grafana itself is read only when `GRAFANA_URL` + `GRAFANA_AUTH` are set.
+- **Phases in the timeline are suggestions:**
+  - first page = detection;
+  - rollback / uncordon / revert = mitigation;
+  - last alert resolved = resolution;
+  - a working note's `[phase]` wins.
+- **The budget is computed from the SLO's own selectors in `slo.yaml`.** These are the numbers the burn-rate alerts saw.
+  - Hand-checked in the tests: 0.1 % errors for 1 h = 1/720 of a 99.9 % / 30 d budget, and a 14.4× burn for 1 h = 2 %.
+- **`actions` is a dry run by default, because opening GitHub issues is outward-facing.**
+  - `CREATE=1` opens them with `gh` (labels created if missing) and writes each URL into the Tracking cell.
+  - `CHECKLIST=1` tracks the items in the file instead.
+- **`make postmortem-check` is not in CI (the plan's "CI-free check").** Once an item's due date passes it fails until "Verified by" is filled, and that must not break unrelated pull requests. Run it before closing a postmortem and at the end of the stage.
+
+**Checked here:**
+
+- vitest: 18 tests on recorded-shape fixtures (alert ranges, events, pods, Helm history, a deploy record, working notes, postmortems): timeline order, phases, budget math, check, tracking write-back, checklist.
+- tsc and oxlint are clean.
+- `postmortem-check` passes on an empty directory and fails on the missing-owner fixture.
+- `actions` dry run; `timeline` from local records.
+
+**Not done:** the postmortem itself (11.2) needs a real failure with real numbers, and none has happened yet. Nothing in steps 9–10 has run on the cluster. The working notes start now. The first unclean `make rollout-audit`, rollback drill or chaos self-test becomes the subject. Then `incident-timeline` / `incident-budget` over its window, the postmortem from the template, and its action items verified.
+
+Both Done-when boxes stay open until then:
+
+- the tools are tested on fixtures, but not yet on a real incident;
+- the postmortem is not written.
 
 ---
 

@@ -1,0 +1,1 @@
+{"at":"2025-12-14T10:01:50Z","env":"local","version":"sha-bbbbbbbbbbbb","previous":"sha-aaaaaaaaaaaa","result":"rolled_back","failure":"bake: ingest p99 312 ms > 250 ms","detected":{"reason":"bake: ingest p99","seconds_after_upgrade_start":120},"rollback_s":41,"total_s":260,"set_image":null}

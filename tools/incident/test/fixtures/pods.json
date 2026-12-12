@@ -1,0 +1,2 @@
+{"items":[{"metadata":{"namespace":"ep-app","name":"processor-5c-q1"},"status":{"containerStatuses":[{"name":"processor","restartCount":2,"lastState":{"terminated":{"reason":"OOMKilled","exitCode":137,"finishedAt":"2025-12-14T10:04:30Z"}}}]}},
+ {"metadata":{"namespace":"ep-app","name":"ok-1"},"status":{"containerStatuses":[{"name":"x","restartCount":0,"lastState":{}}]}}]}
