@@ -175,6 +175,46 @@ in the repo or in values (checked by `make k8s-validate`). Cloud: the same names
 (`deploy/k3d/seed-images.txt`, `k3d image import`), and the kubelet pulls in parallel: a first install over a laptop's
 Wi-Fi otherwise spends most of its time downloading the same images three times, one at a time.
 
+## Request, data and telemetry paths (close-out)
+
+The namespace picture above says where things run. This one says what talks to what. It is the same in every
+environment; only the edge's address and the node pools differ (next section).
+
+```
+ client ──HTTP──> Envoy (ep-app, x2: timeouts, retries on idempotent routes, outlier ejection, circuit breakers; ADR 0031)
+                   ├─ POST /v1/events ─> ingest-api (HPA CPU 2..4) ──acks=all──> Kafka events.raw (Strimzi x3, rack = zone)
+                   ├─ GET /v1/events, /v1/aggregates, /v1/freshness ─> query-api (HPA CPU) ─> ClickHouse (Path A views, agg_*)
+                   ├─ /v1/admin ──────> admin-api ─> pg-directory + shard Postgres ─outbox─> outbox-relay ─> config.changed
+                   └─ anything else ─> 404 at the edge (/metrics, /debug, /healthz stay inside the cluster)
+
+ events.raw ─┬─> sink-clickhouse-raw (KEDA lag) ─────────────> ClickHouse events_raw
+             └─> processor (KEDA lag, checkpoints in Postgres) ─> aggregates.out ─┬─> sink-clickhouse-agg / -late ─> agg_*
+                                                                                    └─> rule-engine (KEDA lag, partition-parallel)
+                                                                                         └─> actions.pending ─> notifier (KEDA lag) ─> webhooks
+
+ every pod ──/metrics──> Prometheus (ServiceMonitors) ──rules──> SLO recordings, burn-rate alerts ─> Alertmanager ─> pager / tickets / deadman
+           ──OTLP─────> OTel Collector ─> Tempo (traces across Kafka via headers)
+           ──stdout───> Alloy ─> Loki (JSON logs, trace_id)                  Grafana reads all three; deploy annotations
+ canary (ep-app) ──> an event every 5 s end to end; ep_canary_lost_total pages AcknowledgedEventLost
+```
+
+## Local vs cloud (close-out)
+
+| | local (k3d, `make k8s-up`) | cloud-test (AWS, `make cloud-up`, ADR 0033) |
+| --- | --- | --- |
+| control plane | k3d server container (zone z1) | k3s server on one on-demand `t3a.medium` |
+| workers | 2 k3d agent containers (zones z2, z3) | spot agents (stateless pods, tainted) + on-demand agents (`ep-data`, observability) across zones |
+| edge | Envoy on host port 18080 (k3d load balancer) | Envoy NodePort 30080 on the nodes' public addresses, open to `edge_cidrs` only; no load balancer |
+| images | k3d registry `:5005`, tag `sha-<git sha>[-dirty]` | GHCR `sha-<git sha>` (CI, step 7a) |
+| storage | local-path | EBS gp3, encrypted, tagged |
+| secrets | `scripts/k8s/secrets.sh` (random, per cluster) | the same names from SSM Parameter Store |
+| scaling ranges | small (ingest 2..4) | larger (ingest 3..12); topology spread `DoNotSchedule` |
+| node loss | `docker stop` of an agent (chaos I4) | spot interruption: the termination handler drains on the 2-minute notice |
+| cost guard | none needed | AWS Budgets with actions, expiry tag, `make cloud-leak-check` (step 8b) |
+
+Charts and application code are identical; only `deploy/helm/environments/<env>/` and `deploy/terraform/envs/<env>/`
+differ.
+
 ## RAM measured on k3d (step 3a)
 
 2026-12-06, the whole system running (`make k8s-up`, smoke passed, idle pipeline), working sets from `kubectl top`:

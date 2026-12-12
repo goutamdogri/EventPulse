@@ -355,9 +355,10 @@ config-docs: ## S7-F1: regenerate services/<name>/CONFIG.md from the variables e
 	node tools/config-docs/src/cli.ts
 config-docs-check: ## S7-F1: fail when a CONFIG.md is stale or a variable read has no description comment (CI)
 	node tools/config-docs/src/cli.ts --check
-lifecycle-e2e: ## S7-F1: liveness independence (Toxiproxy cuts), SIGTERM under load (ingest-api), consumer handover on SIGTERM (test databases)
+lifecycle-e2e: ## S7-F1 (G34, G35): liveness independence (Toxiproxy cuts), SIGTERM under load (ingest-api), consumer handover on SIGTERM (test databases); writes the lifecycle-e2e report
+	@mkdir -p $(REPORT_TMP)
 	pnpm --filter @eventpulse/lifecycle-tests pretest:e2e >/dev/null
-	pnpm --filter @eventpulse/lifecycle-tests test:e2e
+	pnpm --filter @eventpulse/lifecycle-tests test:e2e $(call json_report,lifecycle-e2e); $(call stamp,lifecycle-e2e)
 
 # S7 step 2a (S7-F8): structured logs, standard metrics, cardinality guard
 .PHONY: lint-console metrics-lint metrics-lint-cloud observability-int dashboards

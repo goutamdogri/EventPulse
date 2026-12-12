@@ -17,7 +17,7 @@ afterAll(async () => {
 });
 
 describe('SIGTERM under load (ingest-api)', () => {
-  it('[S7-F1.sigterm-ingest] 300 req/s, SIGTERM at 2.5 s: only 202 or 503 shutting_down, zero resets, every 202 in the log, exit 0 within the deadline', async () => {
+  it('[G34.sigterm-ingest] 300 req/s, SIGTERM at 2.5 s: only 202 or 503 shutting_down, zero resets, every 202 in the log, exit 0 within the deadline', async () => {
     topic = await createTopicNamed(`lifecycle-sigterm-${randomUUID().slice(0, 8)}`, 6);
     const apiKey = envTest('ingest-api').API_KEYS.split(',')[0].split(':')[0];
     api = spawnSvc('ingest-api', {

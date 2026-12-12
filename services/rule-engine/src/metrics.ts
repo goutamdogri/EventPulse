@@ -1,5 +1,5 @@
 // ep_rule_* (S5-F7, step 8b); ep_agg_* (S6-F7, step 7b): the partial / merge view of the assembled windows.
-import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from '@prometheus-io/client';
+import { Counter, Gauge, Histogram, collectDefaultMetrics } from '@prometheus-io/client';
 import { ALL_TENANTS, tenantLabelsEnabled } from '@eventpulse/metrics';
 import { newRegistry } from '@eventpulse/metrics';
 
@@ -15,7 +15,6 @@ export class EngineMetrics {
   readonly rulesLoaded: Gauge<string>;
   readonly evalWatermark: Gauge<string>;
   readonly reloads: Counter<string>;
-  readonly isLeader: Gauge<string>;
   readonly assignedPartitions: Gauge<string>;
   readonly fencedWrites: Counter<string>;
   readonly claims: Counter<string>;
@@ -58,7 +57,6 @@ export class EngineMetrics {
     this.reloads = new Counter({ name: 'ep_rule_reloads_total', help: 'Rule (re)loads, by source: start | config_changed | full.', labelNames: ['source'], registers });
     // Step 6c: no leader any more. Kept until the Stage 7 close-out for the old dashboards: 1 when this instance owns at
     // least one aggregates.out partition.
-    this.isLeader = new Gauge({ name: 'ep_rule_engine_is_leader', help: 'DEPRECATED (step 6c, removed at the Stage 7 close-out): 1 when this instance owns at least one aggregates.out partition. Use ep_rule_engine_assigned_partitions.', registers });
     this.assignedPartitions = new Gauge({ name: 'ep_rule_engine_assigned_partitions', help: 'aggregates.out partitions this instance owns (step 6c: it evaluates the rules of their tenants).', registers });
     this.fencedWrites = new Counter({ name: 'ep_rule_engine_fenced_writes_total', help: 'Write transactions rolled back because another instance had claimed one of the partitions (a zombie owner after a rebalance; step 6c).', registers });
     this.claims = new Counter({ name: 'ep_rule_engine_partition_claims_total', help: 'aggregates.out partitions claimed on assignment (generation + 1 in rule_engine_owners).', registers });

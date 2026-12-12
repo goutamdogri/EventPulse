@@ -100,7 +100,7 @@ async function waitOwnership(engines: NodeProcess[], timeoutMs = 90_000): Promis
 }
 
 describe('partition-parallel rule engine (S7-F4, step 6c)', () => {
-  it('[S7-F4.fence-cas] the claim CAS: a second claim bumps the generation; a write under the old claim is rolled back', async () => {
+  it('[G36.fence-cas] the claim CAS: a second claim bumps the generation; a write under the old claim is rolled back', async () => {
     const l = await RulesLane.create({ partitions: P });
     try {
       const store = new RuleStore(l.lane.tenantPool, l.topic);
@@ -125,7 +125,7 @@ describe('partition-parallel rule engine (S7-F4, step 6c)', () => {
   });
 
   for (const n of [1, 3]) {
-    it(`[S7-F4.golden-${n}] golden with ${n} engine(s) on 6 partitions: every transition and action exactly once`, async () => {
+    it(`[G36.golden-${n}] golden with ${n} engine(s) on 6 partitions: every transition and action exactly once`, async () => {
       const { l, tenants } = await sixTenantLane();
       try {
         const group = `golden${n}-${randomUUID().slice(0, 6)}`;
@@ -145,7 +145,7 @@ describe('partition-parallel rule engine (S7-F4, step 6c)', () => {
     });
   }
 
-  it('[S7-F4.rebalance] 3 engines; one killed and one stopped mid-stream: no double fire, no missed fire', async () => {
+  it('[G36.rebalance] 3 engines; one killed and one stopped mid-stream: no double fire, no missed fire', async () => {
     const { l, tenants } = await sixTenantLane();
     try {
       const group = `rebal-${randomUUID().slice(0, 6)}`;
@@ -166,7 +166,7 @@ describe('partition-parallel rule engine (S7-F4, step 6c)', () => {
     }
   }, 300_000);
 
-  it('[S7-F4.zombie] a paused owner\'s held write is fenced after its partitions moved; no duplicate', async () => {
+  it('[G36.zombie] a paused owner\'s held write is fenced after its partitions moved; no duplicate', async () => {
     const { l, tenants } = await sixTenantLane();
     try {
       const group = `zombie-${randomUUID().slice(0, 6)}`;

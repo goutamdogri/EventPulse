@@ -46,6 +46,15 @@ Also indexed in [adr/README.md](adr/README.md).
 | [0025](adr/0025-tenant-migration-and-fencing.md) | Tenant moves by change capture in the source (trigger + changelog queue), SQL checksum verification, a short write freeze at cutover, storage-level fences (EP001 moved / EP002 frozen) that make stale routers fail loudly and correct themselves; safety period before the old copy is deleted |
 | [0026](adr/0026-kafka-hot-partition-mitigation.md) | Hot tenants salted at the producer (`tenant:bucket`, murmur3(event_id) mod K) from a directory hot list (auto + manual); windows merged from per-partition partials; the processor stamps its published watermark so no partial arrives after its window closes |
 | [0027](adr/0027-what-we-did-not-shard-and-why.md) | What Stage 6 did not shard (ClickHouse, Kafka beyond partitions, processor state, the directory) and when each sharded mechanism would be worth it in production |
+| [0028](adr/0028-stateful-systems-on-kubernetes.md) | Stateful systems on Kubernetes: Strimzi for Kafka, plain StatefulSets for the rest, an external mode per system; failovers stay the Stage 6 procedures |
+| [0029](adr/0029-cpu-requests-and-limits.md) | A CPU request on every container, no CPU limit by default (throttling costs p99); memory request and limit always; the V8 heap at 75 % of the memory limit |
+| [0030](adr/0030-probe-policy.md) | Probe and shutdown policy: shallow liveness, readiness from cached dependency checks, startup probes, preStop and grace periods |
+| [0031](adr/0031-envoy-over-nginx.md) | Envoy, not NGINX, at the edge |
+| [0032](adr/0032-partition-parallel-rule-engine.md) | A partition-parallel rule engine: ownership per partition with a fenced claim, so KEDA can scale it |
+| [0033](adr/0033-cloud-and-cluster-choice.md) | AWS, k3s on EC2 (spot agents), no NAT gateway, NodePort edge |
+
+Scaler choices (HPA on CPU for the APIs, KEDA on lag for the consumers, singletons fixed) are in
+[design/autoscaling.md](design/autoscaling.md), not in an ADR of their own.
 
 ## Design
 
@@ -69,6 +78,17 @@ Also indexed in [adr/README.md](adr/README.md).
 - [Postgres notes](postgres-notes.md) (S6-F1..F3): PgBouncer compatibility list, the replica and read routing classes, partitioning and retention
 - [Hot tenants](hot-tenants.md) (S6-F7): salting `events.raw` keys, the hot list and its detector, merging partials
 
+- **Stage 7 (operations):**
+  - [Deployment](design/deployment.md): namespaces, request / data / telemetry paths, local vs cloud, zero-downtime settings
+  - [Observability](design/observability.md): metrics standard, cardinality, traces, logs
+  - [SLOs](slo.md) and [alerts](alerts.md)
+  - [Edge (Envoy)](design/edge.md)
+  - [Autoscaling](design/autoscaling.md)
+  - [CI/CD](design/ci-cd.md)
+  - [Chaos report](chaos-report.md)
+  - Reports: [rolling deploy](reports/stage-7-rolling-deploy.md), [cloud cost](reports/stage-7-cost.md), [what is left to run](reports/stage-7-deferred-cloud-tests.md)
+  - [Postmortems](postmortems/README.md)
+
 ## Runbooks
 
 - [DLQ triage and replay](runbooks/dlq-triage-and-replay.md)
@@ -78,6 +98,8 @@ Also indexed in [adr/README.md](adr/README.md).
 - [Backfill / reprocess Path B](runbooks/backfill.md)
 - [Processor recovery and checkpoints](runbooks/processor-recovery.md)
 - Stage 6: [tenant migration and rebalance](runbooks/tenant-migration.md), [core failover](runbooks/failover.md), [Redis ring nodes](runbooks/redis-add-node.md), [partition maintenance](runbooks/partition-maint.md), [skew](runbooks/skew.md)
+- Stage 7 pages: [ingest availability](runbooks/ingest-availability.md), [ingest latency](runbooks/ingest-latency.md), [freshness](runbooks/freshness.md), [notification delivery](runbooks/notification-delivery.md), [acknowledged event lost](runbooks/acknowledged-event-lost.md), [Kafka brokers down](runbooks/kafka-brokers-down.md), [Postgres primary down](runbooks/pg-primary-down.md), [core split brain](runbooks/core-split-brain.md), [watchdog](runbooks/watchdog.md), [rule-engine partitioning](runbooks/rule-engine-partitioning.md)
+- Stage 7 procedures: [incident response](runbooks/incident-response.md), [rollback](runbooks/rollback.md), [chaos game day](runbooks/chaos-game-day.md)
 
 ## Plans
 
@@ -86,3 +108,4 @@ Also indexed in [adr/README.md](adr/README.md).
 - [Stage 4 server build plan](plans/stage-4-server-build-plan.md)
 - [Stage 5 server build plan](plans/stage-5-server-build-plan.md)
 - [Stage 6 server build plan](plans/stage-6-server-build-plan.md)
+- [Stage 7 server build plan](plans/stage-7-server-build-plan.md)

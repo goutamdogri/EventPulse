@@ -107,7 +107,6 @@ const engine = new RuleEngine(cfg, {
   onRingChanged: () => void limiterRing?.poll(true),
   onShardMapChanged: (epoch) => void shardRouter?.onEvent(epoch).catch(() => undefined),
 });
-metrics.isLeader.set(0);
 metrics.assignedPartitions.set(0);
 
 function json(res: ServerResponse, status: number, body: unknown) {
@@ -132,8 +131,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return res.end(await metrics.registry.metrics());
   }
   if (req.method === 'GET' && path === '/debug/stats') {
-    // is_leader: kept until the Stage 7 close-out (old tests and dashboards): true when this instance owns a partition
-    return json(res, 200, { is_leader: engine.ownedPartitions > 0, topic: cfg.topic, group: cfg.groupId, ...engine.stats(), faults: faults.describe() });
+    return json(res, 200, { topic: cfg.topic, group: cfg.groupId, ...engine.stats(), faults: faults.describe() });
   }
   if (path === '/debug/hold' && req.method === 'POST') {
     if (!faults.enabled) return json(res, 404, { message: 'fault injection is disabled' });

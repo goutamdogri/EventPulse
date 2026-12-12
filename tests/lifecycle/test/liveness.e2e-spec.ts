@@ -87,11 +87,11 @@ async function cutAndCheck(dep: Dep) {
 }
 
 describe('liveness independence (S7-F1)', () => {
-  it('[S7-F1.liveness-pg] PgBouncer cut: /healthz 200 everywhere; /readyz 503 only on admin-api and outbox-relay; all ready again after', async () => {
+  it('[G35.liveness-pg] PgBouncer cut: /healthz 200 everywhere; /readyz 503 only on admin-api and outbox-relay; all ready again after', async () => {
     await cutAndCheck('pgbouncer');
   });
 
-  it('[S7-F1.liveness-ch] ClickHouse cut: /healthz 200 everywhere; /readyz 503 only on query-api and sink-clickhouse; all ready again after', async () => {
+  it('[G35.liveness-ch] ClickHouse cut: /healthz 200 everywhere; /readyz 503 only on query-api and sink-clickhouse; all ready again after', async () => {
     await cutAndCheck('ch');
   });
 });

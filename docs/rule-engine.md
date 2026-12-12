@@ -145,7 +145,8 @@ config.changed (kind=rule) ──────────► reload rule ──�
 - **Metrics** (`ep_rule_`): `evaluations_total{outcome}`, `evaluation_lag_seconds{basis=window_end|watermark}` (from the window end: processor + grace included; from the moment the watermark closed it: the engine alone),
   `transitions_total{type}`, `suppressed_total{reason}`, `late_updates_total`, `records_total{outcome}`,
   `open_windows`, `rules_loaded`, `eval_watermark_ms`, `reloads_total{source}`, `ticks_total{trigger}`,
-  `gap_skipped_windows_total`, `engine_is_leader`. `/debug/stats` shows the leader, open windows, watermark per
+  `gap_skipped_windows_total`, `engine_assigned_partitions`, `engine_fenced_writes_total` (Stage 7; `engine_is_leader`
+  was removed at its close-out). `/debug/stats` shows the partitions owned (`assigned`), open windows, watermark per
   partition, positions and saved offsets, and the rules with their state.
 
 ## Actions through the outbox (step 9a, S5-F8)

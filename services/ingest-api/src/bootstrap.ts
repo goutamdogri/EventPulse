@@ -82,16 +82,16 @@ export function configureApp(app: NestExpressApplication) {
   app.disable('x-powered-by');
   // Stage 7 step 2a: HTTP RED by route template (Express's matched route, else the app's own templates for a request
   // answered before routing: auth, limits, 413; health and metrics not counted)
-  new HttpMetrics(metrics.registry, serviceIdentity('ingest-api').service).instrument(app.getHttpServer(), expressAppRoute(app.getHttpAdapter().getInstance()), { onFinish: slowRequests(pinoLogger) });
+  metrics.http = new HttpMetrics(metrics.registry, serviceIdentity('ingest-api').service);
+  metrics.http.instrument(app.getHttpServer(), expressAppRoute(app.getHttpAdapter().getInstance()), { onFinish: slowRequests(pinoLogger) });
   // keep-alive 65 s (above Envoy's idle timeout); while draining, Connection: close and each connection closed as soon
   // as its response is done (a response still in flight would otherwise hold the process until the client's timeout)
   hardenHttpServer(app.getHttpServer());
   const life = lifecycleFor(app, cfg, metrics.registry);
-  app.use(metrics.middleware()); // first, so it also sees 413s and 429s
   app.use((req: Parameters<Lifecycle['handle']>[0], res: ServerResponse, next: () => void) => {
     if (!life.handle(req, res)) next();
   });
-  // S7 step 7b: the rollback drill's slow / errors / leak builds (after the metrics middleware: the SLIs see them)
+  // S7 step 7b: the rollback drill's slow / errors / leak builds (the HTTP metrics instrument the server: the SLIs see them)
   const bad = badModeFrom();
   if (bad) app.use(badModeMiddleware(bad));
   // S5-F1: auth + tenant limits + payload cap + token bucket for POST /v1/events, BEFORE any body is read

@@ -70,8 +70,8 @@ Two things made the single leader necessary:
   `aggregates.out` with one engine before scaling out (the runbook); `ep_rule_engine_misplaced_records_total` must be
   0 before a second instance runs. The plan's alternative (a marker offset per partition with single-owner
   semantics until every partition passes it) was not built: more code, used once.
-- `ep_rule_engine_is_leader` and `/debug/stats.is_leader` remain until the Stage 7 close-out for old dashboards and
-  tests: 1 when an instance owns a partition. New metrics: `ep_rule_engine_assigned_partitions`,
+- `ep_rule_engine_is_leader` and `/debug/stats.is_leader` were kept for old dashboards and tests until the Stage 7
+  close-out, which removed them (the rule-engine dashboard plots `ep_rule_engine_assigned_partitions`). New metrics: `ep_rule_engine_assigned_partitions`,
   `ep_rule_engine_fenced_writes_total`, `ep_rule_engine_partition_claims_total`, `ep_rule_engine_misplaced_records_total`.
 
 ## Alternatives considered

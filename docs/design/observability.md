@@ -73,8 +73,19 @@ Every service logs through `packages/logger` (pino). Each line is one JSON objec
 - **`group` label.** Added to the rebalance and assignment metrics, beyond the plan, because one process can run several
   groups (sink-clickhouse's three roles, the notifier's retry tiers, the config consumers). Its values are bounded per
   process.
-- **Names kept in parallel.** The Stage 0-6 metric names (`http_requests_total`, `ep_kafka_messages_acked_total`,
-  `ep_ch_sink_*`, `ep_processor_*`...) are kept alongside until the Stage 7 close-out step decides what to retire.
+- **Names kept in parallel, then retired (Stage 7 close-out).** The close-out removed only exact duplicates of the
+  standard:
+  - ingest-api's `http_requests_total`, `http_request_duration_seconds` and `http_requests_in_flight`, replaced by
+    `http_server_*` (label `status` became `code`). Its `/debug/stats` `http` block reads the standard metrics;
+  - the rule engine's `ep_rule_engine_is_leader`, replaced by `ep_rule_engine_assigned_partitions`.
+
+  The Stage 1-2 dashboards and the B10 / K12 experiment scripts were moved to the new names in the same commit. Kept:
+  - the Stage 0 dashboards and the lab (`labs/stage-0-foundations`) keep the old names, which the lab itself still
+    emits;
+  - domain metrics that no standard metric replaces: `ep_kafka_messages_acked_total` (the S2-F7 audit's evidence),
+    `ep_ch_sink_*`, `ep_processor_*`, `ep_http_503_total{reason}`, `ep_http_request_duration_seconds{tenant}` (Stage 5
+    isolation), and the outbox relay's `ep_outbox_relay_is_leader` (a real single leader per database);
+  - the experiment write-ups (READMEs, Learnings) quote the names as they were when they ran.
 - **Labels added at scrape time.** In Kubernetes the `namespace` and `pod` labels come from the ServiceMonitor, not
   from the app.
 

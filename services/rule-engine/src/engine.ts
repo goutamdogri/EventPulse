@@ -248,7 +248,6 @@ export class RuleEngine {
 
   private ownedChanged(): void {
     this.d.metrics.assignedPartitions.set(this.assigned.size);
-    this.d.metrics.isLeader.set(this.assigned.size > 0 ? 1 : 0); // deprecated, until the close-out
   }
 
   /** Step 6c: the partitions this instance owns. */

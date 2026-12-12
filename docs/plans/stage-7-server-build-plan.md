@@ -2233,6 +2233,50 @@ Write each only after its test passes. Candidates:
 - [ ] Every exit criterion of PRD section 12 that can be met locally is ticked; the rest are in Appendix A with the reason.
 - [ ] Guarantees written from passing tests only; `make guarantees` green.
 
+### 12.5 Implementation notes
+
+**Done at the close-out (no cluster needed):**
+
+- **Metric names kept in parallel, retired.** Only exact duplicates of the standard were removed:
+  - ingest-api's `http_requests_total`, `http_request_duration_seconds` and `http_requests_in_flight`. `/debug/stats`
+    `http` now reads `http_server_*` (`by_status` keyed by `code`; health and metrics routes no longer counted);
+  - the rule engine's `ep_rule_engine_is_leader` and `/debug/stats.is_leader`. The tests assert `assigned`, and the
+    dashboard panel plots `ep_rule_engine_assigned_partitions`.
+- **Dashboards and scripts in the same change:**
+  - 36 queries in 16 Stage 1-2 dashboards: metric renamed, `status` → `code`, edited as text so the diff is only the
+    queries;
+  - the B10 hook and the K12 run script.
+- **Kept, with the reason in [observability.md](../design/observability.md):**
+  - the Stage 0 dashboards, because the lab still emits the old names;
+  - the domain metrics (`ep_kafka_messages_acked_total` is the audit's evidence);
+  - the outbox relay's leader gauge (a real single leader);
+  - the experiment write-ups as they ran.
+- **Docs:**
+  - [deployment.md](../design/deployment.md) gains the request / data / telemetry paths and local vs cloud;
+  - the README architecture adds Envoy, the rule-engine path, sharded Postgres and how it runs;
+  - `docs/README.md` indexes every Stage 7 ADR, design doc, runbook and report;
+  - no ADR 0034: [autoscaling.md](../design/autoscaling.md) already records the scaler choices.
+- **[ops-notes](../../notebook/ops-notes.md)** has one section per self-test question. The postmortem section waits
+  for 11.2.
+- **[stage-7-deferred-cloud-tests.md](../reports/stage-7-deferred-cloud-tests.md)** is the run checklist:
+  - exit-criteria status;
+  - the runs in order (2.1-2.8);
+  - Appendix A as checkboxes, plus the GitHub items of 7a / 7b.
+- **Guarantees prepared, not written:**
+  - test ids renamed to `[G34.*]` (SIGTERM, consumer handover), `[G35.*]` (liveness independence) and `[G36.*]`
+    (rule engine, multi-engine);
+  - `make lifecycle-e2e` now writes a stamped report;
+  - the claims are drafted in the checklist, section 4. They move into `docs/delivery-guarantees.md`, with
+    `lifecycle-e2e` in `REQUIRED_SUITES`, only after `make test-all` passes them (the plan's rule).
+  - Rollout, rollback, render guard, runbooks and Terraform tags stay report-proved: the checker accepts test ids
+    only.
+
+**Checked here:** rule-engine (22) and ingest-api (158) unit tests; tsc of both services and of `tests/rules`,
+`tests/lifecycle`; oxlint; every changed dashboard parses; scripts parse.
+
+**Not run:** none of 12.3 (`make test-all`, `make guarantees`, CI, `make k8s-up` from clean, the final
+`rollout-audit`, the tag). The checklist above is the order. Both Done-when boxes stay open.
+
 ---
 
 ## Requirement coverage

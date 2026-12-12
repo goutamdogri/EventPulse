@@ -40,7 +40,7 @@ function expectCleanExit(p: Proc, exit: { code: number | null; signal: NodeJS.Si
 }
 
 describe('consumer handover on SIGTERM (S7-F1)', () => {
-  it('[S7-F1.handover-sink] sink-clickhouse: SIGTERM one of two mid-stream: flushed, committed, left; survivor takes over; every event stored once', async () => {
+  it('[G34.handover-sink] sink-clickhouse: SIGTERM one of two mid-stream: flushed, committed, left; survivor takes over; every event stored once', async () => {
     const id = randomUUID().slice(0, 8);
     const topic = await createTopicNamed(`lifecycle-hsink-${id}`, 6);
     topics.push(topic);
@@ -77,7 +77,7 @@ describe('consumer handover on SIGTERM (S7-F1)', () => {
     expect(b.alive()).toBe(true);
   });
 
-  it('[S7-F1.handover-processor] processor: SIGTERM one of two mid-stream: final checkpoints, left; survivor owns every partition; group fully committed', async () => {
+  it('[G34.handover-processor] processor: SIGTERM one of two mid-stream: final checkpoints, left; survivor owns every partition; group fully committed', async () => {
     const id = randomUUID().slice(0, 8);
     const topic = await createTopicNamed(`lifecycle-hproc-${id}`, 3);
     const late = await createTopicNamed(`lifecycle-hproc-late-${id}`, 3);
@@ -103,7 +103,7 @@ describe('consumer handover on SIGTERM (S7-F1)', () => {
     expect(b.alive()).toBe(true);
   });
 
-  it('[S7-F1.handover-rule-engine] rule-engine: SIGTERM one of two (step 6c: both active): it stops, leaves the group, exits 0; the survivor owns every partition', async () => {
+  it('[G34.handover-rule-engine] rule-engine: SIGTERM one of two (step 6c: both active): it stops, leaves the group, exits 0; the survivor owns every partition', async () => {
     const lane = await RulesLane.create();
     try {
       const group = `lifecycle-group-${randomUUID().slice(0, 8)}`;
@@ -120,14 +120,13 @@ describe('consumer handover on SIGTERM (S7-F1)', () => {
       expect(Date.now() - t0).toBeLessThan(25_000);
       expect(e1.log.join('')).toMatch(/shutdown phase stop_engine: done/);
       await waitFor(async () => (await owned(e2)) === 3, 60_000, () => 'the survivor to own all 3 partitions');
-      expect((await e2.json('/debug/stats')).is_leader).toBe(true); // deprecated field, kept until the close-out
       await waitFor(async () => (await e2.json('/readyz').catch(() => null))?.status === 'ready', 30_000, () => 'the survivor to be ready');
     } finally {
       await lane.cleanup();
     }
   });
 
-  it('[S7-F1.handover-notifier] notifier: SIGTERM one of two: it finishes, commits, leaves, exits 0; the survivor keeps consuming', async () => {
+  it('[G34.handover-notifier] notifier: SIGTERM one of two: it finishes, commits, leaves, exits 0; the survivor keeps consuming', async () => {
     const lane = await NotifierLane.create();
     try {
       const group = `lifecycle-notifier-${randomUUID().slice(0, 8)}`;
