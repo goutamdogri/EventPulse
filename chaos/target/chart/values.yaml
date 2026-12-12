@@ -1,0 +1,14 @@
+# chaos-target: a tiny Node HTTP server (files/server.js) the injectors' self-tests aim at. Installed and removed by
+# `make chaos-self-test` in ep-chaos-test; nothing else depends on it.
+replicas: 2
+# the same Node base image the services are built from (deploy/docker/Dockerfile.node NODE_IMAGE): already on a
+# machine that built the images
+image: node:24.21.0-bookworm-slim
+env: {}
+resources:
+  requests: { cpu: 10m, memory: 48Mi }
+  limits: { memory: 128Mi }
+dataSizeLimit: 512Mi
+# a KEDA ScaledObject (cron trigger, always active) so pause-consumer has something to pause
+keda:
+  enabled: false

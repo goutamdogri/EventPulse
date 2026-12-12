@@ -1,0 +1,86 @@
+{{- $labels := dict "app.kubernetes.io/name" "chaos-target" "app.kubernetes.io/part-of" "eventpulse-chaos" }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: chaos-target
+  labels: {{- toYaml $labels | nindent 4 }}
+data:
+  server.js: |
+{{ .Files.Get "files/server.js" | indent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chaos-target
+  labels: {{- toYaml $labels | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels: {{- toYaml $labels | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- toYaml $labels | nindent 8 }}
+      annotations:
+        checksum/server: {{ .Files.Get "files/server.js" | sha256sum | trunc 12 }}
+    spec:
+      terminationGracePeriodSeconds: 5
+      securityContext: { runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, runAsNonRoot: true }
+      containers:
+        - name: chaos-target
+          image: {{ .Values.image }}
+          imagePullPolicy: IfNotPresent
+          command: ["node", "/app/server.js"]
+          ports: [{ name: http, containerPort: 8080 }]
+          env:
+            {{- range $k, $v := .Values.env }}
+            - { name: {{ $k }}, value: {{ $v | quote }} }
+            {{- end }}
+          readinessProbe: { httpGet: { path: /readyz, port: http }, periodSeconds: 2 }
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true }
+          volumeMounts:
+            - { name: app, mountPath: /app }
+            - { name: data, mountPath: /data }
+      volumes:
+        - { name: app, configMap: { name: chaos-target } }
+        - { name: data, emptyDir: { sizeLimit: {{ .Values.dataSizeLimit }} } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: chaos-target
+  labels: {{- toYaml $labels | nindent 4 }}
+spec:
+  selector: {{- toYaml $labels | nindent 4 }}
+  ports: [{ name: http, port: 8080, targetPort: http }]
+---
+# the runner self-test's detection signal: fires while fewer than 2 replicas are available (severity none:
+# Alertmanager's blackhole, but it is in Alertmanager's API, where the runner measures MTTD)
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: chaos-target
+  labels: {{- toYaml $labels | nindent 4 }}
+spec:
+  groups:
+    - name: chaos-target
+      rules:
+        - alert: ChaosTargetDegraded
+          expr: kube_deployment_status_replicas_available{namespace="{{ .Release.Namespace }}",deployment="chaos-target"} < 2
+          labels: { severity: none }
+          annotations: { summary: "chaos-target has fewer than 2 available replicas (chaos framework self-test)" }
+{{- if .Values.keda.enabled }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: chaos-target
+  labels: {{- toYaml $labels | nindent 4 }}
+spec:
+  scaleTargetRef: { name: chaos-target }
+  minReplicaCount: {{ .Values.replicas }}
+  maxReplicaCount: {{ .Values.replicas }}
+  triggers:
+    - type: cron
+      metadata: { timezone: Etc/UTC, start: "0 0 * * *", end: "59 23 * * *", desiredReplicas: {{ .Values.replicas | quote }} }
+{{- end }}

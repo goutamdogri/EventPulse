@@ -1,0 +1,22 @@
+{
+  "name": "@eventpulse/chaos",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 7 step 10 (S7-F10): the chaos experiment suite: experiment files with hypotheses and abort conditions, a runner that injects, aborts and always reverts, injectors with self-tests, recorded results and docs/chaos-report.md.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "chaos": "node runner/cli.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "ajv": "8.20.0",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

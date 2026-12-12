@@ -5,6 +5,7 @@ packages:
   - "labs/stage-0-foundations"
   - "tools/*"
   - "tests/*"
+  - "chaos"
 allowBuilds:
   '@confluentinc/kafka-javascript': true
   # Stage 7 (OpenTelemetry's gRPC exporter): its postinstall only prints a version notice; not needed

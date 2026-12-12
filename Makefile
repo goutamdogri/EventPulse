@@ -23,7 +23,7 @@ CH_ENV        := node --env-file-if-exists=infra/compose/.env
 CH_EXEC       := docker exec -i ep-clickhouse sh -c
 CORRECTNESS   := pnpm --filter @eventpulse/correctness-tests
 STREAM        := pnpm --filter @eventpulse/stream-tests
-UNIT_PACKAGES := --filter "./packages/*" --filter "./services/*" --filter "./tools/*" --filter "./tests/*"
+UNIT_PACKAGES := --filter "./packages/*" --filter "./services/*" --filter "./tools/*" --filter "./tests/*" --filter "./chaos"
 TOXI_URL      ?= http://localhost:8474
 # S3-F9: Vitest JSON of the e2e suites, stamped (commit + source hash) into docs/generated/test-reports/<suite>.json
 # by tools/guarantee-check, which CI checks against the committed source. Stamped also when the suite fails.
@@ -437,18 +437,19 @@ rules-partitioned-e2e: migrate-test migrate-shards-test ## S7-F4 step 6c (compos
 # job can be run on the laptop exactly as CI runs it.
 .PHONY: lint typecheck shellcheck actionlint ci-lint ci-rules ci-charts ci-integration ci-env terraform-check images-sbom ci-gate-drill ci-local
 lint: ## S7-F7: oxlint over every workspace (errors fail; warnings are reported) + lint-console
-	$(OXLINT) packages services tools tests
+	$(OXLINT) packages services tools tests chaos
 	$(MAKE) -s lint-console
 typecheck: ## S7-F7: tsc --noEmit in every workspace project (the shared packages are built first: their .d.ts)
 	pnpm --filter "./packages/*" build >/dev/null
 	pnpm -r --workspace-concurrency=4 --if-present typecheck
 shellcheck: ## S7-F7: shellcheck (warnings and errors) on every script: scripts/, deploy/, infra/
-	shellcheck -S warning $$(find scripts deploy infra -name '*.sh' -not -path '*/node_modules/*' | sort)
+	shellcheck -S warning $$(find scripts deploy infra chaos -name '*.sh' -not -path '*/node_modules/*' | sort)
 actionlint: ## S7-F7: the GitHub workflows (syntax, expressions, shellcheck of run: blocks) with the pinned actionlint image
 	docker run --rm -v "$(CURDIR):/repo:ro" -w /repo rhysd/actionlint:1.7.7 -color
-ci-lint: lint typecheck shellcheck actionlint ## S7-F7 (CI job lint): lint + typecheck + shellcheck + workflows + CONFIG.md current (builds the services)
+ci-lint: lint typecheck shellcheck actionlint ## S7-F7 (CI job lint): lint + typecheck + shellcheck + workflows + CONFIG.md current + chaos experiments valid (builds the services)
 	pnpm --filter "./services/*" build >/dev/null
 	$(MAKE) -s config-docs-check
+	$(MAKE) -s chaos-validate
 ci-rules: ## S7-F7 (CI job rules): generated SLO rules current, runbooks, promtool check + unit tests, Alertmanager routes
 	$(MAKE) -s slo-check
 	$(MAKE) -s prom-rules-check
@@ -474,6 +475,27 @@ k8s-deploy: ## S7-F7: deploy VERSION (default the tree's tag), smoke, 3-min SLO 
 	ENV=$(or $(ENV),local) VERSION=$(VERSION) PREVIOUS=$(PREVIOUS) scripts/k8s/deploy.sh
 rollback-drill: ## S7-F7 test: a deliberately bad ingest-api (crashloop|notready|slow|errors|leak) deployed under load; detect + rollback times -> docs/generated/rollback-drill.json [MODE=all]
 	MODE=$(or $(MODE),all) scripts/k8s/rollback-drill.sh
+
+# S7 step 10 (S7-F10): the chaos experiment suite (chaos/: experiments, runner, injectors; docs/chaos-report.md).
+# Kube context: EP_KUBE_CONTEXT (default k3d-eventpulse), only the contexts in CHAOS_CONTEXTS. Before a game day:
+# docs/runbooks/chaos-game-day.md.
+.PHONY: chaos chaos-list chaos-validate chaos-self-test chaos-revert-all chaos-note chaos-report
+chaos: ## S7-F10: run one experiment: make chaos EXP=I1-pod-kill [DRY_RUN=1] (preflight, load, inject, abort, revert, record)
+	@test -n "$(EXP)" || { echo "EXP=<id> (make chaos-list)"; exit 2; }
+	node chaos/runner/cli.ts run $(EXP) $(if $(filter 1,$(DRY_RUN)),--dry-run,)
+chaos-list: ## S7-F10: the experiments, their status and latest result
+	node chaos/runner/cli.ts list
+chaos-validate: ## S7-F10 (CI): every experiment file against the schema and the injectors' checks; the catalog I1-I14 complete; docs/chaos-report.md current
+	node chaos/runner/cli.ts validate
+	node chaos/runner/cli.ts report --check
+chaos-self-test: ## S7-F10: every injector against chaos-target (ep-chaos-test), then the runner self-tests [ONLY=a,b] [NODES=1] [KEEP=1]
+	NODES=$(NODES) KEEP=$(KEEP) node chaos/runner/cli.ts self-test $(if $(ONLY),--only $(ONLY),)
+chaos-revert-all: ## S7-F10: undo every fault a crashed run left (the lock's reverts + anything labelled chaos.eventpulse/run)
+	node chaos/runner/cli.ts revert-all
+chaos-note: ## S7-F10: a note on the running experiment: make chaos-note TEXT="..." [HUMAN=1] (HUMAN=1: a human had to act)
+	node chaos/runner/cli.ts note $(if $(filter 1,$(HUMAN)),--human,) "$(TEXT)"
+chaos-report: ## S7-F10: regenerate docs/chaos-report.md from the experiments, chaos/results and chaos/predictions.md
+	node chaos/runner/cli.ts report
 
 # S7 step 9 (S7-F5): rolling deployment under load, proven by the audit (tools/rollout-audit). Needs a running cluster
 # (make k8s-up), k6 and kubectl; results -> docs/generated/rolling-deploy.json, docs/reports/stage-7-rolling-deploy.md.

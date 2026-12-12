@@ -2052,12 +2052,71 @@ record: [error_rate, p99, lag, restarts, alerts_fired]
 ### 10.6 Done when
 
 - [ ] Experiment format, runner, injectors, recording and report generator built and tested on the self-test target.
-- [ ] Fourteen experiment templates (I1-I14) present and validated; `chaos/predictions.md` template ready.
-- [ ] `docs/runbooks/chaos-game-day.md`: how to run a game day safely.
+- [x] Fourteen experiment templates (I1-I14) present and validated; `chaos/predictions.md` template ready.
+- [x] `docs/runbooks/chaos-game-day.md`: how to run a game day safely.
 
 ### 10.7 Implementation notes
 
-*(fill in while building)*
+**Built:**
+
+- `chaos/` is a workspace package, `@eventpulse/chaos`: in `make test`, `lint`, `typecheck` and CI's `code` filter. It contains:
+  - `schema/experiment.schema.json`;
+  - `experiments/`: I1–I14 as templates with `status: not-run`, plus `self-test-abort` and `self-test-recover`;
+  - `runner/`:
+    - `cli.ts`: list, validate, run, self-test, revert-all, note, report;
+    - `run.ts`;
+    - `evaluate.ts`: pure;
+    - `safety.ts`, `lock.ts`, `observe.ts`, `report.ts`, `selftest.ts`;
+  - `injectors/`: 19 injectors, `undo.ts`, `debug.ts`;
+  - `target/chart`: chaos-target;
+  - `alert-styles/cause.yaml`;
+  - `predictions.md`;
+  - `results/`.
+- Make targets: `chaos EXP=`, `chaos-list`, `chaos-validate` (part of `ci-lint`), `chaos-self-test`, `chaos-revert-all`, `chaos-note`, `chaos-report`.
+- `docs/chaos-report.md` (generated; `report --check` in CI) and `docs/runbooks/chaos-game-day.md`.
+
+**Decisions:**
+
+- **Reverts are data, not closures.**
+  - Each injector registers an `Undo` (helm-rollback, uncordon, docker-start, debug-stop, scale, annotate, patch, secret-data, delete, command) *before* it changes anything.
+  - The runner keeps the list in the lock ConfigMap `default/chaos-lock`, so `chaos revert-all` can undo a run whose runner was SIGKILLed.
+  - The lock is released only when every revert succeeded.
+- **In-pod faults** (`tc`, `iptables`, `fallocate`, busy loops, IO loops) run in an ephemeral container (`kubectl debug --profile=netadmin|sysadmin [--target]`, image `nicolaka/netshoot:v0.13`).
+  - That needs no sidecar, privileged DaemonSet or operator.
+  - The container is a dead man's switch: it reverts at a deadline (the run's length + 5 min) even if nobody stops it.
+- **Chaos Mesh is optional and not used.**
+  - Everything runs with plain `kubectl`, `helm` and `docker`, so the suite runs on the laptop with no extra operator. It also has no CRDs to keep in step with the cluster version.
+  - Chaos Mesh's `NetworkChaos` / `StressChaos` could replace `net.ts` / `stress.ts` behind the same injector names if gray failures need more than netem.
+- **Partitions use `iptables` in the pod's network namespace, not NetworkPolicies.** NetworkPolicies only add allows: a deny can't override the charts' allow rules.
+- **`net-*` with `to`** filters on the destination pods' IPs **and** their Services' ClusterIPs: a pod sees the ClusterIP as the destination (the DNAT happens on the node).
+- **`io-throttle` is IO contention** (O_DIRECT write loops on the same volume), not a cgroup IO limit: that would need node access. The CPU *limit* variant (I8) is a `values-override` of `resources.limits.cpu`, which the ep-service schema allows.
+- **Definitions:**
+  - MTTD: injection to the first *expected* alert's `startsAt` in Alertmanager; with none expected, the first page.
+  - MTTR: injection to the first sample after the **last** steady-state violation, once the recovery window is covered. "The first window of 60 s" would count a slow-to-show impact as an instant recovery.
+  - Error budget consumed: the SLO's own good / total selectors from `deploy/observability/slo.yaml` over the run, divided by the 30-day budget.
+- **The kube context allow-list** is `k3d-eventpulse,eventpulse-cloud-test` (`CHAOS_CONTEXTS`). The plan said `k3d-ep`; the cluster is named `eventpulse` (step 3a).
+- **The audit is the step 9 one.** It uses the run-scoped tenant and `uniqExact(event_id)` vs k6's 202s, with the k6, edge and ClickHouse helpers imported from `tools/rollout-audit`.
+- **The runner tolerates a blind Prometheus only when the experiment stops Prometheus itself (I12).** Otherwise, 60 s without Prometheus aborts the run.
+- **The runner self-test uses `scale`, not `pod-kill`.** A killed pod is replaced in seconds, which kube-state-metrics' scrape interval may never see. Running at 1 replica for 60 s gives a reliable MTTD (ChaosTargetDegraded) and MTTR.
+- **Injector self-tests not run against chaos-target:**
+  - `deploy-bad`: proven by `make rollback-drill`;
+  - `metric-label`: a fixed `values-override`;
+  - `terraform-*`: cloud only;
+  - node injectors: only with `NODES=1`, since they disturb the whole cluster.
+- **`alert-misroute` is self-tested on a copy of the Alertmanager secret in `ep-chaos-test`**, never the live one.
+
+**Checked here:**
+
+- vitest: 29 tests (schema and semantics, safety, abort / MTTD / MTTR / budget / verdict, the report against a golden file, injector scripts and checks).
+- tsc, oxlint and shellcheck are clean.
+- `make chaos-validate`: 16 files valid, catalog complete, report current.
+- `DRY_RUN=1` prints the plan.
+- An unknown context is refused, and so is `deploy-bad` in the cloud.
+
+**Not run yet (needs the cluster):**
+
+- `make chaos-self-test` (then `NODES=1`): the first Done-when box stays open until it passes.
+- No experiment from the catalog: that is the game day, out of scope here.
 
 ---
 

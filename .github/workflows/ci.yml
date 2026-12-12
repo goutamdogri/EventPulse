@@ -75,6 +75,7 @@ jobs:
               - tools/**
               - tests/**
               - apps/**
+              - chaos/**
               - package.json
               - pnpm-lock.yaml
               - pnpm-workspace.yaml
@@ -143,7 +144,7 @@ jobs:
         with:
           install_args: shellcheck
       - run: pnpm install --frozen-lockfile
-      - name: oxlint, no console.* in services, typecheck, shellcheck, actionlint, CONFIG.md current
+      - name: oxlint, no console.* in services, typecheck, shellcheck, actionlint, CONFIG.md current, chaos experiments valid
         run: make ci-lint
 
   unit:
