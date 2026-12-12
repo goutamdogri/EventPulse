@@ -468,6 +468,13 @@ ci-gate-drill: ## S7-F7 test: break each CI gate on purpose, expect the right fa
 	scripts/ci/gate-drill.sh $(GATES)
 ci-local: ci-lint test ci-rules ci-charts terraform-check ## S7-F7: the no-infrastructure CI jobs on this machine (lint, unit, rules, charts, terraform)
 
+# S7 step 7b (S7-F7): continuous deployment. .github/workflows/deploy.yml calls k8s-deploy; both need a cluster.
+.PHONY: k8s-deploy rollback-drill
+k8s-deploy: ## S7-F7: deploy VERSION (default the tree's tag), smoke, 3-min SLO bake under k6 load, helm rollback on failure [ENV=local] [PREVIOUS=sha-...] [INSTALL_PREVIOUS=1] [FORCE_FAIL=1]
+	ENV=$(or $(ENV),local) VERSION=$(VERSION) PREVIOUS=$(PREVIOUS) scripts/k8s/deploy.sh
+rollback-drill: ## S7-F7 test: a deliberately bad ingest-api (crashloop|notready|slow|errors|leak) deployed under load; detect + rollback times -> docs/generated/rollback-drill.json [MODE=all]
+	MODE=$(or $(MODE),all) scripts/k8s/rollback-drill.sh
+
 # --- Schemas (S3-F7: schemas/, tools/schema-check, Schema Registry on :8081) ---
 .PHONY: schemas schema-check schema-check-against schema-fixtures
 schemas: ## Register every schema version in order (idempotent deploy step; services never register at runtime)

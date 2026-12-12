@@ -83,6 +83,8 @@ jobs:
               - scripts/**
               - deploy/**/*.sh
               - infra/**/*.sh
+              # actionlint (in lint) checks every workflow, deploy.yml included
+              - .github/workflows/**
             integration:
               - packages/**
               - services/**

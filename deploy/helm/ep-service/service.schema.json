@@ -123,6 +123,14 @@
           "type": "string",
           "minLength": 1
         },
+        "digests": {
+          "description": "S7 step 7b: image name (eventpulse/<name> -> <name>) -> sha256 digest; a listed image is pulled by digest (tag@digest)",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        },
         "pullPolicy": {
           "enum": [
             "Always",

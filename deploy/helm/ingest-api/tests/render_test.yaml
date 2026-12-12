@@ -15,3 +15,14 @@ tests:
       - contains:
           path: "spec.template.spec.containers[0].env"
           content: { name: NODE_OPTIONS, value: "--max-old-space-size=288" }
+  - it: pulls by digest when the deploy pins one (S7 step 7b), by tag otherwise
+    documentSelector: { path: "kind", value: Deployment }
+    set:
+      image.tag: sha-0123456789ab
+      image.digests: { ingest-api: "sha256:0000000000000000000000000000000000000000000000000000000000000001", query-api: "sha256:0000000000000000000000000000000000000000000000000000000000000002" }
+    asserts:
+      - equal: { path: "spec.template.spec.containers[0].image", value: "k3d-ep-registry.localhost:5005/eventpulse/ingest-api:sha-0123456789ab@sha256:0000000000000000000000000000000000000000000000000000000000000001" }
+  - it: refuses a digest that is not sha256
+    set: { image.digests: { ingest-api: "latest" } }
+    asserts:
+      - failedTemplate: {}

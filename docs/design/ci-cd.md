@@ -111,3 +111,99 @@ failed for the right reason and not because a tool or dependency is missing. It 
 `PUSH=1 make ci-gate-drill` does the same on GitHub: one branch `ci-drill/<gate>` per gate, each with a draft pull
 request, so the real job fails. `PUSH=1 CLEANUP=1` closes the pull requests and deletes the branches. Results are in
 the plan's step 7a implementation notes.
+
+## Continuous deployment (step 7b)
+
+`.github/workflows/deploy.yml` deploys, smoke-tests, bakes and rolls back. The logic is in `scripts/k8s/deploy.sh`
+(`make k8s-deploy`), so a laptop runs the same deploy as CI. The workflow only prepares the runner, finds the
+versions and records the deploy.
+
+| Trigger | Environment | Cluster |
+| --- | --- | --- |
+| `ci` concluded `success` for a push to `main` (`workflow_run`) | `dev` | an ephemeral k3d cluster in the runner (`values-ci`), created and deleted with the job |
+| `workflow_dispatch` (environment, version, previous, force_fail) | `dev` or `cloud-test` | `cloud-test`: the cluster `cloud-env.yml` creates (step 8b), kubeconfig from the environment secret `CLOUD_TEST_KUBECONFIG`, required reviewers on the GitHub environment |
+
+The `gate` job decides. Until the Stage 7 close-out the `guarantees` job of `ci` is red (stale reports), so no `ci`
+run on `main` is green. The repository variable `CD_ALLOW_STALE_GUARANTEES=true` lets a run whose only failed job is
+`guarantees` deploy anyway. It is off by default; remove it after the close-out.
+
+### What one deploy does (`scripts/k8s/deploy.sh`)
+
+1. **Preflight.** It resolves the digest of every image of the version: from CI's `image-digests` artifact, or
+   `scripts/k8s/digests.sh` against the registry. A version CI never pushed fails here, before anything changes.
+2. **Previous version (dev).** It creates the cluster and installs the whole system at the previous released version
+   (`scripts/k8s/up.sh`, which also smoke-tests it). The previous version is the last GitHub deployment of the
+   environment whose latest status is `success`; its payload holds the version and the digests. On the first deploy
+   there is no previous version: the new version is installed directly and there is nothing to roll back to.
+3. **Load and baseline.** k6 sends `LOAD_RPS` (20) events per second through Envoy for the whole deploy. After
+   `BASELINE_S` (60 s) the script records the previous version's ingest p99 and 5xx ratio.
+4. **Upgrade.** `helmfile apply` at the new version, pinned by digest (`EP_IMAGE_DIGESTS` sets each chart's
+   `image.digests`; the image becomes `<repo>:<tag>@sha256:...`). Helm's timeout is `ROLLOUT_TIMEOUT_S` (300). A
+   watcher records the first sign of a bad rollout: a new pod crash-looping or restarting, or not Ready after
+   `NOTREADY_S`. Old pods keep serving meanwhile (`maxUnavailable: 0` + readiness).
+5. **Smoke** through the edge (`scripts/k8s/smoke.sh`).
+6. **Bake.** For `BAKE_S` (180 s), Prometheus is checked every 15 s. The bake fails when two samples in a row fail,
+   or when the whole window fails at the end. The checks:
+
+   | Check | Fails when |
+   | --- | --- |
+   | Paging alerts | `ErrorBudgetFastBurn`, `AcknowledgedEventLost` or `CanaryStalled` firing |
+   | Canary | `increase(ep_canary_lost_total)` > 0 |
+   | Errors | 5xx ratio of any API > `BAKE_MAX_ERROR_RATIO` (1%) |
+   | Latency | ingest p99 > `BAKE_MAX_P99_MS` (250 ms), or > baseline + `BAKE_MAX_P99_INCREASE_MS` (40 ms) |
+   | Restarts | any container restart in `ep-app` |
+   | Version | a service still reports another version in `ep_build_info` 60 s into the bake |
+
+   A short bake cannot catch everything. The fast-burn alert needs minutes of errors, and a slow leak passes (see the
+   drill below). The direct ratio and latency checks catch what a 3-minute window can.
+7. **Smoke again**, then the deploy succeeds.
+8. **Rollback** on any failure in steps 4 to 7. Every `ep-app` release the upgrade changed is rolled back with
+   `helm rollback` to its revision before the deploy, all in parallel. The previous digests come back with the
+   previous revisions. Then the smoke test runs again. The run fails either way: exit 1 = rolled back, exit 2 = the
+   rollback failed or there was nothing to roll back to. Migrations are never reversed (expand / contract:
+   [runbook](../runbooks/rollback.md)).
+
+Every run leaves `.run/k8s/deploy/<stamp>-<env>/` (a workflow artifact in CI):
+
+- `deploy.json`: phases, times, the check that failed, and how long detection and rollback took.
+- `bake.json`: every Prometheus sample, plus ingest heap at the end. This is the report that needs no Grafana.
+- `baseline.json`, the k6 summary and log, the Helm output, and the smoke summaries.
+- Pod events and logs, on failure.
+
+A local run also appends to `docs/generated/deploys.json`. The workflow exposes `result`, `deploy_s` and
+`rollback_s` as outputs, writes a summary table, and reports the deploy frequency (successful deployments in the
+last 7 days). Grafana gets an annotation for each deploy and rollback (tags `deploy` / `rollback`, the environment
+and the version). The running version is `ep_build_info{version}` on every pod, so no pushgateway is needed.
+
+### Registry access
+
+Images are in GHCR (`ghcr.io/<owner>/eventpulse/<name>`).
+
+- **CI (dev).** The k3d nodes pull with the job's own token, through `--registry-config` (`K3D_ARGS`). The token
+  dies with the job, and so does the cluster.
+- **cloud-test.** The nodes need pull access of their own: a public package, or the pull secret step 8a creates.
+- **Locally.** Everything comes from the k3d registry (`localhost:5005`).
+
+### Rollback drill (Test plan "deploy a deliberately bad version")
+
+`make rollback-drill MODE=<mode>|all` builds a bad ingest-api from the same source and deploys it under load through
+`deploy.sh`, changing only the ingest-api release. It then checks what caught it, how fast, and that the rollback
+finished within 2 minutes. Results go to `docs/generated/rollback-drill.json`.
+
+How a bad build is made:
+
+- The Dockerfile's `bad` target with the `BAD_MODE` build arg sets `EP_BAD_MODE`, which
+  `services/ingest-api/src/common/bad-mode.ts` reads.
+- The tag is `...-bad-<mode>`. `images.sh` refuses to push it anywhere except the k3d registry.
+- Release images come from the `release` target and contain no trace of it.
+
+| Mode | The bad build | Expected |
+| --- | --- | --- |
+| `crashloop` | exits at start | never takes traffic (no failed k6 request); the rollout watcher and Helm's timeout catch it; rolled back |
+| `notready` | `/readyz` never ready | the same |
+| `slow` | +80 ms per ingest request | the bake's latency check against the baseline; rolled back |
+| `errors` | 5% of ingest requests answer 500 | the bake's error-ratio check; rolled back |
+| `leak` | keeps 2 KB per ingest request | **escapes** a 3-minute bake (the deploy succeeds; the heap at the end is in `bake.json`); the drill rolls it back itself. Used later by I7 |
+
+`FORCE_FAIL=1 make k8s-deploy` (and the workflow's `force_fail` input) fails the bake on purpose, which proves the
+rollback path on a good build.

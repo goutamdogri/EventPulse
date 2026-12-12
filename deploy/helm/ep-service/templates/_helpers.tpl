@@ -27,9 +27,12 @@ app.kubernetes.io/component: {{ . }}
 {{- end }}
 {{- end -}}
 
+{{/* registry/repository:tag, or registry/repository:tag@sha256:... when image.digests has the image (S7 step 7b:
+deploys pin the digest CI built; the tag stays for humans, the digest is what the node pulls) */}}
 {{- define "ep-service.image" -}}
 {{- $i := .Values.image -}}
-{{- if $i.registry }}{{ $i.registry }}/{{ end }}{{ $i.repository }}:{{ $i.tag }}
+{{- $d := index ($i.digests | default dict) (base $i.repository) -}}
+{{- if $i.registry }}{{ $i.registry }}/{{ end }}{{ $i.repository }}:{{ $i.tag }}{{ with $d }}@{{ . }}{{ end }}
 {{- end -}}
 
 {{/* A Kubernetes memory quantity in MiB (Ki, Mi, Gi, M, G, or plain bytes). */}}

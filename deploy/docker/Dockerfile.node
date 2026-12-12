@@ -141,3 +141,16 @@ ENV NODE_ENV=production \
     REDIS_RINGS_FILE=/app/infra/compose/redis/rings.json
 USER 65532:65532
 ENTRYPOINT ["/nodejs/bin/node", "/app/entrypoint.mjs"]
+
+# --- bad (S7 step 7b, the rollback drill only) ------------------------------------------------------------------------
+# `--target bad --build-arg BAD_MODE=<crashloop|notready|slow|errors|leak>`: the same image plus EP_BAD_MODE, which
+# ingest-api reads (services/ingest-api/src/common/bad-mode.ts). make images builds it only with BAD_MODE=..., tags it
+# ...-bad-<mode> and pushes it only to the local k3d registry. Release images come from the stage below, never this one.
+FROM runtime AS bad
+ARG BAD_MODE
+# no shell in distroless: node checks the mode (a build ARG is in the environment of RUN)
+RUN ["/nodejs/bin/node", "-e", "const m=process.env.BAD_MODE||''; if(!['crashloop','notready','slow','errors','leak'].includes(m)){console.error('BAD_MODE must be crashloop|notready|slow|errors|leak, got: '+m);process.exit(1)}"]
+ENV EP_BAD_MODE=${BAD_MODE}
+
+# --- release (the default target: the last stage) --------------------------------------------------------------------
+FROM runtime AS release

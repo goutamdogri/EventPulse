@@ -29,7 +29,9 @@ else
     die "compose containers (ep-*) are running: make down && make infra-down first (RAM budget), or FORCE=1"
   fi
   log "creating cluster $CLUSTER (deploy/k3d/cluster.yaml)"
-  k3d cluster create --config deploy/k3d/cluster.yaml
+  # K3D_ARGS: extra flags, e.g. CD's --registry-config with GHCR credentials for the nodes (step 7b)
+  read -ra extra <<<"${K3D_ARGS:-}"
+  k3d cluster create --config deploy/k3d/cluster.yaml "${extra[@]}"
 fi
 k wait --for=condition=Ready nodes --all --timeout=180s >/dev/null
 log "nodes: $(k get nodes -L topology.kubernetes.io/zone --no-headers | awk '{printf "%s(%s) ", $1, $NF}')"

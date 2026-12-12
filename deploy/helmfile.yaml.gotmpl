@@ -36,7 +36,8 @@ repositories:
 helmDefaults:
   wait: true
   waitForJobs: true
-  timeout: 900
+  # S7 step 7b: scripts/k8s/deploy.sh shortens it for the upgrade it bakes (a stalled rollout fails in minutes)
+  timeout: {{ env "EP_HELM_TIMEOUT" | default "900" }}
   createNamespace: false
   # keep a failed release as it is (pods, Jobs, events) to debug it; the next apply upgrades it
   atomic: false

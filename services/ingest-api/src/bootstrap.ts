@@ -15,6 +15,7 @@ import { SchemaService } from './schema/schema.service.js';
 import { HttpMetrics, expressAppRoute, serviceIdentity } from '@eventpulse/metrics';
 import { pinoLogger } from './log.js';
 import { slowRequests } from '@eventpulse/logger';
+import { badModeFrom, badModeMiddleware } from './common/bad-mode.js';
 
 const LIFECYCLES = new WeakMap<object, Lifecycle>();
 /** The app's lifecycle (configureApp made it): main.ts installs its signal handlers. */
@@ -57,6 +58,8 @@ function lifecycleFor(app: NestExpressApplication, cfg: AppConfig, registry: Met
       const l = limiter.check();
       return { ok: l.ok, detail: l.policy };
     });
+  // S7 step 7b: the rollback drill's `notready` build never reports ready (the rollout must stall, not take traffic)
+  if (badModeFrom()?.mode === 'notready') life.check('bad_mode', () => ({ ok: false, detail: 'EP_BAD_MODE=notready' }));
   const server = app.getHttpServer();
   let httpDrained: Promise<void> = Promise.resolve();
   life
@@ -88,6 +91,9 @@ export function configureApp(app: NestExpressApplication) {
   app.use((req: Parameters<Lifecycle['handle']>[0], res: ServerResponse, next: () => void) => {
     if (!life.handle(req, res)) next();
   });
+  // S7 step 7b: the rollback drill's slow / errors / leak builds (after the metrics middleware: the SLIs see them)
+  const bad = badModeFrom();
+  if (bad) app.use(badModeMiddleware(bad));
   // S5-F1: auth + tenant limits + payload cap + token bucket for POST /v1/events, BEFORE any body is read
   app.use(app.get(LIMITS_MIDDLEWARE));
   // JSON with a per-request limit (the tenant's max_payload_bytes, BODY_LIMIT otherwise); needs { bodyParser: false }

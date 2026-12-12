@@ -6,6 +6,8 @@
 image:
   registry: {{ .Values.imageRegistry | quote }}
   tag: {{ .Values.imageTag | quote }}
+  # S7 step 7b: pull by digest (EP_IMAGE_DIGESTS: one-line JSON {name: "sha256:..."}; scripts/k8s/deploy.sh sets it)
+  digests: {{ .Values | get "imageDigests" dict | toJson }}
 globalEnv:
   KAFKA_BROKERS: eventpulse-kafka-bootstrap.{{ $ns }}.svc:9092
   SCHEMA_REGISTRY_URL: http://schema-registry.{{ $ns }}.svc:8081

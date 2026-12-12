@@ -23,3 +23,8 @@ tests:
     set: { jobs.seedTenants.enabled: false }
     asserts:
       - hasDocuments: { count: 8 }
+  - it: a Job's image is pinned by digest when the deploy gives one (S7 step 7b)
+    documentSelector: { path: metadata.name, value: migrate-core }
+    set: { image.tag: sha-0123456789ab, image.digests: { pg-migrate: "sha256:0000000000000000000000000000000000000000000000000000000000000003" } }
+    asserts:
+      - equal: { path: "spec.template.spec.containers[0].image", value: "k3d-ep-registry.localhost:5005/eventpulse/pg-migrate:sha-0123456789ab@sha256:0000000000000000000000000000000000000000000000000000000000000003" }

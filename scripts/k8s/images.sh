@@ -10,6 +10,9 @@
 #   CACHE_FROM=... CACHE_TO=...              extra buildx cache (CI: type=gha,scope=<image>; ,mode=max on CACHE_TO)
 #   LOCAL_TAG=0                              no :local tag (a registry gets only the immutable sha- tag)
 #   PROVENANCE=1                             with PUSH=1: a SLSA provenance attestation pushed with the image
+# Rollback drill (step 7b):
+#   BAD_MODE=crashloop|notready|slow|errors|leak   the Dockerfile's `bad` target: the tag gets -bad-<mode>, no :local
+#                                            tag, and a push goes only to the local k3d registry (never a release)
 # Digests of pushed images go to .run/images/digests.json ({name: "<ref>@sha256:..."}): deploys reference digests.
 #
 # Tags: <prefix>eventpulse/<name>:sha-<git short sha>[-dirty-<diff hash>] (dirty = uncommitted changes in the tree) and
@@ -25,6 +28,12 @@ SHA=$(git rev-parse --short=12 HEAD)
 # different dirty trees never share a tag (Kubernetes would not roll pods to a rebuilt image under the same tag)
 DIRTY=; if [ -n "$(git status --porcelain --untracked-files=no)" ]; then DIRTY=-dirty-$(git diff HEAD | sha256sum | cut -c1-8); fi
 TAG=sha-$SHA$DIRTY
+BAD_MODE=${BAD_MODE:-}
+if [ -n "$BAD_MODE" ]; then
+  case "$BAD_MODE" in crashloop|notready|slow|errors|leak) ;; *) echo "BAD_MODE must be crashloop|notready|slow|errors|leak"; exit 2 ;; esac
+  case "${REGISTRY:-}" in ""|localhost:5005|k3d-ep-registry.localhost:5005) ;; *) echo "BAD_MODE builds go only to the local k3d registry, not $REGISTRY"; exit 2 ;; esac
+  TAG=$TAG-bad-$BAD_MODE; LOCAL_TAG=0
+fi
 CREATED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 SOURCE=$(git remote get-url origin 2>/dev/null | sed -E 's#^git@([^:]+):#https://\1/#; s#\.git$##' || echo unknown)
 OUT=.run/images; mkdir -p "$OUT"
@@ -50,6 +59,7 @@ for n in "${WANT[@]}"; do
         --build-arg "VERSION=$TAG" --build-arg "REVISION=$SHA$DIRTY" --build-arg "CREATED=$CREATED" --build-arg "SOURCE=$SOURCE"
         -t "$ref:$TAG" --metadata-file "$OUT/$n.metadata.json")
   [ "${LOCAL_TAG:-1}" = 1 ] && args+=(-t "$ref:local")
+  [ -n "$BAD_MODE" ] && args+=(--target bad --build-arg "BAD_MODE=$BAD_MODE")
   [ "${NO_CACHE:-0}" = 1 ] && args+=(--no-cache)
   [ -n "${CACHE_FROM:-}" ] && args+=(--cache-from "$CACHE_FROM")
   [ -n "${CACHE_TO:-}" ] && args+=(--cache-to "$CACHE_TO")

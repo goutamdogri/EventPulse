@@ -1,0 +1,286 @@
+# EventPulse CD (Stage 7 step 7b, S7-F7): deploy, smoke test, SLO bake, automatic rollback. The logic is
+# scripts/k8s/deploy.sh (make k8s-deploy runs the same on a laptop); this workflow only prepares the runner, finds the
+# versions and records the deploy. Design: docs/design/ci-cd.md; manual rollback: docs/runbooks/rollback.md.
+#
+#   dev (default, free)   after `ci` succeeds on main (and on demand): an ephemeral k3d cluster IN THE RUNNER
+#                         (values-ci) -> the previous released version (the last successful `dev` deployment) ->
+#                         smoke -> upgrade to this version under a light k6 load through Envoy -> smoke -> 3-minute
+#                         SLO bake -> on any failure `helm rollback` + smoke again, and the run fails
+#   cloud-test (manual)   the same deploy, bake and rollback against the cluster `cloud-env.yml` (step 8b) created;
+#                         kubeconfig from the environment's secret, required reviewers on the environment
+# Every deploy is a GitHub deployment (environment dev / cloud-test) whose payload holds the version and its image
+# digests: that is how the next run finds "the previous released version", and the deploy frequency.
+name: deploy
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: where to deploy
+        type: choice
+        options: [dev, cloud-test]
+        default: dev
+      version:
+        description: image tag sha-<12 hex> (default the head of the branch you run this on; its images must be in GHCR)
+        type: string
+        default: ""
+      previous:
+        description: version to install first and roll back to (dev; default the last successful deploy)
+        type: string
+        default: ""
+      force_fail:
+        description: fail the bake on purpose (proves the rollback path)
+        type: boolean
+        default: false
+
+# one deploy per environment at a time; a deploy is never cancelled halfway (a rollback must finish)
+concurrency:
+  group: deploy-${{ github.event.inputs.environment || 'dev' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+  FORCE_COLOR: "1"
+
+jobs:
+  # Which version, and may it deploy? A workflow_run deploys only a green `ci` run of a push to main. Until the Stage 7
+  # close-out the `guarantees` job is red (stale stamped reports, docs/design/ci-cd.md): the repository variable
+  # CD_ALLOW_STALE_GUARANTEES=true lets a run whose ONLY failed job is `guarantees` deploy anyway (off by default).
+  gate:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      go: ${{ steps.g.outputs.go }}
+      version: ${{ steps.g.outputs.version }}
+      sha: ${{ steps.g.outputs.sha }}
+      env: ${{ steps.g.outputs.env }}
+      ci_run: ${{ steps.g.outputs.ci_run }}
+    steps:
+      - id: g
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          IN_VERSION: ${{ github.event.inputs.version }}
+          IN_ENV: ${{ github.event.inputs.environment }}
+          ALLOW_STALE: ${{ vars.CD_ALLOW_STALE_GUARANTEES }}
+        run: |
+          go=false
+          if [ "$EVENT" = workflow_dispatch ]; then
+            sha=$GITHUB_SHA; version=${IN_VERSION:-sha-${GITHUB_SHA:0:12}}; env=$IN_ENV; go=true
+          else
+            sha=$HEAD_SHA; version=sha-${HEAD_SHA:0:12}; env=dev
+            if [ "$RUN_EVENT" != push ]; then echo "::notice::ci ran for '$RUN_EVENT', not a push to main: no deploy"
+            elif [ "$CONCLUSION" = success ]; then go=true
+            elif [ "$CONCLUSION" = failure ] && [ "$ALLOW_STALE" = true ]; then
+              failed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" --jq '[.jobs[] | select(.conclusion == "failure") | .name] | join(",")')
+              if [ "$failed" = guarantees ]; then go=true; echo "::warning::ci failed only in 'guarantees' (stale reports); deploying because CD_ALLOW_STALE_GUARANTEES=true"
+              else echo "::notice::ci failed in: $failed: no deploy"; fi
+            else echo "::notice::ci concluded '$CONCLUSION': no deploy"; fi
+          fi
+          { echo "go=$go"; echo "version=$version"; echo "sha=$sha"; echo "env=$env"; echo "ci_run=$RUN_ID"; } >> "$GITHUB_OUTPUT"
+          echo "### deploy gate: go=$go, $version -> $env" >> "$GITHUB_STEP_SUMMARY"
+
+  dev:
+    needs: gate
+    if: needs.gate.outputs.go == 'true' && needs.gate.outputs.env == 'dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    # no `environment:` here: GitHub would create its own (empty) deployment per job; scripts/ci/deployments.sh
+    # records the dev deploys itself, with the version and digests in the payload
+    permissions:
+      contents: read
+      packages: read
+      deployments: write
+      actions: read
+    env:
+      VERSION: ${{ needs.gate.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      ENV: ci
+      INSTALL_PREVIOUS: "1"
+      FORCE_FAIL: ${{ github.event.inputs.force_fail == 'true' && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+      - name: Room for a cluster (the runner's preinstalled SDKs we never use)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          docker system prune -af >/dev/null
+          df -h / | tail -1
+          # three k3s nodes share the host's inotify limits (scripts/k8s/cluster-up.sh)
+          sudo sysctl -w fs.inotify.max_user_instances=1024 fs.inotify.max_user_watches=524288
+      - uses: jdx/mise-action@v2
+        with:
+          install_args: k3d kubectl helm helmfile k6
+      - name: Helm plugins and chart repositories
+        run: |
+          helm plugin install https://github.com/databus23/helm-diff --verify=false
+          helmfile -f deploy/helmfile.yaml.gotmpl repos
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Registry, credentials for the nodes, this version's digests
+        id: prep
+        env:
+          CI_RUN: ${{ needs.gate.outputs.ci_run }}
+        run: |
+          owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          echo "EP_IMAGE_REGISTRY=ghcr.io/$owner" >> "$GITHUB_ENV"
+          # the k3d nodes pull from GHCR with this run's token (the cluster lives only as long as the job)
+          umask 077
+          printf 'configs:\n  ghcr.io:\n    auth:\n      username: %s\n      password: %s\n' "${{ github.actor }}" "${{ secrets.GITHUB_TOKEN }}" > "$RUNNER_TEMP/registries.yaml"
+          echo "K3D_ARGS=--registry-config $RUNNER_TEMP/registries.yaml" >> "$GITHUB_ENV"
+          mkdir -p .run/cd
+          # the digests `ci` published for this commit; a manual run resolves them from GHCR instead (every image of
+          # the version must be there: a version CI never pushed fails here, before anything is deployed)
+          if [ -n "$CI_RUN" ] && gh run download "$CI_RUN" -R "$GITHUB_REPOSITORY" -n image-digests -D .run/cd 2>/dev/null; then
+            scripts/k8s/digests.sh --file .run/cd/image-digests.json > .run/cd/digests.json
+          else
+            scripts/k8s/digests.sh "ghcr.io/$owner" "$VERSION" > .run/cd/digests.json
+          fi
+          echo "DIGESTS_FILE=.run/cd/digests.json" >> "$GITHUB_ENV"
+      - name: The previous released version (last successful dev deployment)
+        env:
+          IN_PREVIOUS: ${{ github.event.inputs.previous }}
+        run: |
+          if [ -n "$IN_PREVIOUS" ]; then
+            echo "PREVIOUS=$IN_PREVIOUS" >> "$GITHUB_ENV"
+          elif scripts/ci/deployments.sh last dev .run/cd/previous.json; then
+            prev=$(jq -r .version .run/cd/previous.json)
+            if [ "$prev" = "$VERSION" ]; then echo "::notice::$VERSION is already the last successful deploy: upgrading from nothing"; else
+              echo "PREVIOUS=$prev" >> "$GITHUB_ENV"
+              jq '.digests' .run/cd/previous.json > .run/cd/previous-digests.json
+              echo "PREVIOUS_DIGESTS_FILE=.run/cd/previous-digests.json" >> "$GITHUB_ENV"
+            fi
+          else
+            echo "::notice::no successful dev deployment yet: this is the first deploy (nothing to roll back to)"
+          fi
+      - name: Record the deployment (in progress)
+        id: dep
+        run: |
+          jq -n --arg v "$VERSION" --slurpfile d "$DIGESTS_FILE" --arg run "$GITHUB_RUN_ID" '{version: $v, digests: $d[0], run: $run}' > .run/cd/payload.json
+          id=$(scripts/ci/deployments.sh create dev "${{ needs.gate.outputs.sha }}" .run/cd/payload.json)
+          scripts/ci/deployments.sh status "$id" in_progress "deploying $VERSION"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+      - name: Deploy, smoke, bake, roll back on failure (scripts/k8s/deploy.sh)
+        id: deploy
+        run: make k8s-deploy
+      - name: Deployment status
+        if: always() && steps.dep.outputs.id != ''
+        run: |
+          case "${{ steps.deploy.outcome }}/${{ steps.deploy.outputs.result }}" in
+            success/success) state=success; desc="deployed $VERSION" ;;
+            */rolled_back) state=failure; desc="rolled back $VERSION in ${{ steps.deploy.outputs.rollback_s }} s" ;;
+            *) state=error; desc="deploy of $VERSION failed (${{ steps.deploy.outputs.result }})" ;;
+          esac
+          # a success makes this deployment (version + digests in its payload) the next run's "previous"
+          scripts/ci/deployments.sh status "${{ steps.dep.outputs.id }}" "$state" "$desc"
+          echo "| deploys to dev in the last 7 days | $(scripts/ci/deployments.sh frequency dev 7) |" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: deploy-dev-${{ needs.gate.outputs.version }}
+          path: |
+            .run/k8s/deploy/
+            .run/k8s/smoke.json
+            .run/k8s/up.log
+          retention-days: 30
+    outputs:
+      result: ${{ steps.deploy.outputs.result }}
+      deploy_s: ${{ steps.deploy.outputs.deploy_s }}
+      rollback_s: ${{ steps.deploy.outputs.rollback_s }}
+
+  cloud-test:
+    needs: gate
+    if: needs.gate.outputs.go == 'true' && needs.gate.outputs.env == 'cloud-test'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # required reviewers are configured on this environment (Settings -> Environments -> cloud-test)
+    environment: cloud-test
+    permissions:
+      contents: read
+      packages: read
+      deployments: write
+    env:
+      VERSION: ${{ needs.gate.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      ENV: cloud-test
+      INSTALL_PREVIOUS: "0"
+      # no host ports in the cloud: deploy.sh port-forwards to Envoy, Prometheus and Grafana
+      EDGE_URL: ""
+      PROM_URL: ""
+      GRAFANA_URL: ""
+      EP_KUBE_CONTEXT: ${{ vars.CLOUD_TEST_KUBE_CONTEXT || 'eventpulse-cloud-test' }}
+      FORCE_FAIL: ${{ github.event.inputs.force_fail == 'true' && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+      - uses: jdx/mise-action@v2
+        with:
+          install_args: kubectl helm helmfile k6
+      - name: Helm plugins and chart repositories
+        run: |
+          helm plugin install https://github.com/databus23/helm-diff --verify=false
+          helmfile -f deploy/helmfile.yaml.gotmpl repos
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Kubeconfig (environment secret CLOUD_TEST_KUBECONFIG, base64)
+        env:
+          KCFG: ${{ secrets.CLOUD_TEST_KUBECONFIG }}
+        run: |
+          [ -n "$KCFG" ] || { echo "::error::secret CLOUD_TEST_KUBECONFIG is not set on the cloud-test environment (step 8b's cloud-env.yml writes it)"; exit 1; }
+          mkdir -p ~/.kube && umask 077 && echo "$KCFG" | base64 -d > ~/.kube/config
+          kubectl --context "$EP_KUBE_CONTEXT" get nodes
+          owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          echo "EP_IMAGE_REGISTRY=ghcr.io/$owner" >> "$GITHUB_ENV"
+      - name: Previous version and the deployment record
+        id: dep
+        run: |
+          mkdir -p .run/cd
+          if scripts/ci/deployments.sh last cloud-test .run/cd/previous.json; then
+            echo "PREVIOUS=$(jq -r .version .run/cd/previous.json)" >> "$GITHUB_ENV"
+            jq '.digests' .run/cd/previous.json > .run/cd/previous-digests.json
+            echo "PREVIOUS_DIGESTS_FILE=.run/cd/previous-digests.json" >> "$GITHUB_ENV"
+          fi
+          scripts/k8s/digests.sh "$EP_IMAGE_REGISTRY" "$VERSION" > .run/cd/digests.json
+          echo "DIGESTS_FILE=.run/cd/digests.json" >> "$GITHUB_ENV"
+          jq -n --arg v "$VERSION" --slurpfile d .run/cd/digests.json --arg run "$GITHUB_RUN_ID" '{version: $v, digests: $d[0], run: $run}' > .run/cd/payload.json
+          id=$(scripts/ci/deployments.sh create cloud-test "${{ needs.gate.outputs.sha }}" .run/cd/payload.json)
+          scripts/ci/deployments.sh status "$id" in_progress "deploying $VERSION"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+      - name: Deploy, smoke, bake, roll back on failure (scripts/k8s/deploy.sh)
+        id: deploy
+        run: make k8s-deploy
+      - name: Deployment status
+        if: always() && steps.dep.outputs.id != ''
+        run: |
+          case "${{ steps.deploy.outcome }}/${{ steps.deploy.outputs.result }}" in
+            success/success) state=success; desc="deployed $VERSION" ;;
+            */rolled_back) state=failure; desc="rolled back $VERSION in ${{ steps.deploy.outputs.rollback_s }} s" ;;
+            *) state=error; desc="deploy of $VERSION failed (${{ steps.deploy.outputs.result }})" ;;
+          esac
+          scripts/ci/deployments.sh status "${{ steps.dep.outputs.id }}" "$state" "$desc"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: deploy-cloud-test-${{ needs.gate.outputs.version }}
+          path: .run/k8s/deploy/
+          retention-days: 30

@@ -3,7 +3,8 @@
 #   tools -> cluster (3a) -> images (make images, cached) -> push to the k3d registry -> namespaces -> secrets ->
 #   helmfile apply (operators, observability, data plane, setup Jobs, services; each waits for the previous) ->
 #   smoke test. Prints the URLs and the time. Idempotent: run it again to upgrade in place (only changes apply).
-#   SKIP_IMAGES=1 reuses the images already pushed for this tag; ENV=ci for the CI sizing.
+#   SKIP_IMAGES=1 reuses the images already pushed for this tag; ENV=ci for the CI sizing. EP_IMAGE_REGISTRY /
+#   EP_IMAGE_TAG / EP_IMAGE_DIGESTS: another registry, tag and digests (CD, step 7b: GHCR, pinned by digest).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export LOG_TAG=k8s-up
@@ -27,7 +28,7 @@ if [ ! -f ".run/k8s/seeded-$CLUSTER" ]; then
   # + deploy/k3d/seed-images.txt: images no manifest names in an `image:` field (Strimzi's Kafka image is in its
   # operator's environment)
   mapfile -t seed < <({ "${HF[@]}" template 2>/dev/null | grep -oE '^\s*image: *"?[^" ]+' | sed -E 's/^\s*image: *"?//'; \
-    grep -vE '^\s*(#|$)' deploy/k3d/seed-images.txt; } | grep -v "^$REGISTRY_IN_CLUSTER/" | sort -u)
+    grep -vE '^\s*(#|$)' deploy/k3d/seed-images.txt; } | grep -v "^$REGISTRY_IN_CLUSTER/" | grep -v '/eventpulse/' | sort -u)
   log "seeding ${#seed[@]} upstream image(s): pull once on the host, copy into the nodes"
   for i in "${seed[@]}"; do docker image inspect "$i" >/dev/null 2>&1 || docker pull -q "$i" >/dev/null 2>&1 || log "  pull failed: $i (the nodes will pull it)"; done
   mapfile -t have < <(for i in "${seed[@]}"; do docker image inspect "$i" >/dev/null 2>&1 && echo "$i"; done)

@@ -1534,7 +1534,95 @@ GitHub was checked locally (below). The first real runs are listed under "To ver
 
 ### 7b.4 Implementation notes
 
-*(fill in while building)*
+Design: [docs/design/ci-cd.md](../design/ci-cd.md) ("Continuous deployment"); manual rollback:
+[docs/runbooks/rollback.md](../runbooks/rollback.md). Built on 2026-12-12 **without a cluster or a GitHub run**,
+because the laptop's resources are limited. Only checks that need neither were run (below). The first real runs are
+listed under "To verify".
+
+- **`scripts/k8s/deploy.sh` (`make k8s-deploy`)** does everything; the workflow only calls it. Phases:
+  - preflight: the digests of every image of the version;
+  - (CI) cluster + the whole system at the previous version via `up.sh`;
+  - k6 at 20 req/s through Envoy, plus a 60 s baseline of the previous version (ingest p99, 5xx ratio);
+  - `helmfile apply` pinned by digest, with a rollout watcher;
+  - smoke;
+  - a 3-minute bake on Prometheus;
+  - a second smoke, or, on any failure, a parallel `helm rollback` of every `ep-app` release the upgrade changed
+    (to its revision before the deploy), then smoke again.
+
+  Exit codes: 0 deployed, 1 rolled back, 2 the rollback failed or there was nothing to roll back to, 3 preflight /
+  previous version. Records: `.run/k8s/deploy/<run>/` (`deploy.json`, `bake.json`, `baseline.json`, k6, Helm, smoke,
+  pod events and logs on failure), `docs/generated/deploys.json` (local runs), workflow outputs and summary, and
+  Grafana annotations.
+- **Deploys pin digests.**
+  - Charts: new optional `image.digests` (name -> `sha256:...`) in `ep-service` and `ep-jobs`, rendered as
+    `<repo>:<tag>@sha256:...` (the tag stays for humans). The shared schema refuses anything that is not a sha256.
+  - Environment values: `imageDigests` from `EP_IMAGE_DIGESTS` (one-line JSON) in all four environments.
+  - `scripts/k8s/digests.sh` resolves a version's digests from a registry (the sha256 of the raw manifest or index
+    from `docker buildx imagetools inspect --raw`), or normalises CI's `image-digests` artifact.
+  - Helm unit tests: digest pin, non-sha256 refused, a Job pinned too.
+- **The previous released version** is kept as GitHub deployments (`scripts/ci/deployments.sh`). A deployment's
+  payload holds `{version, digests, run}`, and "previous" is the newest deployment of the environment whose latest
+  status is `success`. Only deployments with a version in the payload count: a job with `environment:` (cloud-test)
+  makes GitHub create empty ones. The dev job has no `environment:` for the same reason. Deploy frequency = successful
+  deployments in the last 7 days (job summary).
+- **`deploy.yml`**:
+  - `gate` decides and picks the version.
+  - `dev`: ephemeral k3d in the runner. Disk freed, inotify raised, the nodes pull from GHCR with the job's token via
+    `--registry-config`; `cluster-up.sh` gained `K3D_ARGS`.
+  - `cloud-test`: manual, behind the GitHub environment's required reviewers, kubeconfig from the
+    `CLOUD_TEST_KUBECONFIG` secret, port-forwards instead of host ports.
+  - **Deviation:** the plan's trigger is "after `ci` succeeds", but `ci` stays red until the close-out because of
+    `guarantees`. The repository variable `CD_ALLOW_STALE_GUARANTEES=true` (off by default) lets a run whose only
+    failed job is `guarantees` deploy.
+- **Rollout detection**: Helm's timeout for the baked upgrade is `ROLLOUT_TIMEOUT_S` (helmfile's `helmDefaults.timeout`
+  now reads `EP_HELM_TIMEOUT`, default 900). The watcher records the first crash-looping, restarting or
+  not-Ready-after-`NOTREADY_S` new pod (Jobs excluded) as the detection time, while Helm waits out its timeout. Helm
+  is not killed, because an interrupted upgrade leaves the release `pending-upgrade`, which blocks the rollback. A slow
+  but successful rollout is kept as a note, not a detection.
+- **Bake checks**:
+  - firing `ErrorBudgetFastBurn` / `AcknowledgedEventLost` / `CanaryStalled`;
+  - `ep_canary_lost_total` growth;
+  - 5xx ratio of any API > 1%;
+  - ingest p99 > 250 ms, or > baseline + 40 ms;
+  - any restart in `ep-app`;
+  - an old version still in `ep_build_info` after 60 s.
+
+  The bake fails on two failing samples in a row or a failing whole-window error ratio. The fast-burn alert alone
+  would be too slow for 3 minutes (it needs 5 minutes of errors), hence the direct checks. The deploy record in
+  Prometheus is `ep_build_info{version}` changing (every service exports it): no pushgateway, no extra ConfigMap.
+- **Rollback drill** (`make rollback-drill MODE=<mode>|all`, `scripts/k8s/rollback-drill.sh`):
+  - `services/ingest-api/src/common/bad-mode.ts` (unit-tested): `crashloop` exits after config validation,
+    `notready` adds a failing readiness check, and the `slow` (+80 ms) / `errors` (5% 500) / `leak` (2 KB per
+    request) middleware sits after the metrics middleware, so the SLIs see it.
+  - The Dockerfile gained a `bad` target (`BAD_MODE` build arg, checked at build time, sets `EP_BAD_MODE`) and a final
+    `release` target, which is still the default, so release images are unchanged.
+  - `images.sh BAD_MODE=...` tags `-bad-<mode>`, skips `:local`, and refuses any registry but the k3d one.
+  - The drill deploys only the ingest-api release (`SELECTOR`, `SET_IMAGE`). It checks the expected outcome per mode,
+    rollback <= 120 s, and zero failed k6 requests for `crashloop` / `notready` ("never takes traffic"). It rolls back
+    an escaped `leak` itself. Results: `docs/generated/rollback-drill.json`.
+- **`up.sh`** no longer seeds our own images into the nodes when they come from another registry (only upstream
+  images are seeded; ours are pulled by digest).
+- **Checked locally** (2026-12-12, no cluster):
+  - `bad-mode.spec.ts` + all 158 ingest-api unit tests; typecheck; `make lint`; `make shellcheck`.
+  - `make actionlint` (both workflows, including shellcheck of their `run:` blocks).
+  - `make k8s-validate`: lint + unittest of every chart, 4 environments through kubeconform, trivy config, no secrets.
+  - `make ci-rules`.
+  - `helmfile template` with and without `EP_IMAGE_DIGESTS`.
+  - `docker buildx build --check --target bad` (no warnings).
+  - `deploy.sh` preflight failure with no images: exit 3 with a `deploy.json`.
+  - `images.sh` refuses `BAD_MODE` to GHCR and an unknown mode.
+- **To verify** (cloud / GitHub, when the resources allow):
+  - [ ] locally or on a big machine: `make k8s-up`, then `make k8s-deploy VERSION=<a new tag>` (success), and
+    `FORCE_FAIL=1 make k8s-deploy` (rolled back, smoke passes after);
+  - [ ] `make rollback-drill` for all five modes; record detect / rollback times here; rollback < 2 min;
+  - [ ] the first `deploy` run on GitHub (`workflow_dispatch`, dev, no previous: the first deploy), then a second one
+    (installs the first as "previous", upgrades, bakes), then one with `force_fail` (rolled back);
+  - [ ] the dev job's runtime and disk on `ubuntu-latest` (the whole system plus k6 on 4 vCPU / 16 GB; if it does not
+    fit, a larger runner or a smaller `ci` topology);
+  - [ ] after the close-out: remove `CD_ALLOW_STALE_GUARANTEES` and check that a green `ci` run on `main` deploys by
+    itself;
+  - [ ] cloud-test, after step 8b: the environment, its reviewers, the `CLOUD_TEST_KUBECONFIG` secret and GHCR pull
+    access for the nodes (Appendix A).
 
 ---
 

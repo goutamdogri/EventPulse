@@ -1,5 +1,7 @@
+{{/* tag@digest when image.digests has the image (S7 step 7b) */}}
 {{- define "ep-jobs.image" -}}
-{{- if .root.Values.image.registry }}{{ .root.Values.image.registry }}/{{ end }}eventpulse/{{ .name }}:{{ .root.Values.image.tag }}
+{{- $d := index (.root.Values.image.digests | default dict) .name -}}
+{{- if .root.Values.image.registry }}{{ .root.Values.image.registry }}/{{ end }}eventpulse/{{ .name }}:{{ .root.Values.image.tag }}{{ with $d }}@{{ . }}{{ end }}
 {{- end -}}
 
 {{/* A hook Job: dict root, name, image, weight, args, command, env (list of EnvVar), volumes, mounts */}}
