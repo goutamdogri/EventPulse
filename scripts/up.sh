@@ -5,7 +5,8 @@
 #   ClickHouse events_raw: the only events sink since S4-F9), ingest-api, and, when their .env exists, admin-api +
 #   outbox-relay (S3-F4), the processor (S4-F2) and the query API (S4-F8), the rule engine (S5-F7) and the notifier
 #   (S5-F8). ClickHouse is migrated (make ch-migrate). In dev the webhook simulator runs on :8090 too (WEBHOOK_SIM=0
-#   skips it). Stage 9: the realtime gateway (:8120) after the query API (GW=0 skips it).
+#   skips it). Stage 9: the realtime gateway after the query API: GW_INSTANCES instances (default 2: gw-1 :8120,
+#   gw-2 :8121; 1-4: gw-3 :8122, gw-4 :8124, since :8123 is ClickHouse), reached through the Envoy edge :8080 (GW=0 skips them).
 # The Node processes run in the background; pids and logs go to .run/. Stop them with make down (scripts/down.sh).
 # Uses each service's .env (services/<name>/.env).
 # APPS=containers (make apps-up-containers, Stage 7 step 1a): the same data plane, migrations and seeds, then the
@@ -17,7 +18,7 @@ RUN=.run; mkdir -p "$RUN"
 running() { [ -f "$RUN/$1.pid" ] && kill -0 "$(cat "$RUN/$1.pid")" 2>/dev/null; }
 # Stage 7 (RAM budget, docs/design/deployment.md): compose and the k3d cluster never run at the same time
 if [ "${FORCE:-0}" != 1 ] && docker ps --format '{{.Names}}' | grep -q '^k3d-eventpulse-'; then echo "the k3d cluster runs (make k8s-down, or k3d cluster stop eventpulse; FORCE=1 overrides)"; exit 1; fi
-if running ingest-api || running admin-api || running outbox-relay || running sink-clickhouse || running processor || running query-api || running rule-engine || running notifier || running webhook-sim || running realtime-gateway; then echo "already running (make down to stop)"; exit 1; fi
+if running ingest-api || running admin-api || running outbox-relay || running sink-clickhouse || running processor || running query-api || running rule-engine || running notifier || running webhook-sim || running realtime-gateway-1 || running realtime-gateway-2 || running realtime-gateway-3 || running realtime-gateway-4; then echo "already running (make down to stop)"; exit 1; fi
 APPS_COMPOSE=deploy/compose/docker-compose.apps.yml
 if [ -n "$(docker compose -f "$APPS_COMPOSE" ps -q 2>/dev/null)" ]; then echo "the services run as containers (make apps-down-containers to stop)"; exit 1; fi
 if [ "${APPS:-processes}" = containers ]; then
@@ -93,9 +94,17 @@ for svc in "admin-api 8020" "outbox-relay 8021" "processor 8040" "query-api 8050
   set -- $svc
   if [ -f "services/$1/.env" ]; then echo "[+] $1 (:$2)"; start "$1" "$1" "$2"; else echo "[skip] $1: no services/$1/.env (copy .env.example)"; fi
 done
-# Stage 9: the realtime gateway, after the query API (it issues the tickets). GW=0 skips it. Step 8 adds gw-2 (:8121).
+# Stage 9: the realtime gateway, after the query API (it issues the tickets). GW=0 skips it. Step 8 (S9-F6): every
+# instance reads all of aggregates.out and alerts.changed itself (ADR 0036), so they start one after the other: each
+# warm-up has the broker to itself. PORT and GW_INSTANCE_ID from the environment win over the shared .env.
 if [ "${GW:-1}" = 0 ]; then echo "[skip] realtime-gateway: GW=0"
-elif [ -f services/realtime-gateway/.env ]; then echo "[+] realtime-gateway gw-1 (:8120)"; start realtime-gateway realtime-gateway 8120
+elif [ -f services/realtime-gateway/.env ]; then
+  case "${GW_INSTANCES:-2}" in 1|2|3|4) ;; *) echo "GW_INSTANCES must be 1-4, got ${GW_INSTANCES}"; exit 1 ;; esac
+  for i in $(seq 1 "${GW_INSTANCES:-2}"); do
+    port=$((8119 + i)); [ "$i" = 4 ] && port=8124   # :8123 is ClickHouse's HTTP port
+    echo "[+] realtime-gateway gw-$i (:$port)"
+    PORT=$port GW_INSTANCE_ID="gw-$i" start "realtime-gateway-$i" realtime-gateway "$port"
+  done
 else echo "[skip] realtime-gateway: no services/realtime-gateway/.env (copy .env.example)"; fi
 # S6-F5 (step 5c): outbox-relay relays the directory and every shard itself (RELAY_SOURCES=directory, one leader per
 # database); the separate directory-relay of step 5b is gone.

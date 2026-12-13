@@ -17,6 +17,7 @@
 // Shutdown (cloud-readiness rule 5): readiness 503 at once, stop accepting connections, close what is idle, and exit
 // within GW_SHUTDOWN_TIMEOUT_MS whatever is still open. Step 8 adds the goaway frames and the spread-out closes.
 
+import { setTimeout as sleep } from 'node:timers/promises';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
@@ -47,7 +48,8 @@ import type { SlowReason } from './core/backpressure.js';
 import { GatewayMetrics } from './metrics.js';
 import { Readiness } from './readiness.js';
 import { SseTransport } from './transport/sse.js';
-import { WsTransport, createWsServer, peerIp, refuseUpgrade } from './transport/ws.js';
+import { WsTransport, createWsServer, refuseUpgrade } from './transport/ws.js';
+import { ClientIp } from './transport/client-ip.js';
 
 /** The longest `subs` query parameter accepted on SSE (20 subscriptions of 50 types fit). */
 export const MAX_SSE_SUBS_CHARS = 64 * 1024;
@@ -81,6 +83,9 @@ export class Gateway {
   readonly startedAt = Date.now();
   readonly sessions: SessionRegistry;
   readonly handshake: Handshake;
+  private readonly clientIp: ClientIp;
+  private readonly drainTimers: NodeJS.Timeout[] = [];
+  private readonly reconnected = new WeakSet<Session>();
   readonly store: SeriesStore;
   readonly index: SubscriptionIndex;
   readonly backpressure: Backpressure;
@@ -107,6 +112,7 @@ export class Gateway {
     this.metrics = new GatewayMetrics(cfg.instanceId, cfg.tenantLabelMax);
     this.replay = typeof deps.replay === 'function' ? deps.replay(this.metrics) : deps.replay;
     this.sessions = new SessionRegistry(this.metrics);
+    this.clientIp = new ClientIp(cfg.trustedProxies);
     this.handshake = new Handshake(cfg, this.replay, this.sessions, () => this.draining, this.now);
     this.store = new SeriesStore(cfg.windowSpecs, cfg.source.maxTypesPerTenant, this.now);
     const m = this.metrics;
@@ -134,9 +140,10 @@ export class Gateway {
         this.metrics.snapshotSeconds.observe(x.ms / 1000);
       },
       onResync: (reason) => m.resyncs.labels(reason).inc(),
-      onResume: (result, replayed, transport) => {
+      onResume: (result, replayed, transport, session) => {
         m.resumes.labels(transport, result).inc();
         m.resumeReplayed.inc(replayed);
+        this.countReconnect(session);
       },
       onPendingOverflow: () => m.pendingOverflow.inc(),
       onResumeEvicted: (reason) => m.resumeEvictions.labels(reason).inc(),
@@ -253,25 +260,32 @@ export class Gateway {
     this.readiness.startDraining(t0);
     this.metrics.draining.set(1);
     this.metrics.ready.set(0);
-    this.log.info('draining', { signal, timeout_ms: this.cfg.shutdownTimeoutMs, sessions: this.sessions.size });
+    this.log.info('draining', { signal, timeout_ms: this.cfg.shutdownTimeoutMs, grace_ms: this.cfg.drain.graceMs, drain_ms: this.cfg.drain.windowMs, sessions: this.sessions.size });
+    this.status.tick(); // draining: true to every connection before the closes
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), this.cfg.shutdownTimeoutMs);
+    });
+    // Step 8: the open connections keep their data while the edge notices (grace), then each gets `goaway` and its
+    // close at a random moment of the drain window: the other instances see a ramp of reconnects, not a wall.
+    const { graceMs, windowMs } = this.cfg.drain;
+    if (graceMs > 0) await Promise.race([sleep(graceMs), timeout]);
+    const spread = this.goaway(windowMs);
+    await Promise.race([spread, timeout]);
+    for (const t of this.drainTimers) clearTimeout(t);
     if (this.sweepTimer) clearInterval(this.sweepTimer);
     this.index.stop();
     this.backpressure.stop();
     this.freshness.stop();
     this.status.stop();
-    this.status.tick(); // draining: true to every connection before the closes
     const sourceStopped = Promise.all([
       this.source?.stop().catch((e) => this.log.warn('source stop failed', { error: (e as Error).message })),
       this.alertsSource?.stop().catch((e) => this.log.warn('alerts source stop failed', { error: (e as Error).message })),
     ]);
-    // Step 1: close the sessions now (1001 going away); step 8 replaces this with goaway + spread-out closes.
-    for (const s of [...this.sessions.all()]) this.closeSession(s, CloseCode.GOING_AWAY, 'server shutting down');
+    // anything still open (a connection admitted while the drain began) closes now
+    for (const s of [...this.sessions.all()]) this.closeSession(s, CloseCode.SERVICE_RESTART, 'server restart');
     const closed = new Promise<void>((resolve) => this.server.close(() => resolve()));
     this.server.closeIdleConnections();
-    let timer: NodeJS.Timeout | undefined;
-    const timeout = new Promise<'timeout'>((resolve) => {
-      timer = setTimeout(() => resolve('timeout'), this.cfg.shutdownTimeoutMs);
-    });
     const r = await Promise.race([closed.then(() => 'closed' as const), timeout]);
     clearTimeout(timer);
     if (r === 'timeout') {
@@ -285,21 +299,58 @@ export class Gateway {
     this.log.info('stopped', { after_ms: Date.now() - t0 });
   }
 
+  /**
+   * Step 8: `goaway` to every open connection, each with its own close moment, uniform in [0, windowMs]: the frame
+   * tells the client when (reconnect_after_ms), then the close is 1012 (SSE: the `close` event). Resolves when the
+   * last one is closed.
+   */
+  private goaway(windowMs: number): Promise<void> {
+    const all = [...this.sessions.all()].filter((s) => !s.closed);
+    this.log.info('goaway', { sessions: all.length, drain_ms: windowMs });
+    return Promise.all(
+      all.map(
+        (s) =>
+          new Promise<void>((resolve) => {
+            const after = Math.floor(Math.random() * (windowMs + 1));
+            s.send({ type: 'goaway', reconnect_after_ms: after, ts: this.now() });
+            const t = setTimeout(() => {
+              if (!s.closed) {
+                this.metrics.drainClosed.labels(s.kind).inc();
+                this.closeSession(s, CloseCode.SERVICE_RESTART, 'server restart');
+              }
+              resolve();
+            }, after);
+            this.drainTimers.push(t);
+          }),
+      ),
+    ).then(() => undefined);
+  }
+
+  /** Step 8: a connection that came back (WS: a subscribe with resume; SSE: Last-Event-ID or the session cookie). */
+  private countReconnect(s: Session): void {
+    if (this.reconnected.has(s)) return;
+    this.reconnected.add(s);
+    this.metrics.reconnects.labels(s.kind).inc();
+  }
+
   // --- WebSocket ---
 
   private async upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     socket.on('error', () => socket.destroy());
     const url = new URL(req.url ?? '/', 'http://gw');
     if (url.pathname !== PATH_WS || req.method !== 'GET') return refuseUpgrade(socket, 404, { message: 'not found' });
-    const a = await this.handshake.admit({ origin: header(req, 'origin'), ip: peerIp(req), ticket: url.searchParams.get('ticket') });
+    const a = await this.handshake.admit({ origin: header(req, 'origin'), ip: this.clientIp.of(req), ticket: url.searchParams.get('ticket') });
     this.metrics.handshakes.labels('ws', a.ok ? 'ok' : a.result).inc();
     if (!a.ok) {
       this.logRefusal('ws', a);
-      return refuseUpgrade(socket, a.status, { message: a.message, reason: a.result }, a.retryAfterS ? { 'Retry-After': String(a.retryAfterS) } : {});
+      const h: Record<string, string> = a.retryAfterS ? { 'Retry-After': String(a.retryAfterS) } : {};
+      if (retryElsewhere(a.result)) h[RETRY_ELSEWHERE] = '1';
+      if (a.result === 'draining') h[IMMEDIATE_HC_FAIL] = 'true';
+      return refuseUpgrade(socket, a.status, { message: a.message, reason: a.result }, h);
     }
     if (socket.destroyed) return a.release();
     this.wss.handleUpgrade(req, socket, head, (ws) => {
-      const s = new Session({ tenant: a.claims.tid, kh: a.claims.kh, ip: peerIp(req), transport: new WsTransport(ws), clientMsg: this.cfg.limits.clientMsg, now: this.now, onSend: this.counter('ws') });
+      const s = new Session({ tenant: a.claims.tid, kh: a.claims.kh, ip: this.clientIp.of(req), transport: new WsTransport(ws), clientMsg: this.cfg.limits.clientMsg, now: this.now, onSend: this.counter('ws') });
       this.register(s, a);
       ws.on('pong', () => (s.lastPongAt = this.now()));
       ws.on('message', (data, isBinary) => {
@@ -332,11 +383,13 @@ export class Gateway {
     // Step 5.4: EventSource reconnects with the same URL (its ticket already used) + the ep_rt cookie + Last-Event-ID.
     // A valid cookie authenticates the reconnect instead of the ticket; without one the used ticket is refused (401).
     const cookie = this.sessionCookie(req);
-    const a = await this.handshake.admit({ origin: header(req, 'origin'), ip: peerIp(req), ticket: url.searchParams.get('ticket'), session: cookie ?? undefined });
+    const a = await this.handshake.admit({ origin: header(req, 'origin'), ip: this.clientIp.of(req), ticket: url.searchParams.get('ticket'), session: cookie ?? undefined });
     this.metrics.handshakes.labels('sse', a.ok ? (cookie ? 'ok_cookie' : 'ok') : a.result).inc();
     if (!a.ok) {
       this.logRefusal('sse', a);
       if (a.retryAfterS) res.setHeader('retry-after', String(a.retryAfterS));
+      if (retryElsewhere(a.result)) res.setHeader(RETRY_ELSEWHERE, '1');
+      if (a.result === 'draining') res.setHeader(IMMEDIATE_HC_FAIL, 'true');
       return json(res, a.status, { message: a.message, reason: a.result });
     }
     if (req.socket.destroyed) return a.release();
@@ -348,7 +401,7 @@ export class Gateway {
       res.setHeader('access-control-allow-credentials', 'true');
     }
     const openedAt = cookie ? cookie.iat * 1000 : this.now();
-    const s = new Session({ tenant: a.claims.tid, kh: a.claims.kh, ip: peerIp(req), transport: t, clientMsg: this.cfg.limits.clientMsg, now: this.now, onSend: this.counter('sse'), openedAt });
+    const s = new Session({ tenant: a.claims.tid, kh: a.claims.kh, ip: this.clientIp.of(req), transport: t, clientMsg: this.cfg.limits.clientMsg, now: this.now, onSend: this.counter('sse'), openedAt });
     // Resume target: Last-Event-ID (or ?last_event_id= when a new EventSource opens with a new ticket). With a cookie,
     // only the cookie's own session; the tenant check in the index guards every case.
     const ev = parseEventId(header(req, 'last-event-id') ?? url.searchParams.get('last_event_id'));
@@ -356,6 +409,7 @@ export class Gateway {
     if (ev && (!cookie || ev.session === cookie.jti) && ev.seqs.length === frames.length) {
       frames = frames.map((f, i) => ({ ...f, resume: { session: ev.session, boot: ev.boot, seq: ev.seqs[i] } }));
     }
+    if (ev || cookie) this.countReconnect(s);
     const base = new Map(frames.map((f) => [f.id, f.resume?.seq ?? 0]));
     s.eventId = (replay) =>
       formatEventId({ boot: this.boot, session: s.id, seqs: frames.map((f) => (replay && replay.sub === f.id ? replay.seq : (this.index.sub(s, f.id)?.seq ?? base.get(f.id) ?? 0))) });
@@ -505,7 +559,10 @@ export class Gateway {
       case '/readyz': {
         const r = await this.readiness.evaluate();
         this.metrics.ready.set(r.ready ? 1 : 0);
-        if (this.draining) res.setHeader('connection', 'close');
+        if (this.draining) {
+          res.setHeader('connection', 'close');
+          res.setHeader(IMMEDIATE_HC_FAIL, 'true');
+        }
         return json(res, r.ready ? 200 : 503, { status: r.ready ? 'ready' : 'not_ready', ...r });
       }
       case '/metrics':
@@ -607,6 +664,20 @@ const header = (req: IncomingMessage, name: string): string | undefined => {
 };
 
 const pathOf = (req: IncomingMessage) => (req.url ?? '/').split('?')[0];
+
+/**
+ * Step 8: refusals the edge may retry on ANOTHER instance (deploy/envoy/envoy.yaml, the realtime route retries on this
+ * header only). Both are decided before the ticket is spent, so the retry carries a still-valid ticket. Any other
+ * refusal goes to the client as is.
+ */
+const RETRY_ELSEWHERE = 'x-ep-retry-elsewhere';
+const retryElsewhere = (r: string) => r === 'draining' || r === 'node_full';
+/**
+ * Step 8: on every response of a draining instance (the 503 handshake refusals and /readyz). Envoy marks the host as
+ * failed its active health check at once (instead of after 2 failed checks, ~4 s): the first refused handshake takes
+ * the instance out of the edge's rotation, and the edge's retry of it goes to another one.
+ */
+const IMMEDIATE_HC_FAIL = 'x-envoy-immediate-health-check-fail';
 
 function json(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });

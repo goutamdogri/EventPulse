@@ -1,7 +1,9 @@
 // The connection handshake (plan step 1.3), the same for WS (in the `upgrade` handler, BEFORE the protocol switch, so
 // a refusal is a plain HTTP status) and SSE (before the stream starts).
 //
-//   1 draining                  503 draining          a node being replaced takes no new connections (step 8 adds more)
+//   1 draining                  503 draining          a node being replaced takes no new connections. Checked first, so
+//                                                     no ticket is spent: the edge retries the handshake on another
+//                                                     instance (step 8, deploy/envoy/envoy.yaml realtime route)
 //   2 node cap                  503 node_full         GW_MAX_CONNECTIONS (open + being admitted)
 //   3 Origin                    403 origin            a browser Origin not in CORS_ORIGINS (no Origin: a non-browser client)
 //   4 per-IP rate               429 rate_ip           GW_CONNECT_RATE_PER_IP

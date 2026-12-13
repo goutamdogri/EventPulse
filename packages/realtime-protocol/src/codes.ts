@@ -8,11 +8,11 @@ export const PROTOCOL_VERSION = 1;
 export const CloseCode = {
   /** Normal close (client unsubscribed everything and left, or the server ended a finished session). */
   NORMAL: 1000,
-  /** The server is going away (drain): reconnect, after `reconnect_after_ms` from the `goaway` frame. */
+  /** Not sent by the gateway (a drain closes with 1012, step 8); a proxy may send it. Reconnect. */
   GOING_AWAY: 1001,
   /** A client frame larger than the limit. */
   TOO_BIG: 1009,
-  /** The server restarts (drain on SIGTERM): reconnect with backoff. */
+  /** The server restarts (drain on SIGTERM, step 8): sent at the moment the `goaway` frame announced. Reconnect (resume). */
   SERVICE_RESTART: 1012,
   /** Missing, malformed, expired, replayed or forged ticket / session. Get a new ticket. */
   UNAUTHORIZED: 4001,

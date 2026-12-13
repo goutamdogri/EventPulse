@@ -543,32 +543,37 @@ cloud-scripts-test: ## S7-F3 test: the lifecycle scripts against a fake AWS CLI 
 	bats scripts/cloud/tests
 	cd deploy/terraform/modules/budget/lambda && python3 -B -m unittest -q test_stop_tagged
 
-# --- Stage 9 realtime (docs/plans/stage-9-server-build-plan.md; services/realtime-gateway :8120) ---
+# --- Stage 9 realtime (docs/plans/stage-9-server-build-plan.md; services/realtime-gateway gw-1 :8120, gw-2 :8121, edge :8080) ---
 GW       := pnpm --filter @eventpulse/realtime-gateway
 RT_TESTS := pnpm --filter @eventpulse/realtime-tests
-.PHONY: gw-up gw-down gw-logs gw-stats gw-image realtime-test realtime-int-test realtime-e2e
-gw-up: ## Build and start the realtime gateway gw-1 on :8120 in the background (services/realtime-gateway/.env); make up does it too
+.PHONY: gw-up gw-down gw-logs gw-stats gw-image realtime-test realtime-int-test realtime-e2e realtime-fanout
+gw-up: ## Build and start ONE gateway instance N=1..4 (default 1: gw-1 :8120; gw-2 :8121, gw-3 :8122, gw-4 :8124) in the background; make up starts GW_INSTANCES of them
 	@[ -f services/realtime-gateway/.env ] || { echo "services/realtime-gateway/.env missing (copy .env.example)"; exit 1; }
-	@if [ -f .run/realtime-gateway.pid ] && kill -0 $$(cat .run/realtime-gateway.pid) 2>/dev/null; then echo "realtime-gateway already running (make gw-down)"; exit 1; fi
+	@n=$(or $(N),1); case $$n in 1|2|3|4) ;; *) echo "N must be 1-4"; exit 1 ;; esac; \
+	  if [ -f .run/realtime-gateway-$$n.pid ] && kill -0 $$(cat .run/realtime-gateway-$$n.pid) 2>/dev/null; then echo "gw-$$n already running (make gw-down N=$$n)"; exit 1; fi
 	@mkdir -p .run
 	$(GW) build >/dev/null
-	@(cd services/realtime-gateway && exec node --env-file=.env dist/main.js) > .run/realtime-gateway.log 2>&1 & echo $$! > .run/realtime-gateway.pid
-	@for i in $$(seq 1 30); do curl -sf localhost:8120/readyz >/dev/null && { echo "realtime-gateway ready on :8120 (log .run/realtime-gateway.log)"; exit 0; }; sleep 1; done; echo "not ready after 30 s, see .run/realtime-gateway.log"; exit 1
-gw-down: ## Stop the realtime gateway (SIGTERM: drain, exit within GW_SHUTDOWN_TIMEOUT_MS)
-	@[ -f .run/realtime-gateway.pid ] || { echo "realtime-gateway: not started"; exit 0; }; \
-	  pid=$$(cat .run/realtime-gateway.pid); kill -TERM $$pid 2>/dev/null; for i in $$(seq 1 60); do kill -0 $$pid 2>/dev/null || break; sleep 0.5; done; \
-	  kill -0 $$pid 2>/dev/null && { echo "still running after 30 s, SIGKILL"; kill -KILL $$pid; }; rm -f .run/realtime-gateway.pid; echo "realtime-gateway stopped"
-gw-logs: ## Follow the gateway log (JSON lines)
-	tail -f .run/realtime-gateway.log
+	@n=$(or $(N),1); port=$$((8119 + n)); [ $$n = 4 ] && port=8124; \
+	  (cd services/realtime-gateway && PORT=$$port GW_INSTANCE_ID=gw-$$n exec node --import @eventpulse/telemetry/register --env-file=.env dist/main.js) > .run/realtime-gateway-$$n.log 2>&1 & echo $$! > .run/realtime-gateway-$$n.pid; \
+	  for i in $$(seq 1 60); do curl -sf localhost:$$port/readyz >/dev/null && { echo "gw-$$n ready on :$$port (log .run/realtime-gateway-$$n.log)"; exit 0; }; sleep 1; done; echo "not ready after 60 s, see .run/realtime-gateway-$$n.log"; exit 1
+gw-down: ## Stop gateway instance N (default 1) with SIGTERM: drain (grace, goaway, spread closes), exit within GW_SHUTDOWN_TIMEOUT_MS
+	@n=$(or $(N),1); f=.run/realtime-gateway-$$n.pid; [ -f $$f ] || { echo "gw-$$n: not started"; exit 0; }; \
+	  pid=$$(cat $$f); kill -TERM $$pid 2>/dev/null; for i in $$(seq 1 60); do kill -0 $$pid 2>/dev/null || break; sleep 0.5; done; \
+	  kill -0 $$pid 2>/dev/null && { echo "still running after 30 s, SIGKILL"; kill -KILL $$pid; }; rm -f $$f; echo "gw-$$n stopped"
+gw-logs: ## Follow gateway instance N's log (default 1; JSON lines)
+	tail -f .run/realtime-gateway-$(or $(N),1).log
 gw-stats: ## The gateway's /debug/stats (PORT=8121 for the second instance)
 	@curl -s localhost:$(or $(PORT),8120)/debug/stats; echo
 gw-image: ## Build the gateway container image eventpulse/realtime-gateway:dev (cloud-readiness check)
 	docker build -f services/realtime-gateway/Dockerfile -t eventpulse/realtime-gateway:dev .
 realtime-test: ## Unit tests: realtime protocol, ticket, gateway, test helpers
 	pnpm --filter @eventpulse/realtime-protocol --filter @eventpulse/realtime-ticket --filter @eventpulse/realtime-gateway --filter @eventpulse/realtime-tests test
-realtime-int-test: ## Realtime integration suites against make up (query-api, gateway :8120, admin-api, Redis, Kafka; tests/realtime/test/*.int-spec.ts)
+realtime-int-test: ## Realtime integration suites against make up (query-api, gateways :8120/:8121, the edge :8080, admin-api, Redis, Kafka; tests/realtime/test/*.int-spec.ts)
 	pnpm --filter @eventpulse/kafka-config --filter @eventpulse/schema --filter @eventpulse/realtime-protocol build >/dev/null
 	$(RT_TESTS) test:int
+realtime-fanout: ## S9 step 8.4: fan-out cost of every instance reading everything (1, 2, 4 gateways on a private topic; TENANTS TYPES MINUTES INSTANCES LIVE_RPS; needs make up, ~5 min)
+	pnpm --filter @eventpulse/kafka-config --filter @eventpulse/schema --filter @eventpulse/realtime-protocol build >/dev/null
+	$(RT_TESTS) bench:fanout
 realtime-e2e: ## Realtime end-to-end suites against the running pipeline (make up; tests/realtime/test/*.e2e-spec.ts)
 	pnpm --filter @eventpulse/kafka-config --filter @eventpulse/schema --filter @eventpulse/realtime-protocol build >/dev/null
 	$(RT_TESTS) test:e2e

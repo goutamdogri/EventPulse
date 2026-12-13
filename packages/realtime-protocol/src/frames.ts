@@ -270,6 +270,18 @@ export interface IdleFrame {
   ts: number;
 }
 
+/**
+ * Step 8: this instance is draining (SIGTERM). Connection-level, no seq. The server closes the connection with 1012
+ * (WS; SSE: a `close` event, then the stream ends) about `reconnect_after_ms` after this frame; each connection gets
+ * its own moment in the drain window, so reconnects arrive as a ramp. The client reconnects (with resume) no sooner
+ * than that, plus its own jitter; through the edge it lands on another instance.
+ */
+export interface GoawayFrame {
+  type: 'goaway';
+  reconnect_after_ms: number;
+  ts: number;
+}
+
 export type ServerFrame =
   | HelloFrame
   | PongFrame
@@ -282,7 +294,8 @@ export type ServerFrame =
   | ResyncFrame
   | ResumedFrame
   | StatusFrame
-  | IdleFrame;
+  | IdleFrame
+  | GoawayFrame;
 
 // --- validation ---
 

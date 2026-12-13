@@ -433,7 +433,7 @@ Authorization: Bearer <api key>
 201 Created
 Cache-Control: no-store
 { "ticket": "rt1.<claims>.<signature>", "expires_at": "2026-12-11T13:51:50.000Z",
-  "ws_url": "ws://localhost:8120/v1/realtime/ws", "sse_url": "http://localhost:8120/v1/realtime/sse",
+  "ws_url": "ws://localhost:8080/v1/realtime/ws", "sse_url": "http://localhost:8080/v1/realtime/sse",
   "heartbeat_ms": 15000 }
 ```
 

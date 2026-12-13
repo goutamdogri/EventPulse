@@ -73,7 +73,8 @@ static_resources:
                         envoy_grpc: { cluster_name: otel_collector }
                         timeout: 1s
                 {{- end }}
-                # JSON to stdout: every 5xx and 1% of the rest, never a line per request at full volume
+                # JSON to stdout: every 5xx and 1% of the rest, never a line per request at full volume. Stage 9 step 8: paths
+                # are logged without their query string
                 access_log:
                   - name: envoy.access_loggers.stdout
                     filter:
@@ -94,7 +95,9 @@ static_resources:
                           request_id: "%REQ(X-REQUEST-ID)%"
                           traceparent: "%REQ(TRACEPARENT)%"
                           method: "%REQ(:METHOD)%"
-                          path: "%REQ(X-ENVOY-ORIGINAL-PATH?:PATH)%"
+                          # without the query string: a realtime ticket travels in it (?ticket=, Stage 9), and a
+                          # credential never goes to a log
+                          path: "%PATH(NQ)%"
                           status: "%RESPONSE_CODE%"
                           flags: "%RESPONSE_FLAGS%"
                           upstream: "%UPSTREAM_CLUSTER%"
@@ -150,10 +153,58 @@ static_resources:
                           route: { cluster: ingest_retry_test, prefix_rewrite: /v1/events, timeout: {{ $v.timeouts.ingest }} }
                         - match: { path: /_edge-test/slow/v1/events }
                           route: { cluster: ingest_slow_test, prefix_rewrite: /v1/events, timeout: {{ $v.timeouts.ingest }} }
+                        {{- if $v.realtime.enabled }}
+                        # Stage 9 step 8: the realtime route with a 2 s idle timeout, to ONE test gateway (:8124, heartbeats
+                        # every 60 s): proves an edge idle timeout below the heartbeat cuts a quiet stream
+                        - match: { prefix: /_edge-test/realtime-idle/ }
+                          route:
+                            cluster: realtime_idle_test
+                            prefix_rewrite: /v1/realtime/
+                            timeout: 0s
+                            idle_timeout: 2s
+                            upgrade_configs: [{ upgrade_type: websocket }]
+                          typed_per_filter_config:
+                            envoy.filters.http.buffer:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.buffer.v3.BufferPerRoute
+                              disabled: true
+                        {{- end }}
+                        {{- end }}
+                        # Stage 9: a realtime ticket (POST, and the browser's CORS preflight) from query-api. No retry:
+                        # a POST that reached query-api may have issued one
+                        - match: { path: /v1/realtime/ticket }
+                          route: { cluster: query, timeout: {{ $v.timeouts.query }} }
+                        {{- if $v.realtime.enabled }}
+                        # Stage 9 step 8 (S9-F6): the realtime gateway's WebSocket and SSE streams (ADR 0036); the
+                        # ticket route above comes first (routes are first-match). No route timeout (a stream lasts as
+                        # long as it lasts); the idle timeout is above twice the gateway's heartbeat (15 s), so only a
+                        # dead stream is cut.
+                        # The buffer filter would hold an SSE response or a WS upgrade: off on this route. A refusal
+                        # the gateway marks x-ep-retry-elsewhere (draining, node full: decided before the ticket is
+                        # spent) is retried once on another instance, so a client never sees a rolling restart.
+                        - match: { prefix: /v1/realtime/ }
+                          route:
+                            cluster: realtime_gateway
+                            timeout: 0s
+                            idle_timeout: {{ $v.realtime.idleTimeout }}
+                            upgrade_configs: [{ upgrade_type: websocket }]
+                            retry_policy:
+                              retry_on: retriable-headers,connect-failure,reset-before-request
+                              retriable_headers: [{ name: x-ep-retry-elsewhere, present_match: true }]
+                              num_retries: 1
+                              retry_host_predicate:
+                                - name: envoy.retry_host_predicates.previous_hosts
+                                  typed_config:
+                                    "@type": type.googleapis.com/envoy.extensions.retry.host.previous_hosts.v3.PreviousHostsPredicate
+                              host_selection_retry_max_attempts: 3
+                          typed_per_filter_config:
+                            envoy.filters.http.buffer:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.buffer.v3.BufferPerRoute
+                              disabled: true
                         {{- end }}
                         # query-api reads: GET may retry once on a 5xx or a failed connection, within the cluster's
-                        # retry budget (20% of active requests): a sick upstream does not get double the load
-                        {{- range $prefix := list "/v1/events" "/v1/aggregates" "/v1/freshness" }}
+                        # retry budget (20% of active requests): a sick upstream does not get double the load. Stage 9
+                        # adds the event types, the alert and rule reads (dashboard)
+                        {{- range $prefix := list "/v1/events" "/v1/aggregates" "/v1/freshness" "/v1/types" "/v1/alerts" "/v1/rules" }}
                         - match:
                             prefix: {{ $prefix }}
                             headers:
@@ -294,10 +345,22 @@ static_resources:
         # active health check (2 s) un-eject it, and 5 more failures eject it again: in the edge test that cycled 4 times
         # in 8 s (95 errors instead of ~5). The ejection now lasts its base_ejection_time (x the times ejected).
         successful_active_health_check_uneject_host: false
+        {{- if $u.streams }}
+        # STREAMS (the realtime gateway, Stage 9 step 8): a WebSocket ends with the upstream closing its TCP connection
+        # after the close handshake, which Envoy records as a local-origin error (a reset after the response started).
+        # Folded into the 5xx count, five ordinary closes in a row ejected a healthy gateway; a wave of closing tabs
+        # ejected both and the edge answered "no healthy upstream" (multi-instance test, 2026-12-13). Local-origin
+        # errors are counted apart and never eject: a dead gateway is caught by the active check (2 s, at once when it
+        # drains: x-envoy-immediate-health-check-fail); real 5xx responses still eject.
+        split_external_local_origin_errors: true
+        enforcing_consecutive_local_origin_failure: 0
+        enforcing_local_origin_success_rate: 0
+        {{- end }}
     {{- end }}
     {{- if $v.testRoutes.enabled }}
     # COMPOSE ONLY: the retry test's cluster (ingest-api and a closed port, round robin, no checks: every other first
-    # try is a connect failure) and the timeout test's (ingest-api behind Toxiproxy :18000, latency added by the test)
+    # try is a connect failure), the timeout test's (ingest-api behind Toxiproxy :18000, latency added by the test) and
+    # the realtime idle-timeout test's (one gateway, Stage 9 step 8)
     - name: ingest_retry_test
       type: STRICT_DNS
       lb_policy: ROUND_ROBIN
@@ -316,6 +379,16 @@ static_resources:
         endpoints:
           - lb_endpoints:
               - endpoint: { address: { socket_address: { address: toxiproxy, port_value: 18000 } } }
+    {{- if $v.realtime.enabled }}
+    - name: realtime_idle_test
+      type: STRICT_DNS
+      connect_timeout: 1s
+      load_assignment:
+        cluster_name: realtime_idle_test
+        endpoints:
+          - lb_endpoints:
+              - endpoint: { address: { socket_address: { address: {{ $v.testRoutes.ingestHost }}, port_value: {{ $v.testRoutes.realtimeIdlePort }} } } }
+    {{- end }}
     {{- end }}
     - name: admin_api
       type: STATIC

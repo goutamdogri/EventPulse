@@ -21,6 +21,7 @@
 //   ep_gw_replay_open_total                       handshakes accepted WITHOUT the single-use check (policy open, Redis down)
 // Step 2 (S9-F1):
 //   ep_gw_records_in_total{topic}                 records read (warm-up and live)
+//   ep_gw_source_bytes_in_total{topic}            bytes read from Kafka (key + value; step 8: the fan-out cost)
 //   ep_gw_decode_errors_total                     records that did not decode (skipped)
 //   ep_gw_records_dropped_total{reason}           stale | beyond_retention | type_cap | unknown_window | reserved_tenant
 //   ep_gw_cells_changed_total                     records that changed a cell
@@ -31,6 +32,9 @@
 //   ep_gw_bytes_out_total{transport}              bytes sent
 //   ep_gw_snapshot_cells / ep_gw_snapshot_seconds (histograms) snapshot size and build time
 //   ep_gw_event_loop_delay_seconds{quantile}      perf_hooks event loop delay (p50, p99, max over the scrape interval)
+// Step 8 (S9-F6):
+//   ep_gw_drain_closed_total{transport}           connections closed by the SIGTERM drain (goaway + 1012)
+//   ep_gw_reconnects_total{transport}             connections that came back (WS resume, SSE Last-Event-ID or cookie)
 
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from '@prometheus-io/client';
@@ -68,6 +72,9 @@ export class GatewayMetrics {
   readonly revocations: Counter<'result'>;
   readonly replayOpen: Counter;
   readonly recordsIn: Counter<'topic'>;
+  readonly sourceBytesIn: Counter<'topic'>;
+  readonly drainClosed: Counter<'transport'>;
+  readonly reconnects: Counter<'transport'>;
   readonly decodeErrors: Counter;
   readonly recordsDropped: Counter<'reason'>;
   readonly cellsChanged: Counter;
@@ -131,6 +138,7 @@ export class GatewayMetrics {
     this.revocations = new Counter({ name: 'ep_gw_revocations_total', help: 'API key revocations seen on config.changed: closed (sessions closed) | none (no session of that key here).', labelNames: ['result'], registers });
     this.replayOpen = new Counter({ name: 'ep_gw_replay_open_total', help: 'Handshakes accepted without the single-use check (TICKET_REPLAY_POLICY=open while Redis was down).', registers });
     this.recordsIn = new Counter({ name: 'ep_gw_records_in_total', help: 'Records read from the source topics (warm-up and live).', labelNames: ['topic'], registers });
+    this.sourceBytesIn = new Counter({ name: 'ep_gw_source_bytes_in_total', help: 'Bytes (key + value) read from the source topics: each instance reads every partition, so the broker egress is this times the instances (step 8 fan-out).', labelNames: ['topic'], registers });
     this.decodeErrors = new Counter({ name: 'ep_gw_decode_errors_total', help: 'aggregates.out records that did not decode (skipped).', registers });
     this.recordsDropped = new Counter({ name: 'ep_gw_records_dropped_total', help: 'Records not applied to the state, by reason.', labelNames: ['reason'], registers });
     this.cellsChanged = new Counter({ name: 'ep_gw_cells_changed_total', help: 'Records that changed a cell of the state.', registers });
@@ -183,6 +191,10 @@ export class GatewayMetrics {
     this.idleFrames = new Counter({ name: 'ep_gw_idle_frames_total', help: 'idle frames sent (a subscription quiet while the pipeline is live).', registers });
     this.freshnessFetches = new Counter({ name: 'ep_gw_freshness_fetches_total', help: 'GET /v1/freshness from query-api: ok or error.', labelNames: ['result'], registers });
     for (const r of ['ok', 'error']) this.freshnessFetches.labels(r);
+    // Step 8: drain and reconnects
+    this.drainClosed = new Counter({ name: 'ep_gw_drain_closed_total', help: 'Connections closed by the SIGTERM drain (goaway, then 1012 spread over GW_DRAIN_MS).', labelNames: ['transport'], registers });
+    this.reconnects = new Counter({ name: 'ep_gw_reconnects_total', help: 'Connections that came back: a subscribe with resume (WS) or a Last-Event-ID / session cookie (SSE), counted once per connection.', labelNames: ['transport'], registers });
+    for (const t of ['ws', 'sse']) (this.drainClosed.labels(t), this.reconnects.labels(t));
     // Step 7: alerts.changed
     this.alertRecords = new Counter({ name: 'ep_gw_alert_records_total', help: 'alerts.changed records read, by outcome: applied, stale (relay duplicate), removed / absent (tombstone), decode_error.', labelNames: ['outcome'], registers });
     for (const o of ['applied', 'stale', 'removed', 'absent', 'decode_error']) this.alertRecords.labels(o);

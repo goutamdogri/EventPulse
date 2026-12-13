@@ -54,6 +54,8 @@ Also indexed in [adr/README.md](adr/README.md).
 | [0033](adr/0033-cloud-and-cluster-choice.md) | AWS, k3s on EC2 (spot agents), no NAT gateway, NodePort edge |
 | [0034](adr/0034-realtime-auth-tickets.md) | Realtime streams authenticate with a short-lived signed ticket from query-api, used once (Redis `SET NX`) |
 | [0035](adr/0035-throttle-rate-and-conflation.md) | Realtime updates throttled per subscription (4 Hz default), latest value per cell key between frames |
+| [0036](adr/0036-gateway-fan-out.md) | Every realtime gateway instance reads every partition itself: no shared bus, costs measured |
+| [0037](adr/0037-sse-vs-websocket.md) | WebSocket for the dashboard, SSE kept equivalent for embeds and restrictive networks |
 
 Scaler choices (HPA on CPU for the APIs, KEDA on lag for the consumers, singletons fixed) are in
 [design/autoscaling.md](design/autoscaling.md), not in an ADR of their own.

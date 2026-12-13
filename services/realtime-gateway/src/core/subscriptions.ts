@@ -97,7 +97,8 @@ export interface IndexHooks {
   onSnapshot?: (s: SnapshotStats) => void;
   onUpdate?: (sub: Subscription, frameBytes: number) => void;
   onResync?: (reason: SnapshotReason) => void;
-  onResume?: (result: ResumeResult, replayedFrames: number, transport: string) => void;
+  /** `session`: the connection that asked (step 8 counts each reconnecting connection once). */
+  onResume?: (result: ResumeResult, replayedFrames: number, transport: string, session: Session) => void;
   onPendingOverflow?: () => void;
   onResumeEvicted?: (reason: 'ttl' | 'bytes') => void;
 }
@@ -193,7 +194,7 @@ export class SubscriptionIndex {
     if (f.resume) {
       const r = this.tryResume(session, f);
       if (typeof r !== 'string') return r;
-      this.hooks.onResume?.(r, 0, session.kind);
+      this.hooks.onResume?.(r, 0, session.kind, session);
       return this.fresh(session, f, { reason: r, resumed: false });
     }
     return this.fresh(session, f);
@@ -261,7 +262,7 @@ export class SubscriptionIndex {
       session.sendText(x.text, x.type, { sub: old.id, seq: x.seq });
       replayed++;
     }
-    this.hooks.onResume?.('resumed', replayed, session.kind);
+    this.hooks.onResume?.('resumed', replayed, session.kind, session);
     this.flushPending(old);
     return old;
   }

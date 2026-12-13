@@ -46,6 +46,9 @@ describe('realtime-gateway config', () => {
       PORT: '8121',
       GW_INSTANCE_ID: 'gw-2',
       GW_SHUTDOWN_TIMEOUT_MS: '5000',
+      GW_DRAIN_GRACE_MS: '1000',
+      GW_DRAIN_MS: '2500',
+      GW_TRUSTED_PROXIES: '172.16.0.0/12, 127.0.0.1',
       LOG_LEVEL: 'debug',
       NODE_ENV: 'production',
       TICKET_SKEW_S: '2',
@@ -83,6 +86,14 @@ describe('realtime-gateway config', () => {
       clientMsg: { ratePerS: 3, burst: 6 },
     });
     expect(c.revocation).toMatchObject({ enabled: false, topic: 'cfg' });
+    expect(c.drain).toEqual({ graceMs: 1000, windowMs: 2500 });
+    expect(c.trustedProxies).toEqual(['172.16.0.0/12', '127.0.0.1/32']);
+  });
+
+  it('step 8 defaults: drain 5 s grace + 10 s window inside the 25 s shutdown timeout, no trusted proxy', () => {
+    const c = loadConfig(K);
+    expect(c.drain).toEqual({ graceMs: 5000, windowMs: 10000 });
+    expect(c.trustedProxies).toEqual([]);
   });
 
   it.each([
@@ -104,6 +115,8 @@ describe('realtime-gateway config', () => {
     [{ ...K, GW_RETAIN_5M_S1M: '20000' }, /GW_RETAIN_5M_S1M must be <= 10000/],
     [{ ...K, NODE_ENV: 'production', TICKET_SINGLE_USE: 'false' }, /TICKET_SINGLE_USE=false is a dev-only knob/],
     [{ ...K, NODE_ENV: 'production', CORS_ORIGINS: '*' }, /CORS_ORIGINS=\* is dev only/],
+    [{ ...K, GW_SHUTDOWN_TIMEOUT_MS: '10000' }, /GW_DRAIN_GRACE_MS \+ GW_DRAIN_MS \+ 1000 must be <= GW_SHUTDOWN_TIMEOUT_MS/],
+    [{ ...K, GW_TRUSTED_PROXIES: 'edge' }, /GW_TRUSTED_PROXIES/],
   ])('fails fast with the variable name: %j', (env, msg) => {
     expect(() => loadConfig(env)).toThrow(msg);
   });

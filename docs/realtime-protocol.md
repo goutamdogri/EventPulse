@@ -25,7 +25,10 @@ Through the edge (step 8) everything is one origin, `http://localhost:8080`.
 
 ## 2. Transports
 
-*(step 2: WebSocket and SSE, what is the same and what differs; step 8 / ADR 0037: when to choose which)*
+WebSocket (`/v1/realtime/ws`) and SSE (`/v1/realtime/sse`) carry the same frames, seq, throttling, backpressure and
+status; SSE's subscriptions are fixed by the URL and it resumes with `Last-Event-ID` (§4.4, §6.4). WebSocket is the
+dashboard's transport; SSE is for read-only embeds and networks that break the Upgrade
+([ADR 0037](adr/0037-sse-vs-websocket.md)). Both go through the edge on `/v1/realtime/` (§10, the edge design doc).
 
 ## 3. Authentication and limits
 
@@ -113,7 +116,7 @@ Caps 2 and 8 count connections being admitted too, so concurrent handshakes cann
 JSON text frames, types in [`frames.ts`](../packages/realtime-protocol/src/frames.ts). Client frames are validated
 strictly by `parseClientFrame`: an unknown type or field, or a wrong value type, is `error bad_request`.
 
-*Still to come: step 8 `goaway`; step 10 the `usage` channel.*
+*Still to come: step 10 the `usage` channel.*
 
 ### 4.1 Server -> client
 
@@ -194,6 +197,14 @@ the close rules are in §3.3.
 
 **`close`** (SSE only) `{ "type": "close", "code": 4010, "reason": "api key revoked" }`, the last event before the
 server ends the stream (EventSource has no close code).
+
+**`goaway`** `{ "type": "goaway", "reconnect_after_ms": 4210, "ts": <ms> }` (step 8): this instance is draining
+(SIGTERM: a rolling restart, a scale-down). The server closes the connection with `1012` (SSE: the `close` event, then
+the stream ends) `reconnect_after_ms` after this frame; each connection gets its own moment, uniform over the drain
+window (`GW_DRAIN_MS`, 10 s), so the other instances see a ramp of reconnects instead of all at once. The client keeps
+using the connection until it closes, then reconnects through the edge (with `resume`, or `Last-Event-ID`) plus its own
+small jitter; the edge no longer routes to the draining instance, so it lands on another one. No seq. Sent after the
+grace (`GW_DRAIN_GRACE_MS`, 5 s) in which the edge's health check notices the instance is draining (§10).
 
 ### 4.2 Client -> server (WebSocket)
 
@@ -316,9 +327,9 @@ the last event, `close` `{ code, reason }`, before the stream ends.
 | Code | Name | Meaning | Client action |
 | --- | --- | --- | --- |
 | 1000 | normal | normal close | reconnect if still needed |
-| 1001 | going away | the server is draining (after `goaway`) | reconnect after `reconnect_after_ms` |
+| 1001 | going away | not sent by this server (step 8 closes a drain with 1012); a proxy may send it | reconnect |
 | 1009 | too big | a client frame exceeded `MAX_CLIENT_FRAME_BYTES` (4096) | fix the client; backoff, then reconnect |
-| 1012 | service restart | drain on SIGTERM | reconnect with backoff and jitter |
+| 1012 | service restart | drain on SIGTERM, at the moment `goaway` announced | reconnect (with resume), small jitter |
 | 4001 | unauthorized | session no longer valid. A bad ticket is refused before the upgrade with HTTP 401 | new ticket, then reconnect |
 | 4003 | forbidden | authenticated but not allowed (tenant disabled) | stop, show "no access" |
 | 4008 | policy | a limit or policy was broken (frame rate, abuse) | backoff, then reconnect |
@@ -587,7 +598,31 @@ Metrics: `ep_gw_pipeline_status{status}` (1 for the current one), `ep_gw_probe_a
 
 ## 10. Fan-out
 
-*(step 8)*
+Every gateway instance reads **all** partitions of `aggregates.out` and `alerts.changed` with its own reader and holds
+the whole state ([ADR 0036](adr/0036-gateway-fan-out.md)). Any instance can serve any tenant, so the edge balances
+connections freely (least request) and a client that reconnects lands anywhere. Nothing is shared between instances
+except Kafka and Redis (single-use tickets). What that costs, measured by `make realtime-fanout`
+([report](generated/realtime-fanout.json)): 300,000 aggregate records (200 tenants x 25 types x 60 one-minute
+windows) on a 6-partition topic, then 1, 2 and 4 gateways started at once on it, all on one laptop. During the live
+phase about 1,800 records a second were written.
+
+| Instances | Warm-up per instance (avg / max) | Read at warm-up, per instance / broker total | State cells per instance | RSS / heap per instance | Live read per instance / broker total |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 3.7 s | 33.5 MB / 33.5 MB | 300,000 | 474 MB / 227 MB | 212 KB/s / 212 KB/s |
+| 2 | 4.7 s / 4.8 s | 37.6 MB / 75.3 MB | 300,000 | 475 MB / 216 MB | 217 KB/s / 434 KB/s |
+| 4 | 6.0 s / 6.1 s | 41.9 MB / 167.5 MB | 300,000 | 496 MB / 235 MB | 211 KB/s / 845 KB/s |
+
+- **Broker egress is linear in the instance count**, at warm-up and live: every instance reads every byte. (The warm-up
+  bytes per instance grow from row to row because each run's live phase adds about 4 MB to the same topic.)
+- **Memory is the full state on every instance**: about 750 bytes of heap per cell, about 0.5 GB RSS for 300,000
+  cells, whatever the instance count. Adding instances adds connection capacity, not state capacity.
+- **Warm-up time grows with instances started together** (3.7 s alone, 6 s with four). On one host they share the
+  CPU and the broker; in a cluster a rolling restart starts one at a time.
+- Readiness waits for the warm-up, so a starting instance takes no connections until it holds everything (tested
+  through the edge).
+
+When to change it: the [ADR](adr/0036-gateway-fan-out.md) lists the thresholds (state per instance, broker egress) and
+the alternatives (tenant-sharded gateway pools, a per-tenant bus).
 
 ## 11. Protocol limits
 

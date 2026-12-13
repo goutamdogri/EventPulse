@@ -145,6 +145,7 @@ export class AlertsSource {
       const st = this.parts.get(m.partition);
       if (st) st.position = Number(m.offset) + 1;
       this.metrics.recordsIn.labels(this.o.topic).inc();
+      this.metrics.sourceBytesIn.labels(this.o.topic).inc((m.value?.length ?? 0) + (m.key?.length ?? 0));
       if (!this.warmedUp) this.warmRecords++;
       this.apply(m);
       if (st && !st.warm && st.position >= st.startHigh) {

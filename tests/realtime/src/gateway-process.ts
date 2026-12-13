@@ -31,7 +31,8 @@ export class GatewayProcess {
     const envFile = resolve(GW_DIR, '.env');
     this.child = spawn(process.execPath, [...(existsSync(envFile) ? [`--env-file=${envFile}`] : []), main], {
       cwd: GW_DIR,
-      env: { ...process.env, PORT: String(this.port), LOG_LEVEL: 'info', ...this.env },
+      // no drain unless the suite asks for one (step 8): a stop is then quick
+      env: { ...process.env, PORT: String(this.port), LOG_LEVEL: 'info', GW_DRAIN_GRACE_MS: '0', GW_DRAIN_MS: '0', ...this.env },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     const keep = (b: Buffer) => this.log.push(...b.toString().split('\n').filter(Boolean));
@@ -68,15 +69,20 @@ export class GatewayProcess {
     this.child?.kill(sig);
   }
 
-  async stop(): Promise<void> {
+  /**
+   * SIGTERM, then SIGKILL after waitMs (a drain takes GW_DRAIN_GRACE_MS + GW_DRAIN_MS: pass more). Resolves with the
+   * exit code (null: killed, or not running).
+   */
+  async stop(waitMs = 10_000): Promise<number | null> {
     const c = this.child;
-    if (!c || c.exitCode !== null) return;
+    if (!c || c.exitCode !== null) return c?.exitCode ?? null;
     const exited = new Promise((r) => c.once('exit', r));
     c.kill('SIGCONT'); // in case a test froze it
     c.kill('SIGTERM');
-    await Promise.race([exited, new Promise((r) => setTimeout(r, 10_000))]);
-    if (c.exitCode === null) c.kill('SIGKILL');
+    await Promise.race([exited, new Promise((r) => setTimeout(r, waitMs))]);
+    if (c.exitCode === null && c.signalCode === null) c.kill('SIGKILL');
     this.child = null;
+    return c.exitCode;
   }
 }
 

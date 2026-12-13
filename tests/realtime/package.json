@@ -9,7 +9,8 @@
     "test": "vitest run",
     "test:int": "node --env-file-if-exists=../../infra/compose/.env node_modules/vitest/vitest.mjs run --config ./vitest.config.int.ts",
     "test:e2e": "node --env-file-if-exists=../../infra/compose/.env node_modules/vitest/vitest.mjs run --config ./vitest.config.e2e.ts",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "bench:fanout": "node --env-file-if-exists=../../infra/compose/.env node_modules/vitest/vitest.mjs run --config ./vitest.config.fanout.ts"
   },
   "dependencies": {
     "@eventpulse/kafka-config": "workspace:*",

@@ -15,9 +15,13 @@ renders compose's copy from the same chart with `deploy/envoy/values-compose.yam
 | --- | --- | --- | --- |
 | `POST /v1/events` with `Idempotency-Key` | ingest-api | 2 s (per try 2 s) | once, only `connect-failure, refused-stream, reset-before-request`: the request cannot have reached ingest-api, and the key makes even a duplicate harmless |
 | `POST /v1/events` without a key | ingest-api | 2 s | none: the client decides (it dedups by `event_id`) |
-| `GET /v1/events…`, `/v1/aggregates…`, `/v1/freshness` | query-api | 10 s (per try 5 s) | once on `5xx, connect-failure, reset`, inside the cluster's retry budget (20%) |
+| `GET /v1/events…`, `/v1/aggregates…`, `/v1/freshness`; Stage 9: `/v1/types`, `/v1/alerts…`, `/v1/rules` | query-api | 10 s (per try 5 s) | once on `5xx, connect-failure, reset`, inside the cluster's retry budget (20%) |
+| `/v1/realtime/ticket` (Stage 9) | query-api | 10 s | none: a POST that reached query-api may have issued a ticket |
+| `/v1/realtime/…` (Stage 9 step 8: WS, SSE, status; `realtime.enabled`, compose only for now) | realtime gateway | none (streams); idle 120 s | once, only when the gateway marks the refusal `x-ep-retry-elsewhere` (draining, node full: no ticket spent), on another host |
 | `/v1/admin…` | admin-api | 5 s | none; not exposed in the cloud values (port-forward only) |
 | anything else (`/metrics`, `/debug`, `/healthz`) | none: 404 at the edge | | |
+
+Paths are logged without their query string (`%PATH(NQ)%`, Stage 9 step 8): a realtime ticket travels in it.
 
 ## Settings and why
 
@@ -66,3 +70,19 @@ The canary (`INGEST_URL`), the smoke test (`EDGE_URL`, default `localhost:18080`
 Envoy. The Stage 0-6 k6 scripts keep their `BASE_URL` default (`localhost:8000`, ingest directly): their recorded
 results were measured without a proxy, and changing the default would silently change what those experiments
 measure. `BASE_URL=http://localhost:8080` runs any of them through the edge.
+
+## Streams: the realtime gateway (Stage 9 step 8)
+
+The `realtime_gateway` upstream uses the same cluster settings as the APIs (least request with slow start, `/readyz`
+every 2 s, panic threshold 0), plus what long-lived streams need. Why, and what was measured:
+[ADR 0036](../adr/0036-gateway-fan-out.md), [runbook](../runbooks/realtime-gateway.md), plan step 8.8.
+
+| Setting | Value | Why |
+| --- | --- | --- |
+| route timeout | none (`0s`) | a stream lasts as long as the client keeps it |
+| route idle timeout | 120 s (replaces the listener's 30 s `stream_idle_timeout`) | above 2 x the gateway heartbeat (15 s): only a dead stream is cut. A test cuts a quiet stream at a 2 s idle timeout and keeps one with traffic |
+| `max_connection_duration` | 600 s (Stage 7) | does not end streams: a WebSocket and an SSE stream (HTTP/1.1 and h2c) outlived a 5 s setting |
+| buffer filter | off on the route | it would hold an SSE response; first SSE event measured < 200 ms through the edge |
+| breakers | 10,000 connections / requests | 2 x `GW_MAX_CONNECTIONS`: every open stream is one of each |
+| outlier detection | local-origin errors split out, never eject (`streams: true`) | a WebSocket ends with the upstream closing TCP, which Envoy records as a local-origin error; counted as 5xx, a wave of closing tabs ejected every gateway ("no healthy upstream") |
+| draining gateway | `x-envoy-immediate-health-check-fail` on its responses | the host leaves the rotation on the first refused handshake or `/readyz`, not after 2 failed checks |

@@ -17,7 +17,7 @@ describe('TicketIssuer', () => {
     const r = await new TicketIssuer(cfg(), null, () => NOW).issue('acme', auth);
     expect(r.status).toBe(201);
     expect(r.headers['cache-control']).toBe('no-store');
-    expect(r.body).toMatchObject({ ws_url: 'ws://localhost:8120/v1/realtime/ws', sse_url: 'http://localhost:8120/v1/realtime/sse', heartbeat_ms: 15000, expires_at: new Date(NOW + 30_000).toISOString() });
+    expect(r.body).toMatchObject({ ws_url: 'ws://localhost:8080/v1/realtime/ws', sse_url: 'http://localhost:8080/v1/realtime/sse', heartbeat_ms: 15000, expires_at: new Date(NOW + 30_000).toISOString() });
     const v = verifyTicket(ring, r.body.ticket, { now: NOW / 1000 });
     expect(v.ok && v.claims).toMatchObject({ tid: 'acme', kh: hashKey('ep_test_key_1').slice(0, 16), exp: NOW / 1000 + 30 });
   });

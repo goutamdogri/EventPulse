@@ -12,6 +12,7 @@ problems (packages/lifecycle `loadConfigOrExit`), not one error at a time.
 
 | Variable | Secret | Description | Documented in |
 | --- | --- | --- | --- |
+| `ALERT_HISTORY_MAX_DAYS` |  | /v1/alerts/history widest range (30); page size at most 500 | services/query-api/src/config.ts |
 | `API_KEYS` | yes | key:tenant,... the static keys (AUTH_SOURCE=env, or the fallback of postgres); a secret | packages/tenant-auth |
 | `AUTH_CACHE_JITTER` |  | 5000 / 0.2 | services/query-api/src/config.ts |
 | `AUTH_CACHE_TTL_MS` |  | API key lookups cached this long (default 30000) | packages/tenant-auth |
@@ -30,12 +31,16 @@ problems (packages/lifecycle `loadConfigOrExit`), not one error at a time.
 | `CLICKHOUSE_QUERY_PASSWORD` | yes | query_api (read-only, row-policied by SQL_tenant_id) | services/query-api/src/config.ts |
 | `CLICKHOUSE_QUERY_USER` |  | query_api (read-only, row-policied by SQL_tenant_id) | services/query-api/src/config.ts |
 | `CONFIG_TOPIC` |  | on / config.changed / 30000 | services/query-api/src/config.ts |
+| `CORS_ORIGINS` |  | browser origins allowed to call this API (comma list; default http://localhost:5173,http://localhost:8080 = the dashboard dev server and the edge); "*" = any; empty = none. Methods GET, POST; headers authorization, content-type, x-request-id; preflight cached 600 s | services/query-api/src/config.ts |
 | `CURSOR_SECRET` | yes | HMAC key of the /v1/events cursor (>= 16 chars; a random one per process if unset, so cursors then do not survive a restart: set it) | services/query-api/src/config.ts |
 | `DATABASE_URL` | yes | S6-F3: through PgBouncer (transaction pool), e.g. postgres://USER:PASS@localhost:6432/eventpulse | services/query-api/.env.example |
 | `DATABASE_URL_DIRECT` | yes | Postgres itself, bypassing PgBouncer: migrations (node-pg-migrate holds a session advisory lock for the whole run) and admin tools. Defaults to DATABASE_URL. | packages/pg |
 | `DATABASE_URL_REPLICA` | yes | the replica (default: PgBouncer <db>_ro derived from DATABASE_URL; none for a direct URL) | packages/pg |
 | `DATABASE_URL_SESSION` | yes | session features: PgBouncer <db>_session entry (or Postgres directly). Optional: derived from DATABASE_URL when it points at PgBouncer (port PGBOUNCER_PORT, default 6432) by appending "_session" to the database name; a direct Postgres URL is its own session URL. | packages/pg |
 | `FRESHNESS_PROBE` |  | false: true sends a marker event every PROBE_INTERVAL_MS through ingest-api as the reserved tenant __probe and measures when it becomes visible per path | services/query-api/src/config.ts |
+| `GW_HEARTBEAT_MS` |  | returned with the ticket (15000), informational | services/query-api/src/config.ts |
+| `GW_PUBLIC_SSE_URL` |  | returned with the ticket: where clients connect. The edge (Stage 9 step 8: ws://localhost:8080/v1/realtime/ws, http://localhost:8080/v1/realtime/sse), which spreads them over the gateway instances | services/query-api/src/config.ts |
+| `GW_PUBLIC_WS_URL` |  | returned with the ticket: where clients connect. The edge (Stage 9 step 8: ws://localhost:8080/v1/realtime/ws, http://localhost:8080/v1/realtime/sse), which spreads them over the gateway instances | services/query-api/src/config.ts |
 | `KAFKA_BROKERS` |  | the config.changed consumer | services/query-api/src/config.ts |
 | `KAFKA_CLIENT_ID` |  | client.id sent to the brokers (default: the service name) | packages/kafka-config |
 | `KAFKA_CONNECTION_TIMEOUT_MS` |  | connect + authentication timeout (default 3000) | packages/kafka-config |
@@ -45,6 +50,16 @@ problems (packages/lifecycle `loadConfigOrExit`), not one error at a time.
 | `KAFKA_RETRY_INITIAL_MS` |  | first retry backoff (default 100) | packages/kafka-config |
 | `KAFKA_RETRY_MAX_MS` |  | retry backoff cap (default 1000) | packages/kafka-config |
 | `LAG_PROBE_MS` |  | 1000: how often the probe reads the replica's heartbeat | packages/pg |
+| `LIMITER_BREAKER_ERROR_RATE` |  | error rate over the window that opens it (default 0.5) | packages/ratelimit |
+| `LIMITER_BREAKER_FAILURES` |  | consecutive failures that open the limiter breaker (default 5) | packages/ratelimit |
+| `LIMITER_BREAKER_MIN_CALLS` |  | calls in the window before the rate counts (default 20) | packages/ratelimit |
+| `LIMITER_BREAKER_PROBE_MS` |  | open breaker: one probe call every this many ms (default 1000) | packages/ratelimit |
+| `LIMITER_BREAKER_WINDOW_MS` |  | error-rate window (default 10000) | packages/ratelimit |
+| `LIMITER_EXPECTED_NODES` |  | nodes sharing a tenant's limit; the local fallback enforces 1 / this (default 3) | packages/ratelimit |
+| `LIMITER_FAILCLOSED_RETRY_S` |  | Retry-After of a 503 limiter_unavailable under the closed policy (default 1) | packages/ratelimit |
+| `LIMITER_FAILURE_POLICY` |  | read and validated by packages/ratelimit (resilientConfigFromEnv, with the other LIMITER_*); for the ticket limiter TICKET_LIMITER_FAILURE_POLICY wins | services/query-api/src/config.ts |
+| `LIMITER_LOCAL_FRACTION` |  | the local fallback's share of the limit (default 1 / LIMITER_EXPECTED_NODES) | packages/ratelimit |
+| `LIMITER_TIMEOUT_MS` |  | budget of one limiter Redis call before the failure policy applies (default 5) | packages/ratelimit |
 | `LOG_ENABLED` |  | false | services/query-api/src/config.ts |
 | `MAX_RANGE_1H_DAYS` |  | 48 / 168 / 90 / 24 | services/query-api/src/config.ts |
 | `MAX_RANGE_1M_HOURS` |  | 48 / 168 / 90 / 24 | services/query-api/src/config.ts |
@@ -59,8 +74,11 @@ problems (packages/lifecycle `loadConfigOrExit`), not one error at a time.
 | `PROBE_SAMPLES` |  | 5000 / 30000 / 100 / 120 | services/query-api/src/config.ts |
 | `PROBE_TIMEOUT_MS` |  | 5000 / 30000 / 100 / 120 | services/query-api/src/config.ts |
 | `QUERY_MAX_EXECUTION_S` |  | 5: max_execution_time per query (the profile caps it at 30) | services/query-api/src/config.ts |
+| `QUERY_MAX_POINTS` |  | /v1/aggregates: windows x types above this is a 400 with suggested_window (20000) | services/query-api/src/config.ts |
 | `QUERY_MAX_RESULT_ROWS` |  | 50000 | services/query-api/src/config.ts |
 | `READ_REPLICA` |  | on (default) \| off: off = every read on the primary (S3 baseline, or a replica in trouble) | packages/pg |
+| `REALTIME_TICKET_KEYS` |  | kid:<base64 secret>[,kid:<base64 secret>...]; first signs (>= 32-byte secrets). The SAME ring as the realtime gateway's. Unset = the endpoint answers 503 realtime_not_configured | services/query-api/src/config.ts |
+| `REDIS_BACKGROUND_COMMAND_TIMEOUT_MS` |  | the main Redis, read only: the rule engine's alert:{tenant}:{rule_id} mirror for /v1/alerts (Postgres on the tenant's shard when it misses or Redis is down) | services/query-api/src/config.ts |
 | `REDIS_CACHE_BACKGROUND_COMMAND_TIMEOUT_MS` |  | the main Redis, read only: the rule engine's alert:{tenant}:{rule_id} mirror for /v1/alerts (Postgres on the tenant's shard when it misses or Redis is down) | services/query-api/src/config.ts |
 | `REDIS_CACHE_COMMAND_TIMEOUT_MS` |  | the main Redis, read only: the rule engine's alert:{tenant}:{rule_id} mirror for /v1/alerts (Postgres on the tenant's shard when it misses or Redis is down) | services/query-api/src/config.ts |
 | `REDIS_CACHE_CONNECT_TIMEOUT_MS` |  | the main Redis, read only: the rule engine's alert:{tenant}:{rule_id} mirror for /v1/alerts (Postgres on the tenant's shard when it misses or Redis is down) | services/query-api/src/config.ts |
@@ -70,10 +88,18 @@ problems (packages/lifecycle `loadConfigOrExit`), not one error at a time.
 | `REDIS_CACHE_SENTINEL_NAME` |  | the main Redis, read only: the rule engine's alert:{tenant}:{rule_id} mirror for /v1/alerts (Postgres on the tenant's shard when it misses or Redis is down) | services/query-api/src/config.ts |
 | `REDIS_CACHE_URL` |  | see packages/cache/src/env.ts | services/query-api/src/config.ts |
 | `REDIS_CACHE_VIA_TOXIPROXY` |  | the main Redis, read only: the rule engine's alert:{tenant}:{rule_id} mirror for /v1/alerts (Postgres on the tenant's shard when it misses or Redis is down) | services/query-api/src/config.ts |
+| `REDIS_COMMAND_TIMEOUT_MS` |  | the main Redis, read only: the rule engine's alert:{tenant}:{rule_id} mirror for /v1/alerts (Postgres on the tenant's shard when it misses or Redis is down) | services/query-api/src/config.ts |
+| `REDIS_CONNECT_TIMEOUT_MS` |  | the main Redis, read only: the rule engine's alert:{tenant}:{rule_id} mirror for /v1/alerts (Postgres on the tenant's shard when it misses or Redis is down) | services/query-api/src/config.ts |
+| `REDIS_MODE` |  | the main Redis, read only: the rule engine's alert:{tenant}:{rule_id} mirror for /v1/alerts (Postgres on the tenant's shard when it misses or Redis is down) | services/query-api/src/config.ts |
+| `REDIS_NAT_MAP` |  | the main Redis, read only: the rule engine's alert:{tenant}:{rule_id} mirror for /v1/alerts (Postgres on the tenant's shard when it misses or Redis is down) | services/query-api/src/config.ts |
 | `REDIS_RINGS` |  | Stage 6 (S6-F5, step 5a): Redis rings (packages/redis-ring). on (default) = limiter buckets on the "limiter" ring (redis-rl-1..3) and the cache L2 on the "cache" ring (redis-cache-1..2), placed by the hash ring; off = the Stage 5 single nodes (REDIS_URL / REDIS_CACHE_URL). Idempotency keys, usage counters and rule state stay on ep-main. Memberships: REDIS_RINGS_FILE (default <repo>/.run/redis-rings.json, seeded from infra/compose/redis/rings.json, changed with `make ring ARGS=...`), polled every RING_POLL_MS (2000). RING_STRATEGY immediate \| dual-read (default) \| drain, RING_DUAL_READ_WINDOW_MS (60000). REDIS_RING_DB (0; tests 15), REDIS_RING_ADDRESSES node=url,... overrides. | services/query-api/.env.example |
 | `REDIS_RINGS_FILE` |  | the main Redis, read only: the rule engine's alert:{tenant}:{rule_id} mirror for /v1/alerts (Postgres on the tenant's shard when it misses or Redis is down) | services/query-api/src/config.ts |
 | `REDIS_RING_ADDRESSES` |  | the main Redis, read only: the rule engine's alert:{tenant}:{rule_id} mirror for /v1/alerts (Postgres on the tenant's shard when it misses or Redis is down) | services/query-api/src/config.ts |
 | `REDIS_RING_DB` |  | the main Redis, read only: the rule engine's alert:{tenant}:{rule_id} mirror for /v1/alerts (Postgres on the tenant's shard when it misses or Redis is down) | services/query-api/src/config.ts |
+| `REDIS_SENTINELS` |  | the main Redis, read only: the rule engine's alert:{tenant}:{rule_id} mirror for /v1/alerts (Postgres on the tenant's shard when it misses or Redis is down) | services/query-api/src/config.ts |
+| `REDIS_SENTINEL_NAME` |  | the main Redis, read only: the rule engine's alert:{tenant}:{rule_id} mirror for /v1/alerts (Postgres on the tenant's shard when it misses or Redis is down) | services/query-api/src/config.ts |
+| `REDIS_URL` |  | the main Redis, read only: the rule engine's alert:{tenant}:{rule_id} mirror for /v1/alerts (Postgres on the tenant's shard when it misses or Redis is down) | services/query-api/src/config.ts |
+| `REDIS_VIA_TOXIPROXY` |  | the main Redis, read only: the rule engine's alert:{tenant}:{rule_id} mirror for /v1/alerts (Postgres on the tenant's shard when it misses or Redis is down) | services/query-api/src/config.ts |
 | `REPLICA_MAX_LAG_MS` |  | 3000: above this measured staleness tolerant reads go to the primary. Must be above the heartbeat interval (1 s): the probe's reading is an upper bound that includes it. | packages/pg |
 | `RING_DUAL_READ_WINDOW_MS` |  | the reshard window (default 60000) | packages/redis-ring |
 | `RING_POLL_MS` |  | how often the source is checked (default 2000) | packages/redis-ring |
@@ -82,6 +108,11 @@ problems (packages/lifecycle `loadConfigOrExit`), not one error at a time.
 | `SCHEMA_REGISTRY_TIMEOUT_MS` |  | timeout of one registry request (default 2000) | convention |
 | `SCHEMA_REGISTRY_URL` |  | the config.changed consumer | services/query-api/src/config.ts |
 | `SHARDING` |  | Stage 6 (S6-F5, step 5c): tenant data on the shards (placement in the shard directory, DIRECTORY_URL). SHARDING=false keeps every tenant on the core database (DATABASE_URL). SHARD_MAP_POLL_MS: how often the map epoch is checked (5000; config.changed kind=shard_map is the fast path). | services/query-api/.env.example |
+| `TICKET_BURST` |  | per-tenant issuance limit (2 / 10), token bucket on the main Redis (REDIS_*) key rl:tb:{ticket:<tenant>}; TICKET_LIMITER=false disables it | services/query-api/src/config.ts |
+| `TICKET_LIMITER` |  | true (default) \| false: the per-tenant issuance limit above on or off | services/query-api/src/config.ts |
+| `TICKET_LIMITER_FAILURE_POLICY` |  | local (default) \| open \| closed: when that Redis does not answer (packages/ratelimit ResilientLimiter; LIMITER_TIMEOUT_MS etc. tune it) | services/query-api/src/config.ts |
+| `TICKET_RATE_PER_S` |  | per-tenant issuance limit (2 / 10), token bucket on the main Redis (REDIS_*) key rl:tb:{ticket:<tenant>}; TICKET_LIMITER=false disables it | services/query-api/src/config.ts |
+| `TICKET_TTL_S` |  | ticket lifetime (30; 5-300). Single use is enforced by the gateway | services/query-api/src/config.ts |
 
 ## Every service
 

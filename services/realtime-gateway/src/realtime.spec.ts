@@ -244,11 +244,33 @@ describe('WebSocket (step 1)', () => {
     expect(closed.code).toBe(1006); // terminated, no close frame
   });
 
-  it('shutdown closes open sessions with 1001', async () => {
+  it('shutdown (step 8): goaway, then close 1012 at the announced moment', async () => {
     await start();
     const c = await open(port);
     await gw.stop('SIGTERM');
-    expect((await c.closed).code).toBe(1001);
+    expect(await c.next((f) => f.type === 'goaway')).toMatchObject({ type: 'goaway', reconnect_after_ms: 0 });
+    expect((await c.closed).code).toBe(1012);
+    expect(await gw.metrics.registry.metrics()).toMatch(/^ep_gw_drain_closed_total\{transport="ws"\} 1$/m);
+  });
+
+  it('drain (step 8): handshakes refused at once (503 draining), open connections left alone for the grace, then closes spread over GW_DRAIN_MS', async () => {
+    await start({ GW_DRAIN_GRACE_MS: '300', GW_DRAIN_MS: '800', GW_SHUTDOWN_TIMEOUT_MS: '3000' });
+    const cs = await Promise.all(Array.from({ length: 12 }, () => open(port)));
+    const t0 = Date.now();
+    const stopped = gw.stop('SIGTERM');
+    expect(await connect(port, ticketFor())).toMatchObject({ status: 503, body: { reason: 'draining' } });
+    const goaways = await Promise.all(cs.map((c) => c.next((f) => f.type === 'goaway', 2000).then((f) => ({ f, at: Date.now() - t0 }))));
+    for (const g of goaways) expect(g.at).toBeGreaterThanOrEqual(280); // not before the grace
+    const closes = await Promise.all(cs.map((c, i) => c.closed.then((x) => ({ code: x.code, at: Date.now() - t0, after: goaways[i].f.reconnect_after_ms }))));
+    for (const x of closes) {
+      expect(x.code).toBe(1012);
+      expect(x.after).toBeGreaterThanOrEqual(0);
+      expect(x.after).toBeLessThanOrEqual(800);
+      expect(x.at).toBeGreaterThanOrEqual(300 + x.after - 30); // closed when announced, not before
+    }
+    const ats = closes.map((x) => x.at);
+    expect(Math.max(...ats) - Math.min(...ats)).toBeGreaterThan(300); // spread, not one wall
+    await stopped;
   });
 
   it('GET on the WS path without upgrade -> 426', async () => {

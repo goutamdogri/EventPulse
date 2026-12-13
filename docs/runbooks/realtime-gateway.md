@@ -2,7 +2,8 @@
 
 The gateway streams tenant aggregates to browsers over WebSocket and SSE
 ([protocol](../realtime-protocol.md), [service README](../../services/realtime-gateway/README.md)). Each section starts
-from an alert or a symptom. Later steps add sections (fan-out, budget).
+from an alert or a symptom. Step 8 added the multi-instance sections (rolling restart, edge timeouts, reconnect storm,
+fan-out); step 9 adds the budget.
 
 Tools for every section:
 
@@ -126,3 +127,56 @@ No probe aggregate since the gateway started (none in its warm-up replay either)
 `PROBE_INTERVAL_MS` very large) or query-api is down. Dashboards show values without a live badge. Turn the prober on.
 `freshness: null` in `status` alone (pipeline `live`) means the gateway cannot reach query-api's `/v1/freshness`
 (`GW_QUERY_API_URL`, `GW_QUERY_API_KEY`; `ep_gw_freshness_fetches_total{result="error"}`).
+
+## Rolling restart (step 8)
+
+Every instance behind the edge can be restarted without a client noticing more than a reconnect, one at a time:
+
+```bash
+make gw-down N=1        # SIGTERM: drain (below); returns when gw-1 exited (<= GW_SHUTDOWN_TIMEOUT_MS, 25 s)
+make gw-up N=1          # returns once /readyz is 200 (warm-up done)
+curl -s localhost:9902/clusters | grep -E '^realtime_gateway::.*:812[0-4]::health_flags'   # wait for "healthy"
+# then the next one
+```
+
+What the drain does: `/readyz` 503 and new handshakes refused (`503 draining`, before the ticket is spent: the edge
+retries them on another instance) at once; open connections are untouched for `GW_DRAIN_GRACE_MS` (5 s, the edge's
+health check marks the instance down in ~4 s); then every connection gets `goaway` and is closed with 1012 at a random
+moment of `GW_DRAIN_MS` (10 s). Clients resume through the edge on the other instances (a snapshot: resume needs the same
+boot). Wait for the restarted instance to be `healthy` at the edge before the next one: with one instance down and
+another draining, every client lands on the rest at once. In Kubernetes the same order comes from `maxUnavailable: 1`
+and the readiness probe; `terminationGracePeriodSeconds` must be above `GW_SHUTDOWN_TIMEOUT_MS`.
+
+Check after each one: `ep_gw_drain_closed_total` on the drained instance equals its sessions; `ep_gw_reconnects_total`
+rises on the others by about as much; no `5xx` for `/v1/realtime/` in the edge's access log.
+
+## Edge idle timeouts (step 8)
+
+The edge cuts a stream with no bytes in either direction for 120 s (`realtime.idleTimeout`, the `/v1/realtime/` route;
+it replaces the listener's 30 s `stream_idle_timeout`). The gateway's heartbeat (WS ping / SSE comment every
+`GW_HEARTBEAT_MS`, 15 s) keeps every live stream under it. Symptoms of a timeout below the heartbeat: clients closed
+with 1006 (WS) or a stream that just ends (SSE) after exactly the timeout, on quiet subscriptions only; no close logged
+by the gateway (`ep_gw_closes_total` does not move). Rule: edge idle timeout > 2 x `GW_HEARTBEAT_MS`, at every proxy on
+the way (a cloud load balancer's idle timeout is often 60 s). The listener's `max_connection_duration` (600 s)
+does not end a stream: checked with a throwaway Envoy at 5 s, a WebSocket and an SSE stream (HTTP/1.1 and h2c) both
+lasted 15 s. Envoy only stops reusing the connection for new requests.
+
+## Reconnect storm (step 8)
+
+Symptoms: `ep_gw_handshakes_total{result=~"rate_ip|rate_tenant|node_full"}` jumping on every instance, ticket 429s
+from query-api, `ep_gw_snapshot_seconds` p99 up, CPU on the gateways at the limit, all at once after an instance died
+(no drain: a crash, an OOM kill, a node lost) or after the edge restarted.
+
+1. Which instance went away: `curl -s localhost:9902/clusters | grep health_flags`; its log (`.run/realtime-gateway-<n>.log`)
+   and exit reason. A crash closes every connection at once (1006): no `goaway` spreading.
+2. The survivors take all its clients within seconds: each needs a ticket (query-api: 2/s, burst 10 per tenant) and a
+   snapshot. The limits are what keeps this bounded; clients back off on 429 / 503 with jitter (dashboard plan).
+3. Do not restart the survivors to "clear" it: their clients join the storm. Bring the missing instance back
+   (`make gw-up N=<n>`); the edge's slow start (30 s) ramps traffic to it instead of sending it every new connection.
+4. If one tenant dominates `rate_tenant`, it is that tenant's tabs reconnecting: expected, it settles in a minute.
+
+## Fan-out: every instance reads everything (step 8, ADR 0036)
+
+Each instance consumes all partitions of aggregates.out and alerts.changed with its own reader, so broker egress and
+per-instance state grow with the instance count: `ep_gw_source_bytes_in_total` per instance, `ep_gw_state_cells`,
+`ep_gw_warmup_seconds`. Numbers and when to change the design: [protocol §10](../realtime-protocol.md#10-fan-out).

@@ -87,7 +87,14 @@ tracing:
   collectorPort: 4317
 accessLog:
   samplePercent: 1
+# Stage 9 step 8: the realtime gateway's /v1/realtime/ route. Off here until the gateway has its chart (the Stage 7
+# adoption that Stage 9 left for later); compose turns it on (values-compose.yaml) with the upstream realtime_gateway
+realtime:
+  enabled: false
+  # per stream, no data either way: above 2 x the gateway heartbeat (GW_HEARTBEAT_MS, 15 s)
+  idleTimeout: 120s
 testRoutes:
   enabled: false
   ingestHost: ""
   ingestPort: 0
+  realtimeIdlePort: 0

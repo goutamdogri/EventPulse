@@ -41,6 +41,7 @@ design docs around it, is in [docs/README.md](../README.md).
 | [0033](0033-cloud-and-cluster-choice.md) | AWS; k3s on EC2 (one on-demand server, spot agents for the stateless services, on-demand agents for the data plane), public subnets without a NAT gateway, Envoy on a NodePort behind the security group, EBS gp3 with every volume tagged, secrets in SSM |
 | [0034](0034-realtime-auth-tickets.md) | Realtime streams authenticate with a 30 s HMAC-signed ticket from query-api, single use through `SET NX` in the main Redis (closed policy when Redis is down), tenant from the ticket only; revocation pushed through `config.changed` (close 4010), sessions capped at 1 h |
 | [0035](0035-throttle-rate-and-conflation.md) | Realtime updates throttled to 4 frames/s per subscription by default (`max_hz` down to 0.2, never above the server's), latest value per cell key between frames, subscriptions sharing a group per (tenant, spec, metric, types, rate), one timing wheel with a random phase per group |
+| [0036](0036-gateway-fan-out.md) | Every realtime gateway instance reads all of `aggregates.out` and `alerts.changed` itself (no shared bus, no tenant sharding); broker egress and per-instance state grow with the instance count, measured; revisit at the thresholds in the ADR |
+| [0037](0037-sse-vs-websocket.md) | WebSocket is the dashboard's transport; SSE is kept equivalent (same frames, seq, resume by `Last-Event-ID`, status) for read-only embeds and networks that break the Upgrade |
 
-Stage 9 (realtime, [plan](../plans/stage-9-server-build-plan.md)): 0034, 0035; step 8 adds 0036 (gateway fan-out) and 0037
-(SSE vs WebSocket).
+Stage 9 (realtime, [plan](../plans/stage-9-server-build-plan.md)): 0034-0037.

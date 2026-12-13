@@ -15,7 +15,7 @@ the slow-client policy). Each later step adds a section below.
 cp .env.example .env      # every variable is documented in src/config.ts
 # REALTIME_TICKET_KEYS is required and must equal query-api's (services/query-api/.env):
 #   echo "dev1:$(openssl rand -base64 32)"   -> paste the same line into both .env files
-make gw-up                # :8120 in the background (make up starts it too; GW=0 skips it); make gw-down
+make gw-up                # gw-1 on :8120 in the background (N=2: gw-2 :8121; make up starts GW_INSTANCES=2; GW=0 skips); make gw-down
 make gw-stats             # /debug/stats
 make realtime-test        # unit tests (protocol, ticket, gateway, test helpers)
 make realtime-int-test    # against make up: tickets, handshake checks, limits, revocation, data path, throttling (own topics + processes)
@@ -31,7 +31,7 @@ make realtime-e2e         # against make up: ingest -> processor -> gateway -> W
 | `GET /v1/realtime/ws?ticket=` | WebSocket ([protocol](../../docs/realtime-protocol.md) §3-4) |
 | `GET /v1/realtime/sse?ticket=&subs=` | Server-Sent Events |
 
-Logs are JSON lines (`time`, `level`, `service`, `instance`, `msg`, fields) in `.run/realtime-gateway.log`.
+Logs are JSON lines (`time`, `level`, `service`, `instance`, `msg`, fields) in `.run/realtime-gateway-<n>.log` (one per instance: gw-1, gw-2).
 
 ## Authentication and limits (step 1)
 
@@ -159,9 +159,19 @@ estimate (`state.approx_bytes`); `ep_gw_state_cells` and `ep_gw_state_tenants` t
 
 ## Shutdown
 
-SIGTERM (or SIGINT): readiness turns 503 at once, open sessions are closed with `1001` (step 1), the server stops
-accepting connections and closes idle ones, and the process exits within `GW_SHUTDOWN_TIMEOUT_MS` (25 s) whatever is still open. Step 8 adds the `goaway` frames and
-the spread-out closes that keep a restart from turning into a reconnect storm.
+SIGTERM (or SIGINT), step 8: `/readyz` turns 503 and new handshakes are refused (`503 draining`, marked for the edge to
+retry elsewhere, before any ticket is spent) at once, and every response carries `x-envoy-immediate-health-check-fail`
+so the edge stops routing here at once. Open connections keep their data for `GW_DRAIN_GRACE_MS` (5 s); then each
+gets a `goaway` frame and is closed with `1012` at a random moment of `GW_DRAIN_MS` (10 s), so the other instances see
+a ramp of reconnects rather than a wall. The process exits within `GW_SHUTDOWN_TIMEOUT_MS` (25 s) whatever is still
+open. Rolling restarts and reconnect storms: [runbook](../../docs/runbooks/realtime-gateway.md).
+
+## Several instances (step 8)
+
+`make up` starts `GW_INSTANCES` instances (default 2: gw-1 `:8120`, gw-2 `:8121`; gw-3 `:8122`, gw-4 `:8124`), behind
+the Envoy edge on `:8080` (`/v1/realtime/`). `make gw-up N=2` / `make gw-down N=2` start or drain one. Each reads all
+of aggregates.out and alerts.changed itself ([ADR 0036](../../docs/adr/0036-gateway-fan-out.md); cost:
+`make realtime-fanout`). Behind the edge, set `GW_TRUSTED_PROXIES` so the per-IP limit sees the client, not the edge.
 
 ## Container image (cloud readiness)
 

@@ -12,7 +12,7 @@ export const TEST_RING = parseKeyRing(TEST_KEYS);
 export const TEST_KH = '0123456789abcdef';
 
 export function testEnv(env: Record<string, string> = {}): Record<string, string> {
-  return { PORT: '0', GW_INSTANCE_ID: 'gw-test', REALTIME_TICKET_KEYS: TEST_KEYS, GW_REVOCATION: 'off', ...env };
+  return { PORT: '0', GW_INSTANCE_ID: 'gw-test', REALTIME_TICKET_KEYS: TEST_KEYS, GW_REVOCATION: 'off', GW_DRAIN_GRACE_MS: '0', GW_DRAIN_MS: '0', ...env };
 }
 
 export function testGateway(env: Record<string, string> = {}, lines: string[] = [], fetchFn?: typeof fetch) {

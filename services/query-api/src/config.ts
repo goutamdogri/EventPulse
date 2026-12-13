@@ -29,8 +29,12 @@
 //                            key rl:tb:{ticket:<tenant>}; TICKET_LIMITER=false disables it
 //   TICKET_LIMITER_FAILURE_POLICY      local (default) | open | closed: when that Redis does not answer
 //                            (packages/ratelimit ResilientLimiter; LIMITER_TIMEOUT_MS etc. tune it)
-//   GW_PUBLIC_WS_URL / GW_PUBLIC_SSE_URL   returned with the ticket (ws://localhost:8120/v1/realtime/ws,
-//                            http://localhost:8120/v1/realtime/sse; the edge URL from step 8)
+//   TICKET_LIMITER           true (default) | false: the per-tenant issuance limit above on or off
+//   LIMITER_FAILURE_POLICY   read and validated by packages/ratelimit (resilientConfigFromEnv, with the other LIMITER_*);
+//                            for the ticket limiter TICKET_LIMITER_FAILURE_POLICY wins
+//   GW_PUBLIC_WS_URL / GW_PUBLIC_SSE_URL   returned with the ticket: where clients connect. The edge
+//                            (Stage 9 step 8: ws://localhost:8080/v1/realtime/ws, http://localhost:8080/v1/realtime/sse),
+//                            which spreads them over the gateway instances
 //   GW_HEARTBEAT_MS          returned with the ticket (15000), informational
 //   --- dashboard reads (Stage 9, S9-F7): src/alerts, /v1/types, max_points, CORS ---
 //   QUERY_MAX_POINTS         /v1/aggregates: windows x types above this is a 400 with suggested_window (20000)
@@ -95,8 +99,8 @@ export function realtimeConfigFromEnv(env: Record<string, string | undefined>): 
       // The limiter's command budget is its Redis client's commandTimeout (hot profile).
       redis: { ...redisConfigFromEnv(env, 'REDIS'), commandTimeoutMs: failure.timeoutMs },
     },
-    wsUrl: env.GW_PUBLIC_WS_URL || 'ws://localhost:8120/v1/realtime/ws',
-    sseUrl: env.GW_PUBLIC_SSE_URL || 'http://localhost:8120/v1/realtime/sse',
+    wsUrl: env.GW_PUBLIC_WS_URL || 'ws://localhost:8080/v1/realtime/ws',
+    sseUrl: env.GW_PUBLIC_SSE_URL || 'http://localhost:8080/v1/realtime/sse',
     heartbeatMs: envInt(env, 'GW_HEARTBEAT_MS', 15_000, 1_000),
   };
 }

@@ -62,6 +62,7 @@ problems (packages/lifecycle `loadConfigOrExit`), not one error at a time.
 | `RING_SOURCE` |  | directory \| file (step 5b; default directory when the service has a directory URL, else file): where the memberships come from | packages/redis-ring |
 | `RING_STRATEGY` |  | immediate \| dual-read (default) \| drain | packages/redis-ring |
 | `RULE_ACTIONS_TOPIC` |  | S5-F8: FIRING / RESOLVED actions go there through the outbox (actions.pending) | services/rule-engine/src/config.ts |
+| `RULE_ALERTS_TOPIC` |  | Stage 9: every committed transition goes there through the outbox (alerts.changed); 'off' writes none | services/rule-engine/src/config.ts |
 | `RULE_CONFIG_GROUP_ID` |  | config.changed / rule-engine-config: the group PREFIX; each instance reads every change in its own group <prefix>-<owner id> (kind=rule -> reload that rule) | services/rule-engine/src/config.ts |
 | `RULE_EVAL_GRACE_MS` |  | a window is closed when eval watermark >= window_end + grace (default 5000) | services/rule-engine/src/config.ts |
 | `RULE_FULL_RELOAD_MS` |  | full rule reload, the safety net for a lost config.changed (300000) | services/rule-engine/src/config.ts |

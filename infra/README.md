@@ -58,21 +58,35 @@ migration and rebalance, skew).
 Stage 7 deploys the same system to a local k3d cluster (`deploy/`, [plan](../docs/plans/stage-7-server-build-plan.md)).
 Compose stays the developer loop and runs the Stage 0-6 suites. On this 15 GB machine compose and k3d do not run at
 the same time: the RAM budget, the measured working sets and the new host ports (Envoy :8080, OTel :4317/:4318,
-Tempo :3200, Loki :3100, Alertmanager :9093, canary :8140 and deadman :8141 (process mode; 8120 / 8121 are the Stage 9 gateways); k3d: registry :5005, API :6550, edge :18080, Grafana
+Tempo :3200, Loki :3100, Alertmanager :9093, canary :8140 and deadman :8141 (process mode; 8120-8122 and 8124 are the Stage 9 gateways); k3d: registry :5005, API :6550, edge :18080, Grafana
 :13000, Prometheus :19090, Alertmanager :19093) are in [docs/design/deployment.md](../docs/design/deployment.md).
 Tools: `make tools-check`, `make tools-install` (pins in `mise.toml`, checksums in `mise.lock`); memory: `make mem-sample`.
 Images (step 1a): `make images`, `make images-check`, `make images-scan` (deploy/docker/); the services as containers
 on this data plane: `make apps-up-containers` / `make apps-down-containers` (deploy/compose/docker-compose.apps.yml,
 same ports as `make up`; one or the other).
 
-## Stage 9 realtime (step 0)
+## Stage 9 realtime
 
-No new containers in step 0. The realtime gateway runs on the host like the other services (`make up`, or
-`make gw-up`): `gw-1` on `:8120` (`gw-2` on `:8121` comes in step 8, which also routes `/v1/realtime/` through Stage 7's Envoy edge on `:8080`). Prometheus job
-`eventpulse-realtime-gateway` scrapes both ports (the `:8121` target is down until step 8); rule file
-`deploy/observability/rules/stage-9.yml`; dashboard `observability/dashboards/stage-9/gateway.json` (`generate.py`).
-Ports reserved for Stage 9: `8120`, `8121` (gateways), `5173` (dashboard dev server); the edge (`8080`, admin `9901`)
-is Stage 7's. `8081` is the schema registry.
+No new containers. The realtime gateway runs on the host like the other services: `make up` starts `GW_INSTANCES`
+instances (default 2: `gw-1` on `:8120`, `gw-2` on `:8121`; up to 4: `gw-3` `:8122`, `gw-4` `:8124`, as `:8123` is ClickHouse), each with its own
+`.run/realtime-gateway-<n>.log` and pid; `make gw-up N=<n>` / `make gw-down N=<n>` start or drain one. Every instance
+reads all of aggregates.out and alerts.changed itself (ADR 0036). Prometheus job `eventpulse-realtime-gateway` scrapes
+`:8120` and `:8121`; rule file `deploy/observability/rules/stage-9.yml`; dashboard
+`observability/dashboards/stage-9/gateway.json` (`generate.py`).
+
+The edge is Stage 7's Envoy (`ep-envoy`, `:8080`; stats and `/clusters` on `127.0.0.1:9902`). Step 8 adds to its
+template (`deploy/envoy/envoy.yaml`, compose values `deploy/envoy/values-compose.yaml`):
+
+| Route | Upstream | Notes |
+| --- | --- | --- |
+| `/v1/realtime/ticket` | query-api `:8050` | POST, no retry |
+| `/v1/realtime/` (ws, sse, status) | `realtime_gateway`: `host.docker.internal:8120-8122, 8124` | WebSocket upgrade, no route timeout, idle 120 s, buffer filter off, least request with slow start, `/readyz` checked every 2 s; a refusal marked `x-ep-retry-elsewhere` (draining, node full) retried once on another instance |
+| `GET /v1/types`, `/v1/alerts`, `/v1/rules` | query-api | added to the Stage 7 read routes |
+| `/_edge-test/realtime-idle/` | `:8124` only | compose test route: idle timeout 2 s (tests/realtime multi-instance) |
+
+The gateways believe `X-Forwarded-For` only from `GW_TRUSTED_PROXIES` (compose `.env`: `172.16.0.0/12`, the Docker
+networks Envoy reaches the host from). Ports reserved for Stage 9: `8120-8122`, `8124` (gateways), `5173` (dashboard dev
+server). `8081` is the schema registry. The dashboard route (`/`) comes with the dashboard plan.
 
 ## CPU governor
 

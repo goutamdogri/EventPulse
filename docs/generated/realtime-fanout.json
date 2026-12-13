@@ -1,0 +1,61 @@
+{
+  "generated_by": "make realtime-fanout (tests/realtime/test/fanout.bench-spec.ts)",
+  "date": "2026-12-13T06:01:09.890Z",
+  "params": {
+    "tenants": 200,
+    "types": 25,
+    "minutes": 60,
+    "records": 300000,
+    "partitions": 6,
+    "live_rps": 2000,
+    "live_s": 20,
+    "produce_s": 4.3
+  },
+  "rows": [
+    {
+      "instances": 1,
+      "records": 300000,
+      "warmupS_avg": 3.73,
+      "warmupS_max": 3.73,
+      "allReadyS": 4,
+      "warmupMB_per_instance": 33.5,
+      "warmupMB_broker_total": 33.5,
+      "cells_per_instance": 300000,
+      "rssMB_per_instance": 474,
+      "heapMB_per_instance": 227,
+      "live_records_per_s": 1825,
+      "liveKBps_per_instance": 211.8,
+      "liveKBps_broker_total": 211.8
+    },
+    {
+      "instances": 2,
+      "records": 300000,
+      "warmupS_avg": 4.73,
+      "warmupS_max": 4.76,
+      "allReadyS": 5,
+      "warmupMB_per_instance": 37.6,
+      "warmupMB_broker_total": 75.3,
+      "cells_per_instance": 300000,
+      "rssMB_per_instance": 475,
+      "heapMB_per_instance": 216,
+      "live_records_per_s": 1850,
+      "liveKBps_per_instance": 217,
+      "liveKBps_broker_total": 434
+    },
+    {
+      "instances": 4,
+      "records": 300000,
+      "warmupS_avg": 5.95,
+      "warmupS_max": 6.11,
+      "allReadyS": 6.5,
+      "warmupMB_per_instance": 41.9,
+      "warmupMB_broker_total": 167.5,
+      "cells_per_instance": 300000,
+      "rssMB_per_instance": 496,
+      "heapMB_per_instance": 235,
+      "live_records_per_s": 1800,
+      "liveKBps_per_instance": 211.1,
+      "liveKBps_broker_total": 844.5
+    }
+  ]
+}

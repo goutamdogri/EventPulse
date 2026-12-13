@@ -11,6 +11,21 @@ upstreams:
       - { host: host.docker.internal, port: 8002 }
   query: { endpoints: [{ host: host.docker.internal, port: 8050 }] }
   admin: { endpoints: [{ host: host.docker.internal, port: 8020 }] }
+  # Stage 9 step 8: make up's gateway instances (GW_INSTANCES, default 2: gw-1 :8120, gw-2 :8121; gw-3 :8122, gw-4 :8124: :8123 is ClickHouse). Every
+  # WS / SSE stream is a request and a connection for as long as it lasts: the breakers allow 2 x GW_MAX_CONNECTIONS
+  realtime_gateway:
+    endpoints:
+      - { host: host.docker.internal, port: 8120 }
+      - { host: host.docker.internal, port: 8121 }
+      - { host: host.docker.internal, port: 8122 }
+      - { host: host.docker.internal, port: 8124 }
+    maxConnections: 10000
+    maxRequests: 10000
+    maxPending: 1024
+    # long-lived streams: a closing stream is not an error (envoy.yaml, outlier detection)
+    streams: true
+realtime:
+  enabled: true
 tracing:
   collectorHost: otel-collector
   collectorPort: 4317
@@ -19,3 +34,5 @@ testRoutes:
   enabled: true
   ingestHost: host.docker.internal
   ingestPort: 8000
+  # Stage 9 step 8: the gateway the realtime idle-timeout test starts itself (tests/realtime multi-instance)
+  realtimeIdlePort: 8124

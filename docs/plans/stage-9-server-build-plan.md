@@ -886,13 +886,68 @@ Single origin `http://localhost:8080` (or Vite proxy config mirroring the edge r
 
 ### 8.8 Implementation notes
 
-*(fill in while building)*
+- **The edge is Stage 7's Envoy**, not a new `ep-edge` container: Stage 7 (merged before this step) built one template
+  for compose and Kubernetes (`deploy/envoy/envoy.yaml`, ADR 0031). Step 8 adds to it: the `realtime_gateway` upstream
+  (compose: `host.docker.internal:8120-8122` and `8124`, as `8123` is ClickHouse's HTTP port; absent ports fail their health check), the `/v1/realtime/` route behind
+  `realtime.enabled` (on in `values-compose.yaml`, off in the chart until the gateway has its own chart, part of the
+  deferred Stage 7 adoption), the ticket route, and `GET /v1/types|alerts|rules` to query-api. `make envoy-validate`
+  checks both renders; the chart's unit tests pass. No `edge-up` / `edge-down`: `make up` starts the edge (Stage 7).
+  The `/` -> dashboard route comes with the dashboard plan (today `/` is Stage 7's 404, which its tests rely on).
+- **The upstream cluster settings are Stage 7's shared ones**: least request with a 30 s slow start (a restarted
+  instance is ramped, not flooded), `/readyz` every 2 s (2 failures down, 2 successes up), outlier detection, panic
+  threshold 0. Breakers for the gateway: 10,000 connections and requests (2 x `GW_MAX_CONNECTIONS`); the listener's
+  per-connection buffer is Stage 7's 1.06 MiB.
+- **Retries of refused handshakes.** The gateway marks the refusals decided before the ticket is spent (`draining`,
+  `node_full`) with `x-ep-retry-elsewhere: 1`; the route retries only those (`retriable-headers`, one retry, previous
+  host excluded). So a handshake that reaches a draining instance in the 0-4 s before the edge's health check notices is
+  served by another instance, and the client never sees it.
+- **Drain: grace first, then goaway.** `/readyz` 503 and handshake refusals start at once; open connections are left
+  alone for `GW_DRAIN_GRACE_MS` (5 s, not 3 s: the edge needs up to 2 x 2 s of failed checks), then `goaway` and the
+  1012 closes spread over `GW_DRAIN_MS` (10 s). `reconnect_after_ms` in `goaway` is the moment of that connection's
+  close, so the frame tells the client exactly when. The data path keeps running during the drain (the sources stop
+  after the last close). Config refuses `GW_DRAIN_GRACE_MS + GW_DRAIN_MS + 1000 > GW_SHUTDOWN_TIMEOUT_MS`.
+  `down.sh` drains every instance at once (up to 30 s), then stops the other services.
+- **1001 vs 1012.** The protocol listed 1001 "after goaway" and 1012 "drain on SIGTERM"; the drain now uses 1012 only,
+  and 1001 is documented as not sent by the gateway (proxies may send it).
+- **Client IP: one trusted hop.** `GW_TRUSTED_PROXIES` (compose `172.16.0.0/12`): from such a peer the client IP is the
+  LAST `X-Forwarded-For` entry, the one the edge appended. Not "the rightmost untrusted entry": in compose the edge sees
+  every host client as the Docker bridge gateway (172.x.0.1), inside the trusted range, so that walk would end on an
+  entry the client forged.
+- **Reconnects counted once per connection**: WS on the first subscribe with `resume`, SSE on `Last-Event-ID` or the
+  session cookie. `ep_gw_source_bytes_in_total{topic}` added for the fan-out measurement.
+- **Instances**: `up.sh` starts `GW_INSTANCES` (1-4, default 2) one after the other with `PORT` / `GW_INSTANCE_ID` in
+  the environment (they win over `.env`, checked); pid and log files are `.run/realtime-gateway-<n>.*`; `make gw-up N=`.
+  The tests' own gateways (`GatewayProcess`) default to no drain, so suites stop them quickly.
+- **Port 8123 is ClickHouse's HTTP port**: gw-3 is `:8122`, gw-4 `:8124` (found when the suite's gw-4 could not bind).
+- **Found by the multi-instance test, fixed in the edge:**
+  - *Closing WebSockets ejected healthy gateways.* A WebSocket ends with the gateway closing TCP after the close
+    handshake; Envoy records that as a local-origin error, and Stage 7's outlier settings fold those into the 5xx count:
+    the 200-client test's closes ejected gw-1 and gw-2 together, and the edge answered `no healthy upstream`. Stream
+    upstreams (`streams: true` in the values) now split local-origin errors out and never eject on them.
+  - *The retry of a draining refusal went back to the draining instance*: least request saw it with no requests
+    through the edge. The gateway now sends `x-envoy-immediate-health-check-fail` on every response while draining
+    (handshake refusals, `/readyz`): the edge drops it on the first one (traced: 120 ms after SIGTERM) and the retry
+    lands elsewhere. A restarted instance is healthy again ~1.4 s after `/readyz` turns 200.
+  - *Tickets in the access log*: `?ticket=` was logged with the path. The edge now logs paths without their query
+    string (`%PATH(NQ)%`, the original path before a rewrite).
+- **`max_connection_duration` does not end streams**: checked with a throwaway Envoy at 5 s (WebSocket, SSE over
+  HTTP/1.1 and h2c all lasted 15 s), so Stage 7's 600 s stays.
+- **Ticket URLs**: query-api's `ws_url` / `sse_url` now default to the edge (`:8080`), the single origin.
+- **Fan-out measured** with a benchmark (`make realtime-fanout`, `docs/generated/realtime-fanout.json`): numbers in
+  the protocol §10 and ADR 0036.
+- **Tests**: `multi-instance.int-spec.ts` (7: distribution, equal data, drain, warm-up gating, idle timeout cut and
+  kept, a quiet stream surviving 35 s, SSE first event and cookie reconnect), `edge.e2e-spec.ts` (2: the pipeline and
+  the Stage 9 reads through `:8080`). The "survive 5 minutes idle" case is covered by the 35 s test (it outlasts the
+  listener's 30 s stream idle timeout, so the route's 120 s applies) instead of a 5-minute wait.
+- **Not done here**: the `/` -> dashboard route (dashboard plan); the gateway's Kubernetes chart, so
+  `realtime.enabled` is off in the chart values (deferred Stage 7 adoption, with the Stage 7 logger / metrics /
+  lifecycle packages and the `CONFIG.md` comment format for the gateway).
 
 ### Done when
 
-- [ ] Two instances behind Envoy; WS and SSE work through the edge; health checks gate warm-up.
-- [ ] Drain spreads reconnects; multi-instance tests pass.
-- [ ] Fan-out cost measured; ADRs 0036 and 0037 written.
+- [x] Two instances behind Envoy; WS and SSE work through the edge; health checks gate warm-up.
+- [x] Drain spreads reconnects; multi-instance tests pass.
+- [x] Fan-out cost measured; ADRs 0036 and 0037 written.
 
 ---
 

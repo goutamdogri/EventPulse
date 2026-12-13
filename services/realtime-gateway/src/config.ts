@@ -80,7 +80,21 @@
 //                            `alerts` channel; off = alerts snapshots are empty and readiness does not wait for it
 //   GW_ALERTS_TOPIC          alerts.changed
 //   GW_ALERT_RECENT_MS       how long a RESOLVED alert stays in `alerts` snapshots (3600000 = 1 h)
+//
+// Step 8 (S9-F6: two instances behind the edge, graceful drain):
+//   GW_DRAIN_GRACE_MS        SIGTERM -> /readyz 503 and new connections refused (503 draining, before the ticket is
+//                            spent: the edge retries them elsewhere) at once; open connections are left alone this long,
+//                            so the edge's health check (2 s x 2 failures) marks the instance down before any of them
+//                            reconnects (5000)
+//   GW_DRAIN_MS              then every connection gets `goaway` and is closed (1012) at a random moment of this
+//                            window, so the other instances see a ramp of reconnects, not a wall (10000).
+//                            GW_DRAIN_GRACE_MS + GW_DRAIN_MS + 1000 must fit in GW_SHUTDOWN_TIMEOUT_MS
+//   GW_TRUSTED_PROXIES       CIDRs whose X-Forwarded-For is believed (comma list; default none). From such a peer the
+//                            client IP of the per-IP connect limit is the LAST X-Forwarded-For entry (the one the edge
+//                            appended: one trusted hop). Compose: 172.16.0.0/12 (Envoy reaches the host from a Docker
+//                            network)
 
+import { isIP } from 'node:net';
 import { hostname } from 'node:os';
 import { TOPIC_ALERTS_CHANGED, envBool, envEnum, envInt, envList, envNum, loadKafkaClientConfig } from '@eventpulse/kafka-config';
 import type { Env, KafkaClientConfig } from '@eventpulse/kafka-config';
@@ -123,6 +137,10 @@ export interface GatewayConfig {
   windowSpecs: WindowConfig[];
   source: { topic: string; horizonMs: number; batch: number; maxTypesPerTenant: number };
   alerts: { enabled: boolean; topic: string; recentMs: number };
+  /** Step 8: SIGTERM drain. */
+  drain: { graceMs: number; windowMs: number };
+  /** Step 8: CIDRs whose X-Forwarded-For is believed (normalized "addr/prefix"). */
+  trustedProxies: string[];
   rateHz: number;
   tickMs: number;
   resume: { enabled: boolean; ttlMs: number; frames: number; ringBytes: number; maxBytes: number };
@@ -209,13 +227,19 @@ export function loadConfig(env: Env = process.env): GatewayConfig {
   };
   const cookieSecure = envEnum(env, 'GW_COOKIE_SECURE', ['0', '1'] as const, production ? '1' : '0') === '1';
   const sseSession = { ttlS: envInt(env, 'GW_SSE_SESSION_TTL_S', 900, 10), cookieSecure };
+  const shutdownTimeoutMs = envInt(env, 'GW_SHUTDOWN_TIMEOUT_MS', 25_000, 1_000);
+  const drain = { graceMs: envInt(env, 'GW_DRAIN_GRACE_MS', 5_000, 0), windowMs: envInt(env, 'GW_DRAIN_MS', 10_000, 0) };
+  if (drain.graceMs + drain.windowMs + 1_000 > shutdownTimeoutMs) {
+    throw new Error(`GW_DRAIN_GRACE_MS + GW_DRAIN_MS + 1000 must be <= GW_SHUTDOWN_TIMEOUT_MS (${drain.graceMs} + ${drain.windowMs} + 1000 > ${shutdownTimeoutMs})`);
+  }
+  const trustedProxies = (env.GW_TRUSTED_PROXIES ?? '').split(',').map((c) => c.trim()).filter(Boolean).map(parseCidr);
   const tickMs = envInt(env, 'GW_TICK_MS', 25, 1);
   if (tickMs > 1000) throw new Error(`GW_TICK_MS must be <= 1000, got ${tickMs}`);
 
   return {
     port,
     instanceId,
-    shutdownTimeoutMs: envInt(env, 'GW_SHUTDOWN_TIMEOUT_MS', 25_000, 1_000),
+    shutdownTimeoutMs,
     logLevel: envEnum(env, 'LOG_LEVEL', LOG_LEVELS, 'info'),
     production,
     tickets: { keys, skewS: envInt(env, 'TICKET_SKEW_S', 5, 0), singleUse, replayPolicy: envEnum(env, 'TICKET_REPLAY_POLICY', ['closed', 'open'] as const, 'closed') },
@@ -234,6 +258,8 @@ export function loadConfig(env: Env = process.env): GatewayConfig {
       topic: env.GW_ALERTS_TOPIC || TOPIC_ALERTS_CHANGED,
       recentMs: envInt(env, 'GW_ALERT_RECENT_MS', 3_600_000, 0),
     },
+    drain,
+    trustedProxies,
     rateHz,
     tickMs,
     resume,
@@ -271,6 +297,17 @@ export function loadConfig(env: Env = process.env): GatewayConfig {
       registry: { url: env.SCHEMA_REGISTRY_URL || 'http://localhost:8081', timeoutMs: envInt(env, 'SCHEMA_REGISTRY_TIMEOUT_MS', 2_000, 1) },
     },
   };
+}
+
+/** "10.0.0.0/8", "172.16.0.0/12", "127.0.0.1" (= /32), "::1" (= /128) -> "addr/prefix"; anything else throws. */
+export function parseCidr(c: string): string {
+  const [addr, len, extra] = c.split('/');
+  const family = isIP(addr);
+  if (!family || extra !== undefined) throw new Error(`GW_TRUSTED_PROXIES: "${c}" is not an IP or CIDR`);
+  const max = family === 4 ? 32 : 128;
+  const prefix = len === undefined ? max : Number(len);
+  if (!Number.isInteger(prefix) || prefix < 0 || prefix > max || (len !== undefined && !/^\d+$/.test(len))) throw new Error(`GW_TRUSTED_PROXIES: bad prefix in "${c}"`);
+  return `${addr}/${prefix}`;
 }
 
 function httpUrl(env: Record<string, string | undefined>, name: string, def: string): string {

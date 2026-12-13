@@ -11,5 +11,5 @@
     "allowImportingTsExtensions": true,
     "types": ["node", "vitest/globals"]
   },
-  "include": ["vitest.config.ts", "vitest.config.int.ts", "vitest.config.e2e.ts", "src", "test"]
+  "include": ["vitest.config.ts", "vitest.config.int.ts", "vitest.config.e2e.ts", "vitest.config.fanout.ts", "src", "test"]
 }
