@@ -26,6 +26,8 @@
   --color-live: #1e8e5e;
   --color-stale: #b7791f;
   --color-offline: #8a9a9e;
+  --color-stale-ink: #85560f; /* stale as text: 5.6:1 on paper (the dot colour is 3:1, too light for small text) */
+  --color-stale-soft: #f6ead6;
 
   --font-display: 'Bricolage Grotesque Variable', 'Bricolage Grotesque', ui-sans-serif, system-ui, sans-serif;
   --font-sans: 'IBM Plex Sans Variable', 'IBM Plex Sans', ui-sans-serif, system-ui, sans-serif;

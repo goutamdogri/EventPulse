@@ -21,12 +21,13 @@ describe('App shell', () => {
     expect(screen.getByRole('navigation', { name: 'Views' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Overview' })).toBeInTheDocument();
     expect(screen.getByText('demo-acme')).toBeInTheDocument();
-    expect(screen.getByText('Not connected')).toBeInTheDocument();
+    expect(screen.getByTestId('connection-badge')).toBeInTheDocument();
     expect(credentials.get()).toBe(MOCK_API_KEY);
     expect(JSON.stringify(store.getState())).not.toContain(MOCK_API_KEY);
     expect(window.location.href).not.toContain(MOCK_API_KEY);
     // the shell opened the realtime connection (the in-page mock gateway in tests)
     await vi.waitFor(() => expect(store.getState().connection.phase).toBe('open'));
+    expect(await screen.findByText('Live')).toBeInTheDocument();
   });
 
   it('a wrong key is refused on the first ticket request and returns to the gate', async () => {

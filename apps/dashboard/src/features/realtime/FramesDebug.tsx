@@ -8,6 +8,9 @@ import { cx } from '../../components/ui';
 import { selectConnection } from './connectionSlice';
 import { realtimeTap } from './realtimeMiddleware';
 import { useRealtimeSubscription } from './useRealtimeSubscription';
+import { DataAge } from '../../components/status/DataAge';
+import { StaleOverlay } from '../../components/status/StaleOverlay';
+import { LiveLine } from '../../components/charts/LiveLine';
 
 // #/debug: the realtime connection's state and raw frames, plus how often the store is updated (dashboard plan
 // steps 1 and 2). The connection belongs to the realtime middleware; this view only subscribes, like any view, and
@@ -164,35 +167,65 @@ export function FramesDebug() {
         )}
       </aside>
 
-      <section
-        aria-label="Frames received"
-        className="min-w-0 overflow-x-auto rounded-sheet border border-grid-strong bg-sheet"
-      >
-        <p className="border-b border-grid px-5 py-3 text-sm text-graphite">
-          Newest first, the last {KEEP}. Duplicates and frames after a gap never reach this list.
-        </p>
-        <ol className="divide-y divide-grid text-sm">
-          {rows.map((r) => (
-            <li key={r.n}>
-              <details className="group">
-                <summary className="grid cursor-pointer grid-cols-[6.5rem_5.5rem_3rem_3.5rem_1fr] items-baseline gap-3 px-5 py-1.5 hover:bg-paper">
-                  <span className="text-graphite">{clock(r.at)}</span>
-                  <span className={cx('font-medium', TONE[r.frame.type])}>{r.frame.type}</span>
-                  <span className="text-graphite">{'sub' in r.frame ? r.frame.sub : ''}</span>
-                  <span className="text-right">
-                    {'seq' in r.frame && typeof r.frame.seq === 'number' ? r.frame.seq : ''}
-                  </span>
-                  <span className="truncate text-graphite">{summary(r.frame)}</span>
-                </summary>
-                <pre className="overflow-x-auto bg-paper px-5 py-3 text-xs leading-relaxed text-ink">
-                  {JSON.stringify(r.frame, null, 2)}
-                </pre>
-              </details>
-            </li>
-          ))}
-        </ol>
-      </section>
+      <div className="flex min-w-0 flex-col gap-6">
+        <LivePreview />
+        <section
+          aria-label="Frames received"
+          className="min-w-0 overflow-x-auto rounded-sheet border border-grid-strong bg-sheet"
+        >
+          <p className="border-b border-grid px-5 py-3 text-sm text-graphite">
+            Newest first, the last {KEEP}. Duplicates and frames after a gap never reach this list.
+          </p>
+          <ol className="divide-y divide-grid text-sm">
+            {rows.map((r) => (
+              <li key={r.n}>
+                <details className="group">
+                  <summary className="grid cursor-pointer grid-cols-[6.5rem_5.5rem_3rem_3.5rem_1fr] items-baseline gap-3 px-5 py-1.5 hover:bg-paper">
+                    <span className="text-graphite">{clock(r.at)}</span>
+                    <span className={cx('font-medium', TONE[r.frame.type])}>{r.frame.type}</span>
+                    <span className="text-graphite">{'sub' in r.frame ? r.frame.sub : ''}</span>
+                    <span className="text-right">
+                      {'seq' in r.frame && typeof r.frame.seq === 'number' ? r.frame.seq : ''}
+                    </span>
+                    <span className="truncate text-graphite">{summary(r.frame)}</span>
+                  </summary>
+                  <pre className="overflow-x-auto bg-paper px-5 py-3 text-xs leading-relaxed text-ink">
+                    {JSON.stringify(r.frame, null, 2)}
+                  </pre>
+                </details>
+              </li>
+            ))}
+          </ol>
+        </section>
+      </div>
     </div>
+  );
+}
+
+/** The `agg` subscription's series as the views will show them: data age, the trace, the stale overlay (step 3). */
+function LivePreview() {
+  const types = (SUBS[0] as { types: string[] }).types;
+  return (
+    <section aria-label="Live preview" className="rounded-sheet border border-grid-strong bg-sheet p-5">
+      <div className="flex items-baseline justify-between gap-4">
+        <p className="font-medium">Live preview</p>
+        <DataAge target={{ sub: 'agg' }} />
+      </div>
+      <p className="mt-1 text-sm text-graphite">Events per minute, last 10 minutes, as the views will draw them.</p>
+      <div className="mt-4 grid gap-4 sm:grid-cols-2">
+        {types.map((t) => (
+          <div key={t}>
+            <div className="mb-1.5 flex items-baseline justify-between gap-3 text-sm">
+              <span className="truncate">{t}</span>
+              <DataAge target={{ sub: 'agg', type: t }} />
+            </div>
+            <StaleOverlay target={{ sub: 'agg', type: t }}>
+              <LiveLine sub="agg" type={t} spanMs={10 * 60_000} className="h-24" />
+            </StaleOverlay>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }
 

@@ -5,7 +5,11 @@ import { MOCK_ACTIONS, MOCK_TOGGLES, type MockAction, type MockGateway, type Moc
 
 const LABELS: Record<MockToggle | MockAction, string> = {
   stall: 'Stall the pipeline',
+  lag: 'Pipeline lagging',
+  unknown: 'Pipeline status unknown',
   idle: 'Stop the traffic',
+  late: 'Delay the data',
+  silent: 'Go silent',
   flood: 'Flood (10x traffic)',
   drop: 'Lose one update',
   kill: 'Restart the gateway',

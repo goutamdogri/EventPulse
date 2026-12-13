@@ -7,6 +7,8 @@ import { FramesDebug } from '../features/realtime/FramesDebug';
 import { realtimeStarted, realtimeStopped } from '../features/realtime/realtimeActions';
 import { Button, cx } from '../components/ui';
 import { LogoMark } from '../components/Trace';
+import { ConnectionBadge } from '../components/status/ConnectionBadge';
+import { ReconnectBanner } from '../components/status/ReconnectBanner';
 
 const TITLES: Record<View, string> = {
   overview: 'Overview',
@@ -108,10 +110,8 @@ export function App() {
 
           <span className="flex-1" />
 
-          {/* the connection badge and data age replace this in step 3 */}
-          <span className="hidden items-center gap-2 text-sm whitespace-nowrap text-graphite sm:flex">
-            <span className="size-2 rounded-full bg-offline" aria-hidden="true" />
-            Not connected
+          <span className="hidden sm:flex">
+            <ConnectionBadge />
           </span>
           <span className="hidden text-sm whitespace-nowrap text-ink md:inline">{label ?? 'Tenant key'}</span>
           <Button className="whitespace-nowrap" onClick={() => dispatch(signedOut())}>
@@ -120,8 +120,10 @@ export function App() {
         </div>
       </header>
 
-      {/* reconnect / pipeline stalled / firing alert banner: steps 3 and 5 */}
-      <div aria-live="polite" className="empty:hidden" />
+      {/* connection and pipeline banner (step 3); a firing alert joins it in step 5 */}
+      <div aria-live="polite" className="empty:hidden">
+        <ReconnectBanner />
+      </div>
 
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-8 sm:px-8 sm:py-10">
         <h1 className="font-display text-4xl font-semibold tracking-[-0.025em] [font-stretch:92%]">{TITLES[view]}</h1>

@@ -425,6 +425,36 @@ describe('connection: the mock gateway as harness (every fault mode)', () => {
     gw.dispose();
   });
 
+  it('lag / unknown: status says so and data keeps coming; late: data stops but no idle (stale); silent: nothing', async () => {
+    const { frames, gw } = withMock(new MockGateway({ random: () => 0.5, idleMs: 3_000 }));
+    await tick(1_000);
+    gw.setToggle('lag', true);
+    await tick(1);
+    expect(of(frames, 'status').at(-1)?.pipeline).toBe('lagging');
+    frames.length = 0;
+    await tick(2_000);
+    expect(of(frames, 'update', 'agg').length).toBeGreaterThan(0);
+    gw.setToggle('lag', false);
+    gw.setToggle('unknown', true);
+    await tick(1);
+    expect(of(frames, 'status').at(-1)?.pipeline).toBe('unknown');
+    gw.setToggle('unknown', false);
+    gw.setToggle('late', true);
+    await tick(1_000);
+    frames.length = 0;
+    await tick(6_000); // longer than idleMs
+    expect(of(frames, 'update', 'agg')).toHaveLength(0);
+    expect(of(frames, 'idle')).toHaveLength(0); // the gateway does not call it quiet: the client sees stale data
+    expect(of(frames, 'status').at(-1)?.pipeline).toBe('live');
+    gw.setToggle('late', false);
+    gw.setToggle('silent', true);
+    await tick(1);
+    frames.length = 0;
+    await tick(12_000);
+    expect(frames).toHaveLength(0); // no status, no heartbeat: the client's offline rule
+    gw.dispose();
+  });
+
   it('drop: the gap is seen, exactly one resync asked, a client snapshot repairs it', async () => {
     const { frames, sent, resyncing, gw } = withMock();
     await tick(1_000);

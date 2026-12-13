@@ -590,17 +590,61 @@ instead of showing a flat line.
 ### 3.3 Done when
 
 Light:
-- [ ] Tests pass.
-- [ ] Every state can be reached in `make dashboard-mock` from the dev panel.
+- [x] Tests pass.
+- [x] Every state can be reached in `make dashboard-mock` from the dev panel. *(`#/debug`'s mock faults: stall,
+  lagging, unknown, stop the traffic, delay the data, go silent, restart; each checked in the browser.)*
 
 Deferred:
-- [ ] D-3.1: stop the processor. The UI goes from `live` to `stalled` within `GW_PIPELINE_STALE_MS` plus 5 s, then
+- [ ] D-3.1 ([deferred runs](stage-9-deferred-runs.md)): stop the processor. The UI goes from `live` to `stalled` within `GW_PIPELINE_STALE_MS` plus 5 s, then
   back to `live` after a restart (U11's honest half).
 - [ ] D-3.2: kill the gateways. The UI shows `offline` within 2 heartbeats and recovers without a reload.
 
 ### 3.4 Implementation notes
 
-*(fill in while building)*
+- **Files:**
+  - `src/features/realtime/uiState.ts`: `makeSelectUiState()` (per component) and `selectBanner`;
+  - `src/components/status/`: `ConnectionBadge`, `DataAge` (with `useSeriesUi`), `ReconnectBanner`,
+    `StaleOverlay`, `format.ts`;
+  - `src/components/charts/`: `liveExtent.ts` (the rule as geometry) and `LiveLine` (a small SVG trace).
+- **The selector** is a factory, `makeSelectUiState()`, not `selectUiState(key)`: one per component, so many
+  badges do not evict each other's memo. It takes `{ sub, type? }`; without `type` it is the subscription as a whole
+  (newest `dts` over its series). It returns `{ state, ageS, since }`, compared with `shallowEqual`:
+  - `ageS` is rounded to 0.1 s, so a tick between two steps returns the same object and nothing re-renders;
+  - `since` is the time the state names: the last probe (stalled), the last data (no new data), the last frame
+    (offline).
+- **Offline while not open.** The protocol's rule (no frame for 2 x heartbeat) is for an open connection. While the
+  core is reconnecting or waiting to retry, the selector counts the silence as infinite, so values say "not
+  connected" at once instead of after 30 s.
+- **Banner** (`selectBanner`), first match: no access, reconnecting (with the retry time and the attempt),
+  offline, stalled, lagging, unknown. The first connect is not a reconnect, so a page load shows no banner. "No new
+  events" is not a banner: a quiet tenant is not a failure, so it shows on the value itself (`DataAge`), as the
+  §9.2 table says.
+- **The "no flat line" rule is geometry, not a chart feature.** `liveExtent()` gives the points inside the window
+  (plus one to the left, so the line enters from the edge), where the data stops (`dts`, not the window start),
+  and the shaded gap with its label (stalled, offline, stale, no new events; none when live, lagging or unknown,
+  and none under 10 s). `LiveLine` draws it as SVG; step 4's canvas charts must use the same function. The plan's
+  "canvas draw calls through a spy" became a test of the geometry and of the SVG path, because there is no canvas
+  chart until step 4.
+- **Colours:** amber `stale` (#b7791f) is 3.2:1 on the paper, too light for small text. New tokens `stale-ink`
+  (#85560f, 5.6:1) for text and `stale-soft` for fills; the dot keeps `stale`. Banner text stays ink on every
+  tint; red is only the dot and the tint, for the two real failures (no access, pipeline stalled).
+- **Mock faults added** (`?mock=` or the buttons on `#/debug`): `lag` (status lagging, data keeps coming),
+  `unknown` (status unknown), `late` (data stops but the gateway sends no `idle`: the client shows stale), `silent`
+  (nothing at all on an open connection: offline, then the core's liveness timer reconnects). The mock's heartbeat
+  is 5 s, so offline shows after 10 s instead of 30 s.
+- **`#/debug`** got a live preview: the `agg` subscription's types as `LiveLine`s inside `StaleOverlay`, with
+  `DataAge`. The real views come in step 4.
+- **Browser check (mock, every fault):** live, stalled (banner with the time, charts grey with "Pipeline stalled,
+  13 s old", labelled gap), lagging and unknown (banner, values not greyed), late (stale in amber after 10 s, gap
+  "No data"), stop the traffic ("No new events since 00:00:40", no banner), silent (offline at 10 s, then
+  "Connection lost. Reconnecting."), restart (reconnects); each recovers to live. No console errors.
+- **For step 4 (found here):** the newest window is still being counted, so its point drops toward zero, which
+  during a stall looks like a crash. The value is true, but the chart should mark the open window (`f: false`,
+  not stored in the series yet): draw its segment dashed, or end the solid line at the last final window.
+- **Tests:** 19 new (92 in all): `uiState.spec.tsx` (18: one per §9.2 row, offline while reconnecting, first
+  match, identity between ticks, the clock offset, the banner, the gap geometry, the four components) and one mock
+  test for the new faults.
+
 
 ---
 

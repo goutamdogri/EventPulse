@@ -28,14 +28,18 @@ import type { OpenRequest, OutgoingFrame, Transport, TransportCallbacks } from '
 // `idle` once per quiet period, `goaway` then 1012 on a restart. Synthetic traffic: five event types at steady rates.
 //
 // Faults (?mock=stall,flood or the debug view's buttons):
-//   stall  pipeline stalled: status says so, data stops
-//   idle   the tenant sends nothing: data stops, the pipeline stays live, subscriptions get `idle`
-//   flood  ten times the traffic; frames stay at rate_hz (conflation), and usage shows rate-limited events
+//   stall    pipeline stalled: status says so, data stops
+//   lag      pipeline lagging: status says so, data keeps coming (late)
+//   unknown  pipeline unknown: no probe seen (status says so)
+//   idle     the tenant sends nothing: data stops, the pipeline stays live, subscriptions get `idle`
+//   late     data stops but the pipeline says live and no `idle` comes: the client shows the data as stale
+//   silent   the gateway sends nothing at all (no status, no pong) on an open connection: the client goes offline
+//   flood    ten times the traffic; frames stay at rate_hz (conflation), and usage shows rate-limited events
 //   drop   one update of every subscription skips a seq (the client sees a gap and resyncs)
 //   kill   the gateway restarts: goaway, close 1012, a new boot (a resume answers other_instance)
 //   slow   close 4009 (the session is kept: the reconnect resumes)
 
-export const MOCK_TOGGLES = ['stall', 'idle', 'flood'] as const;
+export const MOCK_TOGGLES = ['stall', 'lag', 'unknown', 'idle', 'late', 'silent', 'flood'] as const;
 export const MOCK_ACTIONS = ['drop', 'kill', 'slow'] as const;
 export type MockToggle = (typeof MOCK_TOGGLES)[number];
 export type MockAction = (typeof MOCK_ACTIONS)[number];
@@ -235,7 +239,10 @@ export class MockGateway {
   }
 
   get pipeline(): PipelineState {
-    return this.toggles.has('stall') ? 'stalled' : 'live';
+    if (this.toggles.has('stall')) return 'stalled';
+    if (this.toggles.has('lag')) return 'lagging';
+    if (this.toggles.has('unknown')) return 'unknown';
+    return 'live';
   }
 
   status(): StatusFrame {
@@ -390,7 +397,7 @@ export class MockGateway {
   }
 
   private ingest(): void {
-    if (this.toggles.has('stall') || this.toggles.has('idle')) return;
+    if (this.toggles.has('stall') || this.toggles.has('idle') || this.toggles.has('late')) return;
     const now = this.now();
     const minute = Math.floor(now / MINUTE) * MINUTE;
     const factor = (this.toggles.has('flood') ? 10 : 1) * (this.o.tickMs / 1000);
@@ -547,7 +554,7 @@ class MockConn {
   }
 
   push(f: ServerFrame): void {
-    if (this.closed) return;
+    if (this.closed || this.gw.toggles.has('silent')) return; // silent: nothing reaches the client
     this.outbox.push(f);
     if (this.flushTimer === undefined) {
       this.flushTimer = this.gw.timer.setTimeout(() => {
@@ -712,7 +719,8 @@ class MockConn {
     const changed = (data as { key: string }[]).filter((x) => s.sent.get(x.key) !== keys.get(x.key));
     const remove = [...s.sent.keys()].filter((k) => !keys.has(k));
     if (changed.length === 0 && remove.length === 0) {
-      if (!s.idleSent && this.gw.pipeline === 'live' && now - s.lastDataAt >= this.gw.idleMs) {
+      const quiet = !this.gw.toggles.has('late'); // late: the gateway does not know the input is merely delayed
+      if (quiet && !s.idleSent && this.gw.pipeline === 'live' && now - s.lastDataAt >= this.gw.idleMs) {
         s.idleSent = true;
         this.push({ type: 'idle', sub: s.spec.id, since: s.lastDataAt, ts: now });
       }
@@ -795,6 +803,7 @@ export function togglesFromUrl(search: string): MockToggle[] {
 let shared: MockGateway | undefined;
 /** One mock gateway per page (mock mode), so its faults outlive a remount. Starts with the `?mock=` toggles. */
 export function sharedMockGateway(): MockGateway {
-  shared ??= new MockGateway({ toggles: togglesFromUrl(window.location.search) });
+  // a 5 s heartbeat (the gateway's default is 15 s), so "offline" shows after 10 s of silence instead of 30 s
+  shared ??= new MockGateway({ toggles: togglesFromUrl(window.location.search), heartbeatMs: 5_000 });
   return shared;
 }

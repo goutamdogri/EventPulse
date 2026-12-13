@@ -94,6 +94,27 @@ path is still a 404.
 - a hidden tab gets no flushes and no ticks (the socket stays, the buffer conflates); showing it flushes once;
 - the store keeps `connection`, `status`, `series` (at most 600 points per series), `alerts` and `usage`.
 
+### Data age and connection status
+
+Every value says how old it is, and why when that is not "live". The state comes from the protocol's `uiState` rule
+(protocol §9.2), as `makeSelectUiState()` over the store:
+
+| State | Shows |
+| --- | --- |
+| live | the age in ink; the badge says Live |
+| lagging | banner "Catching up."; values as usual |
+| unknown | banner "Pipeline status unknown." |
+| no new data | "No new events since 12:03:10" on the value; no banner (a quiet tenant is not a failure) |
+| stale | the age in amber; the chart greyed with "Stale, 14 s old" |
+| stalled | banner "Pipeline stalled since 12:03:10."; charts greyed, labelled gap |
+| offline | "not connected" with the age; banner "Connection lost. Reconnecting in 3 s." |
+
+Charts never draw past their newest real point: `liveExtent()` (`src/components/charts/`) ends the line there and
+shades the time since, labelled when the pipeline stalled or the connection is gone.
+
+To see each state without a backend, use the mock faults on `#/debug` (or `?mock=stall`, `lag`, `unknown`,
+`idle`, `late`, `silent`, `flood`).
+
 - **Every attempt gets a new single-use ticket** (`issueTicket`, an RTK Query mutation with `track: false`, so no
   ticket is kept in state).
 - **WebSocket** by default. With `?transport=sse`, **Server-Sent Events** instead:
