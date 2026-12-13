@@ -1,0 +1,783 @@
+# Stage 9 Dashboard Plan: Frontend and Real-Time (browser side)
+
+*Source: `PRDs/EventPulse Stage 9 Frontend and Real-Time.md`. Companion to the
+[server build plan](stage-9-server-build-plan.md), which delivered every server API and the browser's contract in
+[`docs/realtime-protocol.md`](../realtime-protocol.md). Scope: the React dashboard `apps/dashboard`. It covers the
+browser half of S9-F7 (the three views), S9-F8 (data age, connection status, stale marking) and S9-F9 (frame rate,
+long tasks, heap over 1 h). It also covers the client duties the server plan's "Frontend hand-off" lists hand over
+for S9-F1, F3, F4, F5, F6 and F10. The break-it experiments U1 to U12 are out of scope. Appendix B only makes sure
+the dashboard exposes the knobs and the browser metrics they need.*
+
+*Constraint carried over from the server plan: **this machine cannot run the full stack or load**. Every step is
+built and checked with light checks only: unit and component tests in jsdom, typecheck, lint, `vite build`, and the
+**mock transport** (step 1), which lets the whole UI run in a browser with no gateway at all. Every run that needs the
+stack, a real browser under load or an hour of wall time is listed in Appendix C and done later, in the cloud or on a
+bigger machine, together with the server plan's deferred runs ([stage-9-deferred-runs.md](stage-9-deferred-runs.md)).*
+
+*The PRD: "This stage matters least for the skill goal, so the aim is a convincing demo, not a product." So there is
+no design system, no routing library, no auth UI beyond pasting a key, and no polish past what the budget and the
+video need. The **state and data layer, though, is built the industry-standard way**: Redux Toolkit for client state,
+RTK Query for every HTTP call, the WebSocket owned by a Redux middleware, typed hooks, memoized selectors, feature
+folders, `setupStore` + `renderWithProviders` + MSW in tests (the patterns of the official Redux style guide and the
+RTK docs). The high-rate path is made to fit Redux rather than bypass it (section "Redux and a high-rate stream").*
+
+---
+
+## 0. How to use this plan
+
+- There are **nine steps**: Step 0 for foundations, steps 1 to 7 to build, step 8 to close out. Each browser-half
+  requirement is owned by **exactly one** step.
+- Every step ends with **"Done when"**, split into **light** checks (done here, before the step is committed) and
+  **deferred** runs (written into Appendix C, done later). A step is complete when its light boxes are ticked and its
+  deferred runs are written down.
+- Every step gets an **"Implementation notes"** section, filled in while building.
+- Commit only when you say so (project rule), at the end of a step, same style (`S9 dashboard step 2: Redux stream middleware, batched flushes, capped series (S9-F9)`).
+- `make test-all` and `make guarantees` run once, in the close-out, and only where the machine allows it (deferred).
+- High-rate data never goes into React component state, and never dispatches per message (PRD §11). Both rules are
+  tested, not just intended (step 2).
+
+| Step | Owns | One-line summary |
+| --- | --- | --- |
+| 0 | (foundations) | `apps/dashboard` scaffold (Vite + React 19 + TypeScript), Redux Toolkit store (`configureStore`, typed hooks), the RTK Query `api` slice with its base query, MSW, test utilities, Vite proxy that mirrors the edge, Make targets, lint and typecheck wiring, the edge `/` route |
+| 1 | S9-F1, F3, F4, F5, F6 (client duties) | `src/realtime/`: the connection core with no React and no Redux. Ticket via an injected function (the RTK Query mutation), WebSocket and SSE transports, `closeAction`, backoff with jitter, resume, `SeqTracker` gap detection and resync, `goaway`, offline detection, clock offset. Also the **mock transport** |
+| 2 | S9-F9 (render half) | Redux side of the stream: the `realtime` middleware that owns the connection, a frame buffer flushed as **one batched action per animation frame, at most 10 per second**, the slices (`connection`, `status`, `series`, `alerts`, `usage`) with capped series, memoized selectors, pause when the tab is hidden |
+| 3 | S9-F8 | Data-age indicator and connection status everywhere: `uiState` per series, the state table of protocol §9.2 as components, "no flat line" chart rule, the reconnect banner |
+| 4 | S9-F7 Overview | Overview view: live throughput by event type (top 8 + `__other__` + `__total__`), top-types table, freshness panel. Canvas charts. ADR 0038 (chart library) decided with a measurement |
+| 5 | S9-F7 Alerts, Explore | Alerts view (the `alerts` channel plus `/v1/alerts/history`) and the Explore view (time range picker over `/v1/aggregates`, `/top-types`, `/types`, `max_points`) |
+| 6 | S9-F10 (browser half) | Demo panel: the `usage` channel (accepted, 429, payload-rejected per tenant), tenant switcher, scenario phase markers, the views the video shows |
+| 7 | S9-F9 (measure) | Performance instrumentation (frame rate, long tasks, JS heap, React commits, update-to-paint latency) in an overlay and on `window.__ep_perf`; a Playwright perf and soak harness with CPU throttling; `perf-budget.md` browser half (method written here, numbers deferred) |
+| 8 | (close-out) | Playwright e2e specs (live data, gateway kill, stale, consistency with the Query API), guarantees draft G40+, docs, the tag checklist for `stage-9-complete` |
+
+### Target layout
+
+```
+apps/dashboard/
+  index.html  vite.config.ts  tsconfig.json  vitest.config.ts  playwright.config.ts   (0, 7, 8)
+  src/main.tsx                                    # <Provider store>, MSW in mock mode                 (0)
+  src/app/                                                                                             (0, 2)
+    store.ts        setupStore(preloadedState?) via configureStore; RootState, AppStore, AppDispatch
+    hooks.ts        useAppDispatch / useAppSelector (.withTypes), the only hooks components import
+    App.tsx         shell: key gate, nav (3 views + demo), banner
+  src/services/                                   # RTK Query                                          (0, 4, 5, 6)
+    api.ts          createApi: baseQuery (fetchBaseQuery + prepareHeaders from credentials), tagTypes,
+                    empty endpoints; features inject theirs with api.injectEndpoints
+    credentials.ts  the API key, in memory + sessionStorage only, never in Redux state
+  src/realtime/                                   # no React, no Redux                                 (1)
+    backoff.ts      exponential backoff with full jitter, floors from close codes / Retry-After / goaway
+    connection.ts   one connection: state machine, subscriptions, resume, resync, offline timer, clock
+    transport.ts    interface; ws.ts, sse.ts, mock.ts implement it
+    mock.ts         in-browser fake gateway: speaks the protocol package frames, scripted faults
+  src/features/                                   # feature folders (Redux style guide)               (2-6)
+    realtime/       realtimeMiddleware.ts (owns the connection), frameBuffer.ts, realtimeActions.ts,
+                    connectionSlice.ts, statusSlice.ts (pipeline, clock offset, uiState selectors)
+    series/         seriesSlice.ts (createEntityAdapter, capped points), selectors.ts (createSelector)
+    overview/       Overview.tsx, ThroughputChart.tsx, TopTypesTable.tsx, FreshnessPanel.tsx, overviewApi.ts
+    alerts/         alertsSlice.ts (live channel, entity adapter), alertsApi.ts (history: infinite query), Alerts.tsx
+    explore/        exploreSlice.ts (range, types, metric), exploreApi.ts (aggregates, top-types, types), Explore.tsx
+    demo/           usageSlice.ts, usageApi.ts (/v1/usage), Demo.tsx, markers
+    perf/           perfSlice.ts, frame rate / long tasks / heap / commits / dispatch cost             (7)
+  src/components/                                 # shared presentational components                  (3, 4)
+    status/  (ConnectionBadge, DataAge, StaleOverlay, ReconnectBanner)
+    charts/  (LineChart on canvas via the ADR 0038 library, Sparkline)
+  src/test/                                       # renderWithProviders, setupStore fixtures, MSW handlers + server
+  src/**/*.spec.ts(x)                             # Vitest + React Testing Library + MSW in jsdom
+  e2e/*.spec.ts                                   # Playwright (runs deferred)                        (7, 8)
+docs/adr/0038-chart-library.md                    (4)
+docs/perf-budget.md  (browser half)               (7)
+docs/dashboard.md    (how to run, key entry, mock mode, what each state means)   (0, 8)
+```
+
+### Cross-cutting decisions made up front
+
+| Decision | Choice | Why | Owner |
+| --- | --- | --- | --- |
+| Build tool, framework | Vite 8 (already in the repo for Vitest) + React 19 + TypeScript, strict, ESM | PRD §2; the repo already pins Vite 8 | 0 |
+| Client state | **Redux Toolkit** (`configureStore`, `createSlice`, `createEntityAdapter`, `createSelector`, `createListenerMiddleware`), `react-redux` typed hooks, Redux DevTools in development | the industry standard for a React app with shared, event-driven state; predictable updates, time-travel debugging, a testing story the whole ecosystem uses | 0, 2 |
+| Server state (HTTP) | **RTK Query**, one `api` slice, endpoints injected per feature, tags for invalidation, `pollingInterval` for status, an **infinite query** for alert history | no hand-written fetch/loading/error/cache code; request dedup, abort on argument change and cache lifetimes come for free | 0, 4, 5, 6 |
+| WebSocket / SSE | Owned by a **custom Redux middleware** (`realtimeMiddleware`), started and stopped by actions; the connection core it wraps (step 1) knows nothing of Redux | the Redux style guide's pattern for persistent connections: side effects in middleware, never in reducers or components; one multiplexed socket serves every view (RTK Query's per-endpoint `onCacheEntryAdded` streaming fits one socket per query, not one socket with many subscriptions) | 1, 2 |
+| Cross-slice reactions | `createListenerMiddleware`: e.g. an alert resolving on the live channel invalidates the `AlertHistory` tag; a `4010 revoked` close clears credentials | reactions stay declarative and testable instead of living in components | 2, 5 |
+| Charts | Canvas. **uPlot** is the candidate, compared against one SVG library (Recharts) in a measured spike, decided in ADR 0038 | PRD §2 asks for the comparison; U8 needs both available | 4 |
+| Router | None: four views behind a tab state stored in the URL hash (`#/overview`) | four screens, no nesting; a router adds nothing to the demo | 0 |
+| Styling | One CSS file with CSS variables, a dark theme for the video, no UI kit | PRD: "Over-investing in UI polish" is a named pitfall | 0 |
+| Origin | Always same-origin: the edge `:8080` in deployments, the **Vite proxy** in development, mirroring the edge routes (`/v1/realtime/*` with `ws: true` -> gateways, `/v1/*` -> query-api) | the SSE resume cookie and the ticket need same origin (server plan 5.7, 8.7); no CORS in the browser path | 0 |
+| Credentials | The tenant API key is pasted once into a key gate, kept **in memory and `sessionStorage` only** (never `localStorage`, never in a URL, **never in Redux state**: Redux holds only `hasKey` and a label), read by RTK Query's `prepareHeaders` and sent only as `Authorization: Bearer` to the same origin. The ticket comes from an RTK Query **mutation** (never cached) and goes in the WS/SSE URL (protocol §3.1). DevTools gets an `actionSanitizer`/`stateSanitizer` that blanks the ticket | keys and tickets never leak to history, logs, DevTools or a state export; the tenant comes from the key, never from the UI | 0, 1 |
+| Transport | WebSocket by default; SSE selectable (`?transport=sse`) for U10 and the "read-only embed" case; **mock** selectable (`?transport=mock`) | ADR 0037 made WebSocket the dashboard's transport | 1 |
+| Shared code | Import `@eventpulse/realtime-protocol` (browser-safe) for frame types, `closeAction`, `SeqTracker`, `ClockOffset`, `uiState`, limits and paths: **never re-implement them** | one protocol definition; the gateway's tests already cover it | 1 |
+| Dispatch rate | Network frames never dispatch one by one. They land in the middleware's buffer (latest per key) and are flushed as **one `realtime/framesFlushed` action per animation frame, at most 10 per second** (PRD "client store sketch"). Status ticks are their own low-rate action | the gateway sends at most 4 frames/s per subscription, but many subscriptions; one dispatch per tick keeps reducer, selector and React work independent of the input rate | 2 |
+| Bounded memory | Every series keeps at most `SERIES_CAP` points (default 600 = 10 min at 1 s) as plain serializable arrays trimmed in the reducer; alert history keeps at most 200 rows (infinite query `maxPages`); nothing grows with time | PRD §11 "unbounded buffers ... in the client"; plain arrays keep Redux state serializable (no typed arrays in the store) | 2 |
+| Redux dev checks | `serializableCheck` and `immutableCheck` on in development and tests, with `warnAfter` raised and the `series` path ignored only if step 7 measures them as the dev-mode bottleneck (production builds never run them) | keep RTK's safety nets; never let dev-only checks skew a perf measurement (perf runs use the production build) | 0, 7 |
+| Hidden tab | `visibilitychange`: stop the rAF loop and drop chart work; keep the socket (status keeps flowing, conflation keeps the buffer small); on show, one commit of the latest state | U7; a hidden tab's rAF is throttled anyway, so draining on show is the honest choice | 2 |
+| Tests | Vitest 4 + jsdom + React Testing Library; reducers and selectors tested as pure functions; components through `renderWithProviders(ui, { preloadedState })` on a fresh `setupStore()`; HTTP mocked at the network layer with **MSW** (not by mocking RTK Query or `fetch`); Playwright for e2e and perf (deferred runs; specs written here) | the Redux docs' recommended testing approach: test behaviour through the real store, not implementation details; PRD §7 | 0 |
+
+### Redux and a high-rate stream
+
+The PRD's pitfall is "storing high-rate data in React state and re-rendering on each message". Redux does not avoid
+that on its own: a dispatch per WebSocket message would run every reducer, every `useAppSelector` and possibly a
+render per message. The design keeps Redux the single source of truth and makes its cost independent of the input
+rate:
+
+```
+gateway --frames--> connection core (step 1) --onFrame--> realtimeMiddleware
+                                                             | frameBuffer: Map<cellKey, latest cell>   (no dispatch)
+                                                             | requestAnimationFrame, >= 100 ms since last flush
+                                                             v
+                                         dispatch(framesFlushed({ cells, removes, snapshots, alerts, usage }))
+                                                             |
+                     seriesSlice / alertsSlice / usageSlice reducers (Immer, capped arrays)
+                                                             |
+                   memoized selectors (createSelector) -> components re-render only when their slice changed
+```
+
+- At most 10 data dispatches per second, plus a 2 Hz `clock/ticked` so data age keeps growing when no data comes.
+- Snapshots and resyncs replace a series in one action; `remove` deletes its entity.
+- Connection lifecycle (`connecting`, `open`, `offline`, `closed{code}`) is dispatched as it happens (rare events).
+- Charts read the capped arrays through a memoized selector that returns uPlot's column format; the selector's output
+  changes identity only when the series changed, so uPlot redraws at most once per flush.
+- Measured in step 7 (reducer time and dispatch-to-paint). If Immer's cost on the series arrays shows up in the
+  budget, the fallback stays within RTK: `series` stores a fixed-size ring as plain arrays plus a head index, so a
+  push is O(1) instead of a shift. That change is recorded in step 7's notes, not taken up front.
+
+### Ports and names
+
+- Dashboard dev server `:5173` (reserved in the server plan); `vite preview` `:4173`.
+- Next free numbers: ADR `0038`, guarantee `G40` (G34-G39 are the server's draft).
+- Make targets: `dashboard-dev`, `dashboard-mock`, `dashboard-build`, `dashboard-test`, `dashboard-e2e`, `dashboard-perf`.
+
+---
+
+## Step 0: Foundations
+
+### 0.1 Build
+
+1. `apps/dashboard/package.json` (`@eventpulse/dashboard`, private, `type: module`), with these dependencies:
+   - runtime: `react`, `react-dom`, `@reduxjs/toolkit` (2.x, which includes RTK Query and infinite queries),
+     `react-redux` (9.x), `uplot`; Recharts is added only in step 4's measurement branch;
+   - dev: `@vitejs/plugin-react`, `@types/react`, `@types/react-dom`, `jsdom`, `@testing-library/react`,
+     `@testing-library/user-event`, `@testing-library/jest-dom`, `msw` (2.x), `@playwright/test`.
+
+   **Installing these needs a download (your permission).** They are not in the local pnpm store. A Chromium build
+   (`chromium-1223`) is already in `~/.cache/ms-playwright`, so pin `@playwright/test` to the version that uses it, to
+   avoid a browser download.
+2. Point `vite.config.ts` straight at the TypeScript source of `@eventpulse/realtime-protocol` (no build step in dev).
+   Set up the proxy table described in the "Origin" decision. `VITE_EDGE` sets the edge address: `http://localhost:8080`
+   by default, or a gateway `:8120` plus query-api `:8050` when there is no edge.
+3. `tsconfig.json`: extend the repo base, add the DOM libs and `jsx: react-jsx`, and keep `erasableSyntaxOnly` like the
+   rest of the repo.
+4. The shell: `App.tsx` with a key gate, hash tabs (Overview, Alerts, Explore, Demo), an empty banner slot and one CSS file.
+5. The Redux foundation, following the RTK TypeScript quick start:
+   - `src/app/store.ts`: `setupStore(preloadedState?)` built with `combineSlices` (slices and `api` added lazily by
+     features with `.inject`), `configureStore` with `api.middleware`, the listener middleware and (step 2) the
+     realtime middleware; `RootState`, `AppStore`, `AppDispatch` types exported. DevTools on in development only,
+     with the sanitizers from the "Credentials" decision.
+   - `src/app/hooks.ts`: `useAppDispatch = useDispatch.withTypes<AppDispatch>()`, `useAppSelector =
+     useSelector.withTypes<RootState>()`. An ESLint `no-restricted-imports` rule forbids plain
+     `useSelector`/`useDispatch` in components.
+   - `src/services/api.ts`: `createApi({ reducerPath: 'api', baseQuery, tagTypes: ['Types', 'Alerts',
+     'AlertHistory', 'Usage'], endpoints: () => ({}) })`. `baseQuery` is `fetchBaseQuery({ baseUrl: '/' })` with
+     `prepareHeaders` reading `credentials.ts`, wrapped once to map errors to one `ApiError` shape (status,
+     `error` code from `docs/api-contract.md`, `Retry-After`) and to turn a `401` into `auth/keyRejected`.
+   - `src/test/`: `renderWithProviders(ui, { preloadedState, store })`, MSW `handlers.ts` built from the example
+     responses in `docs/api-contract.md`, and `server.ts` started in `vitest.setup.ts` with
+     `onUnhandledRequest: 'error'`.
+   - Mock mode (`?transport=mock`) also starts MSW's browser worker with the same handlers, so the HTTP views work
+     with no backend too.
+6. Repo wiring:
+   - `make typecheck`, `make lint`, `make lint-console` cover `apps/dashboard`. The rule against `console` in
+     production code applies; a `debug.ts` logger that stays silent unless `?debug=1` is allowed.
+   - New Make targets as listed above; `test-all` gains `dashboard-test`.
+7. Edge `/` route. Add a `/` route to the edge that serves the built dashboard (`apps/dashboard/dist`), either through
+   a small static cluster or Envoy's direct response for `index.html`, with the assets under `/assets/`. **This is a
+   decision for step 0.** Stage 7's tests expect a 404 on `/`, so they change in the same step (server plan 8.7).
+8. `docs/dashboard.md`: how to run in each mode (mock, against the local edge, against the cloud edge), and how to get
+   a key (`make demo-seed`, then `.run/demo/keys.env`; never paste it into chat or a commit).
+
+### 0.2 Done when
+
+Light:
+- [ ] `pnpm --filter @eventpulse/dashboard build` produces `dist/`.
+- [ ] `make typecheck` and `make lint` pass with the new package.
+- [ ] A smoke test renders the shell through `renderWithProviders`; an MSW-backed test proves `prepareHeaders` sends the key and a `401` dispatches `auth/keyRejected`; the DevTools sanitizer blanks a ticket (unit test).
+- [ ] `make envoy-validate` passes with the `/` route, and Stage 7's edge test expects the new `/` behaviour.
+
+Deferred:
+- [ ] D-0.1 (Appendix C): `curl :8080/` serves the dashboard through the edge.
+
+### 0.3 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 1: Connection layer (client duties for S9-F1, F3, F4, F5, F6)
+
+**Requirement (from the server plan's hand-offs):**
+- fetch a ticket, connect over WS or SSE, and subscribe;
+- handle every close code through `closeAction`;
+- back off with jitter and honour the floors (`slow`, `Retry-After`, `goaway`'s `reconnect_after_ms`);
+- resume with the last seqs, detect gaps with `SeqTracker`, and request a resync (retrying `resync_limited`);
+- treat 2 heartbeats of silence as offline;
+- keep a clock offset for data age.
+
+No React and no Redux in this step: the core is plain TypeScript with injected dependencies, so it is tested without a
+store and wrapped by the realtime middleware in step 2.
+
+### 1.1 Build
+
+- Ticket: the RTK Query mutation `issueTicket` in `src/features/realtime/realtimeApi.ts`
+  (`builder.mutation` on `POST /v1/realtime/ticket`, no tags, no cache). The core receives it as
+  `getTicket: () => Promise<TicketResult>`, which the middleware builds from
+  `dispatch(realtimeApi.endpoints.issueTicket.initiate(undefined, { track: false })).unwrap()`. A `401` maps to
+  `bad_key` (stop); a `429` waits `Retry-After`.
+- `transport.ts`: `interface Transport { open(url, onFrame, onClose); send(frame); close() }`.
+  - `ws.ts`: one `WebSocket`, JSON frames.
+  - `sse.ts`: `EventSource` on `?subs=`, with `withCredentials` off and the cookie same-origin. It handles the `close`
+    event (protocol §5) and turns the subscription list into a new connection whenever it changes (protocol §4.4).
+- `backoff.ts`: full jitter, `min(cap, base * 2^n) * random()`, with base 500 ms, cap 30 s, and a floor from the last
+  close reason. It resets after 30 s of being connected, not on connect, so a crash loop never fast-reconnects.
+- `connection.ts`: a small state machine.
+
+  ```
+  idle -> ticketing -> connecting -> open(hello) -> live
+                ^                                  |
+                +---- backoff <---- closed <-------+
+  ```
+
+  - It keeps every subscription's spec and `SeqTracker`, so a reconnect re-subscribes and resumes (protocol §6.3).
+  - On `gap` it sends `resync` and marks the series as resyncing (step 3 shows it).
+  - It handles `goaway`.
+  - The offline timer is reset by every frame, pong or heartbeat.
+  - `ClockOffset.observe` runs on every frame that has a `ts` or a `server_time`.
+  - Events go to one sink: `onFrame(frame)`, `onState(state)`. The realtime middleware (step 2) is the only listener.
+  - Timers, `random`, `WebSocket`/`EventSource` constructors and the ticket function are injected, so tests use fakes.
+- `mock.ts`: a fake gateway that runs in the page.
+  - It sends `hello`, a `status` every 5 s, and snapshots and updates at `rate_hz` for synthetic types, plus alerts and usage.
+  - Every frame is built from the protocol package's types, so a protocol change breaks the mock's typecheck.
+  - Scripted faults, driven by `?mock=` flags and a dev panel:
+    - `stall` (status `stalled`, data stops);
+    - `idle`;
+    - `drop` (skip a seq, which forces a gap);
+    - `kill` (close 1012 after `goaway`, then come back);
+    - `slow` (close 4009);
+    - `flood` (raise the per-subscription input rate to show conflation; the frame rate stays capped).
+  - `make dashboard-mock` runs the whole UI with no backend. This is how the dashboard gets seen on this machine.
+
+### 1.2 Tests (light, Vitest)
+
+- `closeAction` mapping is respected for every code in `CloseCode`. A table test asserts the next state and the delay floor.
+- Backoff:
+  - the jitter stays within bounds;
+  - the floor follows the close reason;
+  - the counter resets only after a stable period;
+  - 1,000 simulated clients killed at once spread their reconnects over the window (a histogram check, U3's client half).
+- Resume and resync:
+  - after a reconnect the `subscribe` frames carry `resume` with the last seq;
+  - `resumed` continues the sequence;
+  - `resync` replaces the series;
+  - a skipped seq triggers exactly one resync request;
+  - `resync_limited` is retried after its interval.
+- Offline: no frame for 2 × `heartbeat_ms` means `offline`; a heartbeat alone keeps the connection online.
+- Ticket expired or `4012` means a new ticket and a reconnect; `4003` means stop and no retry.
+- The key never appears in a URL, a thrown error message, or the debug log.
+- SSE: the subscription list goes into `subs=`, a change opens a new connection, and the `close` event maps to the same
+  action as the WS close code.
+- Every fault mode of the mock is driven through `connection.ts`, so the mock doubles as the test harness.
+
+### 1.3 Done when
+
+Light:
+- [ ] All tests above pass.
+- [ ] `make dashboard-mock` connects and shows raw frames in a debug view.
+
+Deferred:
+- [ ] D-1.1: against the real gateway through the edge, WS and SSE both reach `live`.
+- [ ] D-1.2: `docker restart` of one gateway; the client reconnects with resume, without a full snapshot, within the
+  backoff window.
+
+### 1.4 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 2: Redux side of the stream (S9-F9, the render half)
+
+**Requirement:** never render on every message. Frames reach Redux as one batched action per animation frame at
+most 10 times per second, memory is bounded, and hidden tabs do no render work (section "Redux and a high-rate
+stream").
+
+### 2.1 Build
+
+- `features/realtime/realtimeActions.ts`, all made with `createAction` and typed payloads:
+  - `realtime/start` and `realtime/stop`;
+  - `realtime/subscribe` and `realtime/unsubscribe` (spec);
+  - `realtime/connectionChanged` (state, attempt, `retryInMs`, close code, instance);
+  - `realtime/framesFlushed` (batched cells, removes, snapshots and resyncs, alerts, usage, status);
+  - `clock/ticked` (gateway-now).
+- `features/realtime/frameBuffer.ts`: a plain class. `add(frame)` keeps the latest cell per key (the browser's own
+  conflation). Snapshots and resyncs replace any pending cells of their subscription. `remove` deletes. `drain()`
+  returns one payload. It does no Redux and no React work.
+- `features/realtime/realtimeMiddleware.ts`: `Middleware<{}, RootState>`.
+  - It creates the step 1 core on `realtime/start` and closes it on `realtime/stop`.
+  - It forwards `subscribe` and `unsubscribe` to the core.
+  - Core `onState` is dispatched straight away; `onFrame` goes into the buffer.
+  - One `requestAnimationFrame` loop dispatches `framesFlushed` when 100 ms or more have passed and the buffer is
+    not empty. A 500 ms timer dispatches `clock/ticked`.
+  - `document.visibilitychange` (hidden) stops the rAF flush and keeps the socket and the buffer. On show it runs
+    one catch-up flush.
+  - Views do not open the connection. Views declare subscriptions with a `useRealtimeSubscription(spec)` hook (it
+    dispatches subscribe on mount and unsubscribe on unmount, with ref-counting for the same spec).
+- Slices, each made with `createSlice` and injected with `combineSlices(...).inject`:
+  - `connectionSlice`: state, attempt, retry time, last close, transport, instance, `hasKey`.
+  - `statusSlice`: pipeline, watermark, `last_probe_at`, clock offset, gateway-now, idle per series.
+  - `seriesSlice`: `createEntityAdapter<Series>({ selectId: s => s.key })`.
+    - A `Series` is `{ key, type, metric, window, t: number[], v: number[], dts, removed?, resyncing? }`.
+    - The `framesFlushed` case appends and trims to `SERIES_CAP` with a helper `pushCapped`.
+    - A snapshot or resync replaces `t` and `v`.
+  - `alertsSlice`: entity adapter keyed by alert id, sorted with firing first.
+  - `usageSlice`: per-tenant samples capped at `window_s`.
+- Selectors live with their slice, and derived data is made with `createSelector`.
+  - `selectSeriesColumns(key)` gives uPlot's `[t[], v[]]` and changes identity only when that series changed.
+  - `selectTopTypes`.
+  - `selectUiState(key)` uses the protocol package's `uiState` (step 3).
+  - Parameterised selectors use a factory and `useMemo` per component, following the Reselect usage guide.
+- `listenerMiddleware` reactions:
+  - `connectionChanged{code:4010}` clears credentials and shows the key gate;
+  - `connectionChanged{code:4003}` stops and shows "no access".
+
+  Step 5 adds the alert-history invalidation.
+
+### 2.2 Tests (light)
+
+- Reducers as pure functions:
+  - `pushCapped` never exceeds `SERIES_CAP` and keeps order;
+  - a snapshot replaces the series;
+  - `remove` deletes the entity;
+  - a resync sets and then clears `resyncing`.
+- Frame buffer: 1,000 updates to one key between flushes give one cell with the last value; a snapshot that arrives
+  after pending updates wins.
+- Middleware on a real `setupStore()`, with a fake rAF, fake timers and the mock transport:
+  - **400 frames per second in gives at most 10 `framesFlushed` dispatches per second.** An action-counting test
+    middleware does the counting.
+  - A hidden tab gives 0 flushes; showing it again gives 1 flush with the latest values.
+  - `realtime/stop` closes the transport and clears the timers (no leaks across tests).
+- **The "no render per message" rule, tested.** `renderWithProviders` of the Overview under the same flood, with
+  React `<Profiler>`: at most about 10 commits per second for the subscribed components, and none for components
+  whose selector output did not change.
+- Memoization: `selectSeriesColumns(key)` returns the same reference when another series changed.
+- Bounded memory: after 100,000 simulated frames, every series has at most `SERIES_CAP` points and the entity count
+  equals the subscribed keys.
+- Serializable state: the store runs with RTK's `serializableCheck` on in every test; a non-plain value in state
+  fails the test.
+
+### 2.3 Done when
+
+Light:
+- [ ] All tests above pass.
+- [ ] Mock `flood` mode in the browser: Redux DevTools shows at most 10 `framesFlushed` per second, and the perf
+  overlay's commit counter stays at 10/s or below.
+
+Deferred:
+- [ ] Covered by step 7's runs; nothing extra.
+
+### 2.4 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 3: Data age and connection status (S9-F8)
+
+**Requirement:** a visible data-age indicator and connection status. The UI marks data as stale when updates stop,
+instead of showing a flat line.
+
+### 3.1 Build
+
+- The state per series comes from `uiState(...)` in the protocol package, fed by:
+  - pipeline status;
+  - the newest `dts`;
+  - `ClockOffset`;
+  - `idle`;
+  - the time of the last frame.
+
+  It is a memoized selector, `selectUiState(key)`, over `statusSlice`, `connectionSlice` and the series. The
+  selector is recomputed on each 500 ms `clock/ticked` even when no data arrives, because age grows without frames.
+  The selector returns a small object `{ state, ageS }` and is compared with `shallowEqual`, so a badge re-renders
+  only when its state or its displayed age (rounded to 0.1 s) changes.
+- Components:
+  - `ConnectionBadge`: live / reconnecting / offline / no access, plus the transport and the gateway instance from `hello`.
+  - `DataAge`: "2.1 s" turns amber when stale and grey when offline or stalled.
+  - `ReconnectBanner`: "Reconnecting in 3 s (attempt 4)", "Pipeline stalled since 12:03:10", "No new events since …".
+  - `StaleOverlay`: greys a chart and shows its age.
+- **The "no flat line" chart rule.** A series is never drawn past its newest real point:
+  - the x-axis keeps moving with gateway time;
+  - the line stops where the data stops, and the gap is shaded;
+  - on `stalled` and `offline` the shaded gap is labelled.
+- The UI table of protocol §9.2 becomes the component spec, one row per state.
+
+### 3.2 Tests (light)
+
+- `selectUiState` as a pure selector test over preloaded states, one case per row of the table.
+- One component test per row of the §9.2 table, driven by `renderWithProviders` with a `preloadedState` and then
+  through the mock:
+  - `offline`, `unknown`, `stalled`, `lagging`, `no_new_data`, `stale`, `live`;
+  - each shows the text and the style the table names.
+- No flat line: with data stopping at t=10 s and time at t=30 s, the drawn path ends at t=10 s (canvas draw calls
+  are captured through a spy on the chart adapter).
+- The clock offset is applied: a gateway clock 5 s ahead does not show a negative or a 5 s age.
+
+### 3.3 Done when
+
+Light:
+- [ ] Tests pass.
+- [ ] Every state can be reached in `make dashboard-mock` from the dev panel.
+
+Deferred:
+- [ ] D-3.1: stop the processor. The UI goes from `live` to `stalled` within `GW_PIPELINE_STALE_MS` plus 5 s, then
+  back to `live` after a restart (U11's honest half).
+- [ ] D-3.2: kill the gateways. The UI shows `offline` within 2 heartbeats and recovers without a reload.
+
+### 3.4 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 4: Overview view (S9-F7) and the chart library (ADR 0038)
+
+**Requirement:** live throughput by event type, top types, and freshness.
+
+### 4.1 Build
+
+- Subscription: `useRealtimeSubscription({ channel: 'aggregates', metric: 'count', window: '1m', types: '*',
+  top: 8 })` plus `__total__` (server plan 7.6, protocol §4.6). Data comes from `selectSeriesColumns` and
+  `selectTopTypes`.
+- Throughput chart:
+  - one canvas line chart;
+  - top 8 types plus `__other__`, with `__total__` as a bold line;
+  - stable colours per type, so a type keeps its colour when its rank changes.
+- Top-types table: type, count in the last window, a sparkline from the capped series, and the share of the total. Rows are
+  keyed by type and reorder at most once per second, so the table does not jump on every commit.
+- Freshness panel:
+  - gateway pipeline status;
+  - `watermark_ms` and p50/p99 freshness from `GET /v1/realtime/status`, via the RTK Query endpoint
+    `getRealtimeStatus` in `overviewApi.ts` with `pollingInterval: 10_000` and `skipPollingIfUnfocused: true`;
+  - the data age of `__total__`.
+- **ADR 0038: chart library.**
+  - Build the throughput chart twice: once with uPlot (canvas), once with Recharts (SVG).
+  - Feed both the same mock `flood` through the same store and selectors, so only the chart differs. Measure frame
+    rate, commit time and memory with step 7's overlay, first in the mock and then with CPU throttling.
+  - Record the numbers you can get here (mock, no throttling) and mark the throttled numbers as deferred (D-4.1).
+  - Keep the losing implementation behind `?chart=svg`, because U8 needs both.
+
+### 4.2 Tests (light)
+
+- The view subscribes with exactly the spec above (asserted on the mock's received frames), and unmounting it
+  unsubscribes.
+- The freshness panel renders the MSW status response and refetches on the polling interval (fake timers).
+- `__other__` and `__total__` are present and labelled.
+- Colour stability: a type keeps its colour when its rank changes.
+- The table reorders at most once per second under a flood.
+- A remove frame takes a type out of the chart and the table.
+
+### 4.3 Done when
+
+Light:
+- [ ] Tests pass.
+- [ ] ADR 0038 written with the mock numbers.
+- [ ] The view runs in `make dashboard-mock`.
+
+Deferred:
+- [ ] D-4.1: ADR 0038's throttled-CPU numbers (Chromium 4×, then 6×).
+- [ ] D-4.2: with `make demo SCENARIO=steady`, the Overview shows the three demo tenants' traffic.
+
+### 4.4 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 5: Alerts and Explore views (S9-F7)
+
+### 5.1 Build
+
+- **Alerts:**
+  - the live table comes from `alertsSlice`, which the `alerts` channel fills through `framesFlushed`:
+    - firing alerts first, then those resolved within the window;
+    - each row shows rule, state, since, value vs threshold, and a link to Explore at that time;
+  - the history below it comes from `alertsApi.ts`:
+    - `getAlertHistory` is a **`builder.infiniteQuery`** on `GET /v1/alerts/history`;
+    - `getNextPageParam` returns the response's `next_cursor` (signed, bound to `from`, `to`, `rule_id`; `null` ends paging), the page size is `limit: 100`, and `maxPages: 2` keeps at most 200 rows in the cache;
+    - it `providesTags: ['AlertHistory']`;
+  - a `listenerMiddleware` effect invalidates `AlertHistory` when an alert resolves on the live channel, so the
+    history refetches without polling. The effect is debounced to once per 5 s with `cancelActiveListeners` and
+    `delay`;
+  - rules come from `getRules` on `/v1/rules`, with `providesTags: ['Rules']` and `keepUnusedDataFor: 300`;
+  - a firing alert also shows in the global banner from any view (a selector over `alertsSlice`).
+- **Explore:**
+  - the time range picker has presets (15 m, 1 h, 6 h, 24 h, 7 d) and a custom from/to in UTC, shown in local time;
+  - `exploreSlice` holds the range, types, metric and window, synced both ways with the URL hash, so a link from an
+    alert opens the right range;
+  - endpoints in `exploreApi.ts`, all injected with `api.injectEndpoints`:
+    - `getTypes`: `/v1/types`, `providesTags: ['Types']`, `keepUnusedDataFor: 300`;
+    - `getAggregates`: `/v1/aggregates`;
+    - `getTopTypes`: `/v1/aggregates/top-types`;
+  - `getAggregates` sends `max_points` set to the chart's pixel width (server plan 7.6), and shows a note when the
+    server downsampled;
+  - the custom range input is debounced (300 ms) before it becomes the query argument;
+  - RTK Query does the rest:
+    - an argument change starts a new request and the hook only ever shows the current argument's data;
+    - the previous data is kept and dimmed while fetching (`isFetching` vs `isLoading`);
+    - an identical argument is served from the cache;
+  - errors come through the shared `ApiError` shape:
+    - 400: a bad range, shown at the field;
+    - 429: "slow down", honouring `Retry-After`;
+    - 503: "query service unavailable", with `refetch()`.
+  - In mock mode the MSW handlers serve these endpoints, so the view works with no backend.
+
+### 5.2 Tests (light, MSW at the network layer)
+
+- Alerts:
+  - snapshot-then-update ordering in the slice, and a resolved alert moves down;
+  - the infinite query loads the next page on "more" and never keeps more than 200 rows;
+  - a resolve on the live channel triggers exactly one history refetch (MSW request count);
+  - the banner appears.
+- Explore:
+  - each preset produces the right `from`/`to` in the request (asserted in the MSW handler);
+  - `max_points` is sent;
+  - a slow response for an old range never replaces the newer range's data: an MSW `delay` races the two;
+  - each error status shows its message;
+  - the URL hash round-trips through `exploreSlice`;
+  - a second identical query makes no request (cache hit).
+
+### 5.3 Done when
+
+Light:
+- [ ] Tests pass.
+- [ ] Both views run in mock mode on the MSW browser worker, with the handlers shared with the tests.
+
+Deferred:
+- [ ] D-5.1: real alerts. The `orders spike` rule fires during `SCENARIO=spike` and resolves after it.
+- [ ] D-5.2: consistency. After quiet time, the Overview values for the last complete window equal Explore's (the
+  Query API) for the same window (PRD §7 "Consistency").
+
+### 5.4 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 6: Demo panel (S9-F10, browser half)
+
+### 6.1 Build
+
+- The `usage` channel, per tenant:
+  - accepted, rate-limited and payload-rejected per second, drawn as stacked bars with a 120 s window (`window_s`
+    from the snapshot);
+  - a `null` sample is drawn as a gap labelled "usage unavailable", never as 0 (protocol §4.7);
+  - the daily totals come from RTK Query: `getUsage` on `/v1/usage`, `providesTags: ['Usage']`, polled every 30 s
+    while the Demo view is open.
+- Tenant switcher, for the demo only: paste several keys (one per tenant) to watch `noisy` next to `acme`.
+  - A ticket is tenant-scoped (protocol §3), so each key gets its own connection.
+  - The realtime middleware keeps a map of connections by tenant label.
+  - State is keyed by tenant (`usageSlice` by tenant, series keys prefixed by the tenant label).
+  - The keys themselves stay in `credentials.ts`, never in Redux.
+- Scenario phase markers:
+  - `demo_marker` events (written by `tools/demo`) show as vertical lines with their label on the Overview and usage
+    charts;
+  - phases also come from the timeline `make demo` prints (server plan 10.6).
+- A "video mode" layout: Overview, usage and alerts on one screen at 1920×1080, large type and no debug controls,
+  matching the scenes in `docs/demo-script.md`.
+
+### 6.2 Tests (light)
+
+- `null` usage renders as a gap.
+- Two tenants mean two connections and no mixing of data.
+- Markers render at the right x.
+- Video mode hides the debug controls.
+
+### 6.3 Done when
+
+Light:
+- [ ] Tests pass.
+- [ ] Mock mode has a scripted "noisy tenant" timeline that shows the scene.
+- [ ] `docs/demo-script.md` gets the dashboard column (what is on screen per scene) in place of the Grafana fallbacks.
+
+Deferred:
+- [ ] D-6.1: the rehearsal. `make demo SCENARIO=full` with the dashboard in video mode, through all five scenes.
+  This is the server plan's D10.5.
+
+### 6.4 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 7: Performance measurement (S9-F9)
+
+**Requirement:**
+- about 55 frames per second or more on a mid-range laptop during a 100× spike;
+- long tasks rare and recorded;
+- JS heap without a growth trend over 1 h;
+- data age consistent with the 5 s SLO.
+
+### 7.1 Build
+
+- `src/features/perf/`:
+  - frame rate from rAF deltas (p50, p5 and frames over 20 ms per second);
+  - a `PerformanceObserver('longtask')` count and total duration;
+  - `performance.memory` where Chromium has it (and `measureUserAgentSpecificMemory` when cross-origin isolated, if
+    cheap);
+  - React commits per second from `<Profiler>`;
+  - Redux cost: dispatches per second by type, and reducer plus notify time per `framesFlushed` (a timing
+    middleware placed first in the chain, present only in perf builds);
+  - update-to-paint latency, from a frame's receive time to the commit that drew it.
+- The figures go to a toggleable overlay (`?perf=1`) and to `window.__ep_perf` as JSON for Playwright to read.
+- `e2e/perf.spec.ts` (Playwright, Chromium):
+  - CPU throttling through CDP (`Emulation.setCPUThrottlingRate` 4, then 6);
+  - open the Overview on the synthetic tenants fed by `make agg-flood` (server plan 9.7);
+  - run 60 s steady, then 60 s at `--spike-x 100`;
+  - collect `__ep_perf` every second and fail the test if the budget fails.
+- `e2e/soak.spec.ts`:
+  - 1 h at a steady high rate;
+  - a heap sample every 30 s (with `HeapProfiler.collectGarbage` first);
+  - a linear-fit slope test: fail on growth above a threshold set from the first runs;
+  - long tasks and frame rate over the hour.
+- A `perf` mode for the U-experiments:
+  - `?render=per-message` dispatches `framesFlushed` for every frame, breaking the 10 Hz rule on purpose (U8, U1's
+    "without throttling" browser half);
+  - `?cap=0` turns off `pushCapped` trimming, so the arrays are unbounded (U7's "before").
+
+  Both are dev-only and shown loudly on screen.
+- `docs/perf-budget.md` browser half: method, machine, throttling, input rates, and tables with empty "Measured"
+  cells.
+
+### 7.2 Tests (light)
+
+- Perf counters are unit-tested with a fake rAF and a fake `PerformanceObserver`.
+- `e2e/perf.spec.ts` and `soak.spec.ts` are typechecked and lint-clean.
+- Optionally, a 20 s perf spec against the **mock** in headless Chromium, using the cached `chromium-1223`.
+
+  This one is light enough to run here if the machine allows. It is optional, because Chromium plus Vite takes about
+  1 GB.
+
+### 7.3 Done when
+
+Light:
+- [ ] Overlay shows all five figures in mock mode.
+- [ ] The specs compile.
+- [ ] `perf-budget.md` browser half has its method written.
+
+Deferred:
+- [ ] D-7.1: the spike run at 4× and 6× CPU throttling.
+- [ ] D-7.2: the 1 h soak.
+- [ ] D-7.3: U1/U7/U8's "before" runs with the dev modes, for the before-and-after charts (PRD §10 artifact 3).
+
+### 7.4 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Step 8: Close-out
+
+### 8.1 Build
+
+- Playwright e2e specs, in `apps/dashboard/e2e/`, run through the edge:
+  - **live:** the Overview reaches `live` and the `__total__` line moves within 10 s of `make demo SCENARIO=steady`;
+  - **gateway kill:** kill both gateways; the UI shows `offline` within 2 heartbeats, then `live` again after they
+    start, with no reload and no page error;
+  - **stalled:** stop the processor; the UI shows `stalled`, with no flat line drawn past the last point;
+  - **consistency:** after quiet time, Overview equals the Query API for the same windows;
+  - **no access:** a revoked key gives "no access" and no retry loop;
+  - **SSE:** the live spec passes again with `?transport=sse`.
+- Tag the tests with guarantee ids `[G40.*]` and draft the guarantees in
+  `docs/plans/stage-9-guarantees-draft.md` next to G34-G39:
+  - **G40:** the dashboard never shows stale or offline data as live;
+  - **G41:** the browser receives at most `rate_hz` frames per subscription and commits at most 10 times per second,
+    whatever the input;
+  - **G42:** client memory is bounded by configuration, not by run time.
+
+  They are promoted only from passing runs.
+- `make dashboard-e2e` and `make dashboard-perf` write stamped JSON reports like the other suites, so
+  `make guarantees` can check them.
+- Docs:
+  - `docs/dashboard.md` final;
+  - `docs/README.md` link;
+  - runbook entry "the dashboard says X";
+  - the server plan's Appendix A "Browser half" column ticked.
+- Tag checklist for `stage-9-complete`: the server plan's D9 to D11 runs, this plan's Appendix C, PRD exit criteria
+  §12 (except U1-U12, which are recorded separately), and the video.
+
+### 8.2 Done when
+
+Light:
+- [ ] `make dashboard-test`, typecheck, lint and `vite build` pass.
+- [ ] Every e2e spec compiles.
+- [ ] Guarantees drafted.
+
+Deferred:
+- [ ] D-8.1: run `make dashboard-e2e` against the full stack.
+- [ ] D-8.2: promote G40-G42 after the runs pass.
+- [ ] D-8.3: tag.
+
+### 8.3 Implementation notes
+
+*(fill in while building)*
+
+---
+
+## Appendix A: Requirement coverage (browser half)
+
+| Requirement | Step | Browser deliverables |
+| --- | --- | --- |
+| S9-F1 | 1 | WS and SSE transports over one connection layer; snapshot-then-update applied in order |
+| S9-F2 | 2 | (server-owned) the middleware's own conflation of pending frames and the 10 Hz `framesFlushed` cap |
+| S9-F3 | 1 | honour `4009 slow` and the backoff floor |
+| S9-F4 | 1 | `SeqTracker` gap detection, resume fields, `resync` / `resumed` handling, `resync_limited` retry |
+| S9-F5 | 1 | key gate, ticket fetch, `closeAction` for every code, "no access" state |
+| S9-F6 | 0, 1 | single origin (edge or Vite proxy), `goaway` and `1012` handling with jitter |
+| S9-F7 | 4, 5 | Overview, Alerts, Explore; RTK Query endpoints for every HTTP call (status, alert history, rules, types, aggregates, top types, usage) |
+| S9-F8 | 3 | data age, connection badge, the §9.2 states, no flat line |
+| S9-F9 | 2, 7 | batched `framesFlushed` (≤ 10/s), capped series, memoized selectors, hidden-tab pause; frame rate, long tasks, heap measured |
+| S9-F10 | 6 | usage panel, tenant switcher, phase markers, video mode |
+
+## Appendix B: Browser knobs for the experiments (U1-U12, not planned here)
+
+| Experiment | Browser knob / metric |
+| --- | --- |
+| U1 Spike flood | `?perf=1`, `?render=per-message`, with the server's `GW_RATE_HZ=0` |
+| U2 Slow clients | Chromium CPU throttling 6×, the mock `slow` fault, `4009` handling |
+| U3 Reconnect storm | backoff histogram test, reconnect counter in `__ep_perf` |
+| U4 Gaps and resync | mock `drop`, resync counter, the "resyncing" series state |
+| U5 Connection scale | (server-side) |
+| U6 Fan-out cost | (server-side) |
+| U7 Browser memory | `?cap=0`, soak heap samples, hidden-tab CPU |
+| U8 Rendering | `?render=per-message`, `?chart=svg`, React commit counter, Redux dispatch and reducer timings |
+| U9 Authorization | key never in URL or logs; "no access" state |
+| U10 SSE vs WS | `?transport=sse` |
+| U11 Degradation | the §9.2 states, D-3.1, D-3.2 |
+| U12 Chaos | video mode during `make demo SCENARIO=chaos` |
+
+## Appendix C: Deferred runs (needs the stack, a real browser under load, or hours)
+
+These join [stage-9-deferred-runs.md](stage-9-deferred-runs.md) when each step is built. Every row is written the
+same way: command, what passing looks like, which doc to update.
+
+| Id | Step | Run | Pass |
+| --- | --- | --- | --- |
+| D-0.1 | 0 | `curl -i :8080/` with the edge up | 200, the dashboard's `index.html` |
+| D-1.1 | 1 | dashboard through the edge, WS then `?transport=sse` | `live` on both |
+| D-1.2 | 1 | `docker restart` one gateway under the dashboard | reconnect with `resumed`, no full snapshot |
+| D-3.1 | 3 | stop the processor, then start it | `stalled`, then `live`; no flat line |
+| D-3.2 | 3 | stop both gateways, then start them | `offline` within 2 heartbeats, recovers without reload |
+| D-4.1 | 4 | ADR 0038 comparison at 4× and 6× CPU throttling | numbers in the ADR |
+| D-4.2 | 4 | `make demo SCENARIO=steady` | three tenants on the Overview |
+| D-5.1 | 5 | `make demo SCENARIO=spike` | `orders spike` fires, then resolves |
+| D-5.2 | 5 | consistency after quiet time | Overview = Query API |
+| D-6.1 | 6 | `make demo SCENARIO=full` in video mode | all five scenes show (= server D10.5) |
+| D-7.1 | 7 | `make dashboard-perf` with `agg-flood --spike-x 100`, 4× and 6× | ≥ 55 fps p50, long tasks recorded, budget met |
+| D-7.2 | 7 | 1 h soak | heap slope under threshold, fps stable |
+| D-7.3 | 7 | U1/U7/U8 "before" runs | before-and-after charts in `perf-budget.md` |
+| D-8.1 | 8 | `make dashboard-e2e` | all specs green, stamped report |
+| D-8.2 | 8 | promote G40-G42 | `make guarantees` green |
+| D-8.3 | 8 | tag `stage-9-complete` | all checklists done |
