@@ -204,7 +204,7 @@ static_resources:
                         # query-api reads: GET may retry once on a 5xx or a failed connection, within the cluster's
                         # retry budget (20% of active requests): a sick upstream does not get double the load. Stage 9
                         # adds the event types, the alert and rule reads (dashboard)
-                        {{- range $prefix := list "/v1/events" "/v1/aggregates" "/v1/freshness" "/v1/types" "/v1/alerts" "/v1/rules" }}
+                        {{- range $prefix := list "/v1/events" "/v1/aggregates" "/v1/freshness" "/v1/types" "/v1/alerts" "/v1/rules" "/v1/usage" }}
                         - match:
                             prefix: {{ $prefix }}
                             headers:

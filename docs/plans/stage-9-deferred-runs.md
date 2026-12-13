@@ -1,0 +1,65 @@
+# Stage 9 (server): what is left to run
+
+Steps 9, 10 and 11 were finished on a laptop that cannot run the whole stack under load. Everything is **built**, and
+verified as far as unit tests, typechecks, linters, dry runs and the light integration runs of step 9 reach. What
+remains are **runs**, listed here in the order to do them: the command, what passing looks like, and what to update
+afterwards. Nothing in this list needs code written first; if a run fails, the fix is new work.
+
+Where: a machine with at least 8 cores and 16 GB (a cloud VM is fine: `make up` runs the whole pipeline in compose plus
+host processes). The capacity numbers of step 9 came from the laptop, so a bigger machine gives **different** numbers:
+record the machine with every number.
+
+Stage 7's own list is [reports/stage-7-deferred-cloud-tests.md](../reports/stage-7-deferred-cloud-tests.md); its runs
+are independent of these.
+
+## What is verified already
+
+| Area | Verified (light, on the laptop) | Not verified (below) |
+| --- | --- | --- |
+| Step 9 performance budget | unit tests (wire, scheduler, config); `make realtime-test`; flood integration test at 100x (passed); k6 ramp to saturation; 2k-connection deflate / resume comparisons; 1 h soak (RSS trend undecided) | 3 h soak (D9.1), spike soak (D9.2), the step's full int / e2e suites (D9.3) |
+| Step 10 usage channel | protocol 53 tests; gateway 226 tests (8 for usage, 3 config); query-api `/v1/usage` 2 tests; Envoy config validated with `/v1/usage` | against real Redis and ingest-api (D10.2, D10.3) |
+| Step 10 demo tool | 11 unit tests (seed idempotence, timelines, runner cleanup on abort and error); every scenario dry-run | the seed against admin-api (D10.1), every scenario for real (D10.4), the rehearsal (D10.5) |
+| Step 11 close-out | protocol-doc coverage test (3 tests); typecheck of every package; `make lint-console`, `make config-docs-check` | `make test-all`, `make guarantees`, crash matrix, rules, metrics lint (D11.1-D11.6) |
+
+## Runs, in order
+
+Start every session with `make up`, `make edge-up`, `make toxiproxy`; `k6 version` must work. Stop with `make down`.
+
+### Step 9 (performance budget)
+
+| Id | Run | Passing looks like | Then update |
+| --- | --- | --- | --- |
+| D9.1 | `make ws-soak DURATION=3h` (500 connections, 2,000 records/s) | heap flat **and** RSS slope < 1 MB / 10 min over the last 2 h (the 1 h soak: heap flat, RSS +5.2 MB / 10 min in steps: maybe allocator warm-up). If it still climbs: `--heapsnapshot-near-heap-limit` is no help (heap is flat); compare `GW_RESUME=off`, then try `MALLOC_ARENA_MAX=2` | `docs/perf-budget.md` memory row, the capacity report's soak section, the plan's 9.8 Done-when box |
+| D9.2 | `SPIKE=1 DURATION=20m LABEL=spike make ws-soak` (x100 for 60 s at minute 10) | agg-flood stays up (fixed after the laptop run ran it out of memory); k6 `ws_sub_span5_ms` p1 >= 900 ms; after the spike, data age back under 5 s and RSS back near the pre-spike level | the capacity report's "Spike during a soak" section (replace the partial run) |
+| D9.3 | `make realtime-int-test` then `make realtime-e2e` | every suite green (flood included); writes the `realtime-int` and `realtime-e2e` stamped reports | nothing; D11.3 uses the reports |
+| D9.4 | optional: `make ws-load-ramp` on the bigger machine | the knee (first failed connects) and the limiting resource; the laptop's was ~5,000 connections, CPU in socket writes | perf-budget "connections per node" with the machine named |
+| D9.5 | decision, not a run: `segment.ms` on `aggregates.out` (proposed ~1 h) so a gateway's warm-up is bounded by distinct windows, not by a day of traffic | `make realtime-fanout` warm-up time after a long run is seconds, not minutes | the capacity report's warm-up section; topic config in `scripts/up.sh` topics if adopted |
+
+### Step 10 (demo scenarios)
+
+| Id | Run | Passing looks like | Then update |
+| --- | --- | --- | --- |
+| D10.1 | `make demo-seed`, then again | first run: 6 tenants, 6 keys, 3 endpoints, 6 rules created; second run: nothing created, 6 rules updated, the same keys | nothing |
+| D10.2 | `wscat`/browser on the edge: ticket for demo-acme, `{"type":"subscribe","id":"u","channel":"usage"}`; meanwhile `make demo SCENARIO=steady DURATION=60s` | a snapshot, then about one update per second with `accepted` ~200; make the main Redis unreachable for 10 s (`docker pause ep-redis ep-redis-replica`, then `docker unpause` both: pausing only the primary makes Sentinel fail over instead; new handshakes get 503 meanwhile, by design): `null` seconds, never 0; afterwards numbers again after one more null | protocol §4.7 if anything differs |
+| D10.3 | `pnpm --filter @eventpulse/realtime-tests exec vitest run --config vitest.config.int.ts test/demo-noisy.int-spec.ts` (after D10.1) | demo-noisy has 429s on its usage channel, accepted per second at most 2x its limit; demo-acme no 429 and ~200/s accepted (it is also part of D9.3's full run) | the plan's 10.7 notes |
+| D10.4 | `make demo-smoke` (every scenario and chaos kind, 15 s phases, ~12 min) | exit 0: every scenario completes, the audits after chaos/full reconcile (exit 0), and afterwards every `/readyz` is 200, no `ep-*` container stopped, no toxics | the plan's 10.7 Done-when box ("smoke-tested") |
+| D10.5 | the rehearsal: setup checklist of [demo-script.md](../demo-script.md), `make demo SCENARIO=full` with the dashboard open (needs the dashboard plan) or Grafana | the alert fires in the spike, demo-noisy's 429s show, the broker scene recovers, `audit: reconciled, no loss` | tune timings / `SPIKE_THRESHOLD` / `SPIKE_X` in demo-script.md to what the machine reaches |
+| D10.6 | `clickhouse-slow` for real: point query-api at the Toxiproxy `ch` proxy (`CLICKHOUSE_URL=http://localhost:18123`), restart it, `make demo SCENARIO=chaos CHAOS=clickhouse-slow` | Explore (or `GET /v1/aggregates`) takes > 2 s during the fault, live WS updates unaffected | demo-script fallbacks |
+
+### Step 11 (close-out)
+
+| Id | Run | Passing looks like | Then update |
+| --- | --- | --- | --- |
+| D11.1 | `make test-all` (now includes `realtime-test`, `realtime-int-test`, `realtime-e2e`, `envoy-validate`; hours) | green end to end; every stamped report rewritten for the current tree | nothing |
+| D11.2 | `make correctness` (part of test-all) regenerates the crash matrix | `docs/generated/crash-matrix.{md,json}` complete, lost 0, stored twice 0 | commit the regenerated matrix |
+| D11.3 | **promote G34-G39**: move the six claims of [stage-9-guarantees-draft.md](stage-9-guarantees-draft.md) into `docs/delivery-guarantees.md` after G33; add `'realtime-int', 'realtime-e2e'` to `REQUIRED_SUITES` (`tools/guarantee-check/src/cli-config.ts`); add the realtime row to "How this is checked"; delete the draft file | the next `make guarantees` finds every `[test: G3x.*]` passing | the plan's step 11 Done-when ("written from passing tests") |
+| D11.4 | `make guarantees` | green: every claim proved by a passing, current test; crash matrix complete. Today it fails by design: every committed report is stale since Stage 9 changed sources | commit the reports (`docs/generated/test-reports/`) |
+| D11.5 | `make prom-rules-test` and `make metrics-lint` (services up) | green; `ep_gw_usage_*` within the cardinality guard | nothing |
+| D11.6 | tag: **not yet**. `stage-9-complete` waits for the dashboard plan's exit criteria too (frame rate, long tasks, browser heap over 1 h) | | |
+
+## Knobs and switches not built (on purpose)
+
+- `GW_SERIALIZE_ONCE=0` and `GW_SNAPSHOT_CACHE=0` (Appendix B, experiments U3 and U6): serialize-once and the snapshot
+  cache are always on. They come with those experiments, if wanted.
+- `GW_INSECURE_TENANT_FROM_MESSAGE` (U9): not built.
+- `GW_RATE_HZ` up to 60 (U8): `GW_RATE_HZ` already takes any rate; nothing to build.

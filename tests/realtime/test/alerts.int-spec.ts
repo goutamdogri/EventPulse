@@ -129,7 +129,7 @@ describe('alerts channel (S9-F7)', () => {
   let ca: WsClient;
   let cb: WsClient;
 
-  it('a rule that never left OK is not in the snapshot; PENDING, then FIRING, reach the subscriber as they commit', async () => {
+  it('a rule that never left OK is not in the snapshot; PENDING, then FIRING, reach the subscriber as they commit [G38.commit]', async () => {
     ({ c: ca } = await alertsClient(a.key).then((x) => {
       expect(x.snapshot).toMatchObject({ channel: 'alerts', seq: 1, recent_ms: 3_600_000 });
       expect(x.snapshot.data.filter((d: any) => d.rule_id === a.rule)).toEqual([]);
@@ -145,7 +145,7 @@ describe('alerts channel (S9-F7)', () => {
     expect(f).toMatchObject({ transition: 'FIRING', seq: 2, window_start: BASE + M, value: 60, alert_id: p.alert_id });
   });
 
-  it('a gateway started afresh lists the firing alert in its first snapshot (the compacted topic, read from the beginning)', async () => {
+  it('a gateway started afresh lists the firing alert in its first snapshot (the compacted topic, read from the beginning) [G38.restart]', async () => {
     const topic = `rt-test-agg-${randomBytes(3).toString('hex')}`;
     await createTestTopic(topic, 3);
     const gw = new GatewayProcess(8126, { GW_INSTANCE_ID: 'gw-alerts', AGGREGATES_TOPIC: topic, GW_REVOCATION: 'off', GW_CONNECT_RATE_PER_IP: '100', GW_CONNECT_BURST_PER_IP: '100' });
@@ -165,7 +165,7 @@ describe('alerts channel (S9-F7)', () => {
     }
   });
 
-  it('RESOLVED when the traffic falls below the clear value; GET /v1/alerts and /v1/alerts/history agree with the channel', async () => {
+  it('RESOLVED when the traffic falls below the clear value; GET /v1/alerts and /v1/alerts/history agree with the channel [G38.api]', async () => {
     await step(2, 1, 1);
     const r = await stateOf(ca, a.rule, 'RESOLVED');
     expect(r).toMatchObject({ transition: 'RESOLVED', seq: 3, window_start: BASE + 2 * M, value: 1 });
@@ -194,7 +194,7 @@ describe('alerts channel (S9-F7)', () => {
     expect(rules.body.rules).toEqual([expect.objectContaining({ rule_id: a.rule, name: r.rule_name, enabled: true, metric: 'count', event_type: TYPE, window: '1m', op: '>', threshold: 10, severity: 'critical' })]);
   });
 
-  it('tenant isolation: B never sees A\'s alerts, on the channel or the API', async () => {
+  it('tenant isolation: B never sees A\'s alerts, on the channel or the API [G34.alerts]', async () => {
     const seenByB = await stateOf(cb, b.rule, 'RESOLVED');
     expect(seenByB.rule_id).toBe(b.rule);
     // every alerts frame B ever got names only B's rule

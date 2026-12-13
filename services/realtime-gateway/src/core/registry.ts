@@ -36,7 +36,8 @@ export class SessionRegistry {
     if (set && set.size === 0) this.byTenant.delete(s.tenant);
     this.metrics.connections.labels(s.kind).dec();
     this.metrics.tenantConnections.labels(this.metrics.tenants.label(s.tenant)).dec();
-    if (s.subs.size) this.metrics.subscriptions.labels('aggregates').dec(s.subs.size);
+    // by channel (until step 10 every one was counted down as aggregates, so ep_gw_subscriptions{channel="alerts"} only grew)
+    for (const f of s.subs.values()) this.metrics.subscriptions.labels(f.channel).dec();
     s.subs.clear();
   }
 

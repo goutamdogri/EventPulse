@@ -1102,12 +1102,40 @@ Each scenario prints a timeline (what to point at, and when), writes markers (`e
 
 ### 10.7 Implementation notes
 
-*(fill in while building)*
+- **Built without running the stack** (the laptop's capacity, the user's call): everything below is unit-tested,
+  typechecked and dry-run only. The real runs (smoke, integration, the chaos scenes, the audit) are listed in
+  [stage-9-deferred-runs.md](stage-9-deferred-runs.md); the first of them is also the first rehearsal.
+- **`usage` channel**: protocol (`CHANNELS` + `WireUsage`, usage snapshot/update frames, subscribe like `alerts`);
+  gateway `state/usage-store.ts` (pure per-second diff, window, null on Redis errors, baseline after them),
+  `source/usage.ts` (one pipeline of one HMGET per subscribed tenant per second, own background Redis client), the
+  scheduler's alerts dirty map generalized to a keyed map for both channels, `routeKey` by tenant for every
+  non-aggregates channel, snapshot cached per tenant. `GW_USAGE` (on), `GW_USAGE_WINDOW_S` (120);
+  `ep_gw_usage_polls_total{result}`, `ep_gw_usage_tenants`. 8 unit tests (`core/usage.spec.ts`), 3 config cases.
+- **Fixed in passing**: `ep_gw_subscriptions{channel}` was counted down as `aggregates` for every subscription when a
+  connection ended, so the `alerts` series only grew; now by channel.
+- **`GET /v1/usage`** on query-api (`src/usage/usage.controller.ts`): `usageRange` + `readUsage` of
+  packages/ratelimit (shared with admin-api) on the main Redis connection the alert reads already hold; fields
+  renamed `accepted / rate_limited / payload_rejected` like the channel. Edge route added (`/v1/usage`), the edge e2e
+  asserts it. 2 unit tests.
+- **tools/demo**: `seed.ts` (idempotent: tenants, limits, keys kept unless `--new-keys`, endpoint reused by URL, rules
+  upserted by name), `scenarios.ts` (scenarios as data: load plan + phases with show/say/enter), `runner.ts` (timeline,
+  markers, a cleanup stack that undoes every fault in place on Ctrl-C or error, the audit after chaos/full, the
+  health check), `actions.ts` (the local implementation: k6, agg-flood, docker, `make up` processes, Toxiproxy, audit,
+  Grafana; the one file Stage 7 swaps), `k6/ingest.js` (per-tenant arrival rates, ramping spike, noisy window, event ids
+  with the audit's RUN_ID prefix and its summary format). 11 unit tests.
+- **Integration test** `tests/realtime/test/demo-noisy.int-spec.ts` (own gateway :8134): written and typechecked, not
+  run.
+- **Simplifications**: one k6 summary for all tenants (requests are tagged `tenant`, the summary is not split);
+  `clickhouse-slow` needs query-api pointed at the Toxiproxy `ch` proxy by hand (the runner does not rewrite `.env`);
+  no `GW_SERIALIZE_ONCE` / `GW_SNAPSHOT_CACHE` switches (Appendix B lists them for U3/U6; they come with those
+  experiments).
 
 ### Done when
 
-- [ ] Seed, `usage` channel and four scenarios (+ `full`) scripted and smoke-tested.
-- [ ] `docs/demo-script.md` ready for recording (Stage 7/8 scenes marked as later).
+- [ ] Seed, `usage` channel and four scenarios (+ `full`) scripted and smoke-tested. *Scripted and unit-tested; the
+  smoke test is deferred ([stage-9-deferred-runs.md](stage-9-deferred-runs.md)).*
+- [x] `docs/demo-script.md` ready for recording (Stage 7/8 scenes marked as later). *Timings to be tuned at the first
+  rehearsal.*
 
 ---
 
@@ -1129,11 +1157,30 @@ Each scenario prints a timeline (what to point at, and when), writes markers (`e
 - `notebook/realtime-notes.md` (PRD reading task: why conflation is right for a dashboard and wrong for an audit log) is yours to write; the plan only links it.
 - Tag `stage-9-complete` **only after** the dashboard plan's exit criteria are also met.
 
+### Close-out status (done without the stack; runs deferred)
+
+- **Guarantees**: G34-G39 written in [stage-9-guarantees-draft.md](stage-9-guarantees-draft.md) with 20 proving tests
+  tagged `[G34.*]`-`[G39.*]` in tests/realtime. Not yet in `delivery-guarantees.md`: the rule is "only from passing
+  tests", and the suites did not run (D11.3 promotes them). `make realtime-int-test` / `make realtime-e2e` now write
+  the stamped reports `realtime-int` / `realtime-e2e`.
+- **Protocol document vs. package**: `packages/realtime-protocol/src/docs.spec.ts` checks that every frame type, close
+  code, error code, snapshot reason, channel and pipeline state is named in `docs/realtime-protocol.md` (passes).
+- **ADRs**: 0034-0037 Accepted (0037 to be revisited by U10), index lists them. The chart ADR (0038) belongs to the
+  dashboard plan.
+- **Runbook**: slow clients, memory, reconnect storm, edge timeouts, rolling restart, capacity, fan-out, and now ticket
+  key rotation and usage-channel gaps.
+- **Cloud readiness**: checklist in the gateway README with the resource facts of step 9. One difference from rule 4:
+  `/healthz` does not check a blocked loop itself (a blocked loop cannot answer; the probe's timeout is the check).
+- **`make test-all`** now runs `realtime-test`, `realtime-int-test`, `realtime-e2e` and `envoy-validate` too.
+- **Not run** (D11.1-D11.6 in [stage-9-deferred-runs.md](stage-9-deferred-runs.md)): `make test-all`, `make
+  guarantees` (every committed report is stale since Stage 9 changed sources), `make prom-rules-test`, the crash
+  matrix regeneration (`make correctness`), `make metrics-lint` (needs the services up).
+
 ### Done when
 
-- [ ] Guarantees G34-G39 written from passing tests.
-- [ ] All suites, guarantees and rule tests green.
-- [ ] Docs, ADRs, runbook complete.
+- [ ] Guarantees G34-G39 written from passing tests. *Written as a draft with their tests tagged; promoted after D11.3.*
+- [ ] All suites, guarantees and rule tests green. *Deferred (D11.1-D11.6).*
+- [x] Docs, ADRs, runbook complete. *Protocol doc checked by a test; key rotation added to the runbook.*
 
 ---
 

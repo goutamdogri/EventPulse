@@ -3,7 +3,7 @@
 The gateway streams tenant aggregates to browsers over WebSocket and SSE
 ([protocol](../realtime-protocol.md), [service README](../../services/realtime-gateway/README.md)). Each section starts
 from an alert or a symptom. Step 8 added the multi-instance sections (rolling restart, edge timeouts, reconnect storm,
-fan-out); step 9 adds the budget.
+fan-out); step 9 adds the budget; step 11 key rotation (and step 10 the usage channel).
 
 Tools for every section:
 
@@ -197,3 +197,36 @@ Re-measure: `make ws-load-ramp` (connections), `make ws-soak` (1 h memory trend)
 Each instance consumes all partitions of aggregates.out and alerts.changed with its own reader, so broker egress and
 per-instance state grow with the instance count: `ep_gw_source_bytes_in_total` per instance, `ep_gw_state_cells`,
 `ep_gw_warmup_seconds`. Numbers and when to change the design: [protocol §10](../realtime-protocol.md#10-fan-out).
+
+## Ticket key rotation (step 11)
+
+Routine (scheduled) or because a key may have leaked. The key ring `REALTIME_TICKET_KEYS=kid:secret,...` is the same
+in query-api (it signs tickets with the **first** key) and every gateway (they verify with **any** key, and sign the
+SSE session cookie `ep_rt` with the first) ([ADR 0034](../adr/0034-realtime-auth-tickets.md)).
+
+1. New key: `echo "k$(date +%Y%m%d):$(openssl rand -base64 32)"`. Put it in the secret store, never in a file that is
+   committed, never in a log or a chat.
+2. **Add it in front** on every gateway first (`new,old`), restarted one at a time (the rolling restart section: each
+   drains with `goaway`). They still accept tickets signed with the old key.
+3. Then the same ring on query-api: new tickets are signed with the new key.
+4. **Wait for the longest-lived token signed by the old key**: tickets live 30 s, but SSE session cookies live up to
+   `GW_SSE_SESSION_TTL_S` (900 s, sliding, never past `GW_MAX_SESSION_AGE_MS`). Wait at least that (15 min) after
+   step 3, or accept that SSE clients resuming with an old cookie get 401 and fetch a new ticket (they recover; a
+   resume falls back to a fresh connection).
+5. Drop the old key everywhere (`new`), gateways and query-api, with the same rolling restart.
+
+Watch during each step: `ep_gw_handshakes_total{result}`: `bad_ticket` rising means a gateway does not have the key
+query-api signs with (step 2 was skipped on some instance); roll back by putting the old key back in front.
+
+**Leaked key**: skip the wait in step 4. Drop the leaked key as soon as every instance has the new one: every ticket
+and cookie it signed is refused at once (clients reconnect with new tickets), and a leaked ticket is worth at most one
+connection within 30 s anyway (single use). Open connections are not closed by a rotation; to cut them, revoke the
+API keys involved (close 4010) or restart the gateways.
+
+## Usage channel shows gaps (null seconds) (step 10)
+
+`null` counts in `usage` frames mean the gateway could not read ingest-api's usage counters for that second (it never
+shows 0 for unknown). Check `ep_gw_usage_polls_total{result="error"}` and the gateway's `ep_redis_*{client="usage"}`:
+the main Redis is down or slow (the poller uses its own background client, so tickets are unaffected). All zeros
+instead, while traffic flows, means ingest-api is not writing counters (`USAGE_COUNTERS=false` in its `.env`).
+`GW_USAGE=off` stops the reads altogether (snapshots empty).

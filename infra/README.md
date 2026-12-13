@@ -81,7 +81,7 @@ template (`deploy/envoy/envoy.yaml`, compose values `deploy/envoy/values-compose
 | --- | --- | --- |
 | `/v1/realtime/ticket` | query-api `:8050` | POST, no retry |
 | `/v1/realtime/` (ws, sse, status) | `realtime_gateway`: `host.docker.internal:8120-8122, 8124` | WebSocket upgrade, no route timeout, idle 120 s, buffer filter off, least request with slow start, `/readyz` checked every 2 s; a refusal marked `x-ep-retry-elsewhere` (draining, node full) retried once on another instance |
-| `GET /v1/types`, `/v1/alerts`, `/v1/rules` | query-api | added to the Stage 7 read routes |
+| `GET /v1/types`, `/v1/alerts`, `/v1/rules`, `/v1/usage` | query-api | added to the Stage 7 read routes |
 | `/_edge-test/realtime-idle/` | `:8124` only | compose test route: idle timeout 2 s (tests/realtime multi-instance) |
 
 The gateways believe `X-Forwarded-For` only from `GW_TRUSTED_PROXIES` (compose `.env`: `172.16.0.0/12`, the Docker

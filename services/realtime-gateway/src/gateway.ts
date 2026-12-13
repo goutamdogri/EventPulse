@@ -40,6 +40,7 @@ import { SubscriptionIndex } from './core/subscriptions.js';
 import { SeriesStore } from './state/series-store.js';
 import { FreshnessClient } from './state/freshness.js';
 import { AlertStore } from './state/alert-store.js';
+import { UsageStore } from './state/usage-store.js';
 import { PipelineStatus } from './state/pipeline-status.js';
 import { StatusBroadcaster } from './core/status.js';
 import type { Logger } from './log.js';
@@ -68,6 +69,8 @@ export interface GatewayDeps {
   source?: (store: SeriesStore, metrics: GatewayMetrics, pipeline: PipelineStatus) => DataSource;
   /** Step 7: the alerts.changed reader (none in unit tests, which feed the alert store directly). */
   alerts?: (store: AlertStore, metrics: GatewayMetrics) => DataSource;
+  /** Step 10: the usage poller (none in unit tests, which feed the usage store directly). */
+  usage?: (store: UsageStore, tenants: () => Iterable<string>, metrics: GatewayMetrics) => DataSource;
   /** Tests: the freshness fetch. */
   fetch?: typeof fetch;
   /** Or a factory, given the gateway's metrics (so a Redis client can put ep_redis_* on the same registry). */
@@ -92,6 +95,8 @@ export class Gateway {
   readonly source: DataSource | null;
   readonly alertStore = new AlertStore();
   readonly alertsSource: DataSource | null;
+  readonly usageStore: UsageStore;
+  readonly usageSource: DataSource | null;
   readonly pipeline: PipelineStatus;
   readonly freshness: FreshnessClient;
   readonly status: StatusBroadcaster;
@@ -148,7 +153,7 @@ export class Gateway {
       onPendingOverflow: () => m.pendingOverflow.inc(),
       onResumeEvicted: (reason) => m.resumeEvictions.labels(reason).inc(),
       onSerialize: (kind, seconds) => (seconds === null ? m.serializeReuse.labels(kind).inc() : m.serializeSeconds.labels(kind).observe(seconds)),
-    }, { boot: this.boot, resume: cfg.resume, pendingMaxCells: cfg.backpressure.pendingMaxCells, now: this.now, alerts: { store: this.alertStore, recentMs: cfg.alerts.recentMs }, maxCellsPerFrame: cfg.maxCellsPerFrame });
+    }, { boot: this.boot, resume: cfg.resume, pendingMaxCells: cfg.backpressure.pendingMaxCells, now: this.now, alerts: { store: this.alertStore, recentMs: cfg.alerts.recentMs }, maxCellsPerFrame: cfg.maxCellsPerFrame, usage: (this.usageStore = new UsageStore(cfg.usage.windowS)) });
     this.backpressure = new Backpressure(cfg.backpressure, {
       now: this.now,
       sessions: () => this.sessions.all(),
@@ -172,6 +177,7 @@ export class Gateway {
     this.source = deps.source ? deps.source(this.store, this.metrics, this.pipeline) : null;
     if (!this.source) this.pipeline.setConsumer(0, true); // unit tests feed the store directly: nothing to lag behind
     this.alertsSource = deps.alerts && cfg.alerts.enabled ? deps.alerts(this.alertStore, this.metrics) : null;
+    this.usageSource = deps.usage && cfg.usage.enabled ? deps.usage(this.usageStore, () => this.index.scheduler.usageTenants(), this.metrics) : null;
     const m6 = this.metrics;
     this.freshness = new FreshnessClient(cfg.freshness, { onFetch: (r) => r !== 'disabled' && m6.freshnessFetches.labels(r).inc() }, this.now, deps.fetch);
     this.status = new StatusBroadcaster(
@@ -282,6 +288,7 @@ export class Gateway {
     const sourceStopped = Promise.all([
       this.source?.stop().catch((e) => this.log.warn('source stop failed', { error: (e as Error).message })),
       this.alertsSource?.stop().catch((e) => this.log.warn('alerts source stop failed', { error: (e as Error).message })),
+      this.usageSource?.stop().catch((e) => this.log.warn('usage poller stop failed', { error: (e as Error).message })),
     ]);
     // anything still open (a connection admitted while the drain began) closes now
     for (const s of [...this.sessions.all()]) this.closeSession(s, CloseCode.SERVICE_RESTART, 'server restart');
@@ -592,6 +599,7 @@ export class Gateway {
           resume: { enabled: this.cfg.resume.enabled, detached_sessions: this.index.resumes.size, detached_bytes: this.index.resumes.bytes(), ttl_ms: this.cfg.resume.ttlMs },
           source: this.source?.stats() ?? null,
           alerts: this.alertsSource?.stats() ?? { enabled: false, alerts: this.alertStore.size },
+          usage: { enabled: this.usageSource !== null, tenants: this.usageStore.size, window_s: this.cfg.usage.windowS },
           handshake: this.handshake.stats(),
           memory: { rss: mem.rss, heap_used: mem.heapUsed, heap_total: mem.heapTotal, external: mem.external },
         });

@@ -187,6 +187,53 @@ of aggregates.out and alerts.changed itself ([ADR 0036](../../docs/adr/0036-gate
   connection with full resume rings. `make ws-load-ramp`, `make ws-soak`; numbers in
   [perf-budget.md](../../docs/perf-budget.md) and the [capacity report](../../docs/reports/stage-9-gateway-capacity.md).
 
+## Usage channel (step 10)
+
+The `usage` channel ([protocol §4.7](../../docs/realtime-protocol.md#47-the-usage-channel-stage-9-step-10-s9-f10)):
+per second, a tenant's accepted / rate-limited / payload-rejected events, from ingest-api's daily usage counters on
+the main Redis (`REDIS_*`).
+
+- `source/usage.ts` (UsagePoller): once per second, one pipeline of one `HMGET` per tenant that has a usage group in
+  the scheduler (attached or detached for resume). No subscriber, no read. Its own Redis client (`client="usage"`,
+  background profile, lazy connect): a slow read delays a chart, never a handshake.
+- `state/usage-store.ts` (UsageStore, pure): the per-second difference, the window (`GW_USAGE_WINDOW_S`, 120), and
+  `null` samples while Redis is down (never 0). A tenant nobody watches any more is forgotten.
+- The scheduler routes usage like alerts (by tenant alone, keyed latest-wins map); the subscription index builds the
+  snapshot from the store, cached per tenant until its next second.
+- `GW_USAGE=off`: nothing is read, snapshots are empty. Not part of readiness.
+- Metrics: `ep_gw_usage_polls_total{result}`, `ep_gw_usage_tenants`. Since step 10 `ep_gw_subscriptions{channel}` is
+  also counted down by channel when a connection ends (it used to count every channel down as `aggregates`).
+
+## Cloud readiness checklist (step 11)
+
+The plan's section 0.4 rules, checked against the code at the end of the server steps, for Stage 7's manifests.
+
+| # | Rule | State | Where |
+| --- | --- | --- | --- |
+| 1 | Config only from env, validated once, secrets never logged | done | `src/config.ts` (errors name the variable, never its value; `config.spec.ts` checks it), `CONFIG.md` generated |
+| 2 | Stateless instances, state rebuildable from Kafka | done | warm-up from `aggregates.out` / `alerts.changed`; usage state rebuilt from Redis in a second; resume falls back to a snapshot |
+| 3 | Identity from env | done | `GW_INSTANCE_ID`, default the hostname (a pod name) |
+| 4 | `/healthz`, `/readyz` | done, one difference | `/readyz`: warm-up, alerts warm-up, Kafka, ticket Redis, not draining. `/healthz` is 200 while the process answers: it does **not** check for a loop blocked over 5 s itself; a blocked loop cannot answer, so the liveness probe's timeout (set it to a few seconds) is the check |
+| 5 | Graceful SIGTERM drain | done | grace (readiness 503), `goaway`, spread closes over `GW_DRAIN_MS`, exit within `GW_SHUTDOWN_TIMEOUT_MS` (25 s; set `terminationGracePeriodSeconds` above it) |
+| 6 | Ports and URLs configurable | done | `PORT`, `CORS_ORIGINS`; the public URLs are query-api's `GW_PUBLIC_WS_URL` / `GW_PUBLIC_SSE_URL` (returned with the ticket) |
+| 7 | Container image | done | `Dockerfile`: multi-stage, `node:24-bookworm-slim` (not alpine: the Kafka client's native build), user `node`, `tini` PID 1, `NODE_OPTIONS` from env, `EXPOSE 8120`, `HEALTHCHECK` |
+| 8 | Resource facts | done (one laptop) | below |
+| 9 | JSON logs, `ep_gw_` metrics | done | `src/log.ts` (`service`, `instance`, `tenant`; never ticket or key material), `/metrics`; `make metrics-lint` with the stack up |
+
+**Resource facts** (measured in step 9 on one laptop, [capacity report](../../docs/reports/stage-9-gateway-capacity.md);
+re-measure on the cluster's node type):
+
+- **CPU**: one event loop, so one core is the ceiling of an instance. ~22% of a core at 1,000 connections (2
+  subscriptions each, 4 Hz), saturated at ~5,000. Request about 1 core and scale out by instances, not by CPU limit.
+- **Memory**: ~570 MB RSS at 2,000 connections with `GW_RESUME=off` (state, sockets, buffers), ~1.5 GB with full
+  resume rings (`GW_RESUME_FRAMES` 64, `GW_RESUME_RING_BYTES` 256 KB per subscription): the rings are ~0.4-0.5 MB per
+  connection. At 5,000 connections plan ~3 GB; set `NODE_OPTIONS=--max-old-space-size` below the limit. The 1 h soak's RSS rose 5.2 MB / 10 min in steps with a flat
+  heap: give the limit headroom until the 3 h soak decides it.
+- **File descriptors**: one per connection plus ~50; `ulimit -n` at least connections + 1,024.
+- **Input**: ~65,000 aggregate records/s per instance (one core); above it data ages.
+- **Warm-up**: bounded by the records inside `GW_WARMUP_HORIZON_MS`; with default topic segments that can be a day of
+  traffic (step 9 finding), so give the startup probe minutes, or set `segment.ms` on `aggregates.out`.
+
 ## Container image (cloud readiness)
 
 ```bash

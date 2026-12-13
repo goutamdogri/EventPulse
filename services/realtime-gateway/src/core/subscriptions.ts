@@ -21,18 +21,22 @@
 // `alerts` subscription's snapshot comes from the AlertStore (PENDING, FIRING, RESOLVED of the last GW_ALERT_RECENT_MS);
 // its updates are the latest state per rule, with the same seq, ring, resume and backpressure as aggregates.
 //
+// Step 10: a `usage` subscription's snapshot is the tenant's last GW_USAGE_WINDOW_S seconds from the UsageStore; its
+// updates are new seconds (and removes of the ones that left the window), on the same machinery as alerts.
+//
 // Step 9 (core/wire.ts): an update's body is serialized once per group flush and shared by every member's frame; a
 // snapshot's data once per view until the next change of it (SnapshotCache). Pending state flushed after a pause or a
 // resume goes out in frames of at most GW_MAX_CELLS_PER_FRAME items, back to back, seq contiguous.
 
 import type { Metric, SnapshotReason, SubscribeFrame } from '@eventpulse/realtime-protocol';
 import type { AlertStore } from '../state/alert-store.js';
+import type { UsageStore } from '../state/usage-store.js';
 import type { SeriesStore } from '../state/series-store.js';
 import type { Backpressure } from './backpressure.js';
 import type { ResumeConfig } from './resume.js';
 import { ResumeStore } from './resume.js';
 import { GroupScheduler, effectiveRate, toWire } from './scheduler.js';
-import type { SchedulerHooks, WireItem } from './scheduler.js';
+import type { ChannelName, SchedulerHooks, WireItem } from './scheduler.js';
 import { topSnapshot } from './top.js';
 import type { Session } from './session.js';
 import { SnapshotCache, UpdatePayload, spliceJson, updateFrame } from './wire.js';
@@ -50,7 +54,7 @@ export interface RingFrame {
 export interface Subscription {
   id: string;
   session: Session;
-  channel: 'aggregates' | 'alerts';
+  channel: ChannelName;
   spec: string;
   metric: Metric;
   types: Set<string>;
@@ -122,6 +126,8 @@ export interface IndexOptions {
   alerts?: { store: AlertStore; recentMs: number };
   /** Step 9: most items per update frame (GW_MAX_CELLS_PER_FRAME); unbounded when absent. */
   maxCellsPerFrame?: number;
+  /** Step 10: the usage channel's state (null snapshots without it: GW_USAGE=off). */
+  usage?: UsageStore;
 }
 
 const RESUME_OFF: ResumeConfig = { enabled: false, ttlMs: 30_000, frames: 64, ringBytes: 262_144, maxBytes: 64 * 1024 * 1024 };
@@ -159,6 +165,7 @@ export class SubscriptionIndex {
   private readonly pendingMaxCells: number;
   private readonly now: () => number;
   private readonly alerts?: { store: AlertStore; recentMs: number };
+  private readonly usage?: UsageStore;
   private readonly maxCellsPerFrame: number;
   private readonly snapshots: SnapshotCache;
 
@@ -174,6 +181,7 @@ export class SubscriptionIndex {
     this.pendingMaxCells = o.pendingMaxCells ?? 10_000;
     this.now = o.now ?? throttle?.now ?? Date.now;
     this.alerts = o.alerts;
+    this.usage = o.usage;
     this.maxCellsPerFrame = o.maxCellsPerFrame ?? Infinity;
     const tickMs = throttle?.tickMs ?? 25;
     this.snapshots = new SnapshotCache(tickMs);
@@ -193,6 +201,10 @@ export class SubscriptionIndex {
     o.alerts?.store.onChange((c) => {
       this.snapshots.invalidate(`${c.tenant}\u0000\u0001alerts`);
       this.scheduler.alertChanged(c);
+    });
+    o.usage?.onChange((c) => {
+      this.snapshots.invalidate(`${c.tenant}\u0000\u0001usage`);
+      this.scheduler.usageChanged(c);
     });
   }
 
@@ -408,6 +420,12 @@ export class SubscriptionIndex {
       cells = view.cells;
       sub.seq++;
       text = spliceJson({ type: 'snapshot', sub: sub.id, seq: sub.seq, ts: this.now(), channel: 'alerts', rate_hz: sub.rateHz, recent_ms: recentMs }, 'data', view.json, this.snapshotTail(extra));
+    } else if (sub.channel === 'usage') {
+      const windowS = this.usage?.windowS ?? 0;
+      const view = this.snapshots.get(`${tenant}\u0000\u0001usage`, '', () => this.usage?.snapshot(tenant) ?? [], hook);
+      cells = view.cells;
+      sub.seq++;
+      text = spliceJson({ type: 'snapshot', sub: sub.id, seq: sub.seq, ts: this.now(), channel: 'usage', rate_hz: sub.rateHz, window_s: windowS }, 'data', view.json, this.snapshotTail(extra));
     } else {
       let view: { json: string; cells: number };
       let top: string[] | undefined;

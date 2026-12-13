@@ -387,6 +387,15 @@ The tenant's live rules (not deleted), for labels and the Alerts view's filter: 
 description, enabled, severity, event_type, metric, window, op, threshold, clear_value, for_windows, clear_windows,
 version, updated_at}], meta }`. Read-only; rules are changed through the admin API.
 
+### `GET /v1/usage` (Stage 9, S9-F10)
+
+`GET /v1/usage[?from=YYYY-MM-DD&to=YYYY-MM-DD]`: the tenant's ingest per UTC day, from ingest-api's usage counters
+(`usage:{tenant}:<yyyymmdd>` on the main Redis, kept 35 days): `{ from, to, days: [{date, accepted, rate_limited,
+payload_rejected}], totals: {accepted, rate_limited, payload_rejected} }`. Default range: the last 7 days; at most 35
+days; a bad range is 400. The tenant-scoped twin of admin-api's `GET /v1/admin/tenants/:tenant/usage` (same module,
+`packages/ratelimit`). The live per-second view is the gateway's `usage` channel
+([realtime-protocol.md §4.7](realtime-protocol.md#47-the-usage-channel-stage-9-step-10-s9-f10)).
+
 ### CORS (Stage 9, S9-F7)
 
 The dashboard's origins (`CORS_ORIGINS`, comma list; default `http://localhost:5173,http://localhost:8080`) may call
@@ -475,6 +484,7 @@ The format of every EventPulse API: `{ statusCode, error, message, reason? }`.
 | 401 | no key, or an unknown or revoked key |
 | 404 | no such event (for this tenant) |
 | 503 `reason: tenant_store_unavailable` | `/v1/alerts*`, `/v1/rules` without a tenant database configured |
+| 503 `reason: usage_store_unavailable` | `/v1/usage`: the main Redis is unreachable |
 | 422 `reason: result_too_large` | the result exceeds `QUERY_MAX_RESULT_ROWS`: narrow the range or the types |
 | 504 `reason: query_timeout` | the query took longer than `QUERY_MAX_EXECUTION_S` (5 s) |
 | 503 `reason: clickhouse_unavailable` + `Retry-After` | ClickHouse is unreachable. Retry |

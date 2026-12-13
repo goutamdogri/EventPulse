@@ -1,0 +1,18 @@
+{
+  "name": "@eventpulse/demo",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 9 (S9-F10, step 10): the demo seed (tenants, limits, keys, rules, webhook endpoint) and the scripted demo scenarios (steady, spike, noisy, chaos, full) for the recorded video.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "demo": "node --env-file-if-exists=../../infra/compose/.env src/cli.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

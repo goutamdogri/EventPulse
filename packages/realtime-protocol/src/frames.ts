@@ -11,7 +11,7 @@ export const METRICS = ['count', 'value_count', 'sum', 'avg', 'min', 'max'] as c
 export type Metric = (typeof METRICS)[number];
 
 /** Channels a client may subscribe to. Step 7 adds "alerts", step 10 "usage". */
-export const CHANNELS = ['aggregates', 'alerts'] as const;
+export const CHANNELS = ['aggregates', 'alerts', 'usage'] as const;
 export type Channel = (typeof CHANNELS)[number];
 
 /**
@@ -39,7 +39,7 @@ export interface SubscribeFrame {
   type: 'subscribe';
   id: string;
   channel: Channel;
-  /** aggregates only; an `alerts` subscription is normalized to metric "count", window "", types []. */
+  /** aggregates only; an `alerts` or `usage` subscription is normalized to metric "count", window "", types []. */
   metric: Metric;
   window: string;
   types: string[];
@@ -188,6 +188,47 @@ export interface AlertsUpdateFrame {
 }
 
 /**
+ * Step 10: one second of the tenant's ingest (ingest-api's usage counters, read by the gateway once per second). `key`
+ * is the second's start (epoch ms, as a string): updates add seconds, `remove` drops the ones older than the window.
+ * null counts: the gateway could not read them for that second (Redis down, or the first second after it), never 0.
+ */
+export interface WireUsage {
+  key: string;
+  /** start of the second, epoch ms */
+  ts: number;
+  /** events accepted (202) */
+  accepted: number | null;
+  /** events refused by the tenant's rate limit (429) */
+  rate_limited: number | null;
+  /** events refused for their payload (400/413) */
+  payload_rejected: number | null;
+}
+
+/** Step 10: snapshot of a `usage` subscription: the last `window_s` seconds, oldest first. */
+export interface UsageSnapshotFrame {
+  type: 'snapshot';
+  sub: string;
+  seq: number;
+  ts: number;
+  channel: 'usage';
+  rate_hz: number;
+  window_s: number;
+  data: WireUsage[];
+  reason?: SnapshotReason;
+  resumed?: false;
+}
+
+/** Step 10: new seconds since the last frame; `remove` = keys of seconds that left the window. */
+export interface UsageUpdateFrame {
+  type: 'update';
+  sub: string;
+  seq: number;
+  ts: number;
+  data: WireUsage[];
+  remove?: string[];
+}
+
+/**
  * client: answer to a client `resync`. overflow: the server dropped what a paused or detached subscription missed.
  * other_instance: resume asked of another gateway process (boot differs). expired: the earlier session is gone (TTL,
  * memory cap). gap_too_old: the frames after the client's seq are no longer kept. tenant_mismatch: the earlier
@@ -291,6 +332,8 @@ export type ServerFrame =
   | UpdateFrame
   | AlertsSnapshotFrame
   | AlertsUpdateFrame
+  | UsageSnapshotFrame
+  | UsageUpdateFrame
   | ResyncFrame
   | ResumedFrame
   | StatusFrame
@@ -380,11 +423,11 @@ function parseSubscribe(v: Record<string, unknown>, opts: ParseOptions): ParseRe
   if (!(CHANNELS as readonly unknown[]).includes(channel)) return bad(`channel must be one of ${CHANNELS.join(', ')}`, id);
   if (v.max_hz !== undefined && !(typeof v.max_hz === 'number' && v.max_hz > 0 && Number.isFinite(v.max_hz))) return bad('max_hz must be a positive number', id);
   let frame: SubscribeFrame;
-  if (channel === 'alerts') {
-    // Step 7: every alert of the session's tenant; nothing to choose but the rate.
+  if (channel === 'alerts' || channel === 'usage') {
+    // Step 7 alerts / step 10 usage: everything of the session's tenant; nothing to choose but the rate.
     const f = ['metric', 'window', 'types', 'top'].find((k) => v[k] !== undefined);
-    if (f) return bad(`"${f}" is not used by the alerts channel`, id);
-    frame = { type: 'subscribe', id, channel: 'alerts', metric: 'count', window: '', types: [] };
+    if (f) return bad(`"${f}" is not used by the ${channel} channel`, id);
+    frame = { type: 'subscribe', id, channel, metric: 'count', window: '', types: [] };
   } else {
     if (!(METRICS as readonly unknown[]).includes(v.metric)) return bad(`metric must be one of ${METRICS.join(', ')}`, id);
     if (typeof v.window !== 'string' || !opts.windows.includes(v.window)) return bad(`window must be one of ${opts.windows.join(', ')}`, id);

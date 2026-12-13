@@ -104,7 +104,7 @@ afterAll(async () => {
   await deleteTestTopic(TOPIC);
 });
 
-it('100x input for 30 s: every subscription stays at <= 4 frames/s, and the final views equal the store', async () => {
+it('100x input for 30 s: every subscription stays at <= 4 frames/s, and the final views equal the store [G35.flood]', async () => {
   // two connections per tenant, before the flood (their snapshots are empty or small)
   const probes: Probe[] = [];
   for (let i = 0; i < TENANTS; i++) for (let j = 0; j < 2; j++) probes.push(await open(`synthetic-${i}`));

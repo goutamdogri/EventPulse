@@ -124,6 +124,8 @@ export class GatewayMetrics {
   readonly freshnessFetches: Counter<'result'>;
   readonly alertRecords: Counter<'outcome'>;
   readonly alertsHeld: Gauge<'state'>;
+  readonly usagePolls: Counter<'result'>;
+  readonly usageTenants: Gauge;
   readonly eventLoopDelay: Gauge<'quantile'>;
   readonly tenants: TenantLabels;
 
@@ -207,6 +209,10 @@ export class GatewayMetrics {
     this.serializeReuse = new Counter({ name: 'ep_gw_serialize_reuse_total', help: 'Frames built from an already serialized body: group members after the first, snapshots from the cache.', labelNames: ['kind'], registers });
     this.frameBytes = new Histogram({ name: 'ep_gw_frame_bytes', help: 'Size of update and snapshot frames to clients (before permessage-deflate).', labelNames: ['type'], buckets: [256, 1024, 4096, 16384, 65536, 262144, 1048576], registers });
     for (const k of ['update', 'snapshot']) (this.serializeSeconds.labels(k), this.serializeReuse.labels(k), this.frameBytes.labels(k));
+    // Step 10: usage channel
+    this.usagePolls = new Counter({ name: 'ep_gw_usage_polls_total', help: 'Usage polls (one Redis pipeline per second while a tenant has a usage subscriber), by result: ok, error (Redis down: null samples).', labelNames: ['result'], registers });
+    for (const r of ['ok', 'error']) this.usagePolls.labels(r);
+    this.usageTenants = new Gauge({ name: 'ep_gw_usage_tenants', help: 'Tenants whose usage counters this instance reads (they have a usage subscriber).', registers });
     // Step 7: alerts.changed
     this.alertRecords = new Counter({ name: 'ep_gw_alert_records_total', help: 'alerts.changed records read, by outcome: applied, stale (relay duplicate), removed / absent (tombstone), decode_error.', labelNames: ['outcome'], registers });
     for (const o of ['applied', 'stale', 'removed', 'absent', 'decode_error']) this.alertRecords.labels(o);
@@ -229,5 +235,6 @@ export class GatewayMetrics {
     for (const t of ['ws', 'sse']) this.connections.labels(t).set(0);
     this.subscriptions.labels('aggregates').set(0);
     this.subscriptions.labels('alerts').set(0);
+    this.subscriptions.labels('usage').set(0);
   }
 }

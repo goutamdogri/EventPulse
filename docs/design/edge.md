@@ -15,7 +15,7 @@ renders compose's copy from the same chart with `deploy/envoy/values-compose.yam
 | --- | --- | --- | --- |
 | `POST /v1/events` with `Idempotency-Key` | ingest-api | 2 s (per try 2 s) | once, only `connect-failure, refused-stream, reset-before-request`: the request cannot have reached ingest-api, and the key makes even a duplicate harmless |
 | `POST /v1/events` without a key | ingest-api | 2 s | none: the client decides (it dedups by `event_id`) |
-| `GET /v1/events…`, `/v1/aggregates…`, `/v1/freshness`; Stage 9: `/v1/types`, `/v1/alerts…`, `/v1/rules` | query-api | 10 s (per try 5 s) | once on `5xx, connect-failure, reset`, inside the cluster's retry budget (20%) |
+| `GET /v1/events…`, `/v1/aggregates…`, `/v1/freshness`; Stage 9: `/v1/types`, `/v1/alerts…`, `/v1/rules`, `/v1/usage` | query-api | 10 s (per try 5 s) | once on `5xx, connect-failure, reset`, inside the cluster's retry budget (20%) |
 | `/v1/realtime/ticket` (Stage 9) | query-api | 10 s | none: a POST that reached query-api may have issued a ticket |
 | `/v1/realtime/…` (Stage 9 step 8: WS, SSE, status; `realtime.enabled`, compose only for now) | realtime gateway | none (streams); idle 120 s | once, only when the gateway marks the refusal `x-ep-retry-elsewhere` (draining, node full: no ticket spent), on another host |
 | `/v1/admin…` | admin-api | 5 s | none; not exposed in the cloud values (port-forward only) |

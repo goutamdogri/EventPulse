@@ -14,6 +14,7 @@
   "dependencies": {
     "@confluentinc/kafka-javascript": "1.11.0",
     "@eventpulse/kafka-config": "workspace:*",
+    "@eventpulse/ratelimit": "workspace:*",
     "@eventpulse/realtime-protocol": "workspace:*",
     "@eventpulse/realtime-ticket": "workspace:*",
     "@eventpulse/redis": "workspace:*",

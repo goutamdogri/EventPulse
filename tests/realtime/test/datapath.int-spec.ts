@@ -70,7 +70,7 @@ describe('data path (real Kafka)', () => {
     c.close();
   });
 
-  it('another tenant subscribed to the same type never sees this tenant\'s series (step 1 carry-over)', async () => {
+  it('another tenant subscribed to the same type never sees this tenant\'s series (step 1 carry-over) [G34.datapath]', async () => {
     const otherTenant = await createTenant('rtdp2');
     const otherKey = await createKey(otherTenant);
     const mine = await openWs();

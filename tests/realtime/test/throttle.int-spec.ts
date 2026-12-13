@@ -70,7 +70,7 @@ afterAll(async () => {
 });
 
 describe('throttling at a high input rate (real Kafka)', () => {
-  it('2,000 records/s for 10 s -> <= 41 update frames per subscriber, final view = state, conflation > 1', async () => {
+  it('2,000 records/s for 10 s -> <= 41 update frames per subscriber, final view = state, conflation > 1 [G35.throttle]', async () => {
     const spec = { id: 'hot', metric: 'count', window: '1m', types: TYPES };
     const a = await openWs();
     const b = await openWs();

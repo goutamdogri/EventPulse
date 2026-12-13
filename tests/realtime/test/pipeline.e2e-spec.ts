@@ -63,7 +63,7 @@ beforeAll(async () => {
 });
 
 describe('pipeline -> gateway (make up)', () => {
-  it('ingested events show up as a rising count over WS, and the gateway agrees with the Query API', async () => {
+  it('ingested events show up as a rising count over WS, and the gateway agrees with the Query API [G37.query-api]', async () => {
     const c = await openWs();
     c.send({ type: 'subscribe', id: 'cnt', metric: 'count', window: '1m', types: [TYPE] });
     c.send({ type: 'subscribe', id: 'sum', metric: 'sum', window: '1m', types: [TYPE] });

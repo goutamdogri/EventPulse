@@ -6,10 +6,10 @@ receives snapshots and throttled updates over WebSocket or Server-Sent Events. T
 Each section is filled by the build step that implements it ([plan](plans/stage-9-server-build-plan.md)); the
 close-out step checks this document against the package.*
 
-Status: **step 6**. Endpoints, authentication, limits, close codes, and the data frames (`snapshot` then `update`,
-over WebSocket and SSE from one core), sequencing, resume and resync (§6), throttling and per-key conflation (§7),
-backpressure and the slow-client policy (§8), status, data age and stale data (§9). The alerts channel (step 7) comes
-next.
+Status: **steps 1-10**. Endpoints, authentication, limits, close codes, and the data frames (`snapshot` then
+`update`, over WebSocket and SSE from one core), the channels `aggregates`, `alerts` (§4.5) and `usage` (§4.7),
+sequencing, resume and resync (§6), throttling and per-key conflation (§7), backpressure and the slow-client policy
+(§8), status, data age and stale data (§9), fan-out over instances (§10), limits (§11).
 
 ## 1. Endpoints
 
@@ -116,8 +116,6 @@ Caps 2 and 8 count connections being admitted too, so concurrent handshakes cann
 JSON text frames, types in [`frames.ts`](../packages/realtime-protocol/src/frames.ts). Client frames are validated
 strictly by `parseClientFrame`: an unknown type or field, or a wrong value type, is `error bad_request`.
 
-*Still to come: step 10 the `usage` channel.*
-
 ### 4.1 Server -> client
 
 **`hello`**, first frame of every connection:
@@ -218,7 +216,7 @@ grace (`GW_DRAIN_GRACE_MS`, 5 s) in which the edge's health check notices the in
 | Field | Rule |
 | --- | --- |
 | `id` | 1-32 of `A-Z a-z 0-9 _ -`, unique in the connection (a duplicate is `bad_request`) |
-| `channel` | `aggregates` (default); `alerts` (§4.5); `usage` (step 10) |
+| `channel` | `aggregates` (default); `alerts` (§4.5); `usage` (§4.7) |
 | `metric` | `count`, `value_count`, `sum`, `avg`, `min`, `max` |
 | `window` | one of the gateway's window specs (`GW_WINDOWS`: `1m`, `5m_s1m`, `1h`) |
 | `types` | 1-50 distinct event types, each 1-100 characters; `__total__` for the tenant's total (§4.6); `["*"]` (alone, with `top`) for every type (§4.6). `__other__` is reserved (server only) |
@@ -318,6 +316,43 @@ history: `GET /v1/alerts/history` is the record of every transition.
   "data": [ { "key": "cart.add|1765447260000", "t": "cart.add", "ws": 1765447260000, "v": 77, "f": true }, ... ],
   "remove": ["page.view|1765447260000"] }
 ```
+
+### 4.7 The `usage` channel (Stage 9 step 10, S9-F10)
+
+`{ "type": "subscribe", "id": "u", "channel": "usage" }`: the tenant's ingest, per second: how many events
+ingest-api accepted, refused for the tenant's rate limit (429) and refused for their payload. Like `alerts`, nothing
+to choose but `max_hz` (`metric`, `window`, `types`, `top` are a `bad_request`); the tenant is the ticket's.
+
+Source: ingest-api's daily usage counters (`usage:{tenant}:<yyyymmdd>` on the main Redis, flushed every 100 ms,
+S5-F3). Once per second the gateway reads them, with one pipeline of one `HMGET` per tenant that has a usage
+subscriber **on this instance** (nothing is read for other tenants), and the difference to the previous read is that
+second's sample. The first read of a tenant is only a baseline (no sample); at the UTC day boundary the new day's
+counts are the sample; a counter that went down (key reset) counts from 0.
+
+**Snapshot**: the last `window_s` seconds (`GW_USAGE_WINDOW_S`, 120), oldest first.
+
+```json
+{ "type": "snapshot", "sub": "u", "seq": 1, "ts": 1765461080000, "channel": "usage", "rate_hz": 4, "window_s": 120,
+  "data": [{ "key": "1765461079000", "ts": 1765461079000, "accepted": 812, "rate_limited": 0, "payload_rejected": 1 }] }
+```
+
+**Update**: the new seconds since the previous frame (about one per second), and `remove` with the keys of the
+seconds that left the window; the same seq, ring, resume and backpressure as the other channels.
+
+| field | meaning |
+| --- | --- |
+| `key` | the second's start, epoch ms, as a string (updates replace by it) |
+| `ts` | the same, as a number |
+| `accepted` | events accepted (202) in that second |
+| `rate_limited` | events refused by the tenant's rate limit (429) |
+| `payload_rejected` | events refused for their payload (400, 413) |
+
+**`null`, never 0, for unknown**: a second the gateway could not read (Redis down) has `null` counts, and so has the
+first second after it (no baseline). The chart shows a gap, not a drop to zero. A late poll (event loop lag) folds
+more than one second into one sample. The daily totals are `GET /v1/usage` on the Query API.
+
+`GW_USAGE=off` turns the reads off: usage snapshots are then empty. Metrics: `ep_gw_usage_polls_total{result}`,
+`ep_gw_usage_tenants`.
 
 ## 5. Close codes and error codes
 

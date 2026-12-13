@@ -69,7 +69,7 @@ afterAll(async () => {
 });
 
 describe('pipeline status (real pipeline)', () => {
-  it('processor stopped -> stalled over WS and SSE, heartbeats go on; resumed -> live on the same connections, updates resume', async () => {
+  it('processor stopped -> stalled over WS and SSE, heartbeats go on; resumed -> live on the same connections, updates resume [G39.stalled]', async () => {
     const ws = await openWs(gwA);
     let pings = 0;
     ws.ws.on('ping', () => pings++);

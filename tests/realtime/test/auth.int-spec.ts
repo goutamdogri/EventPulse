@@ -90,7 +90,7 @@ describe('tickets (query-api)', () => {
 });
 
 describe('handshake (gateway)', () => {
-  it('valid ticket -> hello; the same ticket again -> 401 replayed', async () => {
+  it('valid ticket -> hello; the same ticket again -> 401 replayed [G34.replay]', async () => {
     const t = await ticket(key);
     const a = await wsConnect(`${WS}?ticket=${encodeURIComponent(t)}`);
     expect(a.client).toBeDefined();
@@ -111,7 +111,7 @@ describe('handshake (gateway)', () => {
     a.client!.close();
   });
 
-  it('expired, foreign-key (unknown kid) and tampered tickets -> 401', async () => {
+  it('expired, foreign-key (unknown kid) and tampered tickets -> 401 [G34.forged]', async () => {
     const ring = parseKeyRing(stackSetting('realtime-gateway', 'REALTIME_TICKET_KEYS'));
     const kh = key.keyHash.slice(0, 16);
     const expired = signTicket(ring, { tenant, kh, ttlS: 30, now: Math.floor(Date.now() / 1000) - 120 }).token;
@@ -150,7 +150,7 @@ describe('handshake (gateway)', () => {
 });
 
 describe('frames and per-connection limits', () => {
-  it('a tenant field in a frame -> error forbidden, counted, connection kept', async () => {
+  it('a tenant field in a frame -> error forbidden, counted, connection kept [G34.tenant-field]', async () => {
     const before = await metric(/^ep_gw_forbidden_total\{reason="client_tenant"\}/);
     const c = await open(key);
     c.send({ ...sub('s1'), tenant_id: 'someone-else' });

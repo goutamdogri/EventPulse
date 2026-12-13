@@ -40,7 +40,7 @@ afterAll(async () => {
 });
 
 describe('connection status (end to end)', () => {
-  it('gateway frozen -> offline after 2 x heartbeat; a new gateway -> reconnect, status live', async () => {
+  it('gateway frozen -> offline after 2 x heartbeat; a new gateway -> reconnect, status live [G39.offline]', async () => {
     const { c, last } = await connect();
     const live = await c.next((f) => f.type === 'status' && f.pipeline === 'live', 20_000);
     const boot1 = c.frames.find((f) => f.type === 'hello').boot;

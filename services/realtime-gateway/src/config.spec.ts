@@ -119,6 +119,9 @@ describe('realtime-gateway config', () => {
     [{ ...K, GW_TRUSTED_PROXIES: 'edge' }, /GW_TRUSTED_PROXIES/],
     [{ ...K, GW_MAX_CELLS_PER_FRAME: '5' }, /GW_MAX_CELLS_PER_FRAME must be >= 10/],
     [{ ...K, GW_MAX_CELLS_PER_FRAME: '20000' }, /GW_MAX_CELLS_PER_FRAME must be <= 10000/],
+    [{ ...K, GW_USAGE: 'maybe' }, /GW_USAGE/],
+    [{ ...K, GW_USAGE_WINDOW_S: '5' }, /GW_USAGE_WINDOW_S must be >= 10/],
+    [{ ...K, GW_USAGE_WINDOW_S: '7200' }, /GW_USAGE_WINDOW_S must be <= 3600/],
     [{ ...K, GW_PERMESSAGE_DEFLATE: 'gzip' }, /GW_PERMESSAGE_DEFLATE/],
     [{ ...K, NODE_ENV: 'production', GW_SYNTHETIC_TOPIC: 'aggregates.synthetic' }, /GW_SYNTHETIC_TOPIC is a dev-only knob/],
   ])('fails fast with the variable name: %j', (env, msg) => {
@@ -132,6 +135,11 @@ describe('realtime-gateway config', () => {
       permessageDeflate: true,
       syntheticTopic: 'aggregates.synthetic',
     });
+  });
+
+  it('step 10 variables: usage channel', () => {
+    expect(loadConfig(K).usage).toEqual({ enabled: true, windowS: 120 });
+    expect(loadConfig({ ...K, GW_USAGE: 'off', GW_USAGE_WINDOW_S: '300' }).usage).toEqual({ enabled: false, windowS: 300 });
   });
 
   it('never echoes a secret in a config error', () => {

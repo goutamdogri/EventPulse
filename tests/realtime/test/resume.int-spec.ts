@@ -141,7 +141,7 @@ afterAll(async () => {
 });
 
 describe('resume (real sockets)', () => {
-  it('WS: the network drops, reconnect with resume -> resumed, no snapshot, no gap or duplicate, view = state', async () => {
+  it('WS: the network drops, reconnect with resume -> resumed, no snapshot, no gap or duplicate, view = state [G37.resume]', async () => {
     const c = new ResumingClient(() => connectWs(), SPECS);
     await c.open();
     const stop = startLoad();
@@ -174,7 +174,7 @@ describe('resume (real sockets)', () => {
     c.close();
   });
 
-  it('another tenant presenting the session -> tenant_mismatch, nothing of the first tenant', async () => {
+  it('another tenant presenting the session -> tenant_mismatch, nothing of the first tenant [G34.resume]', async () => {
     const c = new ResumingClient(() => connectWs(), SPECS.slice(0, 1));
     await c.open();
     proxy.kill();
@@ -193,7 +193,7 @@ describe('resume (real sockets)', () => {
 });
 
 describe('resync (real sockets)', () => {
-  it('a lost update -> the client sees the gap, asks resync, gets a snapshot (reason client) and ends equal to the state', async () => {
+  it('a lost update -> the client sees the gap, asks resync, gets a snapshot (reason client) and ends equal to the state [G37.gap]', async () => {
     const c = new ResumingClient(() => connectWs(), SPECS.slice(0, 1));
     await c.open();
     let armed = true;
@@ -267,7 +267,7 @@ describe('SSE resume (real sockets)', () => {
 });
 
 describe('property: seeded drops and reconnects under load', () => {
-  it('the client always ends equal to the state, never applying on a wrong base', async () => {
+  it('the client always ends equal to the state, never applying on a wrong base [G37.base]', async () => {
     let x = 0x5eed;
     const rnd = () => ((x = (x * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
     const c = new ResumingClient(() => connectWs(), SPECS);

@@ -129,7 +129,7 @@ afterAll(async () => {
 });
 
 describe('backpressure (real sockets)', () => {
-  it('a WS client that stops reading: buffer bounded near HIGH, closed 4009 after the grace, RSS bounded', async () => {
+  it('a WS client that stops reading: buffer bounded near HIGH, closed 4009 after the grace, RSS bounded [G36.bounded]', async () => {
     const c = await heavyClient(gwA);
     const rss0 = await rss(gwA);
     const m0 = await metrics(gwA);
@@ -181,7 +181,7 @@ describe('backpressure (real sockets)', () => {
     c.ws.terminate();
   });
 
-  it('50 healthy clients keep 4 Hz and a flat send delay while a stalled one exists', async () => {
+  it('50 healthy clients keep 4 Hz and a flat send delay while a stalled one exists [G36.isolation]', async () => {
     const healthy = await Promise.all(Array.from({ length: 50 }, () => openWs(gwA)));
     for (const h of healthy) h.send({ type: 'subscribe', id: 'one', metric: 'count', window: '1m', types: ['bp.0'] });
     await Promise.all(healthy.map((h) => h.next((f) => f.type === 'snapshot')));
@@ -211,7 +211,7 @@ describe('backpressure (real sockets)', () => {
     stalled.ws.terminate();
   });
 
-  it('SSE stalled reader: the same policy (paused, then closed after the grace)', async () => {
+  it('SSE stalled reader: the same policy (paused, then closed after the grace) [G36.sse]', async () => {
     const subs = Array.from({ length: 10 }, (_, i) => bigSpec(i));
     const m0 = await metrics(gwA);
     const sse = await sseConnect(`${gwA.url}/v1/realtime/sse?ticket=${encodeURIComponent(await ticket())}&subs=${encodeURIComponent(JSON.stringify(subs))}`);

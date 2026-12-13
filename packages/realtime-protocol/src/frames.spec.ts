@@ -32,7 +32,7 @@ describe('parseClientFrame', () => {
     ['unknown field', { ...sub, extra: 1 }, /unknown field "extra"/],
     ['bad id', { ...sub, id: 'a b' }, /id must be/],
     ['id too long', { ...sub, id: 'x'.repeat(33) }, /id must be/],
-    ['bad channel', { ...sub, channel: 'usage' }, /channel must be one of aggregates, alerts/],
+    ['bad channel', { ...sub, channel: 'billing' }, /channel must be one of aggregates, alerts, usage/],
     ['bad metric', { ...sub, metric: 'p99' }, /metric must be one of/],
     ['bad window', { ...sub, window: '10s' }, /window must be one of 1m, 5m_s1m, 1h/],
     ['types missing', { ...sub, types: undefined }, /non-empty array/],
@@ -71,6 +71,13 @@ describe('step 7: alerts channel and top', () => {
       const r = parse({ type: 'subscribe', id: 'a', channel: 'alerts', [k]: k === 'top' ? 3 : k === 'types' ? ['x'] : '1m' });
       expect(r).toMatchObject({ ok: false, code: 'bad_request', message: `"${k}" is not used by the alerts channel` });
     }
+  });
+
+  it('usage (step 10): id (and max_hz) only, like alerts; a tenant field is still forbidden', () => {
+    expect(parse({ type: 'subscribe', id: 'u', channel: 'usage' })).toEqual({ ok: true, frame: { type: 'subscribe', id: 'u', channel: 'usage', metric: 'count', window: '', types: [] } });
+    expect(parse({ type: 'subscribe', id: 'u', channel: 'usage', window: '1m' })).toMatchObject({ ok: false, message: '"window" is not used by the usage channel' });
+    expect(parse({ type: 'subscribe', id: 'u', channel: 'usage', tenant: 'other' })).toMatchObject({ ok: false, code: 'forbidden' });
+    expect(parse({ type: 'subscribe', id: 'u', channel: 'billing' })).toMatchObject({ ok: false, message: /channel must be one of aggregates, alerts, usage/ });
   });
 
   it('top: types ["*"] with top 1-20; the two go together', () => {

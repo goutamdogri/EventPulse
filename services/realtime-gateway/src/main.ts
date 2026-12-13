@@ -2,13 +2,14 @@
 // listener, the Gateway, and the signals. Design: docs/plans/stage-9-server-build-plan.md; protocol:
 // docs/realtime-protocol.md; HTTP :8120.
 
-import { RedisMetrics, createRedis, describeRedis } from '@eventpulse/redis';
+import { RedisMetrics, closeRedis, createRedis, describeRedis } from '@eventpulse/redis';
 import { RedisReplayGuard } from './auth/replay-guard.js';
 import { RESERVED_TENANTS } from './auth/handshake.js';
 import { RevocationListener } from './auth/revocation.js';
 import { AggregatesSource, isSynthetic } from './source/aggregates.js';
 import { MultiSource } from './source/multi.js';
 import { AlertsSource } from './source/alerts.js';
+import { UsagePoller } from './source/usage.js';
 import { loadConfig } from './config.js';
 import { Gateway } from './gateway.js';
 import { createLogger } from './log.js';
@@ -25,6 +26,9 @@ const log = createLogger(cfg.instanceId, cfg.logLevel);
 
 // Hot profile: a handshake waits for this SET NX, so it fails fast (REDIS_COMMAND_TIMEOUT_MS) instead of queueing.
 const redisLog = { log: (m: string) => log.info(m), warn: (m: string) => log.warn(m) };
+// One ep_redis_* metrics set per registry, shared by the ticket store and the usage poller's clients.
+let redisMetrics: RedisMetrics | null = null;
+const redisMetricsOf = (registry: ConstructorParameters<typeof RedisMetrics>[0]) => (redisMetrics ??= new RedisMetrics(registry));
 const gw = new Gateway(cfg, log, {
   source: (store, metrics, pipeline) => {
     const reader = (topic: string, accept: ((t: string) => boolean) | undefined, withPipeline: boolean) =>
@@ -56,9 +60,21 @@ const gw = new Gateway(cfg, log, {
       metrics,
       log,
     ),
+  // Step 10: usage counters on the main Redis, background profile (a slow read delays a demo chart, never a handshake).
+  usage: (store, tenants, m) => {
+    const redis = createRedis(cfg.redis, { profile: 'background', name: 'usage', metrics: redisMetricsOf(m.registry), log: redisLog, lazyConnect: true });
+    redis.on('error', () => undefined); // Redis down = null samples, never an unhandled error
+    return new UsagePoller(redis, store, tenants, {
+      onPoll: (n, ok) => {
+        m.usagePolls.labels(ok ? 'ok' : 'error').inc();
+        m.usageTenants.set(n);
+      },
+      close: () => closeRedis(redis).catch(() => undefined),
+    });
+  },
   replay: (m) => {
     // Redis client metrics (ep_redis_*{client="ticket-store"}) on the gateway's registry.
-    const redis = createRedis(cfg.redis, { profile: 'hot', name: 'ticket-store', metrics: new RedisMetrics(m.registry), log: redisLog });
+    const redis = createRedis(cfg.redis, { profile: 'hot', name: 'ticket-store', metrics: redisMetricsOf(m.registry), log: redisLog });
     return new RedisReplayGuard(redis);
   },
 });
@@ -117,6 +133,8 @@ gw.start().then(
     };
     startAlerts();
     if (!cfg.alerts.enabled) log.warn('GW_ALERTS=off: alerts snapshots are empty');
+    // Step 10: never fails (a Redis outage gives null samples).
+    void gw.usageSource?.start();
     if (revocation) {
       // Not fatal: readiness stays 503 until the consumer has its partitions, and the client retries.
       revocation.start().catch((e) => log.error('revocation listener failed to start', { error: (e as Error).message }));

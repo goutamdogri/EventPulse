@@ -546,7 +546,7 @@ cloud-scripts-test: ## S7-F3 test: the lifecycle scripts against a fake AWS CLI 
 # --- Stage 9 realtime (docs/plans/stage-9-server-build-plan.md; services/realtime-gateway gw-1 :8120, gw-2 :8121, edge :8080) ---
 GW       := pnpm --filter @eventpulse/realtime-gateway
 RT_TESTS := pnpm --filter @eventpulse/realtime-tests
-.PHONY: gw-up gw-down gw-logs gw-stats gw-image realtime-test realtime-int-test realtime-e2e realtime-fanout agg-flood ws-load-ramp ws-soak
+.PHONY: gw-up gw-down gw-logs gw-stats gw-image realtime-test realtime-int-test realtime-e2e realtime-fanout agg-flood ws-load-ramp ws-soak demo-seed demo demo-smoke
 gw-up: ## Build and start ONE gateway instance N=1..4 (default 1: gw-1 :8120; gw-2 :8121, gw-3 :8122, gw-4 :8124) in the background; make up starts GW_INSTANCES of them
 	@[ -f services/realtime-gateway/.env ] || { echo "services/realtime-gateway/.env missing (copy .env.example)"; exit 1; }
 	@n=$(or $(N),1); case $$n in 1|2|3|4) ;; *) echo "N must be 1-4"; exit 1 ;; esac; \
@@ -568,9 +568,10 @@ gw-image: ## Build the gateway container image eventpulse/realtime-gateway:dev (
 	docker build -f services/realtime-gateway/Dockerfile -t eventpulse/realtime-gateway:dev .
 realtime-test: ## Unit tests: realtime protocol, ticket, gateway, test helpers
 	pnpm --filter @eventpulse/realtime-protocol --filter @eventpulse/realtime-ticket --filter @eventpulse/realtime-gateway --filter @eventpulse/realtime-tests test
-realtime-int-test: ## Realtime integration suites against make up (query-api, gateways :8120/:8121, the edge :8080, admin-api, Redis, Kafka; tests/realtime/test/*.int-spec.ts)
+realtime-int-test: ## Realtime integration suites against make up (query-api, gateways :8120/:8121, the edge :8080, admin-api, Redis, Kafka; tests/realtime/test/*.int-spec.ts); writes the realtime-int report (G34-G39)
+	@mkdir -p $(REPORT_TMP)
 	pnpm --filter @eventpulse/kafka-config --filter @eventpulse/schema --filter @eventpulse/realtime-protocol build >/dev/null
-	$(RT_TESTS) test:int
+	$(RT_TESTS) test:int $(call json_report,realtime-int); $(call stamp,realtime-int)
 realtime-fanout: ## S9 step 8.4: fan-out cost of every instance reading everything (1, 2, 4 gateways on a private topic; TENANTS TYPES MINUTES INSTANCES LIVE_RPS; needs make up, ~5 min)
 	pnpm --filter @eventpulse/kafka-config --filter @eventpulse/schema --filter @eventpulse/realtime-protocol build >/dev/null
 	$(RT_TESTS) bench:fanout
@@ -582,9 +583,18 @@ ws-load-ramp: ## S9 step 9.4: connections per node, k6 1k -> 5k -> 10k on one ga
 	$(GW_BUILD) && pnpm --filter @eventpulse/kafka-config --filter @eventpulse/schema build >/dev/null && tests/ws-load/run.sh ramp
 ws-soak: ## S9 step 9.4: 500 connections for 1 h at a steady rate, gateway memory trend (CONNS DURATION RATE SPIKE=1 DEFLATE=on; needs make up and k6)
 	$(GW_BUILD) && pnpm --filter @eventpulse/kafka-config --filter @eventpulse/schema build >/dev/null && tests/ws-load/run.sh soak
-realtime-e2e: ## Realtime end-to-end suites against the running pipeline (make up; tests/realtime/test/*.e2e-spec.ts)
+# S9 step 10 (S9-F10): tools/demo. The audit (chaos, full) needs the packages it reads with built.
+DEMO := pnpm --filter @eventpulse/kafka-config --filter @eventpulse/clickhouse --filter @eventpulse/schema --filter @eventpulse/sink-common --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null && node --env-file-if-exists=infra/compose/.env tools/demo/src/cli.ts
+demo-seed: ## S9 step 10.1: demo tenants (demo-acme, demo-globex, demo-noisy, synthetic-0..2), limits, rules, webhook endpoint; keys -> .run/demo/keys.env (idempotent; NEW_KEYS=1 fresh keys; SPIKE_THRESHOLD=20000; needs make up)
+	node tools/demo/src/cli.ts seed $(if $(filter 1,$(NEW_KEYS)),--new-keys) $(if $(SPIKE_THRESHOLD),--spike-threshold $(SPIKE_THRESHOLD))
+demo: ## S9 step 10.3: make demo SCENARIO=steady|spike|noisy|chaos|full [CHAOS=broker|processor|gateway|clickhouse-slow] [DURATION=300s] [FLOOD=1] [SPIKE_X=100] [SHORT=1] [DRY=1] (needs make up, make demo-seed, k6)
+	$(DEMO) run $(or $(SCENARIO),full) $(if $(CHAOS),--chaos $(CHAOS)) $(if $(DURATION),--duration $(DURATION)) $(if $(filter 1,$(FLOOD)),--flood) $(if $(SPIKE_X),--spike-x $(SPIKE_X)) $(if $(filter 1,$(SHORT)),--short) $(if $(filter 1,$(DRY)),--dry-run)
+demo-smoke: ## S9 step 10.5: every scenario and chaos kind with 15 s phases, then /readyz of every service, no stopped containers, no toxics ([DRY=1]; ~12 min; needs make up, make toxiproxy, make demo-seed, k6)
+	$(DEMO) smoke $(if $(filter 1,$(DRY)),--dry-run)
+realtime-e2e: ## Realtime end-to-end suites against the running pipeline (make up; tests/realtime/test/*.e2e-spec.ts); writes the realtime-e2e report (G37, G39)
+	@mkdir -p $(REPORT_TMP)
 	pnpm --filter @eventpulse/kafka-config --filter @eventpulse/schema --filter @eventpulse/realtime-protocol build >/dev/null
-	$(RT_TESTS) test:e2e
+	$(RT_TESTS) test:e2e $(call json_report,realtime-e2e); $(call stamp,realtime-e2e)
 
 # --- Schemas (S3-F7: schemas/, tools/schema-check, Schema Registry on :8081) ---
 .PHONY: schemas schema-check schema-check-against schema-fixtures
@@ -691,7 +701,7 @@ stage5-unit: ## Stage 5 unit tables that prove guarantees (G19 limiter propertie
 	pnpm --filter @eventpulse/ratelimit --filter @eventpulse/ssrf-guard build >/dev/null
 	pnpm --filter @eventpulse/ratelimit test $(call json_report,ratelimit-unit); $(call stamp,ratelimit-unit)
 	pnpm --filter @eventpulse/ssrf-guard test $(call json_report,ssrf-guard-unit); $(call stamp,ssrf-guard-unit)
-test-all: test stream-test stage5-unit test-e2e stream-e2e correctness ## Everything above, in order (Stage 5: + rules-e2e, isolation-e2e SHORT=1; Stage 6: + sharding-int, migration-int, skew-int, prom-rules-test), then guarantees (Stage 7: + lifecycle-e2e, config-docs-check, lint-console, observability-int, metrics-lint)
+test-all: test stream-test stage5-unit test-e2e stream-e2e correctness ## Everything above, in order (Stage 5: + rules-e2e, isolation-e2e SHORT=1; Stage 6: + sharding-int, migration-int, skew-int, prom-rules-test), then guarantees (Stage 7: + lifecycle-e2e, config-docs-check, lint-console, observability-int, metrics-lint; Stage 9: + realtime-test, realtime-int-test, realtime-e2e, envoy-validate)
 	$(MAKE) rules-e2e
 	$(MAKE) isolation-e2e SHORT=1
 	$(MAKE) sharding-int
@@ -703,6 +713,10 @@ test-all: test stream-test stage5-unit test-e2e stream-e2e correctness ## Everyt
 	$(MAKE) lint-console
 	$(MAKE) observability-int
 	$(MAKE) metrics-lint
+	$(MAKE) realtime-test
+	$(MAKE) realtime-int-test
+	$(MAKE) realtime-e2e
+	$(MAKE) envoy-validate
 	$(MAKE) guarantees
 guarantees: ## Every claim of docs/delivery-guarantees.md proved by a passing, current test; crash matrix complete; no Postgres events outside the archive (what CI runs)
 	pnpm --filter @eventpulse/fault-injector build >/dev/null

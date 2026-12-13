@@ -94,6 +94,12 @@
 //                            appended: one trusted hop). Compose: 172.16.0.0/12 (Envoy reaches the host from a Docker
 //                            network)
 //
+// Step 10 (S9-F10: demo scenarios):
+//   GW_USAGE                 on (default) | off: the `usage` channel reads ingest-api's daily usage counters
+//                            (usage:{tenant}:<yyyymmdd> on the main Redis, REDIS_*) once per second for the tenants that
+//                            have a usage subscriber on this instance; off = usage snapshots are empty, nothing is read
+//   GW_USAGE_WINDOW_S        seconds a usage snapshot covers (120, 10-3600)
+//
 // Step 9 (S9-F9: performance budget):
 //   GW_MAX_CELLS_PER_FRAME   most cells in one update frame (500, 10-10000): a bigger change is split across the group's
 //                            next slots in key order (latest-wins, seq contiguous); pending state after a pause goes out
@@ -147,6 +153,8 @@ export interface GatewayConfig {
   windowSpecs: WindowConfig[];
   source: { topic: string; horizonMs: number; batch: number; maxTypesPerTenant: number };
   alerts: { enabled: boolean; topic: string; recentMs: number };
+  /** Step 10: the usage channel. */
+  usage: { enabled: boolean; windowS: number };
   /** Step 8: SIGTERM drain. */
   drain: { graceMs: number; windowMs: number };
   /** Step 8: CIDRs whose X-Forwarded-For is believed (normalized "addr/prefix"). */
@@ -251,6 +259,8 @@ export function loadConfig(env: Env = process.env): GatewayConfig {
   if (tickMs > 1000) throw new Error(`GW_TICK_MS must be <= 1000, got ${tickMs}`);
   const maxCellsPerFrame = envInt(env, 'GW_MAX_CELLS_PER_FRAME', 500, 10);
   if (maxCellsPerFrame > 10_000) throw new Error(`GW_MAX_CELLS_PER_FRAME must be <= 10000, got ${maxCellsPerFrame}`);
+  const usageWindowS = envInt(env, 'GW_USAGE_WINDOW_S', 120, 10);
+  if (usageWindowS > 3600) throw new Error(`GW_USAGE_WINDOW_S must be <= 3600, got ${usageWindowS}`);
   const syntheticTopic = env.GW_SYNTHETIC_TOPIC || null;
   if (syntheticTopic && production) throw new Error('GW_SYNTHETIC_TOPIC is a dev-only knob (tools/agg-flood), refused with NODE_ENV=production');
 
@@ -275,6 +285,10 @@ export function loadConfig(env: Env = process.env): GatewayConfig {
       enabled: envEnum(env, 'GW_ALERTS', ['on', 'off'] as const, 'on') === 'on',
       topic: env.GW_ALERTS_TOPIC || TOPIC_ALERTS_CHANGED,
       recentMs: envInt(env, 'GW_ALERT_RECENT_MS', 3_600_000, 0),
+    },
+    usage: {
+      enabled: envEnum(env, 'GW_USAGE', ['on', 'off'] as const, 'on') === 'on',
+      windowS: usageWindowS,
     },
     drain,
     trustedProxies,

@@ -20,15 +20,19 @@
 // flushTop() (core/top.ts): the top N, `__other__`, and top_changed when the membership moves. An `alerts` group is
 // routed by tenant alone; its dirty map holds the latest state per rule (null = the rule was deleted).
 //
+// Step 10: a `usage` group is routed by tenant alone too, with the same keyed dirty map: one new second per sample
+// from the UsageStore, null for the seconds that left the window.
+//
 // Step 9: a flush serializes its frame body once (wire.ts UpdatePayload) for all members. A plain aggregates group
 // with more dirty cells than `maxCellsPerFrame` (GW_MAX_CELLS_PER_FRAME) sends the first ones in key order and keeps
 // the rest dirty for its next slot: frames stay bounded, the rate stays the group's rate, latest-wins still holds (a
 // newer value of a held key replaces it) and members' seq stay contiguous. Removes go with the first part. Top and
 // alerts frames are bounded by N and the rule count and are not split.
 
-import type { Metric, WireAlert, WireCell } from '@eventpulse/realtime-protocol';
+import type { Metric, WireAlert, WireCell, WireUsage } from '@eventpulse/realtime-protocol';
 import type { AlertChange } from '../state/alert-store.js';
 import type { Cell, CellChange, SeriesStore } from '../state/series-store.js';
+import type { UsageChange } from '../state/usage-store.js';
 import { cellKey } from '../state/series-store.js';
 import type { Subscription } from './subscriptions.js';
 import { flushTop, rankTop, toWireCell } from './top.js';
@@ -36,8 +40,10 @@ import { UpdatePayload } from './wire.js';
 
 export const toWire = toWireCell;
 
-/** What a subscription's frames carry: aggregate cells, or alerts (both replace by `key`). */
-export type WireItem = WireCell | WireAlert;
+/** What a subscription's frames carry: aggregate cells, alerts or usage seconds (all replace by `key`). */
+export type WireItem = WireCell | WireAlert | WireUsage;
+
+export type ChannelName = 'aggregates' | 'alerts' | 'usage';
 
 export const MIN_RATE_HZ = 0.2;
 
@@ -80,8 +86,8 @@ export class Group {
   readonly members = new Set<Subscription>();
   readonly dirty = new Map<string, Cell>();
   readonly removed = new Set<string>();
-  /** alerts groups: latest state per rule id since the last frame; null = removed. */
-  readonly alertDirty = new Map<string, WireAlert | null>();
+  /** alerts and usage groups: latest item per key since the last frame (rule id, second); null = removed. */
+  readonly keyedDirty = new Map<string, WireItem | null>();
   /** top groups: the top N as last sent (members' snapshots use it too). */
   lastTop: string[] = [];
   /** Due time on the phase grid of the next frame; null while not scheduled. */
@@ -98,7 +104,7 @@ export class Group {
     readonly types: ReadonlySet<string>,
     readonly rate: number,
     readonly phase: number,
-    readonly channel: 'aggregates' | 'alerts' = 'aggregates',
+    readonly channel: ChannelName = 'aggregates',
     /** 0 = not a top group */
     readonly top = 0,
   ) {
@@ -116,8 +122,9 @@ export class Group {
 export const groupKey = (tenant: string, channel: string, spec: string, metric: string, types: Iterable<string>, rate: number, top = 0) =>
   [tenant, channel, spec, metric, [...types].sort().join('\u0001'), String(rate), String(top)].join('\u0000');
 
-/** The routing key of a group: (tenant, spec) for aggregates, the tenant for alerts. */
-const routeKey = (tenant: string, channel: string, spec: string) => (channel === 'alerts' ? `${tenant}\u0000\u0001alerts` : `${tenant}\u0000${spec}`);
+/** The routing key of a group: (tenant, spec) for aggregates, the tenant for alerts and usage. */
+export const routeKey = (tenant: string, channel: string, spec: string) => (channel === 'aggregates' ? `${tenant}\u0000${spec}` : `${tenant}\u0000\u0001${channel}`);
+const USAGE_SUFFIX = '\u0000\u0001usage';
 
 export class GroupScheduler {
   private readonly groups = new Map<string, Group>();
@@ -228,11 +235,29 @@ export class GroupScheduler {
     if (!set) return;
     for (const g of set) {
       this.hooks.onIn?.();
-      if (g.alertDirty.has(c.ruleId)) this.hooks.onConflated?.();
-      g.alertDirty.set(c.ruleId, c.alert);
+      if (g.keyedDirty.has(c.ruleId)) this.hooks.onConflated?.();
+      g.keyedDirty.set(c.ruleId, c.alert);
       if (g.rate === 0) this.flush(g);
       else this.schedule(g);
     }
+  }
+
+  /** Step 10: a new second of a tenant's usage (and the seconds that left the window): to every usage group of it. */
+  usageChanged(c: UsageChange): void {
+    const set = this.byTenantSpec.get(routeKey(c.tenant, 'usage', ''));
+    if (!set) return;
+    for (const g of set) {
+      this.hooks.onIn?.();
+      for (const k of c.removed) g.keyedDirty.set(k, null);
+      if (c.sample) g.keyedDirty.set(c.sample.key, c.sample);
+      if (g.rate === 0) this.flush(g);
+      else this.schedule(g);
+    }
+  }
+
+  /** Step 10: tenants with a usage group (members attached, or detached for resume): what the usage poller reads. */
+  *usageTenants(): IterableIterator<string> {
+    for (const [k, set] of this.byTenantSpec) if (set.size > 0 && k.endsWith(USAGE_SUFFIX)) yield k.slice(0, -USAGE_SUFFIX.length);
   }
 
   private tickOf(ms: number): number {
@@ -276,13 +301,13 @@ export class GroupScheduler {
     let data: WireItem[] = [];
     let remove: string[] = [];
     let top: string[] | undefined;
-    if (g.channel === 'alerts') {
-      if (g.alertDirty.size === 0) return;
-      for (const [rule, a] of g.alertDirty) {
+    if (g.channel !== 'aggregates') {
+      if (g.keyedDirty.size === 0) return;
+      for (const [rule, a] of g.keyedDirty) {
         if (a) data.push(a);
         else remove.push(rule);
       }
-      g.alertDirty.clear();
+      g.keyedDirty.clear();
     } else {
       if (g.dirty.size === 0 && g.removed.size === 0) return;
       const max = this.o.maxCellsPerFrame ?? Infinity;
