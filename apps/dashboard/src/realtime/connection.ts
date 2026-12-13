@@ -140,6 +140,11 @@ export class RealtimeConnection {
     return this.deps.now() + this.clock.offset;
   }
 
+  /** Local ms since the last frame of any kind (0 before the first): the data-age rule's offline input. */
+  sinceLastFrameMs(): number {
+    return this.lastFrameAt ? this.deps.now() - this.lastFrameAt : 0;
+  }
+
   /** Last seq applied per subscription (for tests and the debug view). */
   lastSeq(sub: string): number | undefined {
     return this.subs.get(sub)?.seq.last;

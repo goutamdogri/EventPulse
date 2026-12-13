@@ -487,16 +487,63 @@ stream").
 ### 2.3 Done when
 
 Light:
-- [ ] All tests above pass.
-- [ ] Mock `flood` mode in the browser: Redux DevTools shows at most 10 `framesFlushed` per second, and the perf
-  overlay's commit counter stays at 10/s or below.
+- [x] All tests above pass.
+- [x] Mock `flood` mode in the browser: at most 10 `framesFlushed` per second. *Read from `#/debug`'s "Store updates"
+  counter (the middleware's tap), since the perf overlay is step 7: 8 per second for 8 frames in.*
 
 Deferred:
 - [ ] Covered by step 7's runs; nothing extra.
 
 ### 2.4 Implementation notes
 
-*(fill in while building)*
+- **Files:**
+  - `src/features/realtime/`: `realtimeActions.ts`, `frameBuffer.ts`, `realtimeMiddleware.ts`,
+    `useRealtimeSubscription.ts`, `connectionSlice.ts`, `statusSlice.ts`.
+  - `src/features/series/`: `seriesSlice.ts`, `selectors.ts`.
+  - `src/features/alerts/alertsSlice.ts`, `src/features/demo/usageSlice.ts`.
+- **Slices are not lazily injected.** The five stream slices are in `combineSlices` from the start, because the
+  middleware dispatches into them from the first frame. Lazy `inject` stays for view-only slices (Explore, ...).
+- **Actions as built:**
+  - Besides the plan's list: `realtime/statusReceived` and `realtime/idleReceived` (low rate, dispatched at once),
+    and `realtime/subscriptionEnded`.
+  - `unsubscribe` is ref-counted in the middleware, so data leaves the store only when the last user leaves
+    (`subscriptionEnded`), not on every `unsubscribe`.
+- **Flush:**
+  - Each subscription gets one batch per flush, applied as snapshot, then removes, then upserts.
+  - Resyncing state travels in the batch, so it changes in the same commit as the snapshot that ends it.
+  - `framesFlushed` carries only plain data, and `serializableCheck` is on in every test.
+- **Immer cost, found by the bounded-memory test:**
+  - Point-by-point `push` plus `splice` on proxied arrays at the cap took 86 ms per flush of 100 cells (86 s for
+    100,000 frames).
+  - Each touched series is now rebuilt once as plain arrays and assigned to the draft: 0.49 s for the same 100,000
+    frames, with the dev checks on.
+  - The ring-buffer fallback in "Redux and a high-rate stream" was not needed.
+- **Liveness input:** the core exposes `sinceLastFrameMs()`; `clock/ticked` carries it with gateway-now and the
+  offset, for step 3.
+- **Type cycle:** the middleware takes a structural `ThunkDispatch`, not `AppDispatch`. `AppDispatch` is derived
+  from the store that contains this middleware, and the cycle had collapsed `AppDispatch` to plain actions. Test-only
+  middleware (`setupStore(state, { before })`) is prepended with a cast that keeps the chain's dispatch types.
+- **Shell:** `App` dispatches `realtime/start` once there is a key and `realtime/stop` when it unmounts. The listener
+  stops the connection on `keyRejected` and `signedOut`. A revoked key reaches `keyRejected` through the reconnect's
+  ticket `401` (step 1's table), so the plan's separate `4010` listener is not needed. `4003` stops in the core and
+  shows in `connection.stopReason`.
+- **Tests:** in tests and mock mode the middleware's default transport is the in-page mock gateway, so the App tests
+  open a real (mock) connection. A new App test: a wrong key is refused on the first ticket request and returns to
+  the gate.
+- **`#/debug`** now reads connection state from the store and raw frames from `realtimeTap`, the middleware's debug
+  tap (never Redux). It shows store updates and frames in per second.
+- **The "no render per message" test** uses a minimal chart component (Overview is step 4): under 400 frames/s, the
+  subscribed component commits 21 times or fewer in 2 s, and a component whose series did not change commits 0 times.
+- **Browser check (mock, flood on):**
+  - 8 store updates per second for 8 frames in, with rAF at 55/s.
+  - In a hidden browser pane Chromium runs rAF at 1.5/s, and flushes follow it (1/s). That is the intended "no
+    render work when nobody looks", and it also means perf numbers must come from a visible window (step 7).
+- **Tests:** 19 new (73 in all):
+  - `streamSlices.spec.ts` (12): `pushCapped`, the series, alerts and usage reducers, the buffer, the selectors;
+  - `realtimeMiddleware.spec.tsx` (6): flush rate, hidden tab, state and clock, stop without leaks, ref-counting,
+    restart, renders;
+  - `App.spec.tsx` (+1).
+
 
 ---
 

@@ -1,11 +1,12 @@
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { renderWithProviders } from '../test/utils';
 import { keyRejected, selectHasKey } from '../features/auth/authSlice';
 import { credentials } from '../services/credentials';
 import { viewFromHash } from '../lib/useHashView';
+import { MOCK_API_KEY } from '../mocks/handlers';
 
 describe('App shell', () => {
   it('asks for a key, then shows the views; the key goes to credentials, not to Redux or the URL', async () => {
@@ -13,7 +14,7 @@ describe('App shell', () => {
     const { store } = renderWithProviders(<App />);
     expect(screen.getByRole('form', { name: 'Enter API key' })).toBeInTheDocument();
 
-    await user.type(screen.getByLabelText('API key'), 'k-123');
+    await user.type(screen.getByLabelText('API key'), MOCK_API_KEY);
     await user.type(screen.getByLabelText('Name (optional)'), 'demo-acme');
     await user.click(screen.getByRole('button', { name: 'Open dashboard' }));
 
@@ -21,13 +22,27 @@ describe('App shell', () => {
     expect(screen.getByRole('heading', { name: 'Overview' })).toBeInTheDocument();
     expect(screen.getByText('demo-acme')).toBeInTheDocument();
     expect(screen.getByText('Not connected')).toBeInTheDocument();
-    expect(credentials.get()).toBe('k-123');
-    expect(JSON.stringify(store.getState())).not.toContain('k-123');
-    expect(window.location.href).not.toContain('k-123');
+    expect(credentials.get()).toBe(MOCK_API_KEY);
+    expect(JSON.stringify(store.getState())).not.toContain(MOCK_API_KEY);
+    expect(window.location.href).not.toContain(MOCK_API_KEY);
+    // the shell opened the realtime connection (the in-page mock gateway in tests)
+    await vi.waitFor(() => expect(store.getState().connection.phase).toBe('open'));
+  });
+
+  it('a wrong key is refused on the first ticket request and returns to the gate', async () => {
+    const user = userEvent.setup();
+    const { store } = renderWithProviders(<App />);
+    await user.type(screen.getByLabelText('API key'), 'not-a-key');
+    await user.click(screen.getByRole('button', { name: 'Open dashboard' }));
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(selectHasKey(store.getState())).toBe(false);
+    expect(store.getState().connection.running).toBe(false);
+    expect(credentials.get()).toBeNull();
   });
 
   it('switches views through the URL hash', async () => {
     const user = userEvent.setup();
+    credentials.set(MOCK_API_KEY);
     renderWithProviders(<App />, { preloadedState: { auth: { hasKey: true, label: null, rejected: null } } });
     await user.click(screen.getByRole('button', { name: 'Explore' }));
     expect(window.location.hash).toBe('#/explore');

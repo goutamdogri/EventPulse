@@ -83,8 +83,16 @@ path is still a 404.
 
 ## The realtime connection
 
-`src/realtime/` is the connection core, plain TypeScript with no React or Redux. The realtime middleware (plan step
-2) owns it; until then `#/debug` runs one.
+`src/realtime/` is the connection core, plain TypeScript with no React or Redux. The **realtime middleware**
+(`src/features/realtime/realtimeMiddleware.ts`) owns it:
+
+- the shell dispatches `realtime/start` once there is a key; signing out or a rejected key stops it;
+- views never open a connection: they call `useRealtimeSubscription(spec)` (ref-counted by id);
+- data frames go into a buffer (latest row per key) and reach the store as **one `realtime/framesFlushed` per
+  animation frame, at most 10 per second**; status and idle frames dispatch at once; `clock/ticked` runs twice a
+  second;
+- a hidden tab gets no flushes and no ticks (the socket stays, the buffer conflates); showing it flushes once;
+- the store keeps `connection`, `status`, `series` (at most 600 points per series), `alerts` and `usage`.
 
 - **Every attempt gets a new single-use ticket** (`issueTicket`, an RTK Query mutation with `track: false`, so no
   ticket is kept in state).

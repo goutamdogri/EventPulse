@@ -1,9 +1,10 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAppDispatch, useAppSelector } from './hooks';
 import { KeyGate } from '../features/auth/KeyGate';
 import { selectHasKey, selectKeyLabel, signedOut } from '../features/auth/authSlice';
 import { TAB_VIEWS, useHashView, type View } from '../lib/useHashView';
 import { FramesDebug } from '../features/realtime/FramesDebug';
+import { realtimeStarted, realtimeStopped } from '../features/realtime/realtimeActions';
 import { Button, cx } from '../components/ui';
 import { LogoMark } from '../components/Trace';
 
@@ -79,6 +80,15 @@ export function App() {
   const hasKey = useAppSelector(selectHasKey);
   const label = useAppSelector(selectKeyLabel);
   const [view, go] = useHashView();
+
+  // one realtime connection for the whole shell; views only declare subscriptions (useRealtimeSubscription)
+  useEffect(() => {
+    if (!hasKey) return;
+    dispatch(realtimeStarted());
+    return () => {
+      dispatch(realtimeStopped());
+    };
+  }, [hasKey, dispatch]);
 
   if (!hasKey) return <KeyGate />;
 

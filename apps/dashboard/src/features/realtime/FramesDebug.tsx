@@ -1,16 +1,17 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import type { ServerFrame } from '@eventpulse/realtime-protocol';
-import { useAppDispatch } from '../../app/hooks';
-import { RealtimeConnection, type ConnectionState } from '../../realtime/connection';
-import { SseTransport } from '../../realtime/sse';
-import { WsTransport } from '../../realtime/ws';
-import type { SubscribeSpec, TransportFactory } from '../../realtime/transport';
+import { useAppSelector } from '../../app/hooks';
+import type { ConnectionState } from '../../realtime/connection';
+import type { SubscribeSpec } from '../../realtime/transport';
 import type { MockGateway } from '../../realtime/mock';
-import { ticketFetcher } from './realtimeApi';
 import { cx } from '../../components/ui';
+import { selectConnection } from './connectionSlice';
+import { realtimeTap } from './realtimeMiddleware';
+import { useRealtimeSubscription } from './useRealtimeSubscription';
 
-// #/debug: the connection core's raw frames, for building and for the mock gateway's faults (dashboard plan step 1).
-// It owns its own connection until step 2 moves the connection into the realtime middleware.
+// #/debug: the realtime connection's state and raw frames, plus how often the store is updated (dashboard plan
+// steps 1 and 2). The connection belongs to the realtime middleware; this view only subscribes, like any view, and
+// reads raw frames from the middleware's debug tap (never from Redux).
 
 const KEEP = 150;
 
@@ -21,21 +22,11 @@ const SUBS: SubscribeSpec[] = [
   { id: 'us', channel: 'usage' },
 ];
 
-// loaded only in mock mode: the mock gateway is not in a production bundle
 // `MODE` is a build-time constant: outside mock mode the import is dead code and no chunk is emitted
 const MockFaults =
   import.meta.env.MODE === 'mock'
     ? lazy(() => import('./MockFaults').then((m) => ({ default: m.MockFaults })))
     : () => null;
-
-async function transportFactory(): Promise<{ factory: TransportFactory; mock?: MockGateway }> {
-  if (import.meta.env.MODE === 'mock') {
-    const gw = (await import('../../realtime/mock')).sharedMockGateway();
-    return { factory: gw.transport, mock: gw };
-  }
-  const sse = new URLSearchParams(window.location.search).get('transport') === 'sse';
-  return { factory: sse ? () => new SseTransport() : () => new WsTransport() };
-}
 
 interface Row {
   n: number;
@@ -57,47 +48,65 @@ const STOP_TEXT = {
   bad_key: 'the key was not accepted',
 };
 
+/** Store updates (framesFlushed) and frames in, per second, from the middleware's tap. */
+function useFlushRate(): { flushes: number; frames: number } {
+  const [rate, setRate] = useState({ flushes: 0, frames: 0 });
+  useEffect(() => {
+    let flushes = 0;
+    let frames = 0;
+    const off = realtimeTap.onFlush((n) => {
+      flushes++;
+      frames += n;
+    });
+    const id = setInterval(() => {
+      setRate({ flushes, frames });
+      flushes = frames = 0;
+    }, 1000);
+    return () => {
+      off();
+      clearInterval(id);
+    };
+  }, []);
+  return rate;
+}
+
 export function FramesDebug() {
-  const dispatch = useAppDispatch();
-  const [state, setState] = useState<ConnectionState | null>(null);
+  useRealtimeSubscription(SUBS[0]!);
+  useRealtimeSubscription(SUBS[1]!);
+  useRealtimeSubscription(SUBS[2]!);
+  const state = useAppSelector(selectConnection);
+  const offset = useAppSelector((s) => s.status.offsetMs);
+  const resyncingAgg = useAppSelector((s) =>
+    Object.entries(s.series.subs)
+      .filter(([, m]) => m.resyncing)
+      .map(([k]) => k)
+      .join(', '),
+  );
+  const resyncingAl = useAppSelector((s) => s.alerts.resyncing);
+  const resyncingUs = useAppSelector((s) => s.usage.resyncing);
+  const resyncing = [resyncingAgg, resyncingAl && 'al', resyncingUs && 'us'].filter(Boolean).join(', ');
+  const rate = useFlushRate();
   const [rows, setRows] = useState<Row[]>([]);
-  const [resyncing, setResyncing] = useState<string[]>([]);
-  const [offset, setOffset] = useState(0);
   const [mock, setMock] = useState<MockGateway | undefined>();
   const counter = useRef(0);
 
   useEffect(() => {
-    let conn: RealtimeConnection | undefined;
-    let cancelled = false;
-    void transportFactory().then(({ factory, mock: gw }) => {
-      if (cancelled) return;
-      setMock(gw);
-      conn = connect(factory);
-    });
+    if (import.meta.env.MODE !== 'mock') return;
+    let live = true;
+    void import('../../realtime/mock').then((m) => live && setMock(m.sharedMockGateway()));
     return () => {
-      cancelled = true;
-      conn?.stop();
+      live = false;
     };
+  }, []);
 
-    function connect(factory: TransportFactory): RealtimeConnection {
-      const conn: RealtimeConnection = new RealtimeConnection({
-        transport: factory,
-        getTicket: ticketFetcher(dispatch),
-        sink: {
-          onState: (s) => setState({ ...s }),
-          onFrame: (frame, at) => {
-            const row = { n: ++counter.current, at, frame };
-            setRows((r) => [row, ...r].slice(0, KEEP));
-            setOffset(conn.clock.offset);
-          },
-          onResyncing: (sub, on) => setResyncing((r) => (on ? [...new Set([...r, sub])] : r.filter((x) => x !== sub))),
-        },
-      });
-      for (const s of SUBS) conn.subscribe(s);
-      conn.start();
-      return conn;
-    }
-  }, [dispatch]);
+  useEffect(
+    () =>
+      realtimeTap.onFrame((frame, at) => {
+        const row = { n: ++counter.current, at, frame };
+        setRows((r) => [row, ...r].slice(0, KEEP));
+      }),
+    [],
+  );
 
   return (
     <div className="mt-6 grid gap-6 lg:grid-cols-[18rem_1fr]">
@@ -108,40 +117,44 @@ export function FramesDebug() {
               aria-hidden="true"
               className={cx(
                 'size-2 rounded-full',
-                state?.phase === 'open' ? 'bg-live' : state?.phase === 'stopped' ? 'bg-alarm' : 'bg-stale',
+                state.phase === 'open' ? 'bg-live' : state.phase === 'stopped' ? 'bg-alarm' : 'bg-stale',
               )}
             />
-            {state ? PHASE_TEXT[state.phase] : 'Starting'}
+            {PHASE_TEXT[state.phase]}
           </p>
-          {state?.phase === 'backoff' && state.retryInMs !== undefined && (
+          {state.phase === 'backoff' && state.retryInMs !== undefined && (
             <p className="mt-1 text-sm text-graphite">next try in {(state.retryInMs / 1000).toFixed(1)} s</p>
           )}
-          {state?.phase === 'stopped' && state.stopReason && (
+          {state.phase === 'stopped' && state.stopReason && (
             <p className="mt-1 text-sm text-alarm">Stopped because {STOP_TEXT[state.stopReason]}.</p>
           )}
           <dl className="mt-4 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm">
             <dt className="text-graphite">Transport</dt>
             <dd>
-              {state?.transport === 'sse'
+              {state.transport === 'sse'
                 ? 'Server-Sent Events'
-                : state?.transport === 'mock'
+                : state.transport === 'mock'
                   ? 'Mock gateway'
                   : 'WebSocket'}
             </dd>
             <dt className="text-graphite">Gateway</dt>
-            <dd>{state?.instance ?? 'none yet'}</dd>
+            <dd>{state.instance ?? 'none yet'}</dd>
             <dt className="text-graphite">Failed tries</dt>
-            <dd>{state?.attempt ?? 0}</dd>
+            <dd>{state.attempt ?? 0}</dd>
             <dt className="text-graphite">Last close</dt>
             <dd>
-              {state?.lastClose
+              {state.lastClose
                 ? `${state.lastClose.code ?? 'no code'}, ${state.lastClose.action.replaceAll('_', ' ')}`
                 : 'none'}
             </dd>
             <dt className="text-graphite">Clock offset</dt>
             <dd>{offset} ms</dd>
             <dt className="text-graphite">Resyncing</dt>
-            <dd>{resyncing.length ? resyncing.join(', ') : 'none'}</dd>
+            <dd>{resyncing || 'none'}</dd>
+            <dt className="text-graphite">Store updates</dt>
+            <dd>{rate.flushes} per second</dd>
+            <dt className="text-graphite">Frames in</dt>
+            <dd>{rate.frames} per second</dd>
           </dl>
         </section>
         {mock && (
@@ -151,7 +164,10 @@ export function FramesDebug() {
         )}
       </aside>
 
-      <section aria-label="Frames received" className="min-w-0 overflow-x-auto rounded-sheet border border-grid-strong bg-sheet">
+      <section
+        aria-label="Frames received"
+        className="min-w-0 overflow-x-auto rounded-sheet border border-grid-strong bg-sheet"
+      >
         <p className="border-b border-grid px-5 py-3 text-sm text-graphite">
           Newest first, the last {KEEP}. Duplicates and frames after a gap never reach this list.
         </p>
