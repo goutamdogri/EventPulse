@@ -71,3 +71,16 @@ SELECT topic, count(*), min(created_at) FROM outbox WHERE published_at IS NULL G
 - **Don't set `published_at` by hand** to "unstick" rows. That event is then never published, and caches keep the old config. Fix the relay instead.
 - **Don't run several relays with `RELAY_MODE=multi`** to go faster. A tenant's changes can then be published out of order (measured: 45 of 1,000). Consumers survive it thanks to the version, but the topic order is lost. Multi mode is for experiment C8 only.
 - **Don't delete unpublished rows.** Retention deletes only rows published more than `RELAY_RETENTION_MS` ago.
+
+## On Kubernetes (Stage 7)
+
+The `make` targets above talk to the compose host ports. Against the k3d cluster (or the cloud, with its context) the
+same checks are:
+
+| Compose | Kubernetes |
+| --- | --- |
+| make outbox | `kubectl --context k3d-eventpulse -n ep-data exec postgres-0 -c postgres -- psql -U eventpulse -d eventpulse -c "SELECT count(*), min(created_at) FROM outbox WHERE published_at IS NULL"` |
+| make relay-start / the relay's log | `kubectl --context k3d-eventpulse -n ep-app rollout restart deploy/outbox-relay`; `kubectl --context k3d-eventpulse -n ep-app logs deploy/outbox-relay --tail 100` |
+| scripts/lag.sh | `make k8s-status` |
+
+Logs of any service: `kubectl --context k3d-eventpulse -n ep-app logs deploy/<service> --tail 200`, or Loki `{service="<service>"}` in Grafana.

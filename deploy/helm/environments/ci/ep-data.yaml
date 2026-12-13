@@ -1,0 +1,11 @@
+# ci: the smallest data plane that still has 3 brokers (RF 3, min ISR 2 are part of what is tested)
+kafka:
+  heap: 256m
+  storage: { size: 2Gi }
+  resources:
+    requests: { cpu: 100m, memory: 448Mi }
+    limits: { memory: 640Mi }
+clickhouse:
+  resources:
+    requests: { cpu: 100m, memory: 768Mi }
+    limits: { memory: 1Gi }

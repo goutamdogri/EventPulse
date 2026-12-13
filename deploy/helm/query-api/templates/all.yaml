@@ -1,0 +1,2 @@
+{{- /* everything comes from the ep-service library chart, driven by values.yaml */}}
+{{ include "ep-service.all" . }}

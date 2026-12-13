@@ -1,11 +1,11 @@
 {
   "suite": "rules-e2e",
-  "generatedAt": "2026-12-12T04:32:43.774Z",
-  "commit": "c681c3a4",
+  "generatedAt": "2026-12-13T04:16:06.675Z",
+  "commit": "96ed2f19",
   "dirty": true,
-  "sourceHash": "b5793396ab81676b0b9eaea6659f2693e319c399e0b7c89d687b1138a2beb8a4",
+  "sourceHash": "a7b6c1930671f4dd59b234eeda3616618e9ffaea553fa370229ce21c5f004e1f",
   "success": true,
-  "numTotalTests": 25,
+  "numTotalTests": 30,
   "tests": [
     {
       "file": "tests/rules/test/notifier.e2e-spec.ts",
@@ -45,6 +45,31 @@
     {
       "file": "tests/rules/test/notifier.e2e-spec.ts",
       "title": "notifier (S5-F8) [G23.restart] restart after a crash at notifier:after-mark-before-commit: every action delivered, one effective delivery per key",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/partitioned.e2e-spec.ts",
+      "title": "partition-parallel rule engine (S7-F4, step 6c) [G36.fence-cas] the claim CAS: a second claim bumps the generation; a write under the old claim is rolled back",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/partitioned.e2e-spec.ts",
+      "title": "partition-parallel rule engine (S7-F4, step 6c) [G36.golden-1] golden with 1 engine(s) on 6 partitions: every transition and action exactly once",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/partitioned.e2e-spec.ts",
+      "title": "partition-parallel rule engine (S7-F4, step 6c) [G36.golden-3] golden with 3 engine(s) on 6 partitions: every transition and action exactly once",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/partitioned.e2e-spec.ts",
+      "title": "partition-parallel rule engine (S7-F4, step 6c) [G36.rebalance] 3 engines; one killed and one stopped mid-stream: no double fire, no missed fire",
+      "status": "passed"
+    },
+    {
+      "file": "tests/rules/test/partitioned.e2e-spec.ts",
+      "title": "partition-parallel rule engine (S7-F4, step 6c) [G36.zombie] a paused owner's held write is fenced after its partitions moved; no duplicate",
       "status": "passed"
     },
     {

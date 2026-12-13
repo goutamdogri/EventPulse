@@ -7,6 +7,9 @@
 //                           NODE_ENV=production.
 //   WEBHOOK_MAX_REDIRECTS   redirects the notifier follows, each one re-validated (2)
 //   WEBHOOK_FAKE_DNS        tests only: JSON {host: [ip, ...]} answered instead of DNS (refused in production)
+//
+// Also read (Stage 7 config docs):
+//   NODE_ENV   production refuses the development-only webhook settings (WEBHOOK_ALLOW_CIDRS, WEBHOOK_ALLOWED_PORTS=any, WEBHOOK_FAKE_DNS); the images set production
 import type { Cidr, IpLists } from './ip.js';
 import { parseCidrList } from './ip.js';
 import type { Resolver } from './resolve.js';

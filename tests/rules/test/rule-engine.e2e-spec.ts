@@ -69,7 +69,7 @@ describe('rule engine (S5-F7)', () => {
     expect(await metricValue(engine, 'ep_rule_late_updates_total')).toBeGreaterThanOrEqual(1);
     expect(strip(await l.transitions())).toEqual(strip(want));
     const s = await stats(engine);
-    expect(s.is_leader).toBe(true);
+    expect(s.assigned.length).toBeGreaterThan(0);
     expect(s.eval_watermark_ms).toBeGreaterThanOrEqual(LAST_END);
     const metrics = await (await fetch(engine.url('/metrics'))).text();
     expect(metrics).toMatch(/ep_rule_evaluation_lag_seconds_count\{basis="watermark"\} [1-9]/);

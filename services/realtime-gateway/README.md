@@ -35,7 +35,7 @@ Logs are JSON lines (`time`, `level`, `service`, `instance`, `msg`, fields) in `
 
 ## Authentication and limits (step 1)
 
-[ADR 0028](../../docs/adr/0028-realtime-auth-tickets.md), [protocol §3](../../docs/realtime-protocol.md).
+[ADR 0034](../../docs/adr/0034-realtime-auth-tickets.md), [protocol §3](../../docs/realtime-protocol.md).
 
 ```text
 src/auth/handshake.ts      the 9 checks, local first, Redis last; slots held across the Redis round trip
@@ -86,7 +86,7 @@ aggregates.out (every partition, manual assign, no group)          src/source/ag
   `ep_gw_tick_overruns_total` (the wheel keeps up), `ep_gw_sub_send_interval_seconds` (effective rates),
   `ep_gw_sub_groups`. `/debug/stats` shows `state.groups` and `state.rate_hz`.
 - **Measured** (`make realtime-int-test`, throttle suite): 2,000 records/s for 10 s over 40 cells: 40 frames per 4 Hz
-  subscriber, 11 at 1 Hz, conflation ratio 6.6, no tick overruns. Design and trade-offs: [ADR 0029](../../docs/adr/0029-throttle-rate-and-conflation.md).
+  subscriber, 11 at 1 Hz, conflation ratio 6.6, no tick overruns. Design and trade-offs: [ADR 0035](../../docs/adr/0035-throttle-rate-and-conflation.md).
 
 ## Backpressure (step 4)
 

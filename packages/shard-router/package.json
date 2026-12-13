@@ -14,12 +14,13 @@
     }
   },
   "scripts": {
-    "build": "pnpm --filter @eventpulse/pg --filter @eventpulse/hashring --filter @eventpulse/outbox build && tsc -p tsconfig.json",
+    "build": "pnpm --filter @eventpulse/lifecycle --filter @eventpulse/pg --filter @eventpulse/hashring --filter @eventpulse/outbox build && tsc -p tsconfig.json",
     "test": "vitest run",
     "test:integration": "node --env-file-if-exists=../../infra/compose/.env node_modules/vitest/vitest.mjs run --config ./vitest.config.integration.ts"
   },
   "dependencies": {
     "@eventpulse/hashring": "workspace:*",
+    "@eventpulse/lifecycle": "workspace:*",
     "@eventpulse/outbox": "workspace:*",
     "@eventpulse/pg": "workspace:*",
     "@prometheus-io/client": "^0.16.1",

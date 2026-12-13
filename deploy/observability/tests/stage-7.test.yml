@@ -1,0 +1,36 @@
+# promtool unit tests for rules/stage-7.yml (make prom-rules-test).
+rule_files:
+  - ../rules/stage-7.yml
+evaluation_interval: 1m
+tests:
+  # 10 000 head series for 2 h, then 20 000: +100% within the hour, past the 5000 floor -> fires after 30 m
+  - interval: 1m
+    input_series:
+      - series: 'prometheus_tsdb_head_series{job="prometheus",instance="localhost:9090"}'
+        values: '10000x120 20000x120'
+    alert_rule_test:
+      - eval_time: 2h10m
+        alertname: PrometheusHeadSeriesGrowth
+        exp_alerts: []
+      - eval_time: 2h40m
+        alertname: PrometheusHeadSeriesGrowth
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              job: prometheus
+              instance: localhost:9090
+            exp_annotations:
+              summary: "Prometheus head series up 100% in 1 h"
+              description: "Head series grew more than 50% in an hour (now 20000). Find the metric: topk(10, count by (__name__) ({__name__=~\".+\"})) and its job; check METRICS_TENANT_LABELS and make metrics-lint."
+              runbook: "docs/design/observability.md#cardinality"
+  # steady growth of 10% per hour: never fires; a small Prometheus (under the floor) doubling: never fires
+  - interval: 1m
+    input_series:
+      - series: 'prometheus_tsdb_head_series{job="prometheus",instance="localhost:9090"}'
+        values: '10000+16x240'
+      - series: 'prometheus_tsdb_head_series{job="prometheus",instance="small:9090"}'
+        values: '1000x60 2000x180'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: PrometheusHeadSeriesGrowth
+        exp_alerts: []

@@ -27,6 +27,13 @@ describe('resolveTargets', () => {
     expect(resolveTargets('directory', 'test', { ...env, DIRECTORY_URL_TEST: 'postgres://x@h:1/dir_test' })[0].id).toBe('directory');
   });
 
+  it('core: DATABASE_URL_DIRECT (DATABASE_URL_DIRECT_TEST for test, which must name a test database)', () => {
+    expect(resolveTargets('core', 'dev', { DATABASE_URL_DIRECT: 'postgres://u:p@postgres:5432/eventpulse' })).toEqual([{ id: 'core', url: 'postgres://u:p@postgres:5432/eventpulse' }]);
+    expect(() => resolveTargets('core', 'dev', {})).toThrow(/DATABASE_URL_DIRECT/);
+    expect(() => resolveTargets('core', 'test', { DATABASE_URL_DIRECT_TEST: 'postgres://u@h:1/eventpulse' })).toThrow(/test/);
+    expect(resolveTargets('core', 'test', { DATABASE_URL_DIRECT_TEST: 'postgres://u@h:1/eventpulse_test' })[0].id).toBe('core');
+  });
+
   it('needs credentials when there is no override', () => {
     expect(() => resolveTargets('shards', 'dev', {})).toThrow(/POSTGRES_USER/);
   });

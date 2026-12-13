@@ -1,0 +1,10 @@
+apiVersion: v2
+name: webhook-sim
+description: "EventPulse webhook-sim: webhook receiver for local and CI runs (never in cloud-test or demo) (Stage 7 step 3b)"
+type: application
+version: 0.1.0
+appVersion: "stage-7"
+dependencies:
+  - name: ep-service
+    version: 0.1.0
+    repository: file://../ep-service

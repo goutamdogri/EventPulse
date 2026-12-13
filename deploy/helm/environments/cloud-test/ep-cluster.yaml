@@ -1,0 +1,16 @@
+namespaces:
+  ep-data:
+    purpose: Kafka, Schema Registry, Postgres, PgBouncer, Redis, ClickHouse
+    defaultRequest: { cpu: 50m, memory: 64Mi }
+    defaultLimit: { memory: 256Mi }
+    quota: { requests.cpu: "16", requests.memory: 24Gi, limits.memory: 32Gi, pods: "80", requests.storage: 300Gi, persistentvolumeclaims: "40" }
+  ep-app:
+    purpose: the EventPulse services and their hook Jobs
+    defaultRequest: { cpu: 50m, memory: 128Mi }
+    defaultLimit: { memory: 256Mi }
+    quota: { requests.cpu: "16", requests.memory: 16Gi, limits.memory: 32Gi, pods: "120" }
+  ep-observability:
+    purpose: Prometheus, Alertmanager, Grafana, OpenTelemetry Collector, Tempo, Loki, Alloy
+    defaultRequest: { cpu: 50m, memory: 64Mi }
+    defaultLimit: { memory: 256Mi }
+    quota: { requests.cpu: "8", requests.memory: 12Gi, limits.memory: 20Gi, pods: "60", requests.storage: 200Gi, persistentvolumeclaims: "20" }

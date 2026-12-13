@@ -1,0 +1,6 @@
+apiVersion: v2
+name: ep-jobs
+description: EventPulse setup Jobs as Helm hooks - Postgres migrations (core, shards, directory), ClickHouse migrations, schema registration, tenant seed, shard directory bootstrap (Stage 7 step 3b)
+type: application
+version: 0.1.0
+appVersion: "stage-7"

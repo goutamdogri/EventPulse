@@ -1,0 +1,258 @@
+{{- $pg := .Values.postgres }}
+{{- $sec := .Values.secrets.postgres }}
+{{- /* the shared node configuration: Stage 6's node-entrypoint.sh and pg_hba.conf, unchanged */}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-node
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" "postgres") | nindent 4 }}
+data:
+  node-entrypoint.sh: |
+    {{- $.Files.Get "files/postgres/node-entrypoint.sh" | nindent 4 }}
+  pg_hba.conf: |
+    {{- $.Files.Get "files/postgres/pg_hba.conf" | nindent 4 }}
+{{- $nodes := list }}
+{{- if and $pg.core.enabled (not $pg.core.external.enabled) }}
+{{- $nodes = append $nodes (dict "name" "postgres" "resources" $pg.core.resources) }}
+{{- if $pg.core.replica }}{{ $nodes = append $nodes (dict "name" "postgres-replica" "resources" $pg.core.replicaResources) }}{{ end }}
+{{- end }}
+{{- range $n := $nodes }}
+---
+# Core pair node "{{ $n.name }}" (S6-F2). The role comes from the directory marker (core_primary): primary, standby
+# (pg_basebackup on first start) or FENCED (a returning old primary sleeps, not ready, until it is rebuilt).
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $n.name }}
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" $n.name "component" "postgres-core") | nindent 4 }}
+spec:
+  serviceName: {{ $n.name }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ep-data.selector" (dict "name" $n.name) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ep-data.labels" (dict "root" $ "name" $n.name "component" "postgres-core") | nindent 8 }}
+        eventpulse.io/group: postgres-core
+      annotations:
+        checksum/node: {{ printf "%s%s" ($.Files.Get "files/postgres/node-entrypoint.sh") ($.Files.Get "files/postgres/pg_hba.conf") | sha256sum }}
+    spec:
+      {{- include "ep-data.podPlacement" $ | nindent 6 }}
+      {{- include "ep-data.spread" (dict "root" $ "group" "postgres-core") | nindent 6 }}
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: postgres
+          image: {{ $pg.image }}
+          imagePullPolicy: {{ $.Values.global.imagePullPolicy }}
+          command: ["/bin/bash", "/etc/ep-postgres/node-entrypoint.sh"]
+          args:
+            - postgres
+            - -c
+            - shared_preload_libraries=pg_stat_statements
+            - -c
+            - max_connections={{ $pg.core.maxConnections }}
+            - -c
+            - shared_buffers={{ $pg.core.sharedBuffers }}
+            - -c
+            - log_min_duration_statement=200
+            - -c
+            - hba_file=/etc/ep-postgres/pg_hba.conf
+            - -c
+            - wal_level=replica
+            - -c
+            - max_wal_senders=10
+            - -c
+            - max_replication_slots=10
+            - -c
+            - wal_keep_size=512MB
+            - -c
+            - max_slot_wal_keep_size=4GB
+            - -c
+            - wal_log_hints=on
+            - -c
+            - hot_standby=on
+            - -c
+            - hot_standby_feedback={{ $pg.core.hotStandbyFeedback }}
+            - -c
+            - max_standby_streaming_delay={{ $pg.core.maxStandbyStreamingDelay }}
+            - -c
+            - track_commit_timestamp=on
+          env:
+            - { name: POSTGRES_USER, valueFrom: { secretKeyRef: { name: {{ $sec }}, key: POSTGRES_USER } } }
+            - { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: {{ $sec }}, key: POSTGRES_PASSWORD } } }
+            - { name: POSTGRES_DB, value: eventpulse }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+            - { name: EP_NODE, value: {{ $n.name }} }
+            - { name: EP_DEFAULT_PRIMARY, value: postgres }
+            - { name: EP_DIRECTORY_HOST, value: pg-directory }
+          ports:
+            - { name: postgres, containerPort: 5432 }
+          readinessProbe:
+            exec: { command: ["sh", "-c", "pg_isready -h 127.0.0.1 -U \"$POSTGRES_USER\" -d eventpulse -q"] }
+            periodSeconds: 3
+          resources:
+            {{- toYaml $n.resources | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql/data }
+            - { name: node, mountPath: /etc/ep-postgres }
+            - { name: shm, mountPath: /dev/shm }
+        {{- if $pg.exporter.enabled }}
+        {{- include "ep-data.pgExporter" (dict "root" $ "db" "eventpulse") | nindent 8 }}
+        {{- end }}
+      volumes:
+        - name: node
+          configMap: { name: postgres-node, defaultMode: 0755 }
+        - name: shm
+          emptyDir: { medium: Memory, sizeLimit: 256Mi }
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: {{ $.Values.global.storageClass }}
+        resources:
+          requests:
+            storage: {{ $pg.core.storage }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $n.name }}
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" $n.name "component" "postgres-core") | nindent 4 }}
+    eventpulse.io/group: postgres
+spec:
+  selector:
+    {{- include "ep-data.selector" (dict "name" $n.name) | nindent 4 }}
+  ports:
+    - { name: postgres, port: 5432, targetPort: postgres }
+    - { name: metrics, port: 9187, targetPort: metrics }
+{{- end }}
+{{- if $pg.core.external.enabled }}
+---
+{{ include "ep-data.external" (dict "root" $ "name" "postgres" "ext" $pg.core.external "ports" (list (dict "name" "postgres" "port" 5432))) }}
+{{- end }}
+{{- if and $.Values.pdb.enabled (gt (len $nodes) 1) }}
+---
+# never both core nodes down at once by a drain (one at a time; each alone has no PDB, see values.yaml)
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: postgres-core
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" "postgres" "component" "postgres-core") | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      eventpulse.io/group: postgres-core
+{{- end }}
+{{- range $name, $i := $pg.instances }}
+{{- if and $i.enabled (not $i.external.enabled) }}
+---
+# {{ $name }}: one small Postgres (compose x-pg-small)
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" $name "component" "postgres") | nindent 4 }}
+spec:
+  serviceName: {{ $name }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ep-data.selector" (dict "name" $name) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ep-data.labels" (dict "root" $ "name" $name "component" "postgres") | nindent 8 }}
+        eventpulse.io/group: postgres-small
+    spec:
+      {{- include "ep-data.podPlacement" $ | nindent 6 }}
+      {{- include "ep-data.spread" (dict "root" $ "group" "postgres-small") | nindent 6 }}
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: postgres
+          image: {{ $pg.image }}
+          imagePullPolicy: {{ $.Values.global.imagePullPolicy }}
+          args:
+            - postgres
+            - -c
+            - shared_preload_libraries=pg_stat_statements
+            - -c
+            - max_connections={{ $.Values.postgres.smallSettings.maxConnections }}
+            - -c
+            - shared_buffers={{ $.Values.postgres.smallSettings.sharedBuffers }}
+            - -c
+            - log_min_duration_statement=200
+          env:
+            - { name: POSTGRES_USER, valueFrom: { secretKeyRef: { name: {{ $sec }}, key: POSTGRES_USER } } }
+            - { name: POSTGRES_PASSWORD, valueFrom: { secretKeyRef: { name: {{ $sec }}, key: POSTGRES_PASSWORD } } }
+            - { name: POSTGRES_DB, value: {{ $i.database }} }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+          ports:
+            - { name: postgres, containerPort: 5432 }
+          readinessProbe:
+            exec: { command: ["sh", "-c", "pg_isready -h 127.0.0.1 -U \"$POSTGRES_USER\" -d {{ $i.database }} -q"] }
+            periodSeconds: 3
+          resources:
+            {{- toYaml $i.resources | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql/data }
+            - { name: shm, mountPath: /dev/shm }
+        {{- if $pg.exporter.enabled }}
+        {{- include "ep-data.pgExporter" (dict "root" $ "db" $i.database) | nindent 8 }}
+        {{- end }}
+      volumes:
+        - name: shm
+          emptyDir: { medium: Memory, sizeLimit: 128Mi }
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: {{ $.Values.global.storageClass }}
+        resources:
+          requests:
+            storage: {{ $i.storage }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" $name "component" "postgres") | nindent 4 }}
+    eventpulse.io/group: postgres
+spec:
+  selector:
+    {{- include "ep-data.selector" (dict "name" $name) | nindent 4 }}
+  ports:
+    - { name: postgres, port: 5432, targetPort: postgres }
+    - { name: metrics, port: 9187, targetPort: metrics }
+{{- else if $i.external.enabled }}
+---
+{{ include "ep-data.external" (dict "root" $ "name" $name "ext" $i.external "ports" (list (dict "name" "postgres" "port" 5432))) }}
+{{- end }}
+{{- end }}
+{{- if and $.Values.monitoring.enabled $pg.exporter.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: postgres
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" "postgres") | nindent 4 }}
+    {{- with $.Values.monitoring.labels }}{{ toYaml . | nindent 4 }}{{ end }}
+spec:
+  selector:
+    matchLabels:
+      eventpulse.io/group: postgres
+  endpoints:
+    - port: metrics
+      interval: 15s
+{{- end }}

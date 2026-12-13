@@ -1,0 +1,28 @@
+# PRD section 8 experiment template (Stage 7 step 10.1): pre-filled, NOT run by this plan (status not-run). Before a
+# game day: review the targets and numbers for the environment, set status: ready, write the prediction in
+# chaos/predictions.md, then: make chaos EXP=<id> (docs/runbooks/chaos-game-day.md).
+# The step 9 negative control as an experiment; second variant: a consumer without a clean leave (SHUTDOWN_DEADLINE_MS=1 on processor).
+id: I10-no-prestop
+prd: I10
+title: Rolling restarts of ingest-api without preStop and drain
+status: not-run
+hypothesis: >
+  Without preStop and readiness handling, rolling updates produce a burst of connection errors; consumers that exit
+  without a clean leave cause rebalance storms and duplicates.
+environments: [local, cloud]
+steady_state:
+  - { name: ingest-availability, promql: 'slo:sli_error:ratio_rate5m{slo="ingest-availability"}', max: 0.001 }
+  - { name: lag-raw, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"})', max: 50000 }
+  - { name: canary-lost, promql: 'increase(ep_canary_lost_total[5m])', max: 0 }
+load: { rate: 300, duration: 10m }
+blast_radius: { namespaces: [ep-app], selector: app.kubernetes.io/name=ingest-api }
+inject:
+  - { at: 1m, action: values-override, release: ingest-api, set: { preStop.sleepSeconds: 0 }, set_string: { env.SHUTDOWN_DEADLINE_MS: "1" } }
+abort:
+  - name: ingest-errors-5pct
+    promql: '1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])) > 0.05'
+    for: 60s
+  - { name: acknowledged-loss, promql: 'increase(ep_canary_lost_total[5m]) > 0' }
+expect: { alerts: [], recover_within: 300s, audit: reconciles }
+record: [error_rate, rebalances, restarts, p99]
+notes: The override itself rolls the pods (a rolling update with the protections off). make rollout-audit ACTION=negative measures the same per request.

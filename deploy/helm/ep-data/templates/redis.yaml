@@ -1,0 +1,289 @@
+{{- $r := .Values.redis }}
+{{- $ns := .Release.Namespace }}
+{{- if and $r.main.enabled (not $r.main.external.enabled) }}
+{{- /* "ep-main": redis (initial primary) + redis-replica, announced by their Service names so Sentinel hands
+       clients in any namespace an address they can resolve (compose announces the container names). */}}
+{{- range $node := list "redis" "redis-replica" }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $node }}
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" $node "component" "redis-main") | nindent 4 }}
+spec:
+  serviceName: {{ $node }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ep-data.selector" (dict "name" $node) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ep-data.labels" (dict "root" $ "name" $node "component" "redis-main") | nindent 8 }}
+        eventpulse.io/group: redis-main
+    spec:
+      {{- include "ep-data.podPlacement" $ | nindent 6 }}
+      {{- include "ep-data.spread" (dict "root" $ "group" "redis-main") | nindent 6 }}
+      securityContext: { runAsNonRoot: true, runAsUser: 999, fsGroup: 999 }
+      containers:
+        - name: redis
+          image: {{ $r.image }}
+          imagePullPolicy: {{ $.Values.global.imagePullPolicy }}
+          args:
+            - redis-server
+            - --appendonly
+            - "no"
+            - --save
+            - ""
+            - --maxmemory
+            - {{ $r.main.maxmemory }}
+            - --maxmemory-policy
+            - noeviction
+            - --replica-announce-ip
+            - {{ $node }}.{{ $ns }}.svc
+            - --repl-diskless-sync-delay
+            - "0"
+            {{- if eq $node "redis-replica" }}
+            - --replicaof
+            - redis.{{ $ns }}.svc
+            - "6379"
+            {{- end }}
+          ports:
+            - { name: redis, containerPort: 6379 }
+          readinessProbe:
+            exec: { command: [redis-cli, ping] }
+            periodSeconds: 3
+          livenessProbe:
+            exec: { command: [redis-cli, ping] }
+            periodSeconds: 10
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          resources:
+            {{- toYaml $r.main.resources | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: /data }
+        {{- if $r.exporter.enabled }}
+        {{- include "ep-data.redisExporter" (dict "root" $ "port" 6379) | nindent 8 }}
+        {{- end }}
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $node }}
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" $node "component" "redis-main") | nindent 4 }}
+    eventpulse.io/group: redis
+spec:
+  selector:
+    {{- include "ep-data.selector" (dict "name" $node) | nindent 4 }}
+  # Sentinel must reach a node that is up but not "ready" yet (a replica during its full resync)
+  publishNotReadyAddresses: true
+  ports:
+    - { name: redis, port: 6379, targetPort: redis }
+    - { name: metrics, port: 9121, targetPort: metrics }
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: redis-sentinel
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" "redis-sentinel") | nindent 4 }}
+data:
+  # the compose template (infra/compose/redis/sentinel.conf) with the in-cluster name of the initial primary
+  sentinel.conf: |
+    port 26379
+    dir /data
+    sentinel resolve-hostnames yes
+    sentinel announce-hostnames yes
+    sentinel monitor ep-main redis.{{ $ns }}.svc 6379 {{ $r.sentinel.quorum }}
+    sentinel down-after-milliseconds ep-main {{ $r.sentinel.downAfterMs }}
+    sentinel failover-timeout ep-main {{ $r.sentinel.failoverTimeoutMs }}
+    sentinel parallel-syncs ep-main 1
+---
+# Sentinels: the config is copied to their volume on the first start only (Sentinel rewrites it: known replicas,
+# epochs, the CURRENT primary), so a restarted Sentinel keeps following a failed-over group.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis-sentinel
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" "redis-sentinel") | nindent 4 }}
+spec:
+  serviceName: redis-sentinel
+  replicas: {{ $r.sentinel.replicas }}
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      {{- include "ep-data.selector" (dict "name" "redis-sentinel") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ep-data.labels" (dict "root" $ "name" "redis-sentinel") | nindent 8 }}
+        eventpulse.io/group: redis-sentinel
+    spec:
+      {{- include "ep-data.podPlacement" $ | nindent 6 }}
+      {{- include "ep-data.spread" (dict "root" $ "group" "redis-sentinel") | nindent 6 }}
+      securityContext: { runAsNonRoot: true, runAsUser: 999, fsGroup: 999 }
+      containers:
+        - name: sentinel
+          image: {{ $r.image }}
+          imagePullPolicy: {{ $.Values.global.imagePullPolicy }}
+          command: ["sh", "-c"]
+          args:
+            - |
+              [ -f /data/sentinel.conf ] || { cp /etc/redis/sentinel.template.conf /data/sentinel.conf &&
+                echo "sentinel announce-ip $(hostname).redis-sentinel.{{ $ns }}.svc" >> /data/sentinel.conf; }
+              exec redis-server /data/sentinel.conf --sentinel
+          ports:
+            - { name: sentinel, containerPort: 26379 }
+          readinessProbe:
+            exec: { command: [redis-cli, -p, "26379", ping] }
+            periodSeconds: 3
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          resources:
+            {{- toYaml $r.sentinel.resources | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: template, mountPath: /etc/redis/sentinel.template.conf, subPath: sentinel.conf }
+      volumes:
+        - name: template
+          configMap: { name: redis-sentinel }
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: {{ $.Values.global.storageClass }}
+        resources:
+          requests:
+            storage: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-sentinel
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" "redis-sentinel") | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "ep-data.selector" (dict "name" "redis-sentinel") | nindent 4 }}
+  ports:
+    - { name: sentinel, port: 26379, targetPort: sentinel }
+{{- if $.Values.pdb.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: redis-sentinel
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" "redis-sentinel") | nindent 4 }}
+spec:
+  minAvailable: {{ $r.sentinel.quorum }}
+  selector:
+    matchLabels:
+      {{- include "ep-data.selector" (dict "name" "redis-sentinel") | nindent 6 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: redis-main
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" "redis") | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      eventpulse.io/group: redis-main
+{{- end }}
+{{- else if $r.main.external.enabled }}
+---
+{{ include "ep-data.external" (dict "root" $ "name" "redis" "ext" $r.main.external "ports" (list (dict "name" "redis" "port" 6379))) }}
+{{- end }}
+{{- /* ring nodes: one single-pod StatefulSet + Service each, named like compose (redis-rl-1, redis-cache-1, ...) */}}
+{{- range $ringName := list "limiter" "cache" }}
+{{- $ring := index $r.rings $ringName }}
+{{- range $i := until (int (add $ring.nodes $ring.spares)) }}
+{{- $node := printf "%s-%d" $ring.prefix (add1 $i) }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $node }}
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" $node "component" (printf "redis-ring-%s" $ringName)) | nindent 4 }}
+spec:
+  serviceName: {{ $node }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ep-data.selector" (dict "name" $node) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ep-data.labels" (dict "root" $ "name" $node "component" (printf "redis-ring-%s" $ringName)) | nindent 8 }}
+        eventpulse.io/group: redis-ring-{{ $ringName }}
+        eventpulse.io/ring-node: {{ if lt $i (int $ring.nodes) }}member{{ else }}spare{{ end }}
+    spec:
+      {{- include "ep-data.podPlacement" $ | nindent 6 }}
+      {{- include "ep-data.spread" (dict "root" $ "group" (printf "redis-ring-%s" $ringName)) | nindent 6 }}
+      securityContext: { runAsNonRoot: true, runAsUser: 999, fsGroup: 999 }
+      containers:
+        - name: redis
+          image: {{ $r.image }}
+          imagePullPolicy: {{ $.Values.global.imagePullPolicy }}
+          args: [redis-server, --appendonly, "no", --save, "", --maxmemory, {{ $ring.maxmemory | quote }}, --maxmemory-policy, {{ $ring.policy }}{{ if eq $ring.policy "allkeys-lru" }}, --maxmemory-samples, "10"{{ end }}]
+          ports:
+            - { name: redis, containerPort: 6379 }
+          readinessProbe:
+            exec: { command: [redis-cli, ping] }
+            periodSeconds: 3
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          resources:
+            {{- toYaml $r.rings.resources | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: /data }
+        {{- if $r.exporter.enabled }}
+        {{- include "ep-data.redisExporter" (dict "root" $ "port" 6379) | nindent 8 }}
+        {{- end }}
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $node }}
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" $node "component" (printf "redis-ring-%s" $ringName)) | nindent 4 }}
+    eventpulse.io/group: redis
+spec:
+  selector:
+    {{- include "ep-data.selector" (dict "name" $node) | nindent 4 }}
+  ports:
+    - { name: redis, port: 6379, targetPort: redis }
+    - { name: metrics, port: 9121, targetPort: metrics }
+{{- end }}
+{{- end }}
+{{- if and $.Values.monitoring.enabled $r.exporter.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: redis
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" "redis") | nindent 4 }}
+    {{- with $.Values.monitoring.labels }}{{ toYaml . | nindent 4 }}{{ end }}
+spec:
+  selector:
+    matchLabels:
+      eventpulse.io/group: redis
+  endpoints:
+    - port: metrics
+      interval: 15s
+{{- end }}

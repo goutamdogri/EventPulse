@@ -58,6 +58,38 @@ describe('engine with dedup', () => {
     expect(e.pending.list()).toEqual([]);
   });
 
+  it('a shortened horizon (Stage 7 step 6b): the index keeps 10 min; an event further behind is refused from every window, even the open 1h one, never counted twice', () => {
+    const e = new WindowEngine(0, specs, { allowedLatenessMs: L, dedup: true, dedupHorizonMs: 10 * MIN });
+    expect(e.dedup!.horizonMs).toBe(10 * MIN);
+    e.onEvent(ev('a', T + 1_000), T - MIN);
+    const wm = T + 1_000 + 10 * MIN; // the 1h window [T, T+1h) is still open, the id is forgotten
+    const r = e.onEvent(ev('a', T + 1_000), wm);
+    expect(r).toMatchObject({ duplicate: false, beyondDedupHorizon: true, assigned: 0 });
+    expect([...r.beyondWindows].sort()).toEqual(['1h', '1m', '5m_s1m']);
+    expect(cnt(e, '1h')).toBe(1); // the first copy only
+    expect(e.dedup!.size).toBe(0);
+    // inside the shortened horizon: still checked
+    e.onEvent(ev('b', wm - MIN), wm);
+    expect(e.onEvent(ev('b', wm - MIN), wm).duplicate).toBe(true);
+  });
+
+  it('a capped index (PROCESSOR_DEDUP_MAX_IDS): the oldest ids are forgotten, the floor rises; an event at or before it is refused, newer ones still checked; the floor survives a checkpoint', () => {
+    const e = new WindowEngine(0, specs, { allowedLatenessMs: L, dedup: true, dedupMaxIds: 3 });
+    for (let i = 0; i < 5; i++) e.onEvent(ev(`id${i}`, T + i * 1_000), T - MIN);
+    expect([e.dedup!.size, e.dedup!.evicted, e.dedup!.floor]).toEqual([3, 2, T + 1_000]);
+    const old = e.onEvent(ev('id1', T + 1_000), T - MIN); // forgotten: may be a copy
+    expect(old).toMatchObject({ duplicate: false, beyondDedupHorizon: true, assigned: 0 });
+    expect(e.onEvent(ev('id4', T + 4_000), T - MIN).duplicate).toBe(true); // still known
+    expect(cnt(e, '1m')).toBe(5);
+    const again = new WindowEngine(0, specs, { allowedLatenessMs: L, dedup: true, dedupMaxIds: 2 });
+    again.dedup!.load(e.dedup!.toSnapshot()); // a smaller cap after a restart trims at load
+    expect([again.dedup!.size, again.dedup!.floor]).toEqual([2, T + 2_000]);
+  });
+
+  it('a horizon longer than the Stage 4 one is capped at it (largest window + lateness)', () => {
+    expect(new WindowEngine(0, specs, { allowedLatenessMs: L, dedup: true, dedupHorizonMs: 24 * H }).dedup!.horizonMs).toBe(H + L);
+  });
+
   it('a duplicate after the horizon goes to the side output (all windows beyond) flagged beyondDedupHorizon', () => {
     const e = engine();
     e.onEvent(ev('a', T + 1_000), T - MIN);

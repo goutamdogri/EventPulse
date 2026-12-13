@@ -15,6 +15,7 @@ import { createPool } from './pool.js';
 import { ReadRouter, ReadRouterMetrics } from './router.js';
 import type { Queryable } from './router.js';
 import { pgUrlsFromEnv } from './urls.js';
+import { configError } from '@eventpulse/lifecycle';
 
 export interface ReadRoutingConfig {
   replicaUrl?: string;
@@ -28,13 +29,13 @@ function int(env: Env, k: string, def: number, min: number): number {
   const v = env[k];
   if (v === undefined || v === '') return def;
   const n = Number(v);
-  if (!Number.isInteger(n) || n < min) throw new Error(`${k} must be an integer >= ${min}`);
+  if (!Number.isInteger(n) || n < min) configError(`${k} must be an integer >= ${min}`);
   return n;
 }
 
 export function readRoutingFromEnv(env: Env = process.env, prefix = 'DATABASE_URL'): ReadRoutingConfig {
   const on = (env.READ_REPLICA ?? 'on').toLowerCase();
-  if (on !== 'on' && on !== 'off') throw new Error('READ_REPLICA must be on or off');
+  if (on !== 'on' && on !== 'off') configError('READ_REPLICA must be on or off');
   let replicaUrl: string | undefined;
   if (env[prefix] && on === 'on') {
     try {

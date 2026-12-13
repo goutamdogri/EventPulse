@@ -1,7 +1,8 @@
 // Stage 6 (step 0): which databases each migration set goes to.
 //
 //   set        directory                    migrations table          databases
-//   core       db/migrations                pgmigrations              the core database (package.json scripts, unchanged)
+//   core       db/migrations                pgmigrations              the core database: DATABASE_URL_DIRECT (Postgres, never
+//                                                                     PgBouncer); package.json scripts, or this CLI (Stage 7 jobs)
 //   shards     db/shard-migrations          shard_pgmigrations        EVERY tenant shard: s1 (= core), s2, s3, s4 (spare)
 //   directory  db/directory-migrations      directory_pgmigrations    pg-directory
 //
@@ -11,7 +12,7 @@
 // From step 5b on the shard registry lives in pg-directory; this static list stays the bootstrap for migrations (a
 // shard must be migrated before it can be registered).
 
-export type MigrationSet = 'shards' | 'directory';
+export type MigrationSet = 'core' | 'shards' | 'directory';
 export type MigrationEnv = 'dev' | 'test';
 
 export interface Target {
@@ -20,11 +21,13 @@ export interface Target {
 }
 
 export const SET_DIRS: Record<MigrationSet, string> = {
+  core: 'db/migrations',
   shards: 'db/shard-migrations',
   directory: 'db/directory-migrations',
 };
 
 export const SET_TABLES: Record<MigrationSet, string> = {
+  core: 'pgmigrations',
   shards: 'shard_pgmigrations',
   directory: 'directory_pgmigrations',
 };
@@ -58,6 +61,13 @@ function credentials(env: NodeJS.ProcessEnv): string {
 
 export function resolveTargets(set: MigrationSet, menv: MigrationEnv, env: NodeJS.ProcessEnv = process.env): Target[] {
   const suffix = menv === 'test' ? '_TEST' : '';
+  if (set === 'core') {
+    // Postgres itself (node-pg-migrate holds a session advisory lock for the whole run): never PgBouncer.
+    const url = env[`DATABASE_URL_DIRECT${suffix}`];
+    if (!url) throw new Error(`core: DATABASE_URL_DIRECT${suffix} not set (the core Postgres, not PgBouncer)`);
+    if (menv === 'test' && !databaseName(url).includes('test')) throw new Error('test target core: database name must contain "test"');
+    return [{ id: 'core', url }];
+  }
   const override = set === 'shards' ? env[`SHARD_URLS${suffix}`] : env[`DIRECTORY_URL${suffix}`];
   let targets: Target[];
   if (override) {

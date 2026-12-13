@@ -13,6 +13,12 @@
 // tell any more whether the event was counted.
 //
 // The purge runs on the watermark (deterministic: the same input gives the same decisions on every run).
+//
+// BOUNDED SIZE (Stage 7 step 6b). The horizon bounds the index by events per horizon, which grows with the rate: a
+// processor catching up a 240 000-event backlog ran out of heap (~600 B an id). `maxIds` caps it: past the cap the
+// OLDEST ids are forgotten and `floor` rises to their occurred_at. An event at or before the floor may be a copy of a
+// forgotten id, so it is treated like one past the horizon (refused, possible_duplicate): never counted twice. The
+// effective horizon shrinks under load and is the configured one otherwise. Deterministic too (input order only).
 
 /** Min-heap of (occurredAt, key): the next ids to forget. */
 class Heap {
@@ -67,10 +73,15 @@ export class DedupIndex {
   private readonly heap = new Heap();
   duplicates = 0;
   purged = 0;
+  /** ids forgotten because of maxIds (not the horizon) */
+  evicted = 0;
+  /** the newest occurred_at forgotten because of maxIds: an event at or before it can no longer be checked */
+  floor = Number.NEGATIVE_INFINITY;
 
-  /** horizonMs = largest window size + allowed lateness. */
-  constructor(readonly horizonMs: number) {
+  /** horizonMs = largest window size + allowed lateness (or shorter, PROCESSOR_DEDUP_HORIZON_MS); maxIds = the cap. */
+  constructor(readonly horizonMs: number, readonly maxIds = Number.POSITIVE_INFINITY) {
     if (!(horizonMs >= 0)) throw new Error('dedup horizon must be >= 0');
+    if (!(maxIds >= 1)) throw new Error('dedup max ids must be >= 1');
   }
 
   get size() {
@@ -79,7 +90,7 @@ export class DedupIndex {
 
   /** True when an event at t can no longer be checked: every window it could touch is evicted. */
   beyondHorizon(occurredAtMs: number, watermark: number) {
-    return occurredAtMs + this.horizonMs <= watermark;
+    return occurredAtMs + this.horizonMs <= watermark || occurredAtMs <= this.floor;
   }
 
   has(tenantId: string, eventId: string) {
@@ -93,6 +104,18 @@ export class DedupIndex {
     if (this.seen.has(k)) return;
     this.seen.set(k, occurredAtMs);
     this.heap.push([occurredAtMs, k]);
+    this.trim();
+  }
+
+  /** Over maxIds: forget the oldest, raising the floor. */
+  private trim() {
+    while (this.seen.size > this.maxIds && this.heap.size > 0) {
+      const [t, k] = this.heap.pop()!;
+      if (this.seen.delete(k)) {
+        this.evicted++;
+        if (t > this.floor) this.floor = t;
+      }
+    }
   }
 
   /** Forget every id with occurred_at + horizon <= watermark. Returns how many. */
@@ -109,11 +132,12 @@ export class DedupIndex {
   clear() {
     this.seen.clear();
     this.heap.clear();
+    this.floor = Number.NEGATIVE_INFINITY;
   }
 
   /** Checkpoint form (S4-F5): [tenant\0event_id, occurred_at] of every remembered id, plus the counters. */
   toSnapshot(): DedupSnapshot {
-    return { ids: [...this.seen], duplicates: this.duplicates, purged: this.purged };
+    return { ids: [...this.seen], duplicates: this.duplicates, purged: this.purged, ...(Number.isFinite(this.floor) ? { floor: this.floor } : {}) };
   }
 
   load(s: DedupSnapshot) {
@@ -124,6 +148,8 @@ export class DedupIndex {
     }
     this.duplicates = s.duplicates;
     this.purged = s.purged;
+    if (typeof s.floor === 'number' && s.floor > this.floor) this.floor = s.floor;
+    this.trim(); // a checkpoint written with a larger cap
   }
 }
 
@@ -131,4 +157,6 @@ export interface DedupSnapshot {
   ids: [string, number][];
   duplicates: number;
   purged: number;
+  /** step 6b: the floor of a capped index (absent: none) */
+  floor?: number;
 }

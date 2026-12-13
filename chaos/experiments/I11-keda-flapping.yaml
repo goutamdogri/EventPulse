@@ -1,0 +1,30 @@
+# PRD section 8 experiment template (Stage 7 step 10.1): pre-filled, NOT run by this plan (status not-run). Before a
+# game day: review the targets and numbers for the environment, set status: ready, write the prediction in
+# chaos/predictions.md, then: make chaos EXP=<id> (docs/runbooks/chaos-game-day.md).
+# Variants: maxReplicaCount above the partition count (the render guard refuses it: use a values file with the guard
+# acknowledged); pause-consumer then a burst; HPA on CPU for an IO-bound service.
+id: I11-keda-flapping
+prd: I11
+title: A short KEDA cooldown on the processor under a bursty load
+status: not-run
+hypothesis: >
+  Scaling consumers beyond the partition count adds nothing; short cooldowns cause flapping; each scale event triggers
+  rebalances; HPA on CPU misjudges an IO-bound service; scaling consumers up can overwhelm Postgres or ClickHouse.
+environments: [local, cloud]
+steady_state:
+  - { name: ingest-availability, promql: 'slo:sli_error:ratio_rate5m{slo="ingest-availability"}', max: 0.001 }
+  - { name: lag-raw, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"})', max: 50000 }
+  - { name: canary-lost, promql: 'increase(ep_canary_lost_total[5m])', max: 0 }
+load: { rate: 500, duration: 15m }
+blast_radius: { namespaces: [ep-app], selector: app.kubernetes.io/name=processor }
+inject:
+  - { at: 1m, action: values-override, release: processor, set: { autoscaling.keda.cooldownPeriod: 15, autoscaling.keda.pollingInterval: 5 }, duration: 12m }
+  - { at: 3m, action: pause-consumer, ns: ep-app, resource: deployment/processor, duration: 2m }
+abort:
+  - name: ingest-errors-5pct
+    promql: '1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])) > 0.05'
+    for: 60s
+  - { name: acknowledged-loss, promql: 'increase(ep_canary_lost_total[5m]) > 0' }
+expect: { alerts: [], recover_within: 600s, audit: reconciles }
+record: [replicas, lag, rebalances, p99, error_rate]
+notes: The pause (KEDA paused-replicas 0) builds a backlog; on resume the short cooldown and polling make the scaler chase it. Count scale events and rebalances.

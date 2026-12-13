@@ -1,0 +1,13 @@
+{{- range $ns := .Values.defaultDeny }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: eventpulse
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+{{- end }}

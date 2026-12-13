@@ -1,0 +1,22 @@
+{
+  "name": "@eventpulse/config-docs",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 7 step 1b (S7-F1): services/<name>/CONFIG.md generated from the variables each service's loadConfig really reads (recorded on an empty environment) and the descriptions in the config comments; --check fails on a stale file or an undocumented variable.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "generate": "node src/cli.ts",
+    "check": "node src/cli.ts --check",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@eventpulse/lifecycle": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

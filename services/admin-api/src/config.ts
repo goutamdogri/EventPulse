@@ -1,5 +1,12 @@
 // admin-api env (S3-F4). Separate service from ingest-api on purpose: the ingest hot path keeps ZERO dependency on
 // Postgres, so its failure modes stay the ones measured in Stage 2. See README.md.
+//
+// Also read (Stage 7 config docs):
+//   BODY_LIMIT                max JSON body of a write (default 16kb)
+//   DIRECTORY_CONFIG_TOPIC    config.changed topic for directory events (default CONFIG_TOPIC, then config.changed)
+//   HEARTBEAT_INTERVAL_MS     replication heartbeat row written every this many ms (S6-F2; default 1000, 0 = off)
+//   PG_POOL_MAX               Postgres pool size (default 5)
+//   PG_STATEMENT_TIMEOUT_MS   statement_timeout of the pool (default 5000, 0 = none)
 import { Global, Module } from '@nestjs/common';
 import { envBool, envInt } from '@eventpulse/kafka-config';
 import { loadFaultConfig } from '@eventpulse/fault-injector';
@@ -14,6 +21,7 @@ import type { RedisConfig } from '@eventpulse/redis';
 import type { MasterKey } from '@eventpulse/webhook-signing';
 import { loadResolver, loadSsrfPolicy } from '@eventpulse/ssrf-guard';
 import type { Resolver, SsrfPolicy } from '@eventpulse/ssrf-guard';
+import { configError } from '@eventpulse/lifecycle';
 
 export const CONFIG = Symbol('CONFIG');
 
@@ -71,7 +79,7 @@ export interface AppConfig {
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
   const adminApiKey = env.ADMIN_API_KEY ?? '';
-  if (adminApiKey.length < 16) throw new Error('ADMIN_API_KEY must be set (at least 16 characters)');
+  if (adminApiKey.length < 16) configError('ADMIN_API_KEY must be set (at least 16 characters)');
   const { url: databaseUrl } = pgUrlsFromEnv(env as NodeJS.ProcessEnv);
   return {
     port: envInt(env, 'PORT', 8020, 0),
@@ -108,9 +116,15 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   };
 }
 
+let preloaded: AppConfig | undefined;
+/** main.ts loads the config once (every error collected, exit 78: packages/lifecycle) and hands it to the module. */
+export function preloadConfig(c: AppConfig): void {
+  preloaded = c;
+}
+
 @Global()
 @Module({
-  providers: [{ provide: CONFIG, useFactory: () => loadConfig() }],
+  providers: [{ provide: CONFIG, useFactory: () => preloaded ?? loadConfig() }],
   exports: [CONFIG],
 })
 export class ConfigModule {}

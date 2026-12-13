@@ -1,0 +1,29 @@
+# PRD section 8 experiment template (Stage 7 step 10.1): pre-filled, NOT run by this plan (status not-run). Before a
+# game day: review the targets and numbers for the environment, set status: ready, write the prediction in
+# chaos/predictions.md, then: make chaos EXP=<id> (docs/runbooks/chaos-game-day.md).
+# Variants: mode crashloop | notready | slow | errors | leak (the BAD_MODE builds of step 7b).
+id: I7-deploy-bad
+prd: I7
+title: Ship a slow ingest-api build through the pipeline under load
+status: not-run
+hypothesis: >
+  A crash-looping image is stopped by readiness probes and rolling update settings; a subtle regression (slower p99,
+  wrong config, memory leak) is caught only by SLO alerts or canary analysis.
+environments: [local]
+steady_state:
+  - { name: ingest-availability, promql: 'slo:sli_error:ratio_rate5m{slo="ingest-availability"}', max: 0.001 }
+  - { name: lag-raw, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"})', max: 50000 }
+  - { name: canary-lost, promql: 'increase(ep_canary_lost_total[5m])', max: 0 }
+load: { rate: 200, duration: 15m }
+blast_radius: { namespaces: [ep-app], selector: app.kubernetes.io/name=ingest-api }
+inject:
+  - { at: 2m, action: deploy-bad, mode: slow }
+abort:
+  - name: ingest-errors-5pct
+    promql: '1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])) > 0.05'
+    for: 60s
+  - { name: acknowledged-loss, promql: 'increase(ep_canary_lost_total[5m]) > 0' }
+expect: { alerts: [], recover_within: 600s, audit: reconciles }
+slos: [ingest-availability, ingest-latency]
+record: [p99, error_rate, restarts, replicas, alerts_fired, memory]
+notes: The pipeline (deploy.sh bake) is expected to detect and roll back; record detection and rollback time from .run/chaos/<run>/deploy/deploy.json too.

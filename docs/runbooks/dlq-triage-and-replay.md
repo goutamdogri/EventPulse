@@ -166,3 +166,15 @@ header still drives the loop guard.
 | `SCHEMA_REGISTRY_URL`, `SCHEMA_SUBJECT`, `SINK_ACCEPT_JSON` | as the sink | pre-check |
 | `DLQ_REPLAY_TEXTFILE` | `infra/compose/textfile/dlq_replay.prom` | `off` = do not write |
 | `DLQ_REPLAY_OPERATOR` | `$USER` | `dlq_replays.operator` |
+
+## On Kubernetes (Stage 7)
+
+The `make` targets above talk to the compose host ports. Against the k3d cluster (or the cloud, with its context) the
+same checks are:
+
+| Compose | Kubernetes |
+| --- | --- |
+| make audit / make dlq-replay (host tools) | run them on the host against port-forwards (`kubectl --context k3d-eventpulse -n ep-data port-forward svc/pgbouncer 6432`, `svc/clickhouse 8123`); Kafka: from a broker pod, `kubectl --context k3d-eventpulse -n ep-data exec eventpulse-combined-0 -c kafka -- /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic events.dlq --from-beginning --max-messages 5` |
+| make ch-client | `kubectl --context k3d-eventpulse -n ep-data exec -it clickhouse-0 -- clickhouse-client` |
+
+Logs of any service: `kubectl --context k3d-eventpulse -n ep-app logs deploy/<service> --tail 200`, or Loki `{service="<service>"}` in Grafana.

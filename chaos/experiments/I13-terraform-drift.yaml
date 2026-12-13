@@ -1,0 +1,24 @@
+# PRD section 8 experiment template (Stage 7 step 10.1): pre-filled, NOT run by this plan (status not-run). Before a
+# game day: review the targets and numbers for the environment, set status: ready, write the prediction in
+# chaos/predictions.md, then: make chaos EXP=<id> (docs/runbooks/chaos-game-day.md).
+# Second variant: terraform-interrupt (an apply -replace killed midway: lock and partial state). A forgotten destroy
+# is the budget alarm's job (make cloud-up HOURS=1, step 8b).
+id: I13-terraform-drift
+prd: I13
+title: A hand-made change to a cloud-test instance
+status: not-run
+hypothesis: >
+  Manual changes cause drift that Terraform reverts or breaks on; an interrupted apply leaves partial state; a forgotten
+  destroy leaks cost.
+environments: [cloud]
+steady_state:
+  - { name: ingest-availability, promql: 'slo:sli_error:ratio_rate5m{slo="ingest-availability"}', max: 0.001 }
+load: null
+duration: 10m
+blast_radius: { namespaces: [], cluster_wide: true }  # AWS, not Kubernetes
+inject:
+  - { at: 1m, action: terraform-drift, env: cloud-test, region: eu-central-1 }
+abort: []
+expect: { alerts: [], recover_within: 600s, audit: none }
+slos: []
+notes: During the run, make cloud-plan ENV=cloud-test must show the tag drift; record the plan output with chaos note. Set the region to the environment's.

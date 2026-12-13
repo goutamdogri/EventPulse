@@ -65,3 +65,16 @@ make agg-compare-all TENANT=acme FROM=2026-11-28T10:00 TO=2026-11-28T11:00 ARGS=
 ```
 
 `ep_ch_sink_agg_rows_by_kind_total{kind="final"}` rose by about the number of windows in the range. Plain row counts of `agg_*` rose too (versions not merged yet). **Correct reads always use `FINAL` or `argMax`**, so that growth is never visible in a number.
+
+## On Kubernetes (Stage 7)
+
+The `make` targets above talk to the compose host ports. Against the k3d cluster (or the cloud, with its context) the
+same checks are:
+
+| Compose | Kubernetes |
+| --- | --- |
+| make up / make down (the processor) | `kubectl --context k3d-eventpulse -n ep-app scale deploy/processor --replicas=0` (stop), `--replicas=1` (start) |
+| make proc-stats | `kubectl --context k3d-eventpulse -n ep-app port-forward deploy/processor 8040` then `curl localhost:8040/debug/stats` |
+| make agg-compare / processor-backfill (host tools) | run them on the host against port-forwards: `kubectl --context k3d-eventpulse -n ep-data port-forward svc/clickhouse 8123` and `svc/pgbouncer 6432` |
+
+Logs of any service: `kubectl --context k3d-eventpulse -n ep-app logs deploy/<service> --tail 200`, or Loki `{service="<service>"}` in Grafana.

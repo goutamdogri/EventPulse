@@ -1,0 +1,29 @@
+{
+  "name": "@eventpulse/metrics",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 7 (S7-F8): the standard metrics every service exposes the same way: ep_build_info, HTTP RED by route template (http_server_*), Kafka consumer and producer metrics (ep_consumer_*, ep_producer_*), and the per-tenant label switch.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@opentelemetry/api": "1.9.1",
+    "@prometheus-io/client": "^0.16.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

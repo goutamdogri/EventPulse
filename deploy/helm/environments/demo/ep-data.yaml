@@ -1,0 +1,18 @@
+# demo: always on, so as small as the pipeline allows (still 3 brokers: RF 3 / min ISR 2 is the design)
+global:
+  nodeSelector: { eventpulse.io/capacity: on-demand }
+kafka:
+  heap: 256m
+  storage: { size: 5Gi }
+  resources:
+    requests: { cpu: 100m, memory: 448Mi }
+    limits: { memory: 640Mi }
+postgres:
+  core:
+    replica: false
+  instances:
+    pg-shard-4: { enabled: false }
+pgbouncer:
+  replicas: 1
+  # no replica in demo: the <db>_ro entries read from the primary
+  coreReplica: postgres

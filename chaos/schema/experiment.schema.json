@@ -1,0 +1,122 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://eventpulse.local/chaos/experiment.schema.json",
+  "title": "EventPulse chaos experiment (Stage 7 step 10)",
+  "description": "One experiment: a falsifiable hypothesis, the steady state it starts from, the load, the faults and when they are injected, the conditions that stop it early, and what is expected. Injector parameters are checked by each injector (chaos validate).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "title", "status", "hypothesis", "steady_state", "blast_radius", "inject", "abort", "expect"],
+  "definitions": {
+    "duration": { "type": "string", "pattern": "^[0-9]+(ms|s|m|h)$" },
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "promql"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+        "promql": { "type": "string", "minLength": 1 },
+        "max": { "type": "number" },
+        "min": { "type": "number" },
+        "missing": { "enum": ["ok", "fail"], "description": "an empty result: ok (default: nothing measured yet, e.g. no traffic) or fail" }
+      },
+      "anyOf": [{ "required": ["max"] }, { "required": ["min"] }]
+    }
+  },
+  "properties": {
+    "id": { "type": "string", "pattern": "^(I([1-9]|1[0-4])|self-test)(-[a-z0-9]+)*$" },
+    "title": { "type": "string", "minLength": 1 },
+    "status": { "enum": ["not-run", "ready", "run"], "description": "not-run: a template (the PRD's experiment, pre-filled); ready: reviewed for this environment; run: has recorded results" },
+    "prd": { "type": "string", "pattern": "^I([1-9]|1[0-4])$" },
+    "hypothesis": { "type": "string", "minLength": 20 },
+    "environments": { "type": "array", "items": { "enum": ["local", "cloud"] }, "minItems": 1, "uniqueItems": true },
+    "steady_state": { "type": "array", "items": { "$ref": "#/definitions/check" }, "minItems": 1 },
+    "load": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["rate", "duration"],
+          "properties": {
+            "k6": { "type": "string" },
+            "rate": { "type": "integer", "minimum": 1 },
+            "duration": { "$ref": "#/definitions/duration" }
+          }
+        }
+      ]
+    },
+    "duration": { "$ref": "#/definitions/duration", "description": "the experiment's length when there is no load (default: the load's duration)" },
+    "blast_radius": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["namespaces"],
+      "properties": {
+        "namespaces": { "type": "array", "items": { "type": "string" }, "description": "empty only for a cluster-wide fault outside Kubernetes (Terraform)" },
+        "selector": { "type": "string" },
+        "max_pods": { "type": "integer", "minimum": 0 },
+        "max_nodes": { "type": "integer", "minimum": 0 },
+        "cluster_wide": { "type": "boolean", "description": "the fault is not scoped to a namespace (a node, Prometheus, Terraform): must be stated" }
+      }
+    },
+    "inject": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["at", "action"],
+        "properties": {
+          "at": { "$ref": "#/definitions/duration" },
+          "action": {
+            "enum": [
+              "pod-kill", "node-drain", "node-stop", "net-delay", "net-loss", "net-partition", "disk-fill", "cpu-stress",
+              "io-throttle", "deploy-bad", "values-override", "scale", "pause-consumer", "metric-label", "stop-component",
+              "alert-misroute", "terraform-drift", "terraform-interrupt", "alert-style"
+            ]
+          },
+          "duration": { "$ref": "#/definitions/duration", "description": "revert after this long (default: at the end of the experiment)" }
+        }
+      }
+    },
+    "abort": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["promql"],
+        "properties": {
+          "name": { "type": "string" },
+          "promql": { "type": "string", "minLength": 1, "description": "a filtering expression: any series in the result = the condition is true" },
+          "for": { "$ref": "#/definitions/duration" }
+        }
+      }
+    },
+    "expect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["alerts", "recover_within", "audit"],
+      "properties": {
+        "alerts": { "type": "array", "items": { "type": "string" }, "description": "alert names expected to fire (detection); [] = none expected, and any page is a refutation" },
+        "no_alerts": { "type": "array", "items": { "type": "string" }, "description": "alerts that must NOT fire" },
+        "recover_within": { "$ref": "#/definitions/duration" },
+        "recover_window": { "$ref": "#/definitions/duration", "description": "steady state must hold this long to count as recovered (default 60s)" },
+        "audit": { "enum": ["reconciles", "loss-expected", "none"] },
+        "aborts": { "type": "boolean", "description": "the experiment is expected to trip an abort condition (the runner self-test)" }
+      }
+    },
+    "slos": { "type": "array", "items": { "type": "string" }, "description": "SLOs (deploy/observability/slo.yaml) whose error budget consumption is recorded (default ingest-availability)" },
+    "record": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          { "enum": ["error_rate", "p99", "lag", "restarts", "alerts_fired", "throttling", "oom_kills", "replicas", "rebalances", "prom_series", "memory", "in_flight", "disk_free"] },
+          { "type": "object", "additionalProperties": false, "required": ["name", "promql"], "properties": { "name": { "type": "string" }, "promql": { "type": "string" } } }
+        ]
+      }
+    },
+    "notes": { "type": "string" },
+    "fixes": {
+      "type": "array",
+      "items": { "type": "object", "additionalProperties": false, "required": ["what"], "properties": { "what": { "type": "string" }, "commit": { "type": "string" } } }
+    }
+  }
+}

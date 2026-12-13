@@ -1,0 +1,150 @@
+# kube-prometheus-stack 93.6.1 (Prometheus Operator, Prometheus, Alertmanager, Grafana, kube-state-metrics,
+# node-exporter): local sizing. Overrides: deploy/helm/environments/<env>/kube-prometheus-stack.yaml.
+fullnameOverride: kps
+crds:
+  enabled: true
+
+# k3s runs the scheduler, controller manager and etcd inside the k3s server process, with no metrics endpoint the
+# stack can reach; scraping them would only raise "target down" alerts.
+kubeScheduler: { enabled: false }
+kubeControllerManager: { enabled: false }
+kubeEtcd: { enabled: false }
+kubeProxy: { enabled: false }
+defaultRules:
+  create: true
+  rules:
+    etcd: false
+    kubeSchedulerAlerting: false
+    kubeSchedulerRecording: false
+    kubeControllerManager: false
+    kubeProxy: false
+
+prometheus:
+  service:
+    type: NodePort
+    nodePort: 30909
+  prometheusSpec:
+    retention: 2d
+    retentionSize: 4GB
+    scrapeInterval: 15s
+    evaluationInterval: 15s
+    # exemplars (trace_id on the services' latency histograms, step 2b)
+    enableFeatures: [exemplar-storage]
+    # every ServiceMonitor / PodMonitor / PrometheusRule in the cluster, not only the chart's own
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    probeSelectorNilUsesHelmValues: false
+    resources:
+      requests: { cpu: 100m, memory: 384Mi }
+      limits: { memory: 1Gi }
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: local-path
+          accessModes: [ReadWriteOnce]
+          resources:
+            requests: { storage: 5Gi }
+
+alertmanager:
+  service:
+    type: NodePort
+    nodePort: 30903
+  alertmanagerSpec:
+    retention: 48h
+    resources:
+      requests: { cpu: 10m, memory: 32Mi }
+      limits: { memory: 96Mi }
+
+grafana:
+  service:
+    type: NodePort
+    nodePort: 30300
+  # the admin password comes from a Secret made by scripts/k8s/secrets.sh (never from values)
+  admin:
+    existingSecret: ep-grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
+  resources:
+    requests: { cpu: 25m, memory: 128Mi }
+    limits: { memory: 320Mi }
+  persistence:
+    enabled: false
+  sidecar:
+    resources:
+      requests: { cpu: 5m, memory: 48Mi }
+      limits: { memory: 128Mi }
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      searchNamespace: ALL
+      folderAnnotation: grafana_folder
+      provider:
+        foldersFromFilesStructure: true
+    datasources:
+      enabled: true
+      # the chart's Prometheus datasource gets uid "prometheus": the dashboards reference that uid (generate.py)
+      defaultDatasourceEnabled: true
+      uid: prometheus
+      exemplarTraceIdDestinations:
+        datasourceUid: tempo
+        traceIdLabelName: trace_id
+  # the same links as compose (infra/compose/grafana/provisioning/datasources/prometheus.yml)
+  additionalDataSources:
+    - name: tempo
+      uid: tempo
+      type: tempo
+      access: proxy
+      url: http://tempo.ep-observability.svc:3200
+      editable: false
+      jsonData:
+        tracesToLogsV2:
+          datasourceUid: loki
+          filterByTraceID: true
+          spanStartTimeShift: '-5m'
+          spanEndTimeShift: '5m'
+          customQuery: true
+          query: '{service="$${__span.tags["service.name"]}"} | json | trace_id = "$${__trace.traceId}"'
+        tracesToMetrics:
+          datasourceUid: prometheus
+          tags:
+            - key: service.name
+              value: service
+          queries:
+            - name: Request rate
+              query: 'sum by (route, code) (rate(http_server_requests_total{$$__tags}[1m]))'
+            - name: p99 latency
+              query: 'histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{$$__tags}[1m])))'
+        nodeGraph:
+          enabled: true
+    - name: loki
+      uid: loki
+      type: loki
+      access: proxy
+      url: http://loki.ep-observability.svc:3100
+      editable: false
+      jsonData:
+        maxLines: 1000
+        derivedFields:
+          - name: trace_id
+            matcherType: regex
+            matcherRegex: '"trace_id":"([0-9a-f]{32})"'
+            url: '$${__value.raw}'
+            datasourceUid: tempo
+            urlDisplayLabel: Trace
+
+prometheusOperator:
+  resources:
+    requests: { cpu: 20m, memory: 48Mi }
+    limits: { memory: 160Mi }
+
+kube-state-metrics:
+  resources:
+    requests: { cpu: 10m, memory: 32Mi }
+    limits: { memory: 128Mi }
+
+prometheus-node-exporter:
+  resources:
+    requests: { cpu: 10m, memory: 16Mi }
+    limits: { memory: 64Mi }

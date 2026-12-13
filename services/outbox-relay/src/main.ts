@@ -1,18 +1,21 @@
 // services/outbox-relay (S3-F4): a small process around packages/outbox PollingRelay. Plain node:http (no Nest):
 // four read-only endpoints and one debug one do not need a framework.
 //
-//   GET  /healthz        process alive
-//   GET  /readyz         Postgres answers and the producer is connected (a standby is ready too: it can take over)
+//   GET  /healthz        process alive (packages/lifecycle: no check, no I/O)
+//   GET  /readyz         Postgres answers (background SELECT 1 every 2 s) and the producer is connected (a standby is
+//                        ready too: it can take over); 503 as soon as shutdown begins
 //   GET  /metrics        ep_outbox_* + process metrics
 //   GET  /debug/stats    relay counters, leader, backlog, config, faults
 //   GET|POST|DELETE /debug/faults   fault injector (only with DEBUG_FAULTS=true)
 //
-// Shutdown (SIGTERM/SIGINT): stop polling, finish the in-flight batch, release the advisory lock (a standby takes
-// over at once), disconnect.
+// Shutdown (SIGTERM/SIGINT, packages/lifecycle): readiness false, then stop_relays (stop polling, finish the in-flight
+// batch, release the advisory lock: a standby takes over at once) -> close_clients -> drain_http, time-boxed.
 //
 // S6-F5 (step 5c): one PollingRelay per database (sources.ts): the directory and every shard of the map, each with its
 // own leader lock on that database; RELAY_SOURCES=single relays DATABASE_URL only.
+import { debugLog, logger, pinoLogger } from './log.js';
 import { createServer } from 'node:http';
+import { Lifecycle, drainHttpServer, hardenHttpServer, loadConfigOrExit, logHeap } from '@eventpulse/lifecycle';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { PgPoolMetrics, createPool } from '@eventpulse/pg';
 import { openDirectory } from '@eventpulse/shard-router';
@@ -23,13 +26,21 @@ import { backoffMs } from '@eventpulse/retry';
 import { loadConfig } from './config.js';
 import { RelayMetrics } from './metrics.js';
 import { RelaySources, specsFromMap } from './sources.js';
+import { routeMatcher, standardMetrics } from '@eventpulse/metrics';
+import { instrumentKafkaClients } from '@eventpulse/kafka-config';
+import { slowRequests } from '@eventpulse/logger';
 
-const cfg = loadConfig();
-const log = (s: string) => {
-  if (cfg.logEnabled) console.log(s);
-};
+const cfg = loadConfigOrExit('outbox-relay', loadConfig);
+logHeap('outbox-relay');
+const log = debugLog;
 const faults = new FaultInjector(cfg.faults);
 const metrics = new RelayMetrics();
+const life = new Lifecycle({ service: 'outbox-relay', registry: metrics.registry });
+// Stage 7 step 2a: ep_build_info, HTTP RED by route template, and (every Kafka client created from here on) the
+// standard consumer / producer metrics (packages/metrics, packages/kafka-config instrumentKafkaClients)
+const std = standardMetrics(metrics.registry, 'outbox-relay');
+instrumentKafkaClients(metrics.registry, std.identity.service);
+const routeOf = routeMatcher(["/debug/stats", "/debug/faults"]);
 // S6-F3: request traffic through PgBouncer (transaction pool); the leader lock and LISTEN need a session.
 const pgMetrics = new PgPoolMetrics(metrics.registry);
 // readiness: the process's own database answers (the core one, or the directory in directory mode)
@@ -47,7 +58,7 @@ const producer: RelayProducer = {
   },
 };
 
-const sources = new RelaySources({ producer, options: cfg.relay, faults, metrics, pgMetrics, log: (l) => console.error(l) });
+const sources = new RelaySources({ producer, options: cfg.relay, faults, metrics, pgMetrics, log: (l) => logger.error(l) });
 const directory = cfg.directoryUrl ? openDirectory({ url: cfg.directoryUrl, name: 'outbox-relay', max: 1 }) : null;
 let mapEpoch = -1;
 let mapError: string | null = null;
@@ -67,13 +78,17 @@ async function followMap(): Promise<void> {
     mapError = null;
   } catch (e) {
     const msg = (e as Error).message;
-    if (msg !== mapError) console.error(`[relay] shard map not read (${msg}); relaying ${[...sources.sources.keys()].join(', ') || 'nothing yet'}`);
+    if (msg !== mapError) logger.error(`[relay] shard map not read (${msg}); relaying ${[...sources.sources.keys()].join(', ') || 'nothing yet'}`);
     mapError = msg;
   }
 }
 const mapTimer = setInterval(() => void followMap(), cfg.shardMapPollMs);
 const pollBacklog = () => sources.pollBacklogs();
 const gaugeTimer = setInterval(() => void pollBacklog(), cfg.gaugePollMs);
+
+life
+  .check('postgres', () => pool.query('SELECT 1').then(() => true), { refreshMs: 2_000, timeoutMs: 1_500 })
+  .check('kafka_producer', () => producerConnected || !cfg.enabled);
 
 function json(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'content-type': 'application/json' });
@@ -91,20 +106,9 @@ async function readBody(req: IncomingMessage): Promise<any> {
 
 async function handle(req: IncomingMessage, res: ServerResponse) {
   const path = (req.url ?? '/').split('?')[0];
-  if (req.method === 'GET' && path === '/healthz') return json(res, 200, { status: 'ok' });
-  if (req.method === 'GET' && path === '/readyz') {
-    let postgres = false;
-    try {
-      await pool.query('SELECT 1');
-      postgres = true;
-    } catch {
-      /* not ready */
-    }
-    const checks = { postgres, kafka_producer: producerConnected || !cfg.enabled };
-    return json(res, postgres && checks.kafka_producer ? 200 : 503, { status: postgres && checks.kafka_producer ? 'ready' : 'not_ready', checks });
-  }
+  if (life.handle(req, res)) return;
   if (req.method === 'GET' && path === '/metrics') {
-    res.writeHead(200, { 'content-type': 'text/plain; version=0.0.4' });
+    res.writeHead(200, { 'content-type': metrics.registry.contentType });
     return res.end(await metrics.registry.metrics());
   }
   if (req.method === 'GET' && path === '/debug/stats') {
@@ -140,47 +144,48 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   json(res, 404, { message: 'not found' });
 }
 
-const server = createServer((req, res) => {
-  handle(req, res).catch((e) => json(res, 500, { message: (e as Error).message }));
-});
+const server = hardenHttpServer(
+  createServer((req, res) => {
+    handle(req, res).catch((e) => json(res, 500, { message: (e as Error).message }));
+  }),
+);
+std.http.instrument(server, (req) => routeOf((req.url ?? '/').split('?')[0]), { onFinish: slowRequests(pinoLogger) });
 
 async function connectProducer() {
-  for (let attempt = 1; !stopping; attempt++) {
+  for (let attempt = 1; !life.draining; attempt++) {
     try {
       await kafkaProducer.connect();
       producerConnected = true;
       return;
     } catch (e) {
-      console.error(`[relay] Kafka producer connect failed (attempt ${attempt}): ${(e as Error).message}`);
+      logger.error(`[relay] Kafka producer connect failed (attempt ${attempt}): ${(e as Error).message}`);
       await new Promise((r) => setTimeout(r, backoffMs(attempt, 500, 10_000)));
     }
   }
 }
 
-let stopping = false;
-async function shutdown(signal: string) {
-  if (stopping) return;
-  stopping = true;
-  console.log(`[relay] ${signal}: finishing the in-flight batch`);
-  clearInterval(gaugeTimer);
-  clearInterval(mapTimer);
-  server.close();
-  await sources.stop();
-  if (producerConnected) await kafkaProducer.disconnect().catch(() => undefined);
-  await pool.end().catch(() => undefined);
-  await directory?.o.pool.end().catch(() => undefined);
-  process.exit(0);
-}
-process.on('SIGTERM', () => void shutdown('SIGTERM'));
-process.on('SIGINT', () => void shutdown('SIGINT'));
+life
+  .onShutdown('stop_relays', async () => {
+    clearInterval(gaugeTimer);
+    clearInterval(mapTimer);
+    await sources.stop(); // the in-flight batch, then every leader lock released
+  }, { timeoutMs: 15_000 })
+  .onShutdown('close_clients', async () => {
+    if (producerConnected) await kafkaProducer.disconnect().catch(() => undefined);
+    await pool.end().catch(() => undefined);
+    await directory?.o.pool.end().catch(() => undefined);
+  }, { timeoutMs: 5_000 })
+  .onShutdown('drain_http', () => drainHttpServer(server, 2_000), { timeoutMs: 3_000 })
+  .installSignalHandlers();
 
 server.listen(cfg.port, '0.0.0.0', () => {
-  console.log(`outbox-relay listening on :${cfg.port} pid=${process.pid} mode=${cfg.relay.mode} enabled=${cfg.enabled} topics=${cfg.relay.topics.join(',') || '(all)'} sources=${directory ? 'directory + every shard' : 'DATABASE_URL'}`);
+  life.started(); // leader or standby: both ready (the checks decide)
+  logger.info(`outbox-relay listening on :${cfg.port} pid=${process.pid} mode=${cfg.relay.mode} enabled=${cfg.enabled} topics=${cfg.relay.topics.join(',') || '(all)'} sources=${directory ? 'directory + every shard' : 'DATABASE_URL'}`);
 });
 void followMap().then(() => pollBacklog());
 if (cfg.enabled) {
   void connectProducer().then(async () => {
-    if (stopping) return;
+    if (life.draining) return;
     await followMap();
     sources.start();
     log(`[relay] started: ${[...sources.sources.keys()].join(', ')}`);

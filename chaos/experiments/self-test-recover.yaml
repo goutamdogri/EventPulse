@@ -1,0 +1,22 @@
+# Runner self-test (step 10.5): a fault that recovers. One replica of chaos-target for 60 s: the steady state breaks,
+# ChaosTargetDegraded fires (MTTD), the fault is reverted at the end of its duration and the steady state holds again
+# (MTTR). The abort condition (no replica at all) must NOT trip.
+id: self-test-recover
+title: Runner self-test - a fault that recovers, with MTTD and MTTR recorded
+status: ready
+hypothesis: >
+  Running chaos-target on one replica for 60 s is detected by ChaosTargetDegraded within a minute and the target is
+  back at two available replicas within four minutes of the injection, without tripping the abort condition.
+environments: [local, cloud]
+steady_state:
+  - { name: target-available, promql: 'sum(kube_deployment_status_replicas_available{namespace="ep-chaos-test",deployment="chaos-target"})', min: 2, missing: fail }
+load: null
+duration: 2m
+blast_radius: { namespaces: [ep-chaos-test], max_pods: 2 }
+inject:
+  - { at: 20s, action: scale, ns: ep-chaos-test, resource: deployment/chaos-target, replicas: 1, duration: 60s }
+abort:
+  - { name: target-down, promql: 'sum(kube_deployment_status_replicas_available{namespace="ep-chaos-test",deployment="chaos-target"}) < 1', for: 30s }
+expect: { alerts: [ChaosTargetDegraded], recover_within: 240s, recover_window: 30s, audit: none }
+slos: []
+record: [replicas, alerts_fired]

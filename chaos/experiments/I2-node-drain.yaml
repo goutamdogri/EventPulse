@@ -1,0 +1,29 @@
+# PRD section 8 experiment template (Stage 7 step 10.1): pre-filled, NOT run by this plan (status not-run). Before a
+# game day: review the targets and numbers for the environment, set status: ready, write the prediction in
+# chaos/predictions.md, then: make chaos EXP=<id> (docs/runbooks/chaos-game-day.md).
+# Second variant: action node-stop (k3d: docker stop of the agent; cloud: EC2 stop, or mode: terminate for a spot
+# interruption). Drain first, then the hard stop, on separate runs.
+id: I2-node-drain
+prd: I2
+title: Drain the node that runs a Kafka broker, under load
+status: not-run
+hypothesis: >
+  PodDisruptionBudgets and anti-affinity keep the service available during a drain; a hard node loss (including a spot
+  interruption simulation) causes a longer recovery.
+environments: [local, cloud]
+steady_state:
+  - { name: ingest-availability, promql: 'slo:sli_error:ratio_rate5m{slo="ingest-availability"}', max: 0.001 }
+  - { name: lag-raw, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"})', max: 50000 }
+  - { name: canary-lost, promql: 'increase(ep_canary_lost_total[5m])', max: 0 }
+load: { rate: 300, duration: 15m }
+blast_radius: { namespaces: [ep-app, ep-data], max_nodes: 1, cluster_wide: true }
+inject:
+  - { at: 2m, action: node-drain, of: { ns: ep-data, selector: strimzi.io/pool-name=combined }, timeout_s: 600, duration: 8m }
+abort:
+  - name: ingest-errors-5pct
+    promql: '1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])) > 0.05'
+    for: 60s
+  - { name: acknowledged-loss, promql: 'increase(ep_canary_lost_total[5m]) > 0' }
+expect: { alerts: [], recover_within: 300s, audit: reconciles }
+record: [error_rate, p99, lag, restarts, alerts_fired, replicas, rebalances]
+notes: Observe rescheduling time, partition leadership changes (kafka_controller metrics, kafka-exporter), stateful pod recovery and SLO impact.

@@ -10,8 +10,11 @@ aggregates.out ──► assemble windows ──► evaluate when closed ──�
 config.changed ──► reload a rule                                    └──► actions.pending (relay) ──► notifier
 ```
 
-- **One active engine:** a Postgres advisory lock (`RULE_LOCK_NAME`); a standby polls for it. The leader holds every
-  partition of `aggregates.out`, and its offsets are stored with its writes (`rule_engine_offsets`).
+- **Partition-parallel (Stage 7 step 6c, ADR 0032):** every instance is a member of the `rule-engine` group and owns
+  the `aggregates.out` partitions assigned to it (the processor puts a tenant's records on `murmur2(tenant) mod P`).
+  It evaluates the rules of those tenants; its writes are fenced by its partition claims (`rule_engine_owners`), and
+  its offsets (with the evaluation watermark) are stored with its writes (`rule_engine_offsets`). KEDA scales it on
+  lag. (Before 6c: one leader on a Postgres advisory lock.)
 - **Event time:** a window is evaluated when the evaluation watermark passes `window_end + RULE_EVAL_GRACE_MS`. A
   later update to an evaluated window is counted, not evaluated again.
 - **Idempotent:** a transition, its action and its outbox row are written in one transaction, keyed by
@@ -37,3 +40,23 @@ rules, offsets), `/debug/faults` (with `DEBUG_FAULTS=true`; crash points `rule-e
 - `make rules-e2e` (`tests/rules`): golden transitions, replay, restart at every crash point, reload, alert storm,
   then the notifier and webhook security suites; writes the `rules-e2e` report.
 - The crash matrix (`make correctness`) has a row per `rule-engine:*` point.
+
+## Health, shutdown and configuration (Stage 7, S7-F1)
+
+- `GET /healthz`: 200 while the process runs. No dependency is checked, so a database or broker outage never makes
+  an orchestrator restart a process that would recover by itself (notebook/ops-notes.md).
+- `GET /readyz`: 200 only when every critical check passes; the body lists each check with its detail. Checks: postgres (background SELECT 1 every 2 s), engine (a standby is ready; the leader once its rules and config are loaded and its consumer runs).
+  503 from the first moment of a shutdown.
+- Shutdown (SIGTERM / SIGINT, packages/lifecycle): readiness false, then stop_engine -> close_clients -> drain_http; each phase time-boxed, the whole
+  within `SHUTDOWN_DEADLINE_MS` (default 25000, exit 1 past it); exit 0. A second signal exits at once. Phase
+  durations: `ep_shutdown_phase_seconds{phase}` and one log line each.
+- Kafka consumer: group rule-engine (leader only, today's single-leader model: step 6c changes it); round-robin (eager) assignment; session timeout: the library default (not set); on shutdown the in-flight evaluation finishes, offsets are committed, `consumer.disconnect()`, then the advisory lock is released. Cooperative-sticky assignment is not used: the revoke handlers flush,
+  commit and checkpoint assuming a full (eager) revocation.
+- Configuration: environment only (`--env-file-if-exists=.env` on a laptop). Every variable this service reads:
+  [CONFIG.md](CONFIG.md) (generated: `make config-docs`). Any variable can come from a file (`X_FILE`, for
+  Kubernetes Secrets). A bad or missing value exits 78 with the full list of problems.
+- Heap: the startup log prints the V8 heap limit against the container memory limit (warning above 85%); the chart
+  sets `NODE_OPTIONS=--max-old-space-size` to 75% of the limit.
+- Logs and metrics (Stage 7, S7-F8): JSON lines through packages/logger (`LOG_LEVEL`; `src/log.ts`), the standard metrics
+  `ep_build_info`, `http_server_*` by route template and, for Kafka clients, `ep_consumer_*` / `ep_producer_*`
+  ([docs/design/observability.md](../../docs/design/observability.md)).

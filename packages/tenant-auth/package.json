@@ -14,11 +14,12 @@
     }
   },
   "scripts": {
-    "build": "pnpm --filter @eventpulse/pg --filter @eventpulse/cache build && tsc -p tsconfig.json",
+    "build": "pnpm --filter @eventpulse/lifecycle --filter @eventpulse/pg --filter @eventpulse/cache build && tsc -p tsconfig.json",
     "test": "vitest run"
   },
   "dependencies": {
     "@eventpulse/cache": "workspace:*",
+    "@eventpulse/lifecycle": "workspace:*",
     "@eventpulse/pg": "workspace:*",
     "pg": "^8.23.1"
   },

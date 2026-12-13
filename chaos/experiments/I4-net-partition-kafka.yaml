@@ -1,0 +1,26 @@
+# PRD section 8 experiment template (Stage 7 step 10.1): pre-filled, NOT run by this plan (status not-run). Before a
+# game day: review the targets and numbers for the environment, set status: ready, write the prediction in
+# chaos/predictions.md, then: make chaos EXP=<id> (docs/runbooks/chaos-game-day.md).
+# Second variant: consumers (processor) cut off from Postgres (pgbouncer): lag grows, nothing is lost.
+id: I4-net-partition-kafka
+prd: I4
+title: Partition ingest-api from Kafka
+status: not-run
+hypothesis: >
+  Partitioning API from Kafka yields fast 503s with bounded memory; partitioning consumers from Postgres grows lag but
+  loses nothing.
+environments: [local, cloud]
+steady_state:
+  - { name: ingest-availability, promql: 'slo:sli_error:ratio_rate5m{slo="ingest-availability"}', max: 0.001 }
+  - { name: lag-raw, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"})', max: 50000 }
+  - { name: canary-lost, promql: 'increase(ep_canary_lost_total[5m])', max: 0 }
+load: { rate: 200, duration: 10m }
+blast_radius: { namespaces: [ep-app], selector: app.kubernetes.io/name=ingest-api, max_pods: 4 }
+inject:
+  - { at: 2m, action: net-partition, target: { ns: ep-app, selector: app.kubernetes.io/name=ingest-api }, count: 4, to: { ns: ep-data, selector: strimzi.io/pool-name=combined }, mode: drop, duration: 3m }
+abort:
+  - { name: acknowledged-loss, promql: 'increase(ep_canary_lost_total[5m]) > 0' }
+  - { name: ingest-memory, promql: 'max(container_memory_working_set_bytes{namespace="ep-app",container="ingest-api"} / container_spec_memory_limit_bytes{namespace="ep-app",container="ingest-api"}) > 0.9', for: 30s }
+expect: { alerts: [ErrorBudgetFastBurn], recover_within: 180s, audit: reconciles }
+record: [error_rate, p99, memory, in_flight, lag, alerts_fired, restarts]
+notes: 503s are expected during the partition (fast, bounded); the abort is on loss and memory, not on errors.

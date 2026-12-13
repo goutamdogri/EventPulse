@@ -1,4 +1,4 @@
-import { Controller, Get, Header, HttpException, Inject } from '@nestjs/common';
+import { Controller, Get, Header, Inject } from '@nestjs/common';
 import type { Pool } from 'pg';
 import { FaultInjector } from '@eventpulse/fault-injector';
 import { CONFIG } from '../config.js';
@@ -8,6 +8,7 @@ import { ConfigSerdeService } from '../tenant-config/config-serde.service.js';
 import { FAULT_INJECTOR } from '../common/tenant-write.service.js';
 import { AdminMetrics } from './metrics.js';
 import { ReplicationService } from '../replication.service.js';
+import { openMetricsContentType } from '@prometheus-io/client';
 
 @Controller()
 export class ObservabilityController {
@@ -21,29 +22,12 @@ export class ObservabilityController {
   ) {}
 
   @Get('metrics')
-  @Header('Content-Type', 'text/plain; version=0.0.4')
+  @Header('Content-Type', openMetricsContentType) // OpenMetrics registry: exemplars (Stage 7 step 2b)
   metrics_() {
     return this.metrics.registry.metrics();
   }
 
-  @Get('healthz')
-  healthz() {
-    return { status: 'ok' };
-  }
-
-  /** Ready = Postgres answers and the config.changed schema id is known (a PUT can succeed). */
-  @Get('readyz')
-  async readyz() {
-    const checks = { postgres: false, schema: this.serde.serde.ready };
-    try {
-      await this.pool.query('SELECT 1');
-      checks.postgres = true;
-    } catch {
-      /* not ready */
-    }
-    if (!checks.postgres || !checks.schema) throw new HttpException({ status: 'not_ready', checks, schema_error: this.serde.lastError }, 503);
-    return { status: 'ready', checks };
-  }
+  // /healthz and /readyz: packages/lifecycle (bootstrap.ts), in front of Nest's router.
 
   @Get('debug/stats')
   stats() {

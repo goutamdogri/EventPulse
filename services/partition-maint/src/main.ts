@@ -3,25 +3,37 @@
 // primary (step 2a). docs/runbooks/partition-maint.md. HTTP :8110.
 //
 //   GET  /healthz /readyz /metrics /debug/stats      POST /debug/run (a pass now; returns its report)
+//   /healthz: alive, no check (packages/lifecycle). /readyz: every database answers (background SELECT 1 every 2 s);
+//   503 as soon as shutdown begins. Shutdown: readiness false -> finish_pass (the in-flight pass, then the pools)
+//   -> drain_http, time-boxed.
 //   POST|DELETE /debug/faults (DEBUG_FAULTS=true)
 
+import { debugLog, logger, pinoLogger } from './log.js';
 import { createServer } from 'node:http';
+import { Lifecycle, drainHttpServer, hardenHttpServer, loadConfigOrExit, logHeap } from '@eventpulse/lifecycle';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { FaultConfigError, FaultInjector } from '@eventpulse/fault-injector';
 import { HeartbeatWriter, lagMetricsFor } from '@eventpulse/pg';
 import { loadConfig } from './config.js';
 import { MaintMetrics } from './metrics.js';
 import { Runner } from './runner.js';
+import { routeMatcher, standardMetrics } from '@eventpulse/metrics';
+import { slowRequests } from '@eventpulse/logger';
 
-const cfg = loadConfig();
-const log = (s: string) => {
-  if (cfg.logEnabled) console.log(s);
-};
+const cfg = loadConfigOrExit('partition-maint', loadConfig);
+logHeap('partition-maint');
+const log = debugLog;
 const faults = new FaultInjector(cfg.faults);
 const metrics = new MaintMetrics();
-const runner = new Runner(cfg, metrics, faults, (l) => console.log(l));
+const life = new Lifecycle({ service: 'partition-maint', registry: metrics.registry });
+// Stage 7 step 2a: ep_build_info, HTTP RED by route template, and (every Kafka client created from here on) the
+// standard consumer / producer metrics (packages/metrics, packages/kafka-config instrumentKafkaClients)
+const std = standardMetrics(metrics.registry, 'partition-maint');
+const routeOf = routeMatcher(["/debug/stats", "/debug/run", "/debug/faults"]);
+const runner = new Runner(cfg, metrics, faults, (l) => logger.info(l));
 const core = runner.pools.get('core')!;
 const heartbeat = new HeartbeatWriter(core, 'partition-maint', cfg.heartbeatIntervalMs, lagMetricsFor(metrics.registry));
+for (const [id, p] of runner.pools) life.check(`postgres:${id}`, () => p.query('SELECT 1').then(() => true), { refreshMs: 2_000, timeoutMs: 1_500 });
 
 function json(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'content-type': 'application/json' });
@@ -39,17 +51,9 @@ async function readBody(req: IncomingMessage): Promise<any> {
 
 async function handle(req: IncomingMessage, res: ServerResponse) {
   const path = (req.url ?? '/').split('?')[0];
-  if (req.method === 'GET' && path === '/healthz') return json(res, 200, { status: 'ok' });
-  if (req.method === 'GET' && path === '/readyz') {
-    const checks: Record<string, boolean> = {};
-    for (const [id, p] of runner.pools) {
-      checks[id] = await p.query('SELECT 1').then(() => true, () => false);
-    }
-    const ok = Object.values(checks).every(Boolean);
-    return json(res, ok ? 200 : 503, { status: ok ? 'ready' : 'not_ready', checks });
-  }
+  if (life.handle(req, res)) return;
   if (req.method === 'GET' && path === '/metrics') {
-    res.writeHead(200, { 'content-type': 'text/plain; version=0.0.4' });
+    res.writeHead(200, { 'content-type': metrics.registry.contentType });
     return res.end(await metrics.registry.metrics());
   }
   if (req.method === 'GET' && path === '/debug/stats') {
@@ -80,25 +84,25 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   json(res, 404, { message: 'not found' });
 }
 
-const server = createServer((req, res) => {
-  handle(req, res).catch((e) => json(res, 500, { message: (e as Error).message }));
-});
+const server = hardenHttpServer(
+  createServer((req, res) => {
+    handle(req, res).catch((e) => json(res, 500, { message: (e as Error).message }));
+  }),
+);
+std.http.instrument(server, (req) => routeOf((req.url ?? '/').split('?')[0]), { onFinish: slowRequests(pinoLogger) });
 
-let stopping = false;
-async function shutdown(signal: string) {
-  if (stopping) return;
-  stopping = true;
-  log(`[partition-maint] ${signal}: finishing the pass`);
-  server.close();
-  heartbeat.stop();
-  await runner.stop();
-  process.exit(0);
-}
-process.on('SIGTERM', () => void shutdown('SIGTERM'));
-process.on('SIGINT', () => void shutdown('SIGINT'));
+life
+  .onShutdown('finish_pass', async () => {
+    log('[partition-maint] finishing the pass');
+    heartbeat.stop();
+    await runner.stop();
+  }, { timeoutMs: 15_000 })
+  .onShutdown('drain_http', () => drainHttpServer(server, 2_000), { timeoutMs: 3_000 })
+  .installSignalHandlers();
 
 server.listen(cfg.port, () => {
-  console.log(`partition-maint listening on :${cfg.port} pid=${process.pid} databases=${cfg.databases.map((d) => d.id).join(',')} every ${cfg.intervalMs} ms${cfg.fixedNow !== null ? ` now=${new Date(cfg.fixedNow).toISOString()} (fixed)` : ''}`);
+  logger.info(`partition-maint listening on :${cfg.port} pid=${process.pid} databases=${cfg.databases.map((d) => d.id).join(',')} every ${cfg.intervalMs} ms${cfg.fixedNow !== null ? ` now=${new Date(cfg.fixedNow).toISOString()} (fixed)` : ''}`);
   heartbeat.start();
   runner.start();
+  life.started();
 });

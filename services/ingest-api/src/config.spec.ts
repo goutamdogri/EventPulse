@@ -1,3 +1,4 @@
+import { logger } from './log.js';
 import { loadConfig } from './config.js';
 
 const base = { API_KEYS: 'k1:t1' };
@@ -43,7 +44,7 @@ describe('loadConfig', () => {
   });
 
   it('BATCH_MAX_QUEUE=0 is unbounded mode: no byte bound, breaker off, loud warning', () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
     const c = loadConfig({ ...base, BATCH_MAX_QUEUE: '0' });
     expect(c.batcher.maxQueue).toBe(0);
     expect(c.batcher.maxQueueBytes).toBe(0);

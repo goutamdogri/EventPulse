@@ -1,22 +1,155 @@
-# EventPulse CI.
-#   unit          unit tests of every workspace project (make test): packages/windowing (windows, watermark, timers,
-#                 emitter), every service, the tools, and the stream suite's unit + property tests (tests/stream:
-#                 golden through the engine, bounded-disorder property, G11 / G13)
-#   schema-check  the schema compatibility policy (S3-F7) for every subject in schemas/subjects.json: events.raw-value,
-#                 config.changed-value, and (Stage 4) events.late-value, aggregates.out-value
-#   guarantees    no SQL on the retired Postgres events table (S4-F9), then every claim of docs/delivery-guarantees.md
-#                 (G1 to G18) proved by a passing test in a CURRENT stamped report, the crash matrix complete and
-#                 loss-free, the embedded freshness equal to docs/generated/freshness.json (S3-F9, S4-F10)
-# Infrastructure-heavy suites run locally (make test-e2e, make stream-e2e, make correctness) and their stamped reports
-# are committed; job `guarantees` fails when they do not match the code.
+# EventPulse CI (Stage 7 step 7a, S7-F7). Every job calls a make target, so any job runs on a laptop exactly as here
+# (make ci-local runs the ones that need no infrastructure). Design, required checks and the gate drill:
+# docs/design/ci-cd.md.
+#
+#   changes      which areas a pull request touches (path filters); a push to main, a manual run, or a change to
+#                this file runs everything
+#   lint         oxlint (errors), no console.* in services, tsc --noEmit everywhere, shellcheck, actionlint,
+#                CONFIG.md current
+#   unit         make test: unit tests of every package, service, tool and the stream/correctness unit suites
+#   integration  compose data plane in the runner (the same compose files as the developer loop), then one suite per
+#                matrix entry: redis (ratelimit, limiter bench smoke, cache, redis-ring), postgres (admin-api,
+#                partition-maint, shard parity, shard-router), lifecycle (S7-F1). Long suites stay local and are
+#                checked through their stamped reports by `guarantees` (policy since Stage 3)
+#   schema-check the schema compatibility policy (S3-F7) on an empty registry: whole history + fixtures
+#   rules        slo.yaml -> generated rules current, a runbook per page, promtool check + unit tests, amtool routes
+#   charts       helm lint + unittest, helmfile template x 4 environments -> kubeconform (CRDs), trivy config,
+#                no secrets in deploy/, envoy --mode validate
+#   terraform    fmt, validate, tflint, terraform test (mock providers), trivy config; `plan` only when cloud
+#                credentials are configured (repository variable AWS_ROLE_ARN)
+#   images       one job per image (deploy/docker/images.json): build with a GitHub Actions layer cache, size budget +
+#                non-root + read-only start, trivy (CRITICAL fails), SPDX SBOM (artifact); on main: pushed to GHCR as
+#                sha-<sha> with a provenance attestation, digests collected by `publish`
+#   guarantees   no SQL on the retired Postgres events table, every claim of docs/delivery-guarantees.md proved by a
+#                passing test in a current stamped report
+#   ci-ok        one required check that is green only when every job above passed or was skipped by the filters
 name: ci
 
 on:
-  # push:
   pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# a newer push to the same pull request / branch cancels the run in progress
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # mise (jdx/mise-action) installs the pins of mise.toml; the repo's config is trusted in CI
+  MISE_TRUSTED_CONFIG_PATHS: ${{ github.workspace }}
+  FORCE_COLOR: "1"
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      all: ${{ steps.all.outputs.all }}
+      code: ${{ steps.f.outputs.code }}
+      integration: ${{ steps.f.outputs.integration }}
+      schemas: ${{ steps.f.outputs.schemas }}
+      rules: ${{ steps.f.outputs.rules }}
+      charts: ${{ steps.f.outputs.charts }}
+      terraform: ${{ steps.f.outputs.terraform }}
+      images: ${{ steps.f.outputs.images }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: f
+        with:
+          filters: |
+            workflow:
+              - .github/workflows/ci.yml
+              - mise.toml
+              - Makefile
+            code:
+              - packages/**
+              - services/**
+              - tools/**
+              - tests/**
+              - apps/**
+              - chaos/**
+              - package.json
+              - pnpm-lock.yaml
+              - pnpm-workspace.yaml
+              - .nvmrc
+              - '**/tsconfig*.json'
+              - scripts/**
+              - deploy/**/*.sh
+              - infra/**/*.sh
+              # actionlint (in lint) checks every workflow, deploy.yml included
+              - .github/workflows/**
+            integration:
+              - packages/**
+              - services/**
+              - tools/**
+              - tests/lifecycle/**
+              - db/**
+              - infra/compose/**
+              - pnpm-lock.yaml
+              - scripts/ci/**
+            schemas:
+              - schemas/**
+              - tools/schema-check/**
+              - packages/schema/**
+            rules:
+              - deploy/observability/**
+              - docs/runbooks/**
+              - docs/slo.md
+              - docs/alerts.md
+              - tools/slo-gen/**
+              - scripts/alertmanager-test.sh
+            charts:
+              - deploy/helm/**
+              - deploy/envoy/**
+              - deploy/helmfile.yaml.gotmpl
+              - deploy/k3d/**
+              - scripts/k8s/validate.sh
+              - scripts/envoy-config.sh
+              - tools/rollout-audit/**
+            terraform:
+              - deploy/terraform/**
+              - scripts/ci/terraform-check.sh
+              - scripts/cloud/**
+            images:
+              - deploy/docker/**
+              - packages/**
+              - services/**
+              - tools/**
+              - pnpm-lock.yaml
+              - .trivyignore.yaml
+              - scripts/k8s/images*.sh
+      - id: all
+        run: echo "all=${{ github.event_name != 'pull_request' || steps.f.outputs.workflow == 'true' }}" >> "$GITHUB_OUTPUT"
+
+  lint:
+    needs: changes
+    if: needs.changes.outputs.all == 'true' || needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - uses: jdx/mise-action@v2
+        with:
+          install_args: shellcheck
+      - run: pnpm install --frozen-lockfile
+      - name: oxlint, no console.* in services, typecheck, shellcheck, actionlint, CONFIG.md current, chaos experiments valid
+        run: make ci-lint
+
   unit:
+    needs: changes
+    if: needs.changes.outputs.all == 'true' || needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -28,7 +161,38 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: make test
 
+  integration:
+    needs: changes
+    if: needs.changes.outputs.all == 'true' || needs.changes.outputs.integration == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [redis, postgres, lifecycle]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Data plane (compose) + test databases + suite ${{ matrix.suite }}
+        run: make ci-integration SUITE=${{ matrix.suite }}
+      - name: Logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-${{ matrix.suite }}-logs
+          path: |
+            .run/ci/
+            .run/*.log
+          retention-days: 7
+
   schema-check:
+    needs: changes
+    if: needs.changes.outputs.all == 'true' || needs.changes.outputs.schemas == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -49,8 +213,9 @@ jobs:
         if: failure()
         run: docker compose -f tools/schema-check/docker-compose.ci.yml logs schema-registry | tail -100
 
-  guarantees:
-    needs: [unit, schema-check]
+  rules:
+    needs: changes
+    if: needs.changes.outputs.all == 'true' || needs.changes.outputs.rules == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -60,7 +225,212 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: No reference to the retired Postgres events table (S4-F9)
-        run: scripts/check-no-pg-events.sh
-      - name: Every claim proved by a passing, current test; crash matrix complete and loss-free; freshness embedded
+      - name: Generated rules current, runbooks, promtool check + test, Alertmanager routes
+        run: make ci-rules
+
+  charts:
+    needs: changes
+    if: needs.changes.outputs.all == 'true' || needs.changes.outputs.charts == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          install_args: helm helmfile kubeconform trivy yq
+      # the rollout config check (step 9, tools/rollout-audit) reads the rendered manifests with Node
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter @eventpulse/rollout-audit
+      - name: Helm plugins and chart repositories
+        run: |
+          helm plugin install https://github.com/helm-unittest/helm-unittest --verify=false
+          helmfile -f deploy/helmfile.yaml.gotmpl repos
+          python3 -c 'import yaml' 2>/dev/null || pip install --quiet pyyaml
+      - name: Cache trivy's database
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/trivy
+          key: trivy-db-${{ github.run_id }}
+          restore-keys: trivy-db-
+      - name: lint, unittest, kubeconform x 4 environments, trivy config, no secrets, rollout settings; envoy --mode validate
+        run: make ci-charts
+      - name: Rendered manifests on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: charts-rendered
+          path: .run/k8s/validate/
+          retention-days: 7
+
+  terraform:
+    needs: changes
+    if: needs.changes.outputs.all == 'true' || needs.changes.outputs.terraform == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # OIDC to AWS for `plan`, only when AWS_ROLE_ARN is set
+    env:
+      # the account root's read-only plan role (github_plan_role_arn): pull requests never get the deploy role
+      AWS_ROLE_ARN: ${{ vars.AWS_PLAN_ROLE_ARN }}
+      AWS_REGION: ${{ vars.AWS_REGION || 'ap-south-1' }}
+      # the state bucket of deploy/terraform/bootstrap (terraform output bucket)
+      TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          install_args: terraform tflint trivy bats
+      - name: Cache tflint plugins
+        uses: actions/cache@v4
+        with:
+          path: ~/.tflint.d/plugins
+          key: tflint-${{ hashFiles('deploy/terraform/.tflint.hcl') }}
+      - name: fmt, validate, tflint, terraform test (mocks), trivy config, policy, cost-control tests
+        run: make terraform-check
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # tflint --init downloads rulesets from GitHub releases
+      - name: Notice when plan is skipped
+        if: env.AWS_ROLE_ARN == '' || env.TF_STATE_BUCKET == ''
+        run: echo "::notice title=terraform plan skipped::no cloud credentials (set the repository variables AWS_PLAN_ROLE_ARN to the read-only OIDC role and TF_STATE_BUCKET to the bootstrap bucket to plan cloud-test against the real backend)"
+      - name: Cloud credentials (OIDC)
+        if: env.AWS_ROLE_ARN != '' && env.TF_STATE_BUCKET != '' && hashFiles('deploy/terraform/envs/cloud-test/*.tf') != ''
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: terraform plan (cloud-test, real backend, read-only)
+        if: env.AWS_ROLE_ARN != '' && env.TF_STATE_BUCKET != '' && hashFiles('deploy/terraform/envs/cloud-test/*.tf') != ''
+        # the session values are placeholders: a plan creates nothing (203.0.113.0/32 is a documentation address)
+        run: |
+          tf() { terraform -chdir=deploy/terraform/envs/cloud-test "$@"; }
+          tf init -input=false -backend-config="bucket=$TF_STATE_BUCKET" -backend-config="region=$AWS_REGION"
+          tf plan -input=false -lock=false -no-color -var "region=$AWS_REGION" -var owner=ci-plan -var session=ci-plan \
+            -var "expires_at=$(date -u -d +8hours +%Y-%m-%dT%H:%M:%SZ)" -var 'operator_cidrs=["203.0.113.0/32"]' | tee plan.txt
+          { echo '### terraform plan (cloud-test)'; echo '```'; tail -40 plan.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  image-list:
+    needs: changes
+    if: needs.changes.outputs.all == 'true' || needs.changes.outputs.images == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      names: ${{ steps.l.outputs.names }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: l
+        run: echo "names=$(jq -c '[.images[].name]' deploy/docker/images.json)" >> "$GITHUB_OUTPUT"
+
+  images:
+    needs: image-list
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write # push to GHCR (main only)
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.image-list.outputs.names) }}
+    env:
+      PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      CACHE_FROM: type=gha,scope=img-${{ matrix.image }}
+      CACHE_TO: type=gha,scope=img-${{ matrix.image }},mode=max
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: jdx/mise-action@v2
+        with:
+          install_args: trivy syft
+      - name: Cache trivy's database
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/trivy
+          key: trivy-db-${{ github.run_id }}
+          restore-keys: trivy-db-
+      - name: Build (layer cache from earlier runs)
+        run: scripts/k8s/images.sh ${{ matrix.image }}
+      - name: Size budget, non-root, read-only start
+        run: scripts/k8s/images-check.sh ${{ matrix.image }}
+      - name: trivy (CRITICAL with a fix fails; dated exceptions in .trivyignore.yaml)
+        run: scripts/k8s/images-scan.sh ${{ matrix.image }}
+      - name: SBOM (SPDX, syft)
+        run: scripts/k8s/images-sbom.sh ${{ matrix.image }}
+      - name: Build time and size
+        run: cat .run/images/last-build.tsv >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: image-${{ matrix.image }}-reports
+          path: |
+            .run/images/${{ matrix.image }}.sbom.spdx.json
+            .run/images/${{ matrix.image }}.trivy.txt
+            .run/images/${{ matrix.image }}.build.log
+          retention-days: 30
+      - name: Log in to GHCR
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push sha-<sha> with provenance (the build above is reused from the cache)
+        if: env.PUBLISH == 'true'
+        run: |
+          owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          PUSH=1 PROVENANCE=1 LOCAL_TAG=0 REGISTRY="ghcr.io/$owner" scripts/k8s/images.sh ${{ matrix.image }}
+          mv .run/images/digests.json ".run/images/digest-${{ matrix.image }}.json"
+      - uses: actions/upload-artifact@v4
+        if: env.PUBLISH == 'true'
+        with:
+          name: digest-${{ matrix.image }}
+          path: .run/images/digest-${{ matrix.image }}.json
+          retention-days: 90
+
+  # main only: one file with the digest of every image of this commit (step 7b deploys by digest)
+  publish:
+    needs: images
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digest-*
+          merge-multiple: true
+          path: digests
+      - name: image-digests.json
+        run: |
+          jq -s 'add' digests/*.json > image-digests.json
+          { echo '### Images pushed (by digest)'; echo '```json'; cat image-digests.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-digests
+          path: image-digests.json
+          retention-days: 90
+
+  guarantees:
+    needs: [changes, unit, schema-check]
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Every claim proved by a passing, current test; crash matrix complete and loss-free; no Postgres events table
         run: make guarantees
+
+  # The one check to require in branch protection: green when every job passed or was skipped by the path filters.
+  ci-ok:
+    needs: [changes, lint, unit, integration, schema-check, rules, charts, terraform, image-list, images, publish, guarantees]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job passed or was skipped
+        run: |
+          echo '${{ toJSON(needs) }}' | jq -r 'to_entries[] | "\(.key)\t\(.value.result)"'
+          ! echo '${{ toJSON(needs) }}' | jq -e 'to_entries | map(.value.result) | any(. == "failure" or . == "cancelled")' >/dev/null

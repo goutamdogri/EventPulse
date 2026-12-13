@@ -1,0 +1,13 @@
+# Stage 7 step 8a: Terraform working files. Lock files are committed for the roots (bootstrap, envs/*) only.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+# account-specific backend settings (copy backend.hcl.example)
+backend.hcl
+# the operator's own values (IP address, owner)
+*.auto.tfvars
+modules/**/.terraform.lock.hcl
+# the budget Lambda zip, built by archive_file at plan time
+modules/budget/.build/

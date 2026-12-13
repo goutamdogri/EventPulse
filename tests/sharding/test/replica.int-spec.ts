@@ -117,7 +117,7 @@ describe('core read replica (S6-F2)', () => {
         // Prometheus: bytes behind (WAL is cluster-wide, so the test database's writes count) through the exporter
         // and the recording rule (scrape 1 s, rule evaluation 5 s). The SECONDS rule (ep:pg_replica_lag_seconds)
         // reads the heartbeat of the DEV database, which this test does not write; promtool tests cover it
-        // (infra/compose/prometheus/tests/stage-6.test.yml) and the dev pipeline shows it live.
+        // (deploy/observability/tests/stage-6.test.yml) and the dev pipeline shows it live.
         const bytesBehind = await waitFor('ep:pg_replica_lag_bytes > 0 in Prometheus', async () => {
           const v = await promScalar('max(ep:pg_replica_lag_bytes)');
           return v !== null && v > 0 ? v : null;

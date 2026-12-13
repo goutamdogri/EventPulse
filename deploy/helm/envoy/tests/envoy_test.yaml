@@ -1,0 +1,28 @@
+suite: envoy (the edge)
+templates: [templates/configmap.yaml, templates/workload.yaml]
+tests:
+  - it: the Kubernetes config routes to the headless Services, closes idle upstream connections before Node does
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex: { path: 'data["envoy.yaml"]', pattern: 'address: ingest-api-headless, port_value: 8000' }
+      - matchRegex: { path: 'data["envoy.yaml"]', pattern: 'idle_timeout: 60s' }
+      - matchRegex: { path: 'data["envoy.yaml"]', pattern: 'retry_on: connect-failure,refused-stream,reset-before-request' }
+      - notMatchRegex: { path: 'data["envoy.yaml"]', pattern: '_edge-test' }
+  - it: no admin API at the edge when the values say so (cloud)
+    template: templates/configmap.yaml
+    set: { admin.exposed: false }
+    asserts:
+      - notMatchRegex: { path: 'data["envoy.yaml"]', pattern: 'prefix: /v1/admin' }
+  - it: a config change rolls the pods (checksum)
+    template: templates/workload.yaml
+    documentSelector: { path: kind, value: Deployment }
+    asserts:
+      - exists: { path: 'spec.template.metadata.annotations["checksum/config"]' }
+      - equal: { path: spec.strategy.rollingUpdate, value: { maxSurge: 1, maxUnavailable: 0 } }
+      - equal: { path: "spec.template.spec.containers[0].lifecycle.preStop.sleep.seconds", value: 8 }
+  - it: the edge Service is the k3d NodePort
+    template: templates/workload.yaml
+    documentSelector: { path: spec.type, value: NodePort }
+    asserts:
+      - isKind: { of: Service }
+      - equal: { path: "spec.ports[0].nodePort", value: 30080 }

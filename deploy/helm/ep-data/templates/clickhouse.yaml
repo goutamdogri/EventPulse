@@ -1,0 +1,98 @@
+{{- $c := .Values.clickhouse }}
+{{- if and $c.enabled (not $c.external.enabled) }}
+# ClickHouse: one replica, the compose server and user overrides (infra/compose/clickhouse) as ConfigMaps.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: clickhouse-config
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" "clickhouse") | nindent 4 }}
+data:
+  config.xml: |
+    {{- $.Files.Get "files/clickhouse/config.d/eventpulse.xml" | nindent 4 }}
+  users.xml: |
+    {{- $.Files.Get "files/clickhouse/users.d/eventpulse.xml" | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: clickhouse
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" "clickhouse") | nindent 4 }}
+spec:
+  serviceName: clickhouse
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ep-data.selector" (dict "name" "clickhouse") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ep-data.labels" (dict "root" $ "name" "clickhouse") | nindent 8 }}
+      annotations:
+        checksum/config: {{ printf "%s%s" ($.Files.Get "files/clickhouse/config.d/eventpulse.xml") ($.Files.Get "files/clickhouse/users.d/eventpulse.xml") | sha256sum }}
+    spec:
+      {{- include "ep-data.podPlacement" $ | nindent 6 }}
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: clickhouse
+          image: {{ $c.image }}
+          imagePullPolicy: {{ $.Values.global.imagePullPolicy }}
+          env:
+            - { name: CLICKHOUSE_DB, value: {{ $c.database | quote }} }
+            - { name: CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT, value: "1" }
+            - { name: CLICKHOUSE_USER, valueFrom: { secretKeyRef: { name: {{ $.Values.secrets.clickhouse }}, key: CLICKHOUSE_USER } } }
+            - { name: CLICKHOUSE_PASSWORD, valueFrom: { secretKeyRef: { name: {{ $.Values.secrets.clickhouse }}, key: CLICKHOUSE_PASSWORD } } }
+            - { name: CLICKHOUSE_READER_PASSWORD, valueFrom: { secretKeyRef: { name: {{ $.Values.secrets.clickhouse }}, key: CLICKHOUSE_READER_PASSWORD } } }
+            - { name: CLICKHOUSE_QUERY_API_PASSWORD, valueFrom: { secretKeyRef: { name: {{ $.Values.secrets.clickhouse }}, key: CLICKHOUSE_QUERY_API_PASSWORD } } }
+          ports:
+            - { name: http, containerPort: 8123 }
+            - { name: native, containerPort: 9000 }
+            - { name: metrics, containerPort: 9363 }
+          readinessProbe:
+            httpGet: { path: /ping, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /ping, port: http }
+            periodSeconds: 20
+            failureThreshold: 6
+          startupProbe:
+            httpGet: { path: /ping, port: http }
+            periodSeconds: 3
+            failureThreshold: 100
+          resources:
+            {{- toYaml $c.resources | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/clickhouse }
+            - { name: config, mountPath: /etc/clickhouse-server/config.d/eventpulse.xml, subPath: config.xml }
+            - { name: config, mountPath: /etc/clickhouse-server/users.d/eventpulse.xml, subPath: users.xml }
+      volumes:
+        - name: config
+          configMap: { name: clickhouse-config }
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: {{ $.Values.global.storageClass }}
+        resources:
+          requests:
+            storage: {{ $c.storage }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: clickhouse
+  labels:
+    {{- include "ep-data.labels" (dict "root" $ "name" "clickhouse") | nindent 4 }}
+spec:
+  selector:
+    {{- include "ep-data.selector" (dict "name" "clickhouse") | nindent 4 }}
+  ports:
+    - { name: http, port: 8123, targetPort: http }
+    - { name: native, port: 9000, targetPort: native }
+    - { name: metrics, port: 9363, targetPort: metrics }
+{{ include "ep-data.serviceMonitor" (dict "root" $ "name" "clickhouse") }}
+{{- else if $c.external.enabled }}
+{{ include "ep-data.external" (dict "root" $ "name" "clickhouse" "ext" $c.external "ports" (list (dict "name" "http" "port" 8123))) }}
+{{- end }}

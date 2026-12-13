@@ -1,3 +1,4 @@
+import { logger } from '../log.js';
 import { loadConfig } from '../config.js';
 import {
   BatcherClosedError,
@@ -259,7 +260,7 @@ describe('MicroBatcher', () => {
     });
 
     it('unbounded mode built from the REAL config (BATCH_MAX_QUEUE=0): with Kafka hung the queue keeps growing (K10)', async () => {
-      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
       const cfg = loadConfig({ API_KEYS: 'k:t', BATCH_MAX_QUEUE: '0' });
       warn.mockRestore();
       const b = new MicroBatcher(() => new Promise<void>(() => undefined), cfg.batcher); // Kafka hung

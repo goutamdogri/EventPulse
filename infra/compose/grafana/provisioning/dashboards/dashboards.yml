@@ -10,3 +10,13 @@ providers:
     allowUiUpdates: true
     options:
       path: /etc/grafana/ui-dashboards
+  # Stage 7 step 2c: the generated dashboards (deploy/observability/dashboards/stage-7/generate.py), folder "Stage 7"
+  - name: stage-7
+    orgId: 1
+    folder: "Stage 7"
+    type: file
+    disableDeletion: true
+    updateIntervalSeconds: 30
+    allowUiUpdates: false
+    options:
+      path: /etc/grafana/stage-7

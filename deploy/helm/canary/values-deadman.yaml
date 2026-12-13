@@ -1,0 +1,14 @@
+# deadman (tools/canary, MODE=deadman): Alertmanager sends the always-firing Watchdog to POST /heartbeat every minute;
+# 3 minutes without one = the alerting pipeline is down: an error log line and a POST to DEADMAN_ALERT_URL (locally
+# webhook-sim; the cloud values point it at an external heartbeat service). Lives in ep-app, not ep-observability, so
+# it does not fail with what it watches.
+nameOverride: deadman
+port: 8121
+env:
+  MODE: deadman
+  PORT: '8121'
+  DEADMAN_SILENCE_MS: '180000'
+  DEADMAN_ALERT_URL: http://webhook-sim:8090/alerts/deadman
+secretEnv: {}
+networkPolicy:
+  to: [webhook-sim]

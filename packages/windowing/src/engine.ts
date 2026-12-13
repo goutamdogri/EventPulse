@@ -119,6 +119,16 @@ export interface EngineOptions {
   allowedLatenessMs?: number;
   /** PROCESSOR_DEDUP: skip events already merged in this partition (default off; the processor turns it on). */
   dedup?: boolean;
+  /**
+   * PROCESSOR_DEDUP_HORIZON_MS (Stage 7 step 6b): keep ids at most this long behind the watermark (default: largest
+   * window + lateness, the Stage 4 horizon). Shorter bounds the index (it grows with events per horizon: ~585 000 ids
+   * and ~300 MiB of heap for one pod catching up on k3d). An event further behind can no longer be checked, so it is
+   * refused from EVERY window (side output, possible_duplicate) instead of merged unchecked: never counted twice, at
+   * the cost of a maximum lateness of the horizon for the large windows too.
+   */
+  dedupHorizonMs?: number;
+  /** PROCESSOR_DEDUP_MAX_IDS (step 6b): at most this many ids in the index (dedup.ts BOUNDED SIZE). Default: no cap. */
+  dedupMaxIds?: number;
 }
 
 const toRow = (e: WindowEntry, partition: number): SnapshotRow => ({
@@ -165,7 +175,8 @@ export class WindowEngine {
     this.allowedLatenessMs = opts.allowedLatenessMs ?? 0;
     if (this.allowedLatenessMs < 0) throw new Error('allowed lateness must be >= 0');
     this.state = new PartitionState(partition, opts.maxKeys ?? Number.POSITIVE_INFINITY);
-    if (opts.dedup) this.dedup = new DedupIndex(Math.max(...this.specs.map((s) => s.sizeMs)) + this.allowedLatenessMs);
+    const fullHorizon = Math.max(...this.specs.map((s) => s.sizeMs)) + this.allowedLatenessMs;
+    if (opts.dedup) this.dedup = new DedupIndex(Math.min(fullHorizon, opts.dedupHorizonMs ?? fullHorizon), opts.dedupMaxIds);
   }
 
   /** Merge one event, given the current (global) watermark (-Infinity before it is known) and the wall clock. */
@@ -180,6 +191,13 @@ export class WindowEngine {
     if (this.dedup?.has(e.tenantId, e.eventId)) {
       this.dedup.duplicates++;
       return { assigned: 0, beyondWindows: [], lateAcceptedWindows: [], stateLimitWindows: [], latenessMs, duplicate: true, beyondDedupHorizon: false };
+    }
+    if (beyondDedupHorizon) {
+      // past the (possibly shortened) dedup horizon: it cannot be checked, so it is counted nowhere. With the Stage 4
+      // horizon every window was evicted anyway; with a shorter one a large window may still be open.
+      this.events++;
+      this.rejectedEvents++;
+      return { assigned: 0, beyondWindows: this.specs.map((s) => s.name), lateAcceptedWindows: [], stateLimitWindows: [], latenessMs, duplicate: false, beyondDedupHorizon: true };
     }
     this.events++;
     let assigned = 0;
@@ -380,14 +398,14 @@ export class WindowEngine {
     return out.sort(compareRows);
   }
 
-  stats(): StateStats & { events: number; assignments: number; rejectedEvents: number; openByWindow: Record<string, number>; dedup: { entries: number; duplicates: number; purged: number } | null } {
+  stats(): StateStats & { events: number; assignments: number; rejectedEvents: number; openByWindow: Record<string, number>; dedup: { entries: number; duplicates: number; purged: number; evicted: number } | null } {
     return {
       ...this.state.stats(),
       events: this.events,
       assignments: this.assignments,
       rejectedEvents: this.rejectedEvents,
       openByWindow: Object.fromEntries(this.openByWindow),
-      dedup: this.dedup ? { entries: this.dedup.size, duplicates: this.dedup.duplicates, purged: this.dedup.purged } : null,
+      dedup: this.dedup ? { entries: this.dedup.size, duplicates: this.dedup.duplicates, purged: this.dedup.purged, evicted: this.dedup.evicted } : null,
     };
   }
 }

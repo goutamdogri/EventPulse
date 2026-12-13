@@ -1,0 +1,156 @@
+# syntax=docker/dockerfile:1.10
+# Stage 7 step 1a (S7-F1): ONE Dockerfile for every Node service and job tool of the pnpm workspace.
+#
+#   docker buildx build -f deploy/docker/Dockerfile.node \
+#     --build-arg SERVICE=services/ingest-api --build-arg ENTRY=dist/main.js -t eventpulse/ingest-api:dev .
+#
+# `make images` builds every image of deploy/docker/images.json this way (scripts/k8s/images.sh).
+#
+#   SERVICE     workspace path of the package (services/<name> or tools/<name>)
+#   ENTRY       its entry, relative to SERVICE: dist/main.js for a service (compiled), src/cli.ts for a tool (Node
+#               strips the types; tools have no build step)
+#   SOURCEMAPS  1 keeps the *.map files (default: removed)
+#   VERSION / REVISION / CREATED: OCI labels; VERSION and REVISION are also SERVICE_VERSION / SERVICE_REVISION in the
+#               image (ep_build_info and the log's version field; the chart may override them)
+#
+# Stages:
+#   manifests  only the package.json files of the workspace: the install layer below changes only when a manifest
+#              or the lock file does, never on a source change
+#   deps       pnpm + `pnpm fetch` (the lock file alone) into BuildKit cache mounts (the store and pnpm's metadata
+#              cache: `pnpm deploy` checks the lock file against the supply-chain policy and needs the metadata)
+#   build      offline install, build of the package and its workspace dependencies, `pnpm deploy --prod`: a folder
+#              with the package, its production dependencies and the native librdkafka binary of
+#              @confluentinc/kafka-javascript (built against glibc, so the runtime is glibc too)
+#   runtime    distroless cc-debian13 (glibc, libstdc++, CA certificates, no shell, no package manager, user 65532) + the node
+#              binary of the SAME Node version as development (.nvmrc / mise.toml). The distroless nodejs24 image lags
+#              (24.14.0 when this was written), so the binary comes from the official image instead.
+#
+# Layout inside the image mirrors the repo, so repo-relative paths keep working:
+#   /app/<SERVICE>/                 the deployed package (WORKDIR)
+#   /app/schemas, /app/db, /app/clickhouse/{migrations,queries}, /app/infra/compose/redis/rings.json
+#                                   data files the services and jobs read (the rings seed: shard-migrator bootstrap)
+#   /app/entrypoint.mjs             imports /app/<SERVICE>/<ENTRY>: one fixed ENTRYPOINT for every image; the
+#                                   container's arguments reach the program as process.argv[2..]. A service imports the
+#                                   OpenTelemetry preload first (packages/telemetry register), then the app dynamically:
+#                                   the instrumentation hooks must exist before the app's import graph loads
+# REDIS_RINGS_FILE: a ring's first membership comes from a rings file (then it follows the directory). The default
+# path (<repo>/.run/redis-rings.json, created from the seed on first use) is computed from the package's location,
+# which in the image is inside node_modules: the image points at the read-only seed instead.
+# Everything under /app is owned by root and read-only for the runtime user: the images run with
+# readOnlyRootFilesystem and a /tmp emptyDir (make images-check proves it).
+
+ARG NODE_VERSION=24.21.0
+ARG NODE_IMAGE=node:${NODE_VERSION}-bookworm-slim@sha256:d6aa754f16b3197301076f047b5def2f02ea1dbbc2ca920407d46d7ec7f87b20
+# Debian 13: the debian12 image (newest digest on 2026-12-06) still has libssl3 CVE-2026-84782 (HIGH). Nothing in
+# the images links libssl (node and the librdkafka binding carry their own OpenSSL), but the debian13 image scans
+# clean. Binaries built on bookworm (glibc 2.36) run on its newer glibc.
+ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian13@sha256:46bae1955087b0be4992274c775bbc94896c664fad4a45c0ab0cbbb6d4cf47ea
+
+FROM ${NODE_IMAGE} AS node
+
+# --- manifests: package.json files only ---------------------------------------------------------------------------
+FROM node AS manifests
+WORKDIR /src
+COPY . .
+RUN find . -type f ! -name package.json ! -name pnpm-lock.yaml ! -name pnpm-workspace.yaml -delete \
+ && find . -type d -empty -delete
+
+# --- deps: pnpm and the package store -----------------------------------------------------------------------------
+FROM node AS deps
+ARG PNPM_VERSION=12.9.1
+ENV CI=true PNPM_STORE=/pnpm/store
+RUN npm install --global --no-fund --no-audit pnpm@${PNPM_VERSION}
+# pnpm 12 is a native executable (@pnpm/exe.linux-x64). During the first no-cache build of every image (2026-12-06)
+# `pnpm fetch` segfaulted (exit 139, 0.3 s in) on the 6th image after 5 clean runs; not reproducible on demand.
+# pnpm-retry runs a pnpm command again, at most 3 times, only when it died from a signal (exit >= 128): any real error
+# fails at once, and every retry is logged.
+COPY --chmod=0755 <<'SCRIPT' /usr/local/bin/pnpm-retry
+#!/bin/sh
+n=1
+while :; do
+  pnpm "$@" && exit 0
+  rc=$?
+  if [ "$rc" -lt 128 ] || [ "$n" -ge 3 ]; then exit "$rc"; fi
+  echo "pnpm-retry: pnpm $1 died with exit $rc (signal $((rc - 128))), attempt $n of 3: retrying" >&2
+  n=$((n + 1))
+done
+SCRIPT
+WORKDIR /src
+COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
+RUN --mount=type=cache,id=eventpulse-pnpm-store,target=/pnpm/store \
+    --mount=type=cache,id=eventpulse-pnpm-meta,target=/root/.cache/pnpm \
+    pnpm-retry fetch --store-dir "$PNPM_STORE"
+
+# --- build ----------------------------------------------------------------------------------------------------------
+FROM deps AS build
+COPY --from=manifests /src/ ./
+RUN --mount=type=cache,id=eventpulse-pnpm-store,target=/pnpm/store \
+    --mount=type=cache,id=eventpulse-pnpm-meta,target=/root/.cache/pnpm \
+    pnpm-retry install --offline --frozen-lockfile --store-dir "$PNPM_STORE"
+COPY . .
+ARG SERVICE
+ARG ENTRY=dist/main.js
+ARG SOURCEMAPS=0
+RUN test -n "$SERVICE" && test -f "$SERVICE/package.json" || { echo "SERVICE=<workspace path> is required"; exit 1; }
+# The package and every workspace package it depends on, dependencies first, one at a time (several packages' build
+# scripts build their own dependencies too: two concurrent tsc runs must not write the same dist/).
+RUN PKG=$(node -p "require('./$SERVICE/package.json').name") \
+ && pnpm --filter "$PKG..." --workspace-concurrency=1 run --if-present build
+RUN --mount=type=cache,id=eventpulse-pnpm-store,target=/pnpm/store \
+    --mount=type=cache,id=eventpulse-pnpm-meta,target=/root/.cache/pnpm \
+    PKG=$(node -p "require('./$SERVICE/package.json').name") \
+ && pnpm-retry --filter "$PKG" deploy --prod --prefer-offline --store-dir "$PNPM_STORE" "/out/app/$SERVICE"
+RUN set -eu; cd "/out/app/$SERVICE"; \
+    test -f "$ENTRY" || { echo "entry $SERVICE/$ENTRY not found after the build"; exit 1; }; \
+    rm -rf test vitest.config*.ts tsconfig*.json nest-cli.json AGENTS.md README.md docker-compose*.yml \
+           pnpm-lock.yaml pnpm-workspace.yaml ./*.tsbuildinfo; \
+    case "$ENTRY" in dist/*) rm -rf src ;; *) find src -name '*.spec.ts' -delete ;; esac; \
+    find node_modules/.pnpm -path '*/node_modules/@eventpulse/*' -maxdepth 4 -type d \
+         \( -name test -o -name src \) -prune -exec rm -rf {} +; \
+    if [ "$SOURCEMAPS" != 1 ]; then find /out/app -name '*.map' -delete; fi; \
+    mkdir -p /out/app/clickhouse; \
+    cp -r /src/schemas /src/db /out/app/; \
+    cp -r /src/clickhouse/migrations /src/clickhouse/queries /out/app/clickhouse/; \
+    mkdir -p /out/app/infra/compose/redis && cp /src/infra/compose/redis/rings.json /out/app/infra/compose/redis/; \
+    tel="/app/$SERVICE/node_modules/@eventpulse/telemetry/dist/register.js"; \
+    if [ -f "/out$tel" ]; then printf "import '%s';\nawait import('/app/%s/%s');\n" "$tel" "$SERVICE" "$ENTRY"; \
+    else printf "import '/app/%s/%s';\n" "$SERVICE" "$ENTRY"; fi > /out/app/entrypoint.mjs
+
+# --- runtime --------------------------------------------------------------------------------------------------------
+FROM ${RUNTIME_IMAGE} AS runtime
+ARG SERVICE
+ARG VERSION=dev
+ARG REVISION=unknown
+ARG CREATED=unknown
+ARG SOURCE=https://github.com/goutamdogri/EventPulse
+LABEL org.opencontainers.image.title="eventpulse ${SERVICE}" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.created="${CREATED}" \
+      org.opencontainers.image.source="${SOURCE}" \
+      io.eventpulse.service="${SERVICE}"
+COPY --from=node /usr/local/bin/node /nodejs/bin/node
+COPY --from=build /out/app /app
+WORKDIR /app/${SERVICE}
+ENV NODE_ENV=production \
+    SERVICE_VERSION=${VERSION} \
+    SERVICE_REVISION=${REVISION} \
+    SCHEMAS_DIR=/app/schemas \
+    CH_QUERIES_DIR=/app/clickhouse/queries \
+    CH_MIGRATIONS_DIR=/app/clickhouse/migrations \
+    REDIS_RINGS_FILE=/app/infra/compose/redis/rings.json
+USER 65532:65532
+ENTRYPOINT ["/nodejs/bin/node", "/app/entrypoint.mjs"]
+
+# --- bad (S7 step 7b, the rollback drill only) ------------------------------------------------------------------------
+# `--target bad --build-arg BAD_MODE=<crashloop|notready|slow|errors|leak>`: the same image plus EP_BAD_MODE, which
+# ingest-api reads (services/ingest-api/src/common/bad-mode.ts). make images builds it only with BAD_MODE=..., tags it
+# ...-bad-<mode> and pushes it only to the local k3d registry. Release images come from the stage below, never this one.
+FROM runtime AS bad
+ARG BAD_MODE
+# no shell in distroless: node checks the mode (a build ARG is in the environment of RUN)
+RUN ["/nodejs/bin/node", "-e", "const m=process.env.BAD_MODE||''; if(!['crashloop','notready','slow','errors','leak'].includes(m)){console.error('BAD_MODE must be crashloop|notready|slow|errors|leak, got: '+m);process.exit(1)}"]
+ENV EP_BAD_MODE=${BAD_MODE}
+
+# --- release (the default target: the last stage) --------------------------------------------------------------------
+FROM runtime AS release

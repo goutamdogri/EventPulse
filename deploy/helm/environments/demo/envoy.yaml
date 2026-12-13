@@ -1,0 +1,7 @@
+# demo: no admin API at the edge (kubectl port-forward to admin-api instead). Exposure (step 8a, ADR 0033): the
+# chart's NodePort 30080 on the nodes' public addresses, opened by the security group to edge_cidrs only; no load
+# balancer.
+admin:
+  exposed: false
+tracing:
+  samplingPercent: 5

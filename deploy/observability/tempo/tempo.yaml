@@ -1,0 +1,29 @@
+# Tempo (Stage 7 step 2b): single binary, local storage, 3 days of traces. Receives OTLP from the collector only.
+# Query API on :3200 (Grafana's Tempo datasource; tests/observability's trace e2e search).
+server:
+  http_listen_port: 3200
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+
+ingester:
+  max_block_duration: 5m
+
+compactor:
+  compaction:
+    block_retention: 72h
+
+storage:
+  trace:
+    backend: local
+    wal:
+      path: /var/tempo/wal
+    local:
+      path: /var/tempo/blocks
+
+usage_report:
+  reporting_enabled: false

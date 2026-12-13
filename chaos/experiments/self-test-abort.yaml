@@ -1,0 +1,21 @@
+# Runner self-test (step 10.5): a fault that trips an abort condition. The runner must stop, revert (replicas back to
+# 2), and record ABORTED. Target: chaos-target in ep-chaos-test (make chaos-self-test installs it).
+id: self-test-abort
+title: Runner self-test - an abort condition trips and the fault is reverted
+status: ready
+hypothesis: >
+  Scaling chaos-target to zero trips the "no replica available" abort condition within 15 s of it holding; the runner
+  stops, reverts the scale and records the run as aborted, with the target back at two ready replicas.
+environments: [local, cloud]
+steady_state:
+  - { name: target-available, promql: 'sum(kube_deployment_status_replicas_available{namespace="ep-chaos-test",deployment="chaos-target"})', min: 2, missing: fail }
+load: null
+duration: 3m
+blast_radius: { namespaces: [ep-chaos-test], max_pods: 2 }
+inject:
+  - { at: 20s, action: scale, ns: ep-chaos-test, resource: deployment/chaos-target, replicas: 0 }
+abort:
+  - { name: target-down, promql: 'sum(kube_deployment_status_replicas_available{namespace="ep-chaos-test",deployment="chaos-target"}) < 1', for: 15s }
+expect: { alerts: [ChaosTargetDegraded], recover_within: 120s, recover_window: 20s, audit: none, aborts: true }
+slos: []
+record: [replicas, alerts_fired]

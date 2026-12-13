@@ -65,8 +65,10 @@ describe('PgBouncer transaction-mode lint (S6-F3)', () => {
       expect(b, fn).toContain('this.sessionPool.connect()');
       expect(b, fn).not.toContain('this.pool.connect()');
     }
-    const ruleMain = readFileSync(resolve(ROOT, 'services/rule-engine/src/main.ts'), 'utf8');
-    expect(ruleMain).toMatch(/new LeaderLock\(cfg\.databaseUrlSession/);
+    // Stage 7 step 6c: the rule engine holds no session object any more (no leader lock: partition claims in
+    // rule_engine_owners, ordinary transactions through the transaction pool)
+    const ruleSrc = ['main.ts', 'store.ts', 'engine.ts'].map((f) => readFileSync(resolve(ROOT, 'services/rule-engine/src', f), 'utf8')).join('\n');
+    expect(ruleSrc).not.toMatch(/pg_try_advisory_lock|LeaderLock|databaseUrlSession/);
     // S6-F5 (step 5c): one relay per database, built in sources.ts, each with its own session pool
     const relaySources = readFileSync(resolve(ROOT, 'services/outbox-relay/src/sources.ts'), 'utf8');
     expect(relaySources).toMatch(/kind: 'session'/);

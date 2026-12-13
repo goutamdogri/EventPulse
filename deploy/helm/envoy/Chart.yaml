@@ -1,0 +1,6 @@
+apiVersion: v2
+name: envoy
+description: EventPulse edge - Envoy in front of ingest-api, query-api and admin-api (Stage 7 step 5, S7-F6); its config is deploy/envoy/envoy.yaml, rendered here for Kubernetes and by scripts/envoy-config.sh for compose
+type: application
+version: 0.1.0
+appVersion: "v1.40.2"

@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Fake AWS CLI for scripts/cloud/tests: answers from $FAKE/aws/<service>_<operation>[.query] (.query when --query
+# was given: raw text, like --output text), exit code from <...>.rc, stderr from <...>.err. Default: an empty
+# answer. Every call is logged to $FAKE/calls.log.
+set -u
+args=(); q=0
+while [ $# -gt 0 ]; do
+  case $1 in
+    --region | --output) shift 2 ;;
+    --query) q=1; shift 2 ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+echo "aws ${args[*]}" >>"$FAKE/calls.log"
+key=${args[0]}_${args[1]}
+f=$FAKE/aws/$key; [ $q = 1 ] && [ -f "$f.query" ] && f=$f.query
+[ -f "$FAKE/aws/$key.err" ] && cat "$FAKE/aws/$key.err" >&2
+[ -f "$f" ] && cat "$f"
+exit "$(cat "$FAKE/aws/$key.rc" 2>/dev/null || echo 0)"

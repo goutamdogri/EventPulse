@@ -1,0 +1,9 @@
+# local / ci: notifier and admin-api deliver to (and accept) the in-cluster webhook simulator, an http:// endpoint on
+# a private address. The SSRF guard refuses that by default and refuses WEBHOOK_ALLOW_CIDRS under
+# NODE_ENV=production, so these two services run as development here (never in cloud-test or demo).
+# 10.42.0.0/16 and 10.43.0.0/16: the k3s pod and service networks.
+env:
+  NODE_ENV: development
+  WEBHOOK_ALLOW_HTTP: "true"
+  WEBHOOK_ALLOWED_PORTS: any
+  WEBHOOK_ALLOW_CIDRS: 10.42.0.0/16,10.43.0.0/16

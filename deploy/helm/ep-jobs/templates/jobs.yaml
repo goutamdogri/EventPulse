@@ -1,0 +1,101 @@
+{{- $v := .Values }}
+{{- $j := $v.jobs }}
+# Egress for the setup Jobs in ep-app (the namespace denies everything by default, ep-cluster): DNS and ep-data.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: setup-jobs
+  labels:
+    app.kubernetes.io/part-of: eventpulse
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-40"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  podSelector:
+    matchLabels: { eventpulse.io/job: "true" }
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels: { k8s-app: kube-dns }
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: {{ $v.dataNamespace }} }
+---
+# The ring seed with in-cluster addresses (RINGS_SEED_FILE of the bootstrap Job; REDIS_RINGS_FILE of the services)
+{{- $addresses := dict }}
+{{- $rings := dict }}
+{{- range $name := list "limiter" "cache" }}
+{{- $r := index $v.rings $name }}
+{{- $members := list }}
+{{- range $i := until (int (add $r.nodes $r.spares)) }}
+{{- $id := printf "%s-%d" $r.prefix (add1 $i) }}
+{{- $_ := set $addresses $id (printf "redis://%s.%s.svc:6379" $id $v.dataNamespace) }}
+{{- if lt $i (int $r.nodes) }}{{ $members = append $members (dict "id" $id "weight" 1 "state" "active") }}{{ end }}
+{{- end }}
+{{- $_ := set $rings $name (dict "ringId" $name "epoch" 1 "vnodesPerWeight" (int $v.rings.vnodesPerWeight) "hash" "murmur3" "nodes" $members) }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ep-rings
+  labels:
+    app.kubernetes.io/part-of: eventpulse
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-40"
+    helm.sh/hook-delete-policy: before-hook-creation
+data:
+  rings.json: |
+    {{- dict "addresses" $addresses "rings" $rings | toPrettyJson | nindent 4 }}
+{{- if $j.migrateCore.enabled }}
+---
+{{ include "ep-jobs.job" (dict "root" $ "name" "migrate-core" "image" "pg-migrate" "weight" $j.migrateCore.weight "args" (list "core" "up")
+     "env" (list (include "ep-jobs.secretEnv" (dict "name" "DATABASE_URL_DIRECT" "secret" $v.secrets.db) | fromYaml)) ) }}
+{{- end }}
+{{- if $j.migrateShards.enabled }}
+---
+{{ include "ep-jobs.job" (dict "root" $ "name" "migrate-shards" "image" "pg-migrate" "weight" $j.migrateShards.weight "args" (list "shards" "up")
+     "env" (list (include "ep-jobs.secretEnv" (dict "name" "SHARD_URLS" "secret" $v.secrets.db) | fromYaml)) ) }}
+{{- end }}
+{{- if $j.migrateDirectory.enabled }}
+---
+{{ include "ep-jobs.job" (dict "root" $ "name" "migrate-directory" "image" "pg-migrate" "weight" $j.migrateDirectory.weight "args" (list "directory" "up")
+     "env" (list (include "ep-jobs.secretEnv" (dict "name" "DIRECTORY_URL" "key" "DIRECTORY_URL_DIRECT" "secret" $v.secrets.db) | fromYaml)) ) }}
+{{- end }}
+{{- if $j.chMigrate.enabled }}
+---
+{{ include "ep-jobs.job" (dict "root" $ "name" "ch-migrate" "image" "ch-migrate" "weight" $j.chMigrate.weight "args" (list "up")
+     "env" (list (dict "name" "CLICKHOUSE_URL" "value" $v.clickhouseUrl) (dict "name" "CLICKHOUSE_DB" "value" "eventpulse")
+                 (include "ep-jobs.secretEnv" (dict "name" "CLICKHOUSE_USER" "secret" $v.secrets.clickhouse) | fromYaml)
+                 (include "ep-jobs.secretEnv" (dict "name" "CLICKHOUSE_PASSWORD" "secret" $v.secrets.clickhouse) | fromYaml)) ) }}
+{{- end }}
+{{- if $j.registerSchemas.enabled }}
+---
+{{ include "ep-jobs.job" (dict "root" $ "name" "register-schemas" "image" "schema-check" "weight" $j.registerSchemas.weight "args" (list "register")
+     "env" (list (dict "name" "SCHEMA_REGISTRY_URL" "value" $v.schemaRegistryUrl)) ) }}
+{{- end }}
+{{- if $j.seedTenants.enabled }}
+---
+{{ include "ep-jobs.job" (dict "root" $ "name" "seed-tenants" "image" "admin-api" "weight" $j.seedTenants.weight
+     "command" (list "/nodejs/bin/node" "/app/services/admin-api/dist/seed.js")
+     "env" (list (include "ep-jobs.secretEnv" (dict "name" "DATABASE_URL" "secret" $v.secrets.db) | fromYaml)
+                 (include "ep-jobs.secretEnv" (dict "name" "API_KEYS" "secret" $v.secrets.app) | fromYaml)) ) }}
+{{- end }}
+{{- if $j.bootstrapDirectory.enabled }}
+---
+{{ include "ep-jobs.job" (dict "root" $ "name" "bootstrap-directory" "image" "shard-migrator" "weight" $j.bootstrapDirectory.weight "args" (list "bootstrap")
+     "env" (list (dict "name" "SHARD_DSN_HOST" "value" $v.shardDsnHost) (dict "name" "RINGS_SEED_FILE" "value" "/etc/eventpulse/rings.json")
+                 (dict "name" "SCHEMA_REGISTRY_URL" "value" $v.schemaRegistryUrl) (dict "name" "USER" "value" "ep-jobs")
+                 (include "ep-jobs.secretEnv" (dict "name" "DIRECTORY_URL" "secret" $v.secrets.db) | fromYaml)
+                 (include "ep-jobs.secretEnv" (dict "name" "POSTGRES_USER" "secret" $v.secrets.db) | fromYaml)
+                 (include "ep-jobs.secretEnv" (dict "name" "POSTGRES_PASSWORD" "secret" $v.secrets.db) | fromYaml))
+     "volumes" (list (dict "name" "rings" "configMap" (dict "name" "ep-rings")))
+     "mounts" (list (dict "name" "rings" "mountPath" "/etc/eventpulse" "readOnly" true)) ) }}
+{{- end }}

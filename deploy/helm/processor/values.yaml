@@ -1,0 +1,42 @@
+# processor: windowed aggregation of events.raw -> aggregates.out.
+# Defaults: deploy/helm/ep-service (templates/_defaults.tpl, ADR 0029/0030); environment values: deploy/helm/environments/<env>/.
+# Configuration reference: services/processor/CONFIG.md.
+image:
+  repository: eventpulse/processor
+replicas: 1
+port: 8040
+env:
+  METRICS_PORT: '8040'
+  PROCESSOR_ID: processor-1
+  # glibc opens up to 8 malloc arenas per CPU, one per busy thread (librdkafka's + libuv's: ~42 here); each grows in
+  # 64 MB steps. Two arenas bound that native growth (step 6b, see resources).
+  MALLOC_ARENA_MAX: '2'
+secretEnv:
+  DATABASE_URL:
+    secret: ep-db
+    key: DATABASE_URL
+# memory: catching up a backlog is the processor's peak (6 partitions in parallel, ~3 700-7 000 events/s a pod). With
+# 512Mi and the default 75% heap (384 MiB) every restart in a 240 000-event catch-up was OOMKilled again (a crash loop,
+# KEDA lag test, 2026-12-07). Measured in the pod (/proc/1/smaps, 89 000-event catch-up): the V8 heap grows to its
+# cap before collecting (~380 MiB anonymous) while the live data is ~150-200 MiB; native malloc (librdkafka, buffers)
+# takes ~190 MiB more, mapped files 55. So: a lower heap cap (40% = 307 MiB: V8 collects sooner), the native rest in
+# a 768Mi limit, and MALLOC_ARENA_MAX (env above) for glibc's per-thread arenas.
+heapPercent: 40
+resources:
+  requests:
+    cpu: 100m
+    memory: 384Mi
+  limits:
+    memory: 768Mi
+consumer:
+  partitions: 6
+# Step 6b (S7-F4): KEDA on the processor group's lag on events.raw. A new replica restores each assigned partition from
+# its checkpoint (Stage 4) before consuming: the restore time drives the useful cooldown (docs/design/autoscaling.md).
+# lagThreshold: what one pod clears in ~20 s (the time new pods take to arrive): 3 740 events/s a pod on k3d
+# (make autoscaling-keda, 2026-12-07) -> 75 000.
+autoscaling:
+  keda:
+    enabled: true
+    topic: events.raw
+    consumerGroup: processor
+    lagThreshold: 75000

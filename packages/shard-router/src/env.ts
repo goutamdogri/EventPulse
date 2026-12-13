@@ -5,6 +5,7 @@
 //   SHARD_MAP_POLL_MS   how often the map epoch is checked (default 5000; the event is the fast path)
 import { directoryUrlFromEnv } from '@eventpulse/pg';
 import type { ShardInfo } from './types.js';
+import { configError } from '@eventpulse/lifecycle';
 
 export interface ShardMapEnvConfig {
   directoryUrl?: string;
@@ -14,7 +15,7 @@ export interface ShardMapEnvConfig {
 export function shardMapConfigFromEnv(env: NodeJS.ProcessEnv = process.env): ShardMapEnvConfig {
   const raw = env.SHARD_MAP_POLL_MS;
   const pollMs = raw === undefined || raw === '' ? 5_000 : Number(raw);
-  if (!Number.isInteger(pollMs) || pollMs < 100) throw new Error(`SHARD_MAP_POLL_MS must be an integer >= 100, got "${raw}"`);
+  if (!Number.isInteger(pollMs) || pollMs < 100) configError(`SHARD_MAP_POLL_MS must be an integer >= 100, got "${raw}"`);
   return { directoryUrl: directoryUrlFromEnv(env), pollMs };
 }
 

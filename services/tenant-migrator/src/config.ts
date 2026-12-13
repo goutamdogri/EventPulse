@@ -47,6 +47,11 @@
 //   HOT_RATE_SOURCE         prometheus (default) | redis (usage counters in REDIS_URL)
 //   PROMETHEUS_URL          default http://localhost:9090; HOT_PROM_QUERY: the per-tenant rate vector (label tenant)
 //   HOT_DETECT_LEASE_MS     leader lease (default 3 x the interval)
+//
+// Also read (Stage 7 config docs):
+//   ABORT_SETTLE_MS           an aborted migration waits this long before cleaning the target (default 1000)
+//   HOT_PROM_QUERY            HOT_RATE_SOURCE=prometheus: the PromQL of per-tenant event rates
+//   HOT_TENANT_EVENTS_PER_S   a tenant above this rate is hot (default 0 = detection off)
 import { hostname } from 'node:os';
 import { envBool, envInt, envList } from '@eventpulse/kafka-config';
 import { loadFaultConfig } from '@eventpulse/fault-injector';
@@ -54,6 +59,7 @@ import type { FaultConfig } from '@eventpulse/fault-injector';
 import { directoryUrlFromEnv } from '@eventpulse/pg';
 import { SALT_BUCKETS, isSaltBuckets } from '@eventpulse/shard-router';
 import type { HotDetectConfig } from './hot-detector.js';
+import { configError } from '@eventpulse/lifecycle';
 
 export interface MigratorConfig {
   port: number;
@@ -124,15 +130,15 @@ export function parseGuards(raw: string | undefined): GuardRail[] {
   try {
     v = JSON.parse(raw);
   } catch {
-    throw new Error('REBALANCE_GUARDS must be off or a JSON array of {name, query, max}');
+    configError('REBALANCE_GUARDS must be off or a JSON array of {name, query, max}');
   }
-  if (!Array.isArray(v) || !v.every((g) => g && typeof g.name === 'string' && typeof g.query === 'string' && typeof g.max === 'number')) throw new Error('REBALANCE_GUARDS must be off or a JSON array of {name, query, max}');
+  if (!Array.isArray(v) || !v.every((g) => g && typeof g.name === 'string' && typeof g.query === 'string' && typeof g.max === 'number')) configError('REBALANCE_GUARDS must be off or a JSON array of {name, query, max}');
   return v as GuardRail[];
 }
 
 export function rebalanceConfigFromEnv(env: Record<string, string | undefined>): RebalanceConfig {
   const onError = (env.REBALANCE_GUARD_ON_ERROR ?? 'pause').toLowerCase();
-  if (onError !== 'pause' && onError !== 'ignore') throw new Error(`REBALANCE_GUARD_ON_ERROR must be pause or ignore, got "${env.REBALANCE_GUARD_ON_ERROR}"`);
+  if (onError !== 'pause' && onError !== 'ignore') configError(`REBALANCE_GUARD_ON_ERROR must be pause or ignore, got "${env.REBALANCE_GUARD_ON_ERROR}"`);
   return {
     enabled: envBool(env, 'REBALANCER', true),
     tickMs: envInt(env, 'REBALANCE_TICK_MS', 2_000, 50),
@@ -149,17 +155,17 @@ function envFloat(env: Record<string, string | undefined>, key: string, def: num
   const raw = env[key];
   if (raw === undefined || raw === '') return def;
   const v = Number(raw);
-  if (!Number.isFinite(v) || v < min || v > max) throw new Error(`${key} must be a number in [${min}, ${max}], got "${raw}"`);
+  if (!Number.isFinite(v) || v < min || v > max) configError(`${key} must be a number in [${min}, ${max}], got "${raw}"`);
   return v;
 }
 
 export function hotDetectConfigFromEnv(env: Record<string, string | undefined>): HotDetectConfig {
   const onOff = (env.HOT_DETECT ?? 'on').toLowerCase();
-  if (!['on', 'off'].includes(onOff)) throw new Error(`HOT_DETECT must be on or off, got "${env.HOT_DETECT}"`);
+  if (!['on', 'off'].includes(onOff)) configError(`HOT_DETECT must be on or off, got "${env.HOT_DETECT}"`);
   const source = (env.HOT_RATE_SOURCE ?? 'prometheus').toLowerCase();
-  if (source !== 'prometheus' && source !== 'redis') throw new Error(`HOT_RATE_SOURCE must be prometheus or redis, got "${env.HOT_RATE_SOURCE}"`);
+  if (source !== 'prometheus' && source !== 'redis') configError(`HOT_RATE_SOURCE must be prometheus or redis, got "${env.HOT_RATE_SOURCE}"`);
   const buckets = envInt(env, 'HOT_DEFAULT_BUCKETS', 8, 1);
-  if (!isSaltBuckets(buckets)) throw new Error(`HOT_DEFAULT_BUCKETS must be one of ${SALT_BUCKETS.join(', ')}, got ${buckets}`);
+  if (!isSaltBuckets(buckets)) configError(`HOT_DEFAULT_BUCKETS must be one of ${SALT_BUCKETS.join(', ')}, got ${buckets}`);
   const intervalMs = envInt(env, 'HOT_DETECT_INTERVAL_MS', 10_000, 50);
   return {
     enabled: onOff === 'on',
@@ -179,15 +185,15 @@ export function hotDetectConfigFromEnv(env: Record<string, string | undefined>):
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): MigratorConfig {
   const databaseUrl = env.DATABASE_URL;
-  if (!databaseUrl) throw new Error('DATABASE_URL is required (credentials for the shards)');
+  if (!databaseUrl) configError('DATABASE_URL is required (credentials for the shards)');
   const directoryUrl = directoryUrlFromEnv(env as NodeJS.ProcessEnv);
-  if (!directoryUrl) throw new Error('DIRECTORY_URL is required (or a PgBouncer DATABASE_URL to derive it from)');
+  if (!directoryUrl) configError('DIRECTORY_URL is required (or a PgBouncer DATABASE_URL to derive it from)');
   const capture = (env.MIGRATION_CAPTURE ?? 'on').toLowerCase();
-  if (!['on', 'off'].includes(capture)) throw new Error(`MIGRATION_CAPTURE must be on or off, got "${env.MIGRATION_CAPTURE}"`);
+  if (!['on', 'off'].includes(capture)) configError(`MIGRATION_CAPTURE must be on or off, got "${env.MIGRATION_CAPTURE}"`);
   const fencing = (env.MIGRATION_FENCING ?? 'on').toLowerCase();
-  if (!['on', 'off'].includes(fencing)) throw new Error(`MIGRATION_FENCING must be on or off, got "${env.MIGRATION_FENCING}"`);
+  if (!['on', 'off'].includes(fencing)) configError(`MIGRATION_FENCING must be on or off, got "${env.MIGRATION_FENCING}"`);
   const holdAt = (env.MIGRATION_HOLD_AT ?? '').toUpperCase();
-  if (holdAt && holdAt !== 'DUAL_WRITE') throw new Error(`MIGRATION_HOLD_AT must be DUAL_WRITE or empty, got "${env.MIGRATION_HOLD_AT}"`);
+  if (holdAt && holdAt !== 'DUAL_WRITE') configError(`MIGRATION_HOLD_AT must be DUAL_WRITE or empty, got "${env.MIGRATION_HOLD_AT}"`);
   return {
     port: envInt(env, 'PORT', 8100, 0),
     databaseUrl,

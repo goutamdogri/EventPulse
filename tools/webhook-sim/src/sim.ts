@@ -143,6 +143,8 @@ export interface SimOptions {
   /** Deliveries kept (default 100 000). */
   maxRecords?: number;
   random?: () => number;
+  /** Stage 7 step 1b: answers /healthz and /readyz first (packages/lifecycle's handle); returns true when it did. */
+  health?: (req: IncomingMessage, res: ServerResponse) => boolean;
 }
 
 export interface Sim {
@@ -364,6 +366,7 @@ export async function startSim(o: SimOptions = {}): Promise<Sim> {
   }
 
   const server = createServer((req, res) => {
+    if (o.health?.(req, res)) return;
     const path = (req.url ?? '/').split('?')[0];
     const h = path.startsWith('/_') ? control(req, res, path) : deliver(req, res, path);
     h.catch((e) => {

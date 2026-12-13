@@ -12,10 +12,10 @@ done
 set -a; . infra/compose/.env; set +a
 CH_DB="${CLICKHOUSE_DB:-eventpulse}"
 TABLES="events_raw late_events agg_1m_mv_target agg_1h_mv_target agg_1m agg_1h agg_5m_s1m"
-GROUPS="sink-clickhouse sink-clickhouse-late sink-clickhouse-agg processor"
+KGROUPS="sink-clickhouse sink-clickhouse-late sink-clickhouse-agg processor"
 TOPICS="events.raw events.dlq events.late aggregates.out"
 echo "This DELETES every row of ClickHouse ${CH_DB}.{$(echo $TABLES | tr ' ' ',')}, the processor's checkpoints,"
-echo "all records of $(echo $TOPICS | tr ' ' ',') and the groups $(echo $GROUPS | tr ' ' ',')."
+echo "all records of $(echo $TOPICS | tr ' ' ',') and the groups $(echo $KGROUPS | tr ' ' ',')."
 read -r -p 'Type "reset" to continue: ' answer
 [ "$answer" = reset ] || { echo "aborted"; exit 1; }
 for t in $TABLES; do
@@ -23,9 +23,9 @@ for t in $TABLES; do
 done
 docker exec ep-postgres psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -qc "DELETE FROM processor_state; DELETE FROM processor_checkpoint;" && echo "processor checkpoints deleted"
 K="docker exec ep-kafka1 /opt/kafka/bin"
-for g in $GROUPS; do
+for g in $KGROUPS; do
   $K/kafka-consumer-groups.sh --bootstrap-server kafka1:19092 --delete --group "$g" >/dev/null 2>&1 && echo "group $g deleted" || echo "group $g did not exist"
 done
 for t in $TOPICS; do $K/kafka-topics.sh --bootstrap-server kafka1:19092 --delete --topic "$t" >/dev/null 2>&1 || true; done
-for i in $(seq 1 30); do $K/kafka-topics.sh --bootstrap-server kafka1:19092 --list | grep -qE '^(events\.(raw|dlq|late)|aggregates\.out)$' || break; sleep 1; done
+for _ in $(seq 1 30); do $K/kafka-topics.sh --bootstrap-server kafka1:19092 --list | grep -qE '^(events\.(raw|dlq|late)|aggregates\.out)$' || break; sleep 1; done
 docker start -a ep-kafka-init | tail -n 12   # recreates the topics and prints leader / ISR

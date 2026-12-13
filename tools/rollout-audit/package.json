@@ -1,0 +1,22 @@
+{
+  "name": "@eventpulse/rollout-audit",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 7 step 9 (S7-F5): a rollout (restart, image upgrade, pod deletion, Strimzi rolling restart) under constant k6 load through Envoy, judged by zero failed requests, every acknowledged event stored, bounded duplicates, lag back to baseline and no page; plus a static check of the settings zero-downtime needs.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "rollout-audit": "node src/cli.ts",
+    "config-check": "node src/config-check-cli.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

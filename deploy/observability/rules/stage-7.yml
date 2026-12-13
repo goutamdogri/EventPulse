@@ -1,0 +1,84 @@
+# Stage 7 rules: cardinality (2a), the invariant (canary), the alerting pipeline's heartbeat and the data-plane symptom pages
+# (4a / 4b). The SLO burn-rate rules are generated: slo.generated.yml (tools/slo-gen). One source for compose and k8s.
+groups:
+  - name: stage-7-cardinality
+    rules:
+      # S7-F8 (step 2a): the cardinality guard (tools/metrics-lint) keeps every service under its series budget at
+      # build time; this catches growth at run time: a new label value per request, a per-tenant label switched on in
+      # the cloud values, a leak of short-lived series. Ticket, not page: nothing is down, but the TSDB grows.
+      - alert: PrometheusHeadSeriesGrowth
+        # the growth ratio first: `and` returns its left side, so $value is the ratio
+        expr: |
+          (prometheus_tsdb_head_series - prometheus_tsdb_head_series offset 1h) / prometheus_tsdb_head_series offset 1h > 0.5
+          and
+          prometheus_tsdb_head_series > 5000
+        for: 30m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Prometheus head series up {{ $value | humanizePercentage }} in 1 h"
+          description: "Head series grew more than 50% in an hour (now {{ with query \"prometheus_tsdb_head_series\" }}{{ . | first | value }}{{ end }}). Find the metric: topk(10, count by (__name__) ({__name__=~\".+\"})) and its job; check METRICS_TENANT_LABELS and make metrics-lint."
+          runbook: "docs/design/observability.md#cardinality"
+
+  # S7-F9 (step 4a): "zero acknowledged events lost", tested continuously by the canary (tools/canary). Any loss pages:
+  # it is the one thing the pipeline promises its clients unconditionally (docs/delivery-guarantees.md).
+  - name: stage-7-invariants
+    rules:
+      - alert: AcknowledgedEventLost
+        expr: increase(ep_canary_lost_total[10m]) > 0
+        labels:
+          severity: page
+        annotations:
+          summary: "An event ingest-api acknowledged (202) is not in ClickHouse after the canary's grace period"
+          description: "{{ $value | humanize }} acknowledged canary event(s) lost in the last 10 minutes. The canary's log has each event_id (canary: an ACKNOWLEDGED event is not in ClickHouse); its trace (x-ep-trace) shows how far it got."
+          runbook_url: https://github.com/goutamdogri/EventPulse/blob/main/docs/runbooks/acknowledged-event-lost.md
+          dashboard_url: /d/ep-s7-slo/eventpulse-slo-stage-7
+      # the canary itself stopped proving anything (not running, or every send rejected): not a loss, but a blind spot
+      - alert: CanaryStalled
+        expr: (rate(ep_canary_acked_total[10m]) == 0) or absent(ep_canary_acked_total)
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "The canary acknowledged nothing for 10 minutes: event loss would go unnoticed"
+          description: "No canary event was acknowledged (ep_canary_rejected_total says why: 503, 401, network), or the canary is not running/scraped."
+          runbook_url: https://github.com/goutamdogri/EventPulse/blob/main/docs/runbooks/acknowledged-event-lost.md
+
+  # S7-F9 (step 4b): the dead man's switch. Always firing; Alertmanager sends it to the deadman checker every minute
+  # (route: alertname=Watchdog). Its absence there means the alerting pipeline is broken.
+  - name: stage-7-meta
+    rules:
+      - alert: Watchdog
+        expr: vector(1)
+        labels:
+          severity: heartbeat
+        annotations:
+          summary: "Always firing: the heartbeat of the alerting pipeline (Prometheus -> Alertmanager -> deadman)"
+          runbook_url: https://github.com/goutamdogri/EventPulse/blob/main/docs/runbooks/watchdog.md
+
+  # S7-F9 (step 4b): data-plane loss, as the services see it. These page, and inhibit the SLO pages they cause
+  # (deploy/observability/alertmanager/config.yml): one page that names the cause instead of four symptoms.
+  - name: stage-7-data-plane
+    rules:
+      # min.insync.replicas = 2: with fewer than 2 brokers no acks=all write succeeds, ingest answers 503
+      - alert: KafkaBrokersDown
+        expr: max(kafka_brokers) < 2
+        for: 1m
+        labels:
+          severity: page
+          cause: data-plane
+        annotations:
+          summary: "Only {{ $value }} Kafka broker(s) in the cluster: below min.insync.replicas, every write fails"
+          description: "kafka_brokers (kafka-exporter) is below 2. Ingest answers 503, consumers stall. Inhibits the SLO burn-rate pages."
+          runbook_url: https://github.com/goutamdogri/EventPulse/blob/main/docs/runbooks/kafka-brokers-down.md
+      # writes to the core primary through PgBouncer attempted (admin-api's replication heartbeat) and none succeeding
+      - alert: PostgresCoreDown
+        expr: sum(rate(ep_pg_heartbeat_writes_total{result="ok"}[2m])) == 0 and sum(rate(ep_pg_heartbeat_writes_total[2m])) > 0
+        for: 1m
+        labels:
+          severity: page
+          cause: data-plane
+        annotations:
+          summary: "No write reaches the core Postgres primary through PgBouncer"
+          description: "The replication heartbeat writes all fail. Tenant config, rules, outbox and alerts cannot be written. Inhibits the SLO burn-rate pages."
+          runbook_url: https://github.com/goutamdogri/EventPulse/blob/main/docs/runbooks/pg-primary-down.md

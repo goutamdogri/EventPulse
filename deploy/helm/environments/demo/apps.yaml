@@ -1,0 +1,5 @@
+# demo, every service: one replica each (always on, smallest bill): no CPU autoscaling of the APIs; the consumers keep
+# KEDA but at most 2 replicas (a burst still drains, the bill stays bounded).
+autoscaling:
+  hpa: { enabled: false }
+  keda: { maxReplicas: 2 }

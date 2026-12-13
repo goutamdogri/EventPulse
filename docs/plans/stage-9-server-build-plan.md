@@ -54,7 +54,7 @@ services/rule-engine/src/store.ts           # + alerts.changed outbox row per ne
 schemas/alerts/v1.avsc                       # alerts.changed-value (7)
 infra/compose/docker-compose.edge.yml        # Envoy edge :8080 (8)
 infra/compose/envoy/edge.yaml                # routes: /v1/realtime/* -> gateways, /v1/* -> query-api, / -> dashboard (8)
-infra/compose/prometheus/rules/stage-9.yml   # recording rules and alerts (4, 6, 8, 9)
+deploy/observability/rules/stage-9.yml   # recording rules and alerts (4, 6, 8, 9)
 infra/observability/dashboards/stage-9/      # gateway, fan-out, backpressure, demo (per step)
 tools/agg-flood/                             # synthetic high-rate aggregates for perf and demo (9)
 tools/demo/                                  # seed + scenarios + chaos triggers (10)
@@ -62,7 +62,7 @@ tests/realtime/                              # integration, security, e2e (Vites
 tests/ws-load/                               # k6 WebSocket scenarios and soak (9)
 docs/realtime-protocol.md  docs/perf-budget.md  docs/demo-script.md
 docs/runbooks/realtime-gateway.md
-docs/adr/0028..0032-*.md
+docs/adr/0034..0037-*.md
 ```
 
 Notes:
@@ -70,7 +70,7 @@ Notes:
 - The gateway follows the `outbox-relay` / `processor` shape, **not** NestJS: plain `node:http`, the `ws` library, `/healthz`, `/readyz`, `/metrics`, `/debug/stats`. The HTTP server that serves `/metrics` also serves the upgrade and SSE routes (one port per instance).
 - Ports: `realtime-gateway` `:8120` (second instance `:8121`), Envoy edge `:8080` (admin `:9901`), dashboard dev server `:5173` (dashboard plan). All checked free in step 0 (`8081` is the schema registry).
 - All new topic, group and header names go in `packages/kafka-config/src/topics.ts`.
-- Next free numbers: core migration `0022`, shard migration `0007`, ADR `0028`, guarantee `G34`.
+- Next free numbers: core migration `0022`, shard migration `0007`, ADR `0028`, guarantee `G34`. (After merging Stage 7, which took ADRs 0028-0033 and shard migration 0007, the Stage 9 ADRs are 0034-0037 and its shard migration is 0008.)
 - **Reserved tenant `__probe`** (freshness prober) is never subscribable by a tenant, but the gateway uses its aggregates as the pipeline heartbeat (step 6).
 
 ### Cross-cutting decisions made up front (each recorded in the step that owns it)
@@ -125,7 +125,7 @@ Stage 7 will run this in Kubernetes. Everything built here must already satisfy:
 - `packages/kafka-config/src/topics.ts`: `TOPIC_ALERTS_CHANGED = 'alerts.changed'` (created in step 7), `GATEWAY_IDENTITY_PREFIX = 'gw-'`, `TOPIC_AGGREGATES_SYNTHETIC = 'aggregates.synthetic'` (created in step 9, dev only).
 - `scripts/up.sh` / `down.sh`: start `realtime-gateway` on `:8120` after query-api (a second instance on `:8121` is added in step 8). `make up` keeps working with `GW=0` to skip it.
 - Makefile section `# --- Stage 9 ---`: `gw-up`, `gw-down`, `gw-logs N=1`, `gw-stats`, `realtime-test`, `realtime-int-test`, `realtime-e2e`, plus per-step targets added later.
-- Prometheus: scrape job `realtime-gateway` (targets `host.docker.internal:8120`, `:8121`, label `instance`), rule file `infra/compose/prometheus/rules/stage-9.yml` (empty groups now; `make prom-rules-check` loads it).
+- Prometheus: scrape job `realtime-gateway` (targets `host.docker.internal:8120`, `:8121`, label `instance`), rule file `deploy/observability/rules/stage-9.yml` (empty groups now; `make prom-rules-check` loads it).
 - Grafana folder `infra/observability/dashboards/stage-9/` with an empty "Realtime gateway" dashboard (filled per step).
 
 ### 0.3 Protocol document skeleton
@@ -255,7 +255,7 @@ Per-tenant counts are per node; the global per-tenant bound is `nodes x GW_MAX_C
 ### 1.9 Docs
 
 - `docs/realtime-protocol.md`: auth and limits sections, the ticket flow diagram, why the ticket is in the URL and why that is acceptable.
-- ADR `0028-realtime-auth-tickets.md`: signed stateless ticket + Redis single use vs opaque ticket in Redis vs cookie-only; failure policy.
+- ADR `0034-realtime-auth-tickets.md` (written as 0028, renumbered after the Stage 7 merge): signed stateless ticket + Redis single use vs opaque ticket in Redis vs cookie-only; failure policy.
 - `docs/api-contract.md`: the ticket endpoint.
 
 ### 1.10 Tests
@@ -297,7 +297,7 @@ What was built, and where it differs from the plan above:
   would bring Postgres, the caches and the shard router into the gateway image. It reads the `kind` header and decodes
   only `api_key` events (plain `RecordSerde` on the `config.changed` schema). Readiness check `revocation` = the group
   has its partitions. Revoke -> `4010` on WS and SSE is well under a second locally.
-- **Tenant disabled -> 4003:** no such event exists in Stage 6 (only key revocation). Documented in ADR 0028; the
+- **Tenant disabled -> 4003:** no such event exists in Stage 6 (only key revocation). Documented in ADR 0034; the
   listener is where it goes once it exists.
 - **SSE close:** a final `close` event `{type, code, reason}` (not an `error` frame): `CloseFrame` in the package.
 - **Metric names:** `tenant_conn` became `tenant_connections`; extra results `draining`, `forbidden` (reserved tenant)
@@ -325,7 +325,7 @@ What was built, and where it differs from the plan above:
 - [x] Ticket endpoint live in query-api with rate limit and metrics.
 - [x] Every handshake check and limit enforced and covered by an integration test (`tests/realtime/test/auth.int-spec.ts`, 17 tests; the per-node caps also in-process in `services/realtime-gateway/src/realtime.spec.ts`).
 - [x] No code path reads a tenant from a client frame (test + grep test in `tests/realtime/src/no-client-tenant.spec.ts`).
-- [x] ADR 0028 and the protocol sections written.
+- [x] ADR 0034 (first numbered 0028) and the protocol sections written.
 
 ---
 
@@ -484,7 +484,7 @@ What was built, and where it differs from the plan above:
 ### 3.5 Docs
 
 - `realtime-protocol.md` "Throttling": rate, clamp, what conflation drops and why it is correct for a dashboard (only the current value of a window matters) and wrong for an audit log (every transition matters; the alerts channel in step 7 is therefore **not** conflated per window but per alert, which keeps the latest state of each alert, and history comes from the Query API).
-- ADR `0029-throttle-rate-and-conflation.md`: 4 Hz default (human perception vs browser render budget vs bytes), per-key latest-wins, timing wheel vs per-subscription timers.
+- ADR `0035-throttle-rate-and-conflation.md` (written as 0029): 4 Hz default (human perception vs browser render budget vs bytes), per-key latest-wins, timing wheel vs per-subscription timers.
 
 ### 3.6 Tests
 
@@ -529,7 +529,7 @@ What was built, and where it differs from the plan above:
 
 - [x] Throttled, conflating scheduler replaces the immediate one; default 4/s, configurable, clamped.
 - [x] Bounded frame rate proven at a high input rate; conflation ratio exported (`ep_gw:conflation_ratio:rate1m`, promtool-tested).
-- [x] ADR 0029 written.
+- [x] ADR 0035 (first numbered 0029) written.
 
 ---
 
@@ -864,8 +864,8 @@ Overview: `aggregates` subscription with `types:"*", top:8` on `1m` + `__total__
 
 ### 8.5 Docs
 
-- ADR `0030-gateway-fan-out.md`: own reader per instance vs Redis pub/sub vs tenant-sharded gateways; decision, costs measured, when to revisit.
-- ADR `0031-sse-vs-websocket.md` (initial decision, revisited by U10 later): WebSocket is the dashboard default (subscription changes without reconnecting, client `resync`, one connection for all views); SSE is supported and kept equivalent for read-only embeds and restrictive networks.
+- ADR `0036-gateway-fan-out.md`: own reader per instance vs Redis pub/sub vs tenant-sharded gateways; decision, costs measured, when to revisit.
+- ADR `0037-sse-vs-websocket.md` (initial decision, revisited by U10 later): WebSocket is the dashboard default (subscription changes without reconnecting, client `resync`, one connection for all views); SSE is supported and kept equivalent for read-only embeds and restrictive networks.
 - Runbook: rolling restart of gateways, edge idle timeouts, "reconnect storm" symptoms.
 - `infra/README.md`: edge container, ports, routes.
 
@@ -892,7 +892,7 @@ Single origin `http://localhost:8080` (or Vite proxy config mirroring the edge r
 
 - [ ] Two instances behind Envoy; WS and SSE work through the edge; health checks gate warm-up.
 - [ ] Drain spreads reconnects; multi-instance tests pass.
-- [ ] Fan-out cost measured; ADRs 0030 and 0031 written.
+- [ ] Fan-out cost measured; ADRs 0036 and 0037 written.
 
 ---
 
@@ -1030,7 +1030,7 @@ Each scenario prints a timeline (what to point at, and when), writes markers (`e
   - G38 Alerts on the realtime path are exactly the committed transitions (outbox in the same transaction).
   - G39 Stale data is never presented as live (pipeline status + data age).
 - `docs/realtime-protocol.md` checked against `packages/realtime-protocol` (a test asserts every frame type and code in the package is documented).
-- ADRs 0028-0031 final; ADR index updated. (The chart-library ADR belongs to the dashboard plan: `0032`.)
+- ADRs 0034-0037 final; ADR index updated. (The chart-library ADR belongs to the dashboard plan: `0038`.)
 - Runbook `docs/runbooks/realtime-gateway.md` complete (slow clients, memory, reconnect storm, edge timeouts, ticket key rotation).
 - Crash matrix regenerated (rule engine scenario extended in step 7).
 - `make test-all`, `make guarantees`, `make prom-rules-test`, `make edge-config-check` green.

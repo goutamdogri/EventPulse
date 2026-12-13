@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Fake curl: logs the call, answers with $FAKE/curl.out when present (e.g. checkip), else nothing.
+echo "curl $*" >>"$FAKE/calls.log"
+[ ! -f "$FAKE/curl.out" ] || cat "$FAKE/curl.out"

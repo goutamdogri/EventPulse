@@ -1,0 +1,28 @@
+{
+  "name": "@eventpulse/observability-tests",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 7 step 2a (S7-F8): every service exposes ep_build_info and the standard RED / Kafka metrics with the right labels, passes the cardinality guard (local and, with METRICS_TENANT_LABELS=off and 50 tenants, cloud), and logs JSON lines with the base fields and nothing per request at info.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "test:int": "vitest run --config ./vitest.config.int.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@eventpulse/kafka-config": "workspace:*",
+    "@eventpulse/outbox": "workspace:*",
+    "@eventpulse/pg": "workspace:*",
+    "@eventpulse/schema": "workspace:*",
+    "@eventpulse/shard-router": "workspace:*",
+    "@eventpulse/webhook-sim": "workspace:*",
+    "dotenv": "^18.0.10",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "@types/pg": "^8.23.1",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

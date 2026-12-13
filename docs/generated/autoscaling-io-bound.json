@@ -1,0 +1,33 @@
+{
+  "generated_at": "2026-12-06T20:17:49Z",
+  "what": "CPU-based HPA vs an I/O-bound slowdown (step 6a, for I11)",
+  "rate_per_s": 50,
+  "added_redis_latency_ms": 30,
+  "cpu_request": "100m",
+  "phases": [
+    {
+      "phase": "baseline",
+      "cpu_millicores": 80,
+      "hpa_utilization_pct": 80,
+      "p50_ms": 8.017636,
+      "p99_ms": 71.11749463999999,
+      "requests": 1999,
+      "failed": 0
+    },
+    {
+      "phase": "latency",
+      "cpu_millicores": 76,
+      "hpa_utilization_pct": 76,
+      "p50_ms": 69.340191,
+      "p99_ms": 127.63904348,
+      "requests": 1999,
+      "failed": 0
+    }
+  ],
+  "cpu_change_pct": -5,
+  "p50_ratio": 8.6,
+  "p99_ratio": 1.8,
+  "hpa_target_pct": 60,
+  "hpa_would_scale": true,
+  "caveat": "one laptop: k6, ingest-api and the data plane share the CPU; compose, not k3d (Toxiproxy); re-measure in the cloud (Appendix A)"
+}

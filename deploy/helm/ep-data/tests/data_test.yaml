@@ -1,0 +1,78 @@
+suite: ep-data
+tests:
+  - it: Kafka is 3 combined KRaft nodes, rack-aware, with the compose broker settings
+    template: templates/kafka.yaml
+    documentSelector: { path: kind, value: Kafka }
+    asserts:
+      - equal: { path: spec.kafka.version, value: 4.3.1 }
+      - equal: { path: spec.kafka.rack.topologyKey, value: topology.kubernetes.io/zone }
+      - equal: { path: 'spec.kafka.config["min.insync.replicas"]', value: 2 }
+      - equal: { path: 'spec.kafka.config["auto.create.topics.enable"]', value: false }
+  - it: every topic of packages/kafka-config is a KafkaTopic with RF 3 and min ISR 2
+    template: templates/kafka.yaml
+    asserts:
+      - containsDocument: { kind: KafkaTopic, apiVersion: kafka.strimzi.io/v1, name: events-raw, any: true }
+      - containsDocument: { kind: KafkaTopic, apiVersion: kafka.strimzi.io/v1, name: actions-dlq, any: true }
+  - it: the raw topic family follows rawPartitions
+    template: templates/kafka.yaml
+    set: { kafka.rawPartitions: 12 }
+    documentSelector: { path: metadata.name, value: events-retry-2 }
+    asserts:
+      - equal: { path: spec.partitions, value: 12 }
+      - equal: { path: spec.replicas, value: 3 }
+      - equal: { path: 'spec.config["min.insync.replicas"]', value: 2 }
+  - it: the core pair runs the Stage 6 node entrypoint, named like compose so the failover procedure is unchanged
+    template: templates/postgres.yaml
+    documentSelector: { path: spec.serviceName, value: postgres-replica }
+    asserts:
+      - isKind: { of: StatefulSet }
+      - equal: { path: "spec.template.spec.containers[0].command", value: ["/bin/bash", "/etc/ep-postgres/node-entrypoint.sh"] }
+      - contains: { path: "spec.template.spec.containers[0].env", content: { name: EP_NODE, value: postgres-replica } }
+  - it: a drain can take one core node at a time, never both, and never blocks forever
+    template: templates/postgres.yaml
+    documentSelector: { path: metadata.name, value: postgres-core }
+    asserts:
+      - isKind: { of: PodDisruptionBudget }
+      - equal: { path: spec.maxUnavailable, value: 1 }
+  - it: external mode renders an ExternalName Service of the same name instead of the workload
+    template: templates/clickhouse.yaml
+    set: { clickhouse.external: { enabled: true, host: ch.example.internal, port: 8123 } }
+    asserts:
+      - hasDocuments: { count: 1 }
+      - isKind: { of: Service }
+      - equal: { path: metadata.name, value: clickhouse }
+      - equal: { path: spec.type, value: ExternalName }
+      - equal: { path: spec.externalName, value: ch.example.internal }
+  - it: external mode with an IP renders a selector-less Service + EndpointSlice
+    template: templates/clickhouse.yaml
+    set: { clickhouse.external: { enabled: true, host: 10.1.2.3, port: 8123 } }
+    asserts:
+      - hasDocuments: { count: 2 }
+      - containsDocument: { kind: EndpointSlice, apiVersion: discovery.k8s.io/v1, name: clickhouse-external, any: true }
+  - it: external mode without a host fails the render
+    template: templates/clickhouse.yaml
+    set: { clickhouse.external: { enabled: true, host: "" } }
+    asserts:
+      - failedTemplate: { errorPattern: "external.enabled needs external.host" }
+  - it: the ring nodes follow the environment's counts (members + spares)
+    template: templates/redis.yaml
+    set: { redis.rings.limiter.nodes: 3, redis.rings.limiter.spares: 1 }
+    asserts:
+      - containsDocument: { kind: StatefulSet, apiVersion: apps/v1, name: redis-rl-4, any: true }
+  - it: data nodes announce their in-cluster DNS name (Sentinel hands it to clients in other namespaces)
+    template: templates/redis.yaml
+    documentSelector: { path: spec.serviceName, value: redis-replica }
+    release: { namespace: ep-data }
+    asserts:
+      - isKind: { of: StatefulSet }
+      - contains: { path: "spec.template.spec.containers[0].args", content: redis-replica.ep-data.svc }
+  - it: PgBouncer keeps the core hosts a failover wrote (the ConfigMap is never reset by an upgrade)
+    template: templates/pgbouncer.yaml
+    documentSelector: { path: metadata.name, value: pgbouncer-core-hosts }
+    asserts:
+      - equal: { path: 'metadata.annotations["helm.sh/resource-policy"]', value: keep }
+  - it: large topic settings render as integers (Helm reads numbers as floats; 1.2096e+09 is refused by Kafka)
+    template: templates/kafka.yaml
+    documentSelector: { path: metadata.name, value: events-late }
+    asserts:
+      - equal: { path: 'spec.config["retention.ms"]', value: "1209600000" }

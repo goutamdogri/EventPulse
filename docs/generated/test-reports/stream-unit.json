@@ -1,9 +1,9 @@
 {
   "suite": "stream-unit",
-  "generatedAt": "2026-12-05T15:20:17.434Z",
-  "commit": "dfc8a362",
+  "generatedAt": "2026-12-07T07:07:41.305Z",
+  "commit": "cb2953ef",
   "dirty": true,
-  "sourceHash": "20ce72b7f24ed59877db6f895112fa768304c38abd1b8982f95632ea2f4ce2fd",
+  "sourceHash": "dbf695dfc69178ee317c83f1b4b134eb7088e320f84bf9e6ae2984279bde1694",
   "success": true,
   "numTotalTests": 12,
   "tests": [

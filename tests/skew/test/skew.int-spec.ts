@@ -2,7 +2,7 @@
 //
 // Two processes are scraped by the eventpulse-test job (env="test", prometheus-config.yml): an ingest-api on :18690
 // and this test's own registry on :18691 (its shard router). The rule expressions are read from
-// infra/compose/prometheus/rules/stage-6.yml, recording rules inlined, ranges shortened to WINDOW (src/prom.ts).
+// deploy/observability/rules/stage-6.yml, recording rules inlined, ranges shortened to WINDOW (src/prom.ts).
 //
 //   Kafka partitions: a flood tenant (half the traffic) next to 40 normal tenants on an 8-partition topic
 //     - unsalted: KafkaPartitionSkewHigh's expression returns the flood's partition (skew > 2)
@@ -44,7 +44,7 @@ const report: Record<string, unknown> = {
   caveat: 'Single machine: every Kafka broker, Postgres and Redis instance runs on one host (PRD section 2). Numbers show behaviour, not production capacity.',
   generated_at: new Date().toISOString(),
   window: WINDOW,
-  note: 'Rule expressions from infra/compose/prometheus/rules/stage-6.yml, recording rules inlined, ranges shortened to the window; an alert "fires" when its expression returns the series (its `for` is not waited out).',
+  note: 'Rule expressions from deploy/observability/rules/stage-6.yml, recording rules inlined, ranges shortened to the window; an alert "fires" when its expression returns the series (its `for` is not waited out).',
 };
 
 let serde: ConfigChangedSerde;

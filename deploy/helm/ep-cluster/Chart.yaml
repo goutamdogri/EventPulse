@@ -1,0 +1,6 @@
+apiVersion: v2
+name: ep-cluster
+description: EventPulse namespaces, LimitRanges and ResourceQuotas (Stage 7 step 3a, S7-F2)
+type: application
+version: 0.1.0
+appVersion: "stage-7"

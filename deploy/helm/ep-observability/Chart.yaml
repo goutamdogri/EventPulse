@@ -1,0 +1,6 @@
+apiVersion: v2
+name: ep-observability
+description: EventPulse dashboards and alert rules for the in-cluster Grafana / Prometheus (Stage 7 step 3a, S7-F8); the upstream charts' values live in values/
+type: application
+version: 0.1.0
+appVersion: "stage-7"

@@ -1,0 +1,29 @@
+# admin-api: tenants, rules, endpoints, API keys.
+# Defaults: deploy/helm/ep-service (templates/_defaults.tpl, ADR 0029/0030); environment values: deploy/helm/environments/<env>/.
+# Configuration reference: services/admin-api/CONFIG.md.
+image:
+  repository: eventpulse/admin-api
+replicas: 1
+port: 8020
+env:
+  PORT: '8020'
+secretEnv:
+  DATABASE_URL:
+    secret: ep-db
+    key: DATABASE_URL
+  ADMIN_API_KEY:
+    secret: ep-app
+    key: ADMIN_API_KEY
+  WEBHOOK_SECRET_KEY:
+    secret: ep-app
+    key: WEBHOOK_SECRET_KEY
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 256Mi
+service:
+  headless: true
+networkPolicy:
+  fromEnvoy: true

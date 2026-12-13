@@ -1,0 +1,209 @@
+# promtool unit tests (make prom-rules-test) for the generated SLO rules (rules/slo.generated.yml, tools/slo-gen) and
+# the Stage 7 invariant, data-plane and heartbeat alerts (rules/stage-7.yml). Alerts are checked through the ALERTS
+# series (name, state, labels): their annotations embed live values, which would make every case brittle.
+# Traffic: 1 000 ingest requests per minute unless said otherwise; burn thresholds for a 99.9% SLO: 14.4x = 1.44%,
+# 6x = 0.6%, 1x = 0.1% errors.
+rule_files:
+  - ../rules/slo.generated.yml
+  - ../rules/stage-7.yml
+evaluation_interval: 1m
+tests:
+  # steady 0.05% errors (half the budget rate) for 3 h: nothing fires
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}'
+        values: '0+999.5x180'
+      - series: 'http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="503"}'
+        values: '0+0.5x180'
+      - series: 'http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="401"}'
+        values: '0+50x180'
+    promql_expr_test:
+      - expr: round(slo:sli_error:ratio_rate5m{slo="ingest-availability"} * 1e6)
+        eval_time: 3h
+        exp_samples:
+          - labels: '{slo="ingest-availability"}'
+            value: 500
+      - expr: ALERTS{slo="ingest-availability"}
+        eval_time: 3h
+        exp_samples: []
+
+  # 20% errors for 10 minutes after an hour at 0%: the fast burn (14.4x over 1 h AND 5 m) pages after its 1 m
+  # confirmation, and resolves within minutes of the errors stopping (the 5 m window drops first)
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}'
+        values: '0+1000x60 60800+800x9 68000+1000x40'
+      - series: 'http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="503"}'
+        values: '0x60 200+200x9 2000x40'
+    promql_expr_test:
+      - expr: ALERTS{alertname="ErrorBudgetFastBurn",alertstate="firing"}
+        eval_time: 59m
+        exp_samples: []
+      - expr: ALERTS{alertname="ErrorBudgetFastBurn",alertstate="firing"}
+        eval_time: 68m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ErrorBudgetFastBurn",alertstate="firing",severity="page",slo="ingest-availability",window="1h/5m"}'
+            value: 1
+      - expr: ALERTS{alertname="ErrorBudgetFastBurn",alertstate="firing"}
+        eval_time: 100m
+        exp_samples: []
+
+  # 0.7% errors for 7 hours: above 6x (0.6%) over 6 h and 30 m, below 14.4x: the slow burn pages, the fast one does not
+  # (and the ticket fires too: 0.7% is above 1x as well)
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}'
+        values: '0+993x420'
+      - series: 'http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="500"}'
+        values: '0+7x420'
+    promql_expr_test:
+      - expr: ALERTS{slo="ingest-availability",alertstate="firing"}
+        eval_time: 7h
+        exp_samples:
+          - labels: 'ALERTS{alertname="ErrorBudgetBurnTicket",alertstate="firing",severity="ticket",slo="ingest-availability",window="3d/6h"}'
+            value: 1
+          - labels: 'ALERTS{alertname="ErrorBudgetSlowBurn",alertstate="firing",severity="page",slo="ingest-availability",window="6h/30m"}'
+            value: 1
+
+  # 0.15% errors for 3 days: above 1x (0.1%) over 3 d and 6 h, below 6x: a ticket, no page
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}'
+        values: '0+998.5x4320'
+      - series: 'http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="503"}'
+        values: '0+1.5x4320'
+    promql_expr_test:
+      - expr: ALERTS{slo="ingest-availability",alertstate="firing"}
+        eval_time: 3d
+        exp_samples:
+          - labels: 'ALERTS{alertname="ErrorBudgetBurnTicket",alertstate="firing",severity="ticket",slo="ingest-availability",window="3d/6h"}'
+            value: 1
+
+  # low traffic: one request in the night, and it fails. 100% errors over every window, but 1 event in the hour is
+  # under min_events (100): no page
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}'
+        values: '0x120'
+      - series: 'http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="503"}'
+        values: '0x30 1x90'
+    promql_expr_test:
+      - expr: slo:sli_error:ratio_rate5m{slo="ingest-availability"}
+        eval_time: 33m
+        exp_samples:
+          - labels: 'slo:sli_error:ratio_rate5m{slo="ingest-availability"}'
+            value: 1
+      - expr: ALERTS{slo="ingest-availability"}
+        eval_time: 35m
+        exp_samples: []
+
+  # latency: half the requests over 50 ms for 20 minutes: the fast burn of ingest-latency (99%: 14.4x = 14.4% over
+  # 1 h: 20 min x 50% = 16.7%)
+  - interval: 1m
+    input_series:
+      - series: 'http_server_request_duration_seconds_bucket{service="ingest-api",route="/v1/events",method="POST",le="0.05"}'
+        values: '0+1000x60 60500+500x19 71000+1000x30'
+      - series: 'http_server_request_duration_seconds_count{service="ingest-api",route="/v1/events",method="POST"}'
+        values: '0+1000x110'
+    promql_expr_test:
+      - expr: ALERTS{alertname="ErrorBudgetFastBurn",alertstate="firing"}
+        eval_time: 80m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ErrorBudgetFastBurn",alertstate="firing",severity="page",slo="ingest-latency",window="1h/5m"}'
+            value: 1
+      - expr: ALERTS{alertname="ErrorBudgetFastBurn",alertstate="firing"}
+        eval_time: 100m
+        exp_samples: []
+
+  # freshness: 12 probes a minute; for 15 minutes every marker times out (never visible): they count as bad, not as
+  # missing. Fires (99%: 14.4x = 14.4% over 1 h and 5 m), resolves after the probes recover
+  - interval: 1m
+    input_series:
+      - series: 'ep_freshness_seconds_bucket{path="mv",le="5"}'
+        values: '0+12x60 720x15 720+12x30'
+      - series: 'ep_freshness_seconds_count{path="mv"}'
+        values: '0+12x60 720x15 720+12x30'
+      - series: 'ep_freshness_probe_timeouts_total{path="mv"}'
+        values: '0x60 12+12x14 180x30'
+    promql_expr_test:
+      - expr: ALERTS{alertname="ErrorBudgetFastBurn",alertstate="firing"}
+        eval_time: 59m
+        exp_samples: []
+      - expr: ALERTS{alertname="ErrorBudgetFastBurn",alertstate="firing"}
+        eval_time: 73m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ErrorBudgetFastBurn",alertstate="firing",severity="page",slo="freshness",window="1h/5m"}'
+            value: 1
+      - expr: ALERTS{alertname="ErrorBudgetFastBurn",alertstate="firing"}
+        eval_time: 110m
+        exp_samples: []
+
+  # notification delivery: one action a minute; for 15 minutes every first attempt starts more than 60 s late
+  - interval: 1m
+    input_series:
+      - series: 'ep_notifier_first_attempt_delay_seconds_bucket{le="60"}'
+        values: '0+1x60 60x15 60+1x30'
+      - series: 'ep_notifier_first_attempt_delay_seconds_count'
+        values: '0+1x105'
+    promql_expr_test:
+      - expr: ALERTS{alertname="ErrorBudgetFastBurn",alertstate="firing"}
+        eval_time: 73m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ErrorBudgetFastBurn",alertstate="firing",severity="page",slo="notification-delivery",window="1h/5m"}'
+            value: 1
+      - expr: ALERTS{alertname="ErrorBudgetFastBurn",alertstate="firing"}
+        eval_time: 105m
+        exp_samples: []
+      # 15 bad of 105 actions is far past a 1% budget: exhausted (below 0)
+      - expr: slo:error_budget_remaining:ratio{slo="notification-delivery"} < bool 0
+        eval_time: 105m
+        exp_samples:
+          - labels: '{slo="notification-delivery"}'
+            value: 1
+
+  # the invariant: one lost acknowledged event pages at once, and clears when 10 minutes pass without another
+  - interval: 1m
+    input_series:
+      - series: 'ep_canary_lost_total{instance="canary:8120"}'
+        values: '0x10 1x30'
+      - series: 'ep_canary_acked_total{instance="canary:8120"}'
+        values: '0+12x40'
+    promql_expr_test:
+      - expr: ALERTS{alertname="AcknowledgedEventLost",alertstate="firing"}
+        eval_time: 12m
+        exp_samples:
+          - labels: 'ALERTS{alertname="AcknowledgedEventLost",alertstate="firing",severity="page",instance="canary:8120"}'
+            value: 1
+      - expr: ALERTS{alertname="AcknowledgedEventLost"}
+        eval_time: 30m
+        exp_samples: []
+      - expr: ALERTS{alertname="CanaryStalled"}
+        eval_time: 30m
+        exp_samples: []
+
+  # the data plane: one broker left (below min ISR); the core primary unreachable (heartbeat writes all fail);
+  # the Watchdog always fires
+  - interval: 1m
+    input_series:
+      - series: 'kafka_brokers{instance="kafka-exporter:9308"}'
+        values: '3x10 1x10'
+      - series: 'ep_pg_heartbeat_writes_total{service="admin-api",result="ok"}'
+        values: '0+10x10 100x10'
+      - series: 'ep_pg_heartbeat_writes_total{service="admin-api",result="error"}'
+        values: '0x10 0+10x10'
+    promql_expr_test:
+      - expr: ALERTS{alertname=~"KafkaBrokersDown|PostgresCoreDown",alertstate="firing"}
+        eval_time: 9m
+        exp_samples: []
+      - expr: ALERTS{alertname=~"KafkaBrokersDown|PostgresCoreDown",alertstate="firing"}
+        eval_time: 16m
+        exp_samples:
+          - labels: 'ALERTS{alertname="KafkaBrokersDown",alertstate="firing",severity="page",cause="data-plane"}'
+            value: 1
+          - labels: 'ALERTS{alertname="PostgresCoreDown",alertstate="firing",severity="page",cause="data-plane"}'
+            value: 1
+      - expr: ALERTS{alertname="Watchdog"}
+        eval_time: 1m
+        exp_samples:
+          - labels: 'ALERTS{alertname="Watchdog",alertstate="firing",severity="heartbeat"}'
+            value: 1

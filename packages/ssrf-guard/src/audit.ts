@@ -1,6 +1,7 @@
 // S5-F9: one row of webhook_security_audit per block (admin-api at registration, the notifier at connect / redirect),
 // plus a structured log line. Typed structurally so the package does not depend on pg.
 import type { SsrfStage } from './lookup.js';
+import { getLogger } from '@eventpulse/logger';
 
 export interface AuditEntry {
   tenantId: string | null;
@@ -33,7 +34,7 @@ export async function writeAudit(q: Queryable, e: AuditEntry): Promise<void> {
   );
 }
 
-/** The structured log line of a block (one JSON object on stderr). */
+/** The structured log line of a block (the process logger: one JSON line with the service's base fields). */
 export function logBlock(service: string, e: AuditEntry): void {
-  console.warn(JSON.stringify({ level: 'warn', msg: 'webhook destination blocked', service, at: new Date().toISOString(), tenant_id: e.tenantId, endpoint_id: e.endpointId, stage: e.stage, url: redactUrl(e.url), resolved_ips: e.resolvedIps, reason: e.reason, detail: e.message }));
+  getLogger().warn({ blocking_service: service, tenant_id: e.tenantId, endpoint_id: e.endpointId, stage: e.stage, url: redactUrl(e.url), resolved_ips: e.resolvedIps, reason: e.reason, detail: e.message }, 'webhook destination blocked');
 }

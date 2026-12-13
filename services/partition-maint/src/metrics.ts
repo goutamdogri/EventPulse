@@ -13,9 +13,10 @@
 //   ep_partition_maint_last_success_timestamp{db}      end of the last pass without error (seconds since epoch)
 
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from '@prometheus-io/client';
+import { newRegistry } from '@eventpulse/metrics';
 
 export class MaintMetrics {
-  readonly registry = new Registry();
+  readonly registry = newRegistry(); // OpenMetrics: exemplars (Stage 7 step 2b)
   readonly count: Gauge<'db' | 'table'>;
   readonly bytes: Gauge<'db' | 'table' | 'partition'>;
   readonly coverage: Gauge<'db' | 'table'>;

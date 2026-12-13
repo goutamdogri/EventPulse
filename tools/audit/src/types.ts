@@ -128,6 +128,8 @@ export interface RunFacts {
   drain_waited_s: number;
   log?: LogScan | null;
   agg?: AggCheck | null;
+  /** Events of other tenants the API accepted during the run (freshness prober, canary): subtracted in B and D. */
+  other_traffic?: { rows: number; by_tenant: Record<string, number> } | null;
 }
 
 export type CheckStatus = 'ok' | 'fail' | 'finding' | 'skipped' | 'not_drained';

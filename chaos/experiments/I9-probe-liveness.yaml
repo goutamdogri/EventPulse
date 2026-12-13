@@ -1,0 +1,28 @@
+# PRD section 8 experiment template (Stage 7 step 10.1): pre-filled, NOT run by this plan (status not-run). Before a
+# game day: review the targets and numbers for the environment, set status: ready, write the prediction in
+# chaos/predictions.md, then: make chaos EXP=<id> (docs/runbooks/chaos-game-day.md).
+# Variants: no readiness probe (readinessProbe=null); a liveness probe that checks a dependency.
+id: I9-probe-liveness
+prd: I9
+title: An aggressive liveness probe on ingest-api under load
+status: not-run
+hypothesis: >
+  An aggressive liveness probe under load restarts healthy pods in a loop; no readiness probe sends traffic to cold
+  pods; a dependency-checking liveness probe turns a database blip into a full restart storm.
+environments: [local, cloud]
+steady_state:
+  - { name: ingest-availability, promql: 'slo:sli_error:ratio_rate5m{slo="ingest-availability"}', max: 0.001 }
+  - { name: lag-raw, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"})', max: 50000 }
+  - { name: canary-lost, promql: 'increase(ep_canary_lost_total[5m])', max: 0 }
+load: { rate: 400, duration: 12m }
+blast_radius: { namespaces: [ep-app], selector: app.kubernetes.io/name=ingest-api }
+inject:
+  - { at: 2m, action: values-override, release: ingest-api, set: { probes.liveness.timeoutSeconds: 1, probes.liveness.periodSeconds: 2, probes.liveness.failureThreshold: 1 }, duration: 6m }
+abort:
+  - name: ingest-errors-5pct
+    promql: '1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])) > 0.05'
+    for: 60s
+  - { name: acknowledged-loss, promql: 'increase(ep_canary_lost_total[5m]) > 0' }
+expect: { alerts: [], recover_within: 300s, audit: reconciles }
+record: [restarts, error_rate, p99, replicas]
+notes: Value paths per deploy/helm/ep-service/service.schema.json (probes.liveness.*). Liveness never checks a dependency here (step 1b), so the third variant needs a code change and is out of scope for a values-only run.

@@ -15,6 +15,7 @@ import { invalid, isPlainObject } from '../common/http.js';
 import { TenantWriteService } from '../common/tenant-write.service.js';
 import { meta } from '../endpoints/endpoints.service.js';
 import type { WriteMeta } from '../endpoints/endpoints.service.js';
+import { logger } from '../log.js';
 
 export const KEY_HASH_RE = /^[0-9a-f]{64}$/;
 export const generateApiKey = () => `epk_${randomBytes(32).toString('base64url')}`;
@@ -99,7 +100,7 @@ export class ApiKeysService {
     });
     // the index second: the key stopped working at the shard commit (the lookup reads the shard row); a failure here is
     // drift the reconciler finishes, so it is logged and the revocation still succeeds
-    await this.index?.revoke(hash).catch((e: unknown) => console.error(`[api-keys] api_key_index revoke of ${hash.slice(0, 12)}... failed (${(e as Error).message}): shard-migrator keys reconcile finishes it`));
+    await this.index?.revoke(hash).catch((e: unknown) => logger.error(`[api-keys] api_key_index revoke of ${hash.slice(0, 12)}... failed (${(e as Error).message}): shard-migrator keys reconcile finishes it`));
     return events[0] ? { ...result, ...meta(events[0]) } : result;
   }
 }

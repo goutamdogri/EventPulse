@@ -16,6 +16,13 @@
 //
 // The crash is a real SIGKILL: no cleanup, no shutdown hooks, no offset commit. A line is written to stderr
 // first (synchronously) so tests can see which point fired: "[fault] CRASH_AT=<point> ... rows=<n>".
+//
+// Fault injection environment (debug-only, tests and experiments; Stage 7 config docs):
+//   DEBUG_FAULTS          true enables fault injection (FAULTS, FAULT_ERRORS, POST /debug/faults); refused unless set
+//   FAULTS                crash points to arm: <point>[@N|@bN],... (process exits at the Nth hit)
+//   FAULT_ERRORS          injected errors: <point>=<CODE>[xN|x*][:marker=TEXT],...
+//   CRASH_AT              Stage 2 name of a crash point (legacy alias of FAULTS)
+//   CRASH_AFTER_BATCHES   with CRASH_AT: crash after this many batches (>= 1)
 
 import { CRASH_POINT_NAMES, LEGACY_CRASH_AT, LEGACY_POINT_ALIASES, RETIRED_POINTS, isCrashPoint } from './points.js';
 import type { CrashPointName } from './points.js';

@@ -1,14 +1,14 @@
 // The skew rules as the real Prometheus evaluates them, with test-sized windows.
 //
 // The recording rules use 5-minute rates and the alerts wait 10-15 minutes (`for`). A test cannot wait that long, so
-// it takes the expressions from infra/compose/prometheus/rules/stage-6.yml as they are, inlines the recording rules
+// it takes the expressions from deploy/observability/rules/stage-6.yml as they are, inlines the recording rules
 // they reference, shortens every range ([5m] -> [20s]) and asks Prometheus to evaluate the result now (instant query).
 // "The alert fires" here means: its expression returns the series (the `for` is not waited out).
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 export const PROM = process.env.PROMETHEUS_URL ?? 'http://localhost:9090';
-const RULES = resolve(import.meta.dirname, '../../../infra/compose/prometheus/rules/stage-6.yml');
+const RULES = resolve(import.meta.dirname, '../../../deploy/observability/rules/stage-6.yml');
 
 export interface Rule {
   kind: 'record' | 'alert';

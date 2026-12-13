@@ -1,0 +1,29 @@
+# PRD section 8 experiment template (Stage 7 step 10.1): pre-filled, NOT run by this plan (status not-run). Before a
+# game day: review the targets and numbers for the environment, set status: ready, write the prediction in
+# chaos/predictions.md, then: make chaos EXP=<id> (docs/runbooks/chaos-game-day.md).
+# Variants: delay 50ms / 200ms, loss 1% (net-loss); towards Redis (ep-data app.kubernetes.io/name=redis) and
+# Postgres (app.kubernetes.io/name=pgbouncer) as well as Kafka.
+id: I3-net-delay-kafka
+prd: I3
+title: 200 ms between ingest-api and Kafka
+status: not-run
+hypothesis: >
+  Added latency or loss to Kafka, Redis, or Postgres raises p99 proportionally; missing timeouts convert slowness into
+  outages; circuit breakers and bounded queues limit damage.
+environments: [local, cloud]
+steady_state:
+  - { name: ingest-availability, promql: 'slo:sli_error:ratio_rate5m{slo="ingest-availability"}', max: 0.001 }
+  - { name: lag-raw, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"})', max: 50000 }
+  - { name: canary-lost, promql: 'increase(ep_canary_lost_total[5m])', max: 0 }
+load: { rate: 300, duration: 10m }
+blast_radius: { namespaces: [ep-app], selector: app.kubernetes.io/name=ingest-api, max_pods: 2 }
+inject:
+  - { at: 2m, action: net-delay, target: { ns: ep-app, selector: app.kubernetes.io/name=ingest-api }, count: 2, to: { ns: ep-data, selector: strimzi.io/pool-name=combined }, delay: 200ms, jitter: 20ms, duration: 5m }
+abort:
+  - name: ingest-errors-5pct
+    promql: '1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])) > 0.05'
+    for: 60s
+  - { name: acknowledged-loss, promql: 'increase(ep_canary_lost_total[5m]) > 0' }
+expect: { alerts: [ErrorBudgetFastBurn], recover_within: 180s, audit: reconciles }
+slos: [ingest-availability, ingest-latency]
+record: [error_rate, p99, in_flight, lag, alerts_fired]

@@ -32,6 +32,7 @@ import type { WriteCtx } from '../common/tenant-write.service.js';
 import { ifMatchOk } from '../tenant-config/if-match.js';
 import type { IfMatch } from '../tenant-config/if-match.js';
 import { ruleView } from '../rules/rule-view.js';
+import { logger } from '../log.js';
 
 export interface EndpointInput {
   url: string;
@@ -136,7 +137,7 @@ export class EndpointsService {
       const e: AuditEntry = { tenantId, endpointId, stage: 'register', url, resolvedIps: ips, reason, message };
       this.metrics.ssrfBlocked.labels('register', reason).inc();
       logBlock('admin-api', e);
-      await this.db.retryFenced(tenantId, (pool) => writeAudit(pool, e)).catch((err) => console.error('[webhook_security_audit]', (err as Error).message));
+      await this.db.retryFenced(tenantId, (pool) => writeAudit(pool, e)).catch((err) => logger.error('[webhook_security_audit]', (err as Error).message));
       throw new BadRequestException({ error: 'blocked_destination', reason, message: `url: ${message}` });
     };
     const u = validateUrl(url, this.cfg.ssrf);

@@ -172,3 +172,93 @@ describe('Evaluator (8b.3, 8b.5)', () => {
     void series;
   });
 });
+
+describe('partition ownership (Stage 7 step 6c)', () => {
+  it('Assembler.dropPartitions forgets the series read from revoked partitions (windows and retired marker), keeps the rest', () => {
+    const a = new Assembler();
+    a.add(rec({ start: T0, cnt: 3 }), 2, 5n); // t1 on partition 2
+    a.add(rec({ start: T0 + MIN, cnt: 3 }), 2, 6n);
+    a.add(rec({ tenant_id: 't2', start: T0, cnt: 4 }), 4, 1n); // t2 on partition 4
+    a.retire((_s, start) => start === T0);
+    expect(a.openWindows).toBe(1); // t1's T0 and t2's T0 retired, t1's T0+MIN open
+    expect(a.dropPartitions([2])).toBe(1);
+    expect(a.openWindows).toBe(0);
+    // t1's retired marker is gone: the next owner of partition 2 reading T0 again is not "late" here
+    expect(a.add(rec({ start: T0, cnt: 3 }), 2, 5n)).toBe('added');
+    // t2's marker kept: still late
+    expect(a.add(rec({ tenant_id: 't2', start: T0, cnt: 9, version: 99 }), 4, 2n)).toBe('late');
+    expect(a.lowWater(4)).toBeNull();
+  });
+
+  it('Evaluator.tick evaluates only the rules of owned tenants (an absence rule of another owner\'s tenant never fires here)', () => {
+    const e = new Evaluator(0);
+    const absent = (tenant: string, id: string): LoadedRule => ({ ...rule({ condition: { op: 'absent' } as never, for_windows: 1 }, id), tenant_id: tenant });
+    e.upsert(absent('t1', 'r_t1'));
+    e.upsert(absent('t2', 'r_t2'));
+    const a = new Assembler();
+    const wm = T0 + 3 * MIN;
+    const mine = e.tick(a, wm, (t) => t === 't1');
+    expect(new Set(mine.transitions.map((t) => t.rule_id))).toEqual(new Set(['r_t1']));
+    expect([...mine.pending.keys()]).toEqual(['r_t1']);
+    const all = e.tick(a, wm);
+    expect(new Set(all.transitions.map((t) => t.rule_id))).toEqual(new Set(['r_t1', 'r_t2']));
+  });
+});
+
+describe('EvalWatermark with ownership (step 6c)', () => {
+  it('only the owned partitions move it; a gained partition behind the others rewinds it until it delivers', () => {
+    const w = new EvalWatermark(60_000);
+    w.seen(0, T0 + 10 * MIN, 0); // a batch delivered before the assignment completed
+    expect(w.value(0, new Set())).toBeNull();
+    w.assign(0, 0, false); // keeps what partition 0 saw
+    w.assign(1, 0, false);
+    expect(w.value(1, new Set([0, 1]))).toBeNull(); // 1 has not delivered: hold
+    w.seen(1, T0 + 8 * MIN, 1);
+    expect(w.value(2, new Set([0, 1]))).toBe(T0 + 8 * MIN);
+    w.seen(1, T0 + 12 * MIN, 3);
+    expect(w.value(4, new Set([0, 1]))).toBe(T0 + 10 * MIN);
+    // partition 2 is gained, its saved offset far behind: rewind, hold until it delivers, then the minimum again
+    w.assign(2, 5, false);
+    w.rewind();
+    expect(w.value(6, new Set([0, 1, 2]))).toBeNull();
+    w.seen(2, T0 + 3 * MIN, 7);
+    expect(w.value(8, new Set([0, 1, 2]))).toBe(T0 + 3 * MIN);
+  });
+});
+
+describe('taking over a partition (step 6c)', () => {
+  it('a rule without a cursor starts after the saved evaluation watermark (the previous owner evaluated up to it)', () => {
+    const e = new Evaluator(0);
+    e.upsert({ ...rule({ condition: { op: 'absent' } as never, for_windows: 2 }, 'r_abs'), tenant_id: 't1' });
+    const a = new Assembler();
+    // the previous owner evaluated every window up to T0 + 6m; their data is before the saved offset
+    const res = e.tick(a, T0 + 7 * MIN, () => true, () => T0 + 6 * MIN);
+    // only window 6 (closed at 7m) is new: one absent window, not two
+    expect(res.evaluated).toBe(1);
+    expect(res.transitions.map((t) => [t.transition, t.window_start])).toEqual([['PENDING', T0 + 6 * MIN]]);
+    // without the floor (Stage 5 behaviour) it would start at the latest closed window too; with an older floor and
+    // windows assembled, the earliest assembled window after the floor is where it starts
+    const e2 = new Evaluator(0);
+    e2.upsert(rule({}, 'r_thr'));
+    const a2 = new Assembler();
+    a2.add(rec({ start: T0 + 4 * MIN, cnt: 50 }), 0, 1n); // re-read partial of an already evaluated window
+    a2.add(rec({ start: T0 + 6 * MIN, cnt: 150 }), 0, 2n);
+    const r2 = e2.tick(a2, T0 + 7 * MIN, () => true, () => T0 + 5 * MIN);
+    expect(new Set(r2.transitions.map((t) => t.window_start))).toEqual(new Set([T0 + 6 * MIN])); // PENDING + FIRING (for 1)
+    expect(r2.evaluated).toBe(2); // windows 5 (empty) and 6, never the partial window 4
+  });
+
+  it('reset(only) reloads just the gained tenants\' rules; the others keep their in-memory cursors', () => {
+    const e = new Evaluator(0);
+    e.upsert({ ...rule({}, 'r_a'), tenant_id: 'ta' });
+    e.upsert({ ...rule({}, 'r_b'), tenant_id: 'tb' });
+    const a = new Assembler();
+    const r = e.tick(a, T0 + 3 * MIN);
+    e.commit(r);
+    const before = e.snapshot().find((x) => x.rule_id === 'r_a')!.last_window_start;
+    expect(before).not.toBeNull();
+    e.reset(new Map(), (t) => t === 'tb');
+    expect(e.snapshot().find((x) => x.rule_id === 'r_a')!.last_window_start).toBe(before);
+    expect(e.snapshot().find((x) => x.rule_id === 'r_b')!.last_window_start).toBeNull();
+  });
+});

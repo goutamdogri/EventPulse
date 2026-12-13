@@ -16,7 +16,7 @@ export function formatReport(r: AuditResult, header: string): string {
     `sent                       ${v(n.sent)}   ${tag('A')}`,
     `acknowledged (202)         ${v(n.acked_202)}   503: ${v(n.status_503)}   4xx: ${v(n.status_4xx)}   other/network: ${v(n.status_other)}`,
     `accepted (distinct events) ${v(n.accepted_unique)}   resends: ${v(n.resends_sent)}   replayed 202 (k6): ${v(n.replayed_202_k6)}`,
-    `API acked counter (delta)  ${v(n.api_acked_delta)}   ${tag('B')}`,
+    `API acked counter (delta)  ${v(n.api_acked_delta)}   ${tag('B')}  other traffic during the run: ${v(n.other_traffic)}`,
     `API idempotency (delta)    new ${v(n.api_new_delta)}  replayed ${v(n.api_replayed_delta)}  409 ${v(n.api_in_progress_delta)}  422 ${v(n.api_key_reused_delta)}  fail_open ${v(n.api_fail_open_delta)}  fail_closed ${v(n.api_fail_closed_delta)}   ${tag('K')}`,
     `kafka records (delta)      ${v(n.kafka_records_delta)}   ${tag('C')}  written-not-acked: ${v(n.written_not_acked)}`,
     `events (this run, FINAL)   ${v(n.rows_distinct_run)}   ${tag('E')}  copies not merged yet: ${v(n.copies_unmerged_run)}   dlq (this run): ${v(n.dlq_run)}   dlq new (any): ${v(n.dlq_new_total)}`,

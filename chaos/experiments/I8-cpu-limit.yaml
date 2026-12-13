@@ -1,0 +1,28 @@
+# PRD section 8 experiment template (Stage 7 step 10.1): pre-filled, NOT run by this plan (status not-run). Before a
+# game day: review the targets and numbers for the environment, set status: ready, write the prediction in
+# chaos/predictions.md, then: make chaos EXP=<id> (docs/runbooks/chaos-game-day.md).
+# Second variant: resources.limits.memory below the Node heap (e.g. 160Mi with NODE_OPTIONS=--max-old-space-size=256): OOM kills.
+id: I8-cpu-limit
+prd: I8
+title: A low CPU limit on ingest-api
+status: not-run
+hypothesis: >
+  A low CPU limit causes throttling and p99 spikes while average CPU looks fine; a memory limit below the Node heap
+  setting produces OOM kills.
+environments: [local, cloud]
+steady_state:
+  - { name: ingest-availability, promql: 'slo:sli_error:ratio_rate5m{slo="ingest-availability"}', max: 0.001 }
+  - { name: lag-raw, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"})', max: 50000 }
+  - { name: canary-lost, promql: 'increase(ep_canary_lost_total[5m])', max: 0 }
+load: { rate: 300, duration: 12m }
+blast_radius: { namespaces: [ep-app], selector: app.kubernetes.io/name=ingest-api }
+inject:
+  - { at: 2m, action: values-override, release: ingest-api, set_string: { resources.limits.cpu: 200m }, duration: 6m }
+abort:
+  - name: ingest-errors-5pct
+    promql: '1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])) > 0.05'
+    for: 60s
+  - { name: acknowledged-loss, promql: 'increase(ep_canary_lost_total[5m]) > 0' }
+expect: { alerts: [], recover_within: 300s, audit: reconciles }
+slos: [ingest-availability, ingest-latency]
+record: [throttling, p99, oom_kills, restarts, error_rate]

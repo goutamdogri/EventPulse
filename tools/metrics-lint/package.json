@@ -1,0 +1,18 @@
+{
+  "name": "@eventpulse/metrics-lint",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 7 step 2a (S7-F8): the cardinality guard. Scrapes every service's /metrics; fails on a forbidden label (tenant, endpoint, event_id, url, path...) outside the allow-list or past its cap, and on a service over SERIES_BUDGET series.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "lint": "node src/cli.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

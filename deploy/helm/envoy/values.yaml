@@ -1,0 +1,93 @@
+# Envoy at the edge (Stage 7 step 5, S7-F6). Every number and why: docs/design/edge.md. Defaults = the k3d values;
+# compose: deploy/envoy/values-compose.yaml; environments: deploy/helm/environments/<env>/envoy.yaml.
+image: envoyproxy/envoy:distroless-v1.40.2
+replicas: 2
+resources:
+  requests: { cpu: 100m, memory: 64Mi }
+  limits: { memory: 256Mi }
+service:
+  # k3d maps host :18080 to this NodePort (deploy/k3d/cluster.yaml); cloud values: decided in 8a
+  type: NodePort
+  nodePort: 30080
+# step 6a: the same behavior as the APIs (ep-service): up fast, down slow (docs/design/autoscaling.md)
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 4
+  targetCPUUtilization: 70
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      selectPolicy: Max
+      policies:
+        - { type: Percent, value: 100, periodSeconds: 15 }
+        - { type: Pods, value: 4, periodSeconds: 15 }
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      selectPolicy: Min
+      policies:
+        - { type: Pods, value: 1, periodSeconds: 60 }
+# Envoy drains its listeners on SIGTERM; the preStop sleep lets the endpoint removal reach kube-proxy first
+terminationGracePeriodSeconds: 30
+preStopSleepSeconds: 8
+# worker threads: Envoy's default is one per CPU of the node; the pod's share is what it can use
+concurrency: 2
+drainTimeSeconds: 15
+
+# --- the config (deploy/envoy/envoy.yaml) ---
+# upstream Services: the headless twins of the API Services (ep-service service.headless: only ready pods resolve)
+upstreams:
+  ingest: { endpoints: [{ host: ingest-api-headless, port: 8000 }] }
+  query: { endpoints: [{ host: query-api-headless, port: 8050 }] }
+  admin: { endpoints: [{ host: admin-api-headless, port: 8020 }] }
+admin:
+  # /v1/admin through the edge: on locally; the cloud values turn it off (admin via kubectl port-forward only)
+  exposed: true
+timeouts:
+  connect: 1s
+  ingest: 2s
+  query: 10s
+  queryPerTry: 5s
+  admin: 5s
+  requestHeaders: 10s
+  streamIdle: 30s
+  downstreamIdle: 300s
+  maxConnectionDuration: 600s
+# below Node's keepAliveTimeout (65 s)
+upstreamIdleTimeout: 60s
+# a host that joins (scale-up, rollout) gets its share of requests ramped up over this window, not all at once
+slowStartWindow: 30s
+breakers:
+  maxConnections: 1024
+  maxPending: 1024
+  maxRequests: 1024
+  maxRetries: 3
+  retryBudgetPercent: 20
+health:
+  interval: 2s
+  unhealthyThreshold: 2
+  healthyThreshold: 2
+  noTrafficInterval: 5s
+outlier:
+  consecutive5xx: 5
+  consecutiveGatewayFailure: 3
+  baseEjectionTime: 10s
+  maxEjectionPercent: 50
+limits:
+  # ingest's own BODY_LIMIT is 64 KiB: between the two the API answers 413, above this Envoy does
+  maxRequestBytes: 1048576
+  connectionBufferBytes: 1114112
+overload:
+  maxHeapBytes: 201326592
+  maxDownstreamConnections: 20000
+tracing:
+  enabled: true
+  samplingPercent: 10
+  collectorHost: otel-collector.ep-observability.svc
+  collectorPort: 4317
+accessLog:
+  samplePercent: 1
+testRoutes:
+  enabled: false
+  ingestHost: ""
+  ingestPort: 0

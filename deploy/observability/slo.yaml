@@ -1,0 +1,67 @@
+# EventPulse SLOs (Stage 7 step 4a, S7-F9): the source of truth. `make slo-gen` (tools/slo-gen) turns this into
+#   deploy/observability/rules/slo.generated.yml   recording rules, burn-rate alerts, error budget
+#   docs/slo.md (between the GENERATED markers)    the SLO table and the alert table
+# `make slo-check` fails when either is stale (CI). The SLIs read only the standard metrics (step 2a) and labels that
+# exist in compose and in Kubernetes alike (`service`, not `job`; metrics that exist in one service only are matched by
+# name): one rule file serves both.
+#
+# Each SLO: the SLI as two PromQL selectors whose rate() is taken over each window: `good` and `total` (valid events),
+# target, window, the minimum traffic below which it never pages (low-traffic guard: one failed request at night is
+# 100% errors over 5 minutes, and must not wake anyone), runbook, owner.
+#
+# Alert policy (PRD; SRE workbook, multi-window multi-burn-rate), per SLO:
+#   page    14.4x the budget over 1 h AND over 5 m      (2% of the 30-day budget in an hour)
+#   page     6x   the budget over 6 h AND over 30 m     (5% in 6 hours)
+#   ticket   1x   the budget over 3 d AND over 6 h      (10% in 3 days)
+defaults:
+  window: 30d
+  # runbook_url of every alert = this + the runbook's repo path (the check accepts any URL containing docs/runbooks/)
+  runbook_base: https://github.com/goutamdogri/EventPulse/blob/main/
+  owner: eventpulse-oncall
+  dashboard: /d/ep-s7-slo/eventpulse-slo-stage-7
+policy:
+  - { name: ErrorBudgetFastBurn, severity: page, factor: 14.4, long: 1h, short: 5m, for: 1m }
+  - { name: ErrorBudgetSlowBurn, severity: page, factor: 6, long: 6h, short: 30m, for: 5m }
+  - { name: ErrorBudgetBurnTicket, severity: ticket, factor: 1, long: 3d, short: 6h, for: 30m }
+
+slos:
+  - name: ingest-availability
+    description: Valid POST /v1/events requests answered 202. 4xx are the client's (429 and 413 included) and excluded; 5xx (503 included) are bad.
+    sli:
+      good: http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}
+      total: http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}
+    target: 0.999
+    # requests in the long window; below it the SLO never pages
+    min_events: 100
+    runbook: docs/runbooks/ingest-availability.md
+
+  - name: ingest-latency
+    description: POST /v1/events answered within 50 ms. The duration histogram has no status code label (cardinality), so every response counts, not only the 202s; the 4xx are a small, fast minority.
+    sli:
+      good: http_server_request_duration_seconds_bucket{service="ingest-api",route="/v1/events",method="POST",le="0.05"}
+      total: http_server_request_duration_seconds_count{service="ingest-api",route="/v1/events",method="POST"}
+    target: 0.99
+    min_events: 100
+    runbook: docs/runbooks/ingest-latency.md
+
+  - name: freshness
+    description: Freshness probes (query-api's active prober) whose marker event was counted in a queryable aggregate (Path A, the ClickHouse MV) within 5 s of being accepted. A marker never visible within the probe timeout counts as bad.
+    sli:
+      good: ep_freshness_seconds_bucket{path="mv",le="5"}
+      # every probe: the visible ones (the histogram count) plus the ones that timed out
+      total: ep_freshness_seconds_count{path="mv"}
+      total_extra: ep_freshness_probe_timeouts_total{path="mv"}
+    target: 0.99
+    # probes run every few seconds: 20 in the long window is about 1-2 minutes of probing
+    min_events: 20
+    runbook: docs/runbooks/freshness.md
+
+  - name: notification-delivery
+    description: Actions whose first webhook attempt started within 60 s of the alert transition. An action dead-lettered before any attempt (expired) is not observed here; ep_notifier_dlq_total shows it.
+    sli:
+      good: ep_notifier_first_attempt_delay_seconds_bucket{le="60"}
+      total: ep_notifier_first_attempt_delay_seconds_count
+    target: 0.99
+    # alerts are rare: 5 actions in the long window
+    min_events: 5
+    runbook: docs/runbooks/notification-delivery.md

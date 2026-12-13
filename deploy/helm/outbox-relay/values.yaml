@@ -1,0 +1,19 @@
+# outbox-relay: outbox rows -> Kafka (one leader per database, the other replica is a standby).
+# Defaults: deploy/helm/ep-service (templates/_defaults.tpl, ADR 0029/0030); environment values: deploy/helm/environments/<env>/.
+# Configuration reference: services/outbox-relay/CONFIG.md.
+image:
+  repository: eventpulse/outbox-relay
+replicas: 2
+port: 8021
+env:
+  PORT: '8021'
+secretEnv:
+  DATABASE_URL:
+    secret: ep-db
+    key: DATABASE_URL
+resources:
+  requests:
+    cpu: 25m
+    memory: 128Mi
+  limits:
+    memory: 256Mi

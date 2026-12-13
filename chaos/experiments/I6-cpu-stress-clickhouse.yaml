@@ -1,0 +1,29 @@
+# PRD section 8 experiment template (Stage 7 step 10.1): pre-filled, NOT run by this plan (status not-run). Before a
+# game day: review the targets and numbers for the environment, set status: ready, write the prediction in
+# chaos/predictions.md, then: make chaos EXP=<id> (docs/runbooks/chaos-game-day.md).
+# Variants: Redis (app.kubernetes.io/name=redis, container redis); io-throttle on ClickHouse (path /var/lib/clickhouse).
+id: I6-cpu-stress-clickhouse
+prd: I6
+title: A slow (not dead) ClickHouse
+status: not-run
+hypothesis: >
+  A slow ClickHouse or Redis is worse than a dead one because health checks pass while latency rises everywhere.
+environments: [local, cloud]
+steady_state:
+  - { name: ingest-availability, promql: 'slo:sli_error:ratio_rate5m{slo="ingest-availability"}', max: 0.001 }
+  - { name: lag-raw, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"})', max: 50000 }
+  - { name: canary-lost, promql: 'increase(ep_canary_lost_total[5m])', max: 0 }
+load: { rate: 300, duration: 12m }
+blast_radius: { namespaces: [ep-data], selector: app.kubernetes.io/name=clickhouse, max_pods: 2 }  # the same pod, two faults
+inject:
+  - { at: 2m, action: cpu-stress, target: { ns: ep-data, selector: app.kubernetes.io/name=clickhouse, container: clickhouse }, workers: 4, duration: 6m }
+  - { at: 2m, action: io-throttle, target: { ns: ep-data, selector: app.kubernetes.io/name=clickhouse, container: clickhouse }, path: /var/lib/clickhouse, workers: 2, duration: 6m }
+abort:
+  - name: ingest-errors-5pct
+    promql: '1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])) > 0.05'
+    for: 60s
+  - { name: acknowledged-loss, promql: 'increase(ep_canary_lost_total[5m]) > 0' }
+expect: { alerts: [ErrorBudgetSlowBurn], recover_within: 300s, audit: reconciles }
+slos: [ingest-availability, freshness]
+record: [p99, lag, error_rate, alerts_fired, restarts]
+notes: Watch which SLO alert catches it, how long detection takes, and whether the dashboards point at ClickHouse.

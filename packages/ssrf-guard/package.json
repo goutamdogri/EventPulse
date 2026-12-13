@@ -14,10 +14,11 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "pnpm --filter @eventpulse/logger build && tsc -p tsconfig.json",
     "test": "vitest run"
   },
   "dependencies": {
+    "@eventpulse/logger": "workspace:*",
     "ipaddr.js": "1.9.1"
   },
   "devDependencies": {

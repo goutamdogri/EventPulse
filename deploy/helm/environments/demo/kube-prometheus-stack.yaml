@@ -1,0 +1,12 @@
+prometheus:
+  service: { type: ClusterIP }
+  prometheusSpec:
+    retention: 3d
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: ebs-gp3
+grafana:
+  service: { type: ClusterIP }
+alertmanager:
+  service: { type: ClusterIP }

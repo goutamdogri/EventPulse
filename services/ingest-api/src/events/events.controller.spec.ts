@@ -22,7 +22,7 @@ const dto = {
 
 const tick = () => new Promise((r) => setImmediate(r));
 
-function setup(o: { store?: IdempotencyStore; idem?: Partial<IdempotencyOptions>; faults?: string; autoAck?: boolean; kill?: () => void; serialization?: 'json' | 'avro'; avroReady?: boolean; hot?: Record<string, number> } = {}) {
+function setup(o: { store?: IdempotencyStore; idem?: Partial<IdempotencyOptions>; faults?: string; errors?: string; autoAck?: boolean; kill?: () => void; serialization?: 'json' | 'avro'; avroReady?: boolean; hot?: Record<string, number> } = {}) {
   let release!: () => void;
   let fail!: (e: unknown) => void;
   const enqueue = vi.fn(() =>
@@ -36,7 +36,7 @@ function setup(o: { store?: IdempotencyStore; idem?: Partial<IdempotencyOptions>
   const store = o.store ?? new MemoryStore();
   const idem = new Idempotency(store, { enabled: true, ttlS: 3600, inflightTtlS: 30, policy: 'open', ...o.idem });
   const kills: string[] = [];
-  const faults = new FaultInjector(loadFaultConfig({ DEBUG_FAULTS: 'true', FAULTS: o.faults }), o.kill ?? (() => void kills.push('SIGKILL')), () => undefined);
+  const faults = new FaultInjector(loadFaultConfig({ DEBUG_FAULTS: 'true', FAULTS: o.faults, FAULT_ERRORS: o.errors }), o.kill ?? (() => void kills.push('SIGKILL')), () => undefined);
   const cfg = loadConfig({ API_KEYS: 'k:t', SERIALIZATION: o.serialization ?? 'json' });
   const schema = new SchemaService(cfg, new Registry());
   if (o.avroReady) schema.serde!.useWriterId(24);
@@ -56,6 +56,16 @@ describe('EventsController + EventsService (Stage 2 behavior)', () => {
     const p = s.call().then((r) => ((answered = true), r));
     await tick();
     expect(answered).toBe(false);
+    s.release();
+    await expect(p).resolves.toEqual({ event_id: dto.event_id });
+  });
+
+  it('an armed injected error fails the request before producing and releases the idempotency key (S7-F9 alert check)', async () => {
+    const s = setup({ errors: 'api:before-produce=EINJECTEDx1' });
+    await expect(s.call(dto, 'idem-1')).rejects.toThrow(/EINJECTED/);
+    expect(s.enqueue).not.toHaveBeenCalled();
+    const p = s.call(dto, 'idem-1'); // the retry is a first attempt again, and the injection is spent
+    await tick();
     s.release();
     await expect(p).resolves.toEqual({ event_id: dto.event_id });
   });

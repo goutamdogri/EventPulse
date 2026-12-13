@@ -25,11 +25,11 @@ Through the edge (step 8) everything is one origin, `http://localhost:8080`.
 
 ## 2. Transports
 
-*(step 2: WebSocket and SSE, what is the same and what differs; step 8 / ADR 0031: when to choose which)*
+*(step 2: WebSocket and SSE, what is the same and what differs; step 8 / ADR 0037: when to choose which)*
 
 ## 3. Authentication and limits
 
-Decision and alternatives: [ADR 0028](adr/0028-realtime-auth-tickets.md).
+Decision and alternatives: [ADR 0034](adr/0034-realtime-auth-tickets.md).
 
 ### 3.1 Ticket flow
 
@@ -479,7 +479,7 @@ with another alert), and why history (every transition, every window) comes from
 changes and get the same frames (each with its own `seq`). This is invisible to clients, except that two such
 subscriptions always receive identical data.
 
-See [ADR 0029](adr/0029-throttle-rate-and-conflation.md) for the 4 Hz default and the scheduler design.
+See [ADR 0035](adr/0035-throttle-rate-and-conflation.md) for the 4 Hz default and the scheduler design.
 
 ## 8. Backpressure
 

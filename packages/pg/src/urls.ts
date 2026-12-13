@@ -1,3 +1,8 @@
+// Also read (Stage 7 config docs):
+//   PGBOUNCER_PORT   the port that marks a DATABASE_URL as PgBouncer (default 6432): <db>_session / <db>_ro / directory are derived only then
+//   PG_HOST_MAP      from_host:port=to_host:port,... translation of the directory's shard DSNs (a container or pod reaching PgBouncer under another name); empty = none
+
+import { configError } from '@eventpulse/lifecycle';
 // Which URL a service uses for what (Stage 6, step 1, S6-F3).
 //
 //   DATABASE_URL           request traffic: PgBouncer, transaction pool  (postgres://...@localhost:6432/eventpulse)
@@ -55,7 +60,11 @@ export interface PgUrls {
 /** Resolve the three URLs from an environment (DATABASE_URL required). */
 export function pgUrlsFromEnv(env: NodeJS.ProcessEnv = process.env, prefix = 'DATABASE_URL'): PgUrls {
   const url = env[prefix];
-  if (!url) throw new Error(`${prefix} is required`);
+  if (!url) {
+    configError(`${prefix} is required`);
+    // collecting (packages/lifecycle): keep loading so every later error is reported too; this value is never used
+    return { url: '', sessionUrl: '', directUrl: '', viaPgBouncer: false };
+  }
   const bouncerPort = env.PGBOUNCER_PORT ? Number(env.PGBOUNCER_PORT) : DEFAULT_PGBOUNCER_PORT;
   return {
     url,
@@ -82,9 +91,29 @@ export function directoryUrlFromEnv(env: NodeJS.ProcessEnv = process.env): strin
   return u.toString();
 }
 
-/** dsn with the user and password of `from` (directory DSNs carry none: credentials stay in each service's env). */
-export function withCredentials(dsn: string, from: string | undefined): string {
+/**
+ * PG_HOST_MAP: "from_host:port=to_host:port,..." (Stage 7, step 1a). Directory DSNs name the host as the processes
+ * that registered them see it (localhost:6432 in compose); a process elsewhere (a container on the compose network,
+ * a pod) reaches the same PgBouncer under another name. Same idea as REDIS_NAT_MAP. Empty: no translation.
+ */
+export function parsePgHostMap(spec: string | undefined): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const pair of (spec ?? '').split(',').map((p) => p.trim()).filter(Boolean)) {
+    const m = pair.match(/^([A-Za-z0-9_.-]+:\d{1,5})=([A-Za-z0-9_.-]+:\d{1,5})$/);
+    if (!m) throw new Error(`PG_HOST_MAP: expected from_host:port=to_host:port, got "${pair}"`);
+    out.set(m[1], m[2]);
+  }
+  return out;
+}
+
+/**
+ * dsn with the user and password of `from` (directory DSNs carry none: credentials stay in each service's env), and
+ * its host:port translated by PG_HOST_MAP.
+ */
+export function withCredentials(dsn: string, from: string | undefined, env: NodeJS.ProcessEnv = process.env): string {
   const u = new URL(dsn);
+  const to = parsePgHostMap(env.PG_HOST_MAP).get(`${u.hostname}:${u.port || 5432}`);
+  if (to) u.host = to;
   if (from && !u.username) {
     const f = new URL(from);
     u.username = f.username;

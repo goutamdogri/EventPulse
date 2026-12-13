@@ -267,6 +267,14 @@ async function readRange(topic: string, ranges: { partition: number; from: numbe
   return seen;
 }
 
+/**
+ * UUIDs per lookup query. A query parameter travels as one HTTP form field, which ClickHouse caps at
+ * http_max_field_value_size (128 KiB by default): 5000 UUIDs (~40 bytes each, quoted, in the array literal) were
+ * ~195 KiB and every read-back failed ("HTML Form Exception: Field value too long"), so J was always skipped.
+ * 1000 is ~40 KiB.
+ */
+export const LOOKUP_CHUNK = 1000;
+
 const committedAt = (s: Snapshot, partition: number) => {
   const c = s.committed.find((x) => x.partition === partition)?.offset ?? -1;
   return c >= 0 ? c : (s.raw.find((p) => p.partition === partition)?.low ?? 0);
@@ -300,8 +308,8 @@ export async function scanCommitted(cfg: AuditConfig, start: Snapshot, end: Snap
   const ch = chOf(cfg);
   try {
     const ids = [...new Set(records.filter((r) => r.eventId).map((r) => r.eventId!))];
-    for (let i = 0; i < ids.length; i += 5000) {
-      const rows = await ch.query<{ t: string; id: string }>('SELECT DISTINCT tenant_id AS t, toString(event_id) AS id FROM events_raw FINAL WHERE event_id IN {ids:Array(UUID)}', { ids: ids.slice(i, i + 5000) });
+    for (let i = 0; i < ids.length; i += LOOKUP_CHUNK) {
+      const rows = await ch.query<{ t: string; id: string }>('SELECT DISTINCT tenant_id AS t, toString(event_id) AS id FROM events_raw FINAL WHERE event_id IN {ids:Array(UUID)}', { ids: ids.slice(i, i + LOOKUP_CHUNK) });
       for (const x of rows) stored.add(`${x.t}|${x.id}`);
     }
   } finally {
@@ -379,8 +387,39 @@ export async function compareRunAggregates(cfg: AuditConfig, scan: LogScan | nul
   }
 }
 
+/**
+ * Other traffic through the API during the run (Stage 7 step 1a): events stored under FINAL that the API received
+ * between the two snapshots and that are not this run's (event_id prefix), per tenant. The query-api freshness
+ * prober (tenant __probe, one event every PROBE_INTERVAL_MS) and later the canary send them while k6 runs; the API's
+ * acked counter and the Kafka offsets include them, k6's 202s do not. Checks B and D subtract them, and the report
+ * names them. A counting bug or a lost response has no stored row of another tenant behind it, so it still fails B.
+ */
+export async function otherTraffic(cfg: AuditConfig, start: Snapshot, end: Snapshot, runId: string): Promise<{ rows: number; by_tenant: Record<string, number> }> {
+  const ch = chOf(cfg);
+  try {
+    const rows = await ch.query<{ t: string; n: string }>(
+      `SELECT tenant_id AS t, count() AS n
+         FROM events_raw FINAL
+        WHERE received_at >= parseDateTime64BestEffort({from:String}, 3) AND received_at <= parseDateTime64BestEffort({to:String}, 3)
+          AND NOT startsWith(toString(event_id), {prefix:String})
+        GROUP BY tenant_id ORDER BY tenant_id`,
+      { from: start.taken_at, to: end.taken_at, prefix: `${runId}-` },
+    );
+    const by_tenant = Object.fromEntries(rows.map((r) => [r.t, Number(r.n)]));
+    return { rows: Object.values(by_tenant).reduce((a, n) => a + n, 0), by_tenant };
+  } finally {
+    await ch.close();
+  }
+}
+
 export async function runFacts(cfg: AuditConfig, start: Snapshot, end: Snapshot, runId: string, drain: { drained: boolean; lag: number; waitedS: number }, log: (s: string) => void = () => undefined): Promise<RunFacts> {
   const rows = await runRows(cfg, runId);
+  let other: RunFacts['other_traffic'] = null;
+  try {
+    other = await otherTraffic(cfg, start, end, runId);
+  } catch (e) {
+    log(`  note: counting other traffic during the run failed: ${(e as Error).message}`);
+  }
   const dlq = await dlqRecordsOfRun(cfg, start, end, runId);
   let scan: LogScan | null = null;
   try {
@@ -391,6 +430,7 @@ export async function runFacts(cfg: AuditConfig, start: Snapshot, end: Snapshot,
   const agg = await compareRunAggregates(cfg, scan, log);
   return {
     run_id: runId,
+    other_traffic: other,
     rows_distinct: rows.rows,
     copies_unmerged: rows.copies,
     freshness_p50_s: rows.p50,

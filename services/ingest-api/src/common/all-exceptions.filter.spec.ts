@@ -1,3 +1,4 @@
+import { logger } from '../log.js';
 import { LimiterUnavailableError } from '@eventpulse/ratelimit';
 import { AllExceptionsFilter } from './all-exceptions.filter.js';
 import { KafkaUnavailableError, OverloadedError } from '../kafka/errors.js';
@@ -35,7 +36,7 @@ describe('AllExceptionsFilter (S2-F5)', () => {
   });
 
   it('request during the SIGTERM drain (BatcherClosedError) -> 503, Retry-After, reason shutting_down (not 500)', () => {
-    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const spy = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
     const r = run(new BatcherClosedError());
     expect(spy).not.toHaveBeenCalled(); // not an "[unhandled]" bug
     spy.mockRestore();
@@ -67,7 +68,7 @@ describe('AllExceptionsFilter (S2-F5)', () => {
   });
 
   it('other errors stay 500 and do not leak details', () => {
-    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const spy = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
     const r = run(new Error('secret'));
     spy.mockRestore();
     expect(r.status).toBe(500);

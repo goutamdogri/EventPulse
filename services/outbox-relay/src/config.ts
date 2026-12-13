@@ -25,6 +25,10 @@
 //                              the map, one leader per database | single: DATABASE_URL only (Stage 3-5; S6-F5 step 5c)
 //   DIRECTORY_URL              pg-directory (default: derived from DATABASE_URL through PgBouncer)
 //   SHARD_MAP_POLL_MS          how often the map is re-read for new / retired shards (default 5000)
+//
+// Also read (Stage 7 config docs):
+//   RELAY_RETENTION_INTERVAL_MS   how often published rows older than RELAY_RETENTION_MS are deleted
+//   RELAY_RETENTION_BATCH         rows deleted per retention statement
 import { envBool, envEnum, envInt, envList, loadKafkaClientConfig } from '@eventpulse/kafka-config';
 import type { KafkaClientConfig } from '@eventpulse/kafka-config';
 import { loadFaultConfig } from '@eventpulse/fault-injector';
@@ -32,6 +36,8 @@ import type { FaultConfig } from '@eventpulse/fault-injector';
 import { DEFAULT_RELAY_OPTIONS, RELAY_MODES } from '@eventpulse/outbox';
 import type { RelayOptions } from '@eventpulse/outbox';
 import { directoryUrlFromEnv, pgUrlsFromEnv } from '@eventpulse/pg';
+import { configError } from '@eventpulse/lifecycle';
+import { logger } from './log.js';
 
 export interface RelayConfig {
   enabled: boolean;
@@ -52,7 +58,7 @@ export interface RelayConfig {
 
 function sourcesMode(env: Record<string, string | undefined>): 'directory' | 'single' {
   const v = env.RELAY_SOURCES || 'directory';
-  if (v !== 'directory' && v !== 'single') throw new Error(`RELAY_SOURCES must be directory or single, got "${v}"`);
+  if (v !== 'directory' && v !== 'single') configError(`RELAY_SOURCES must be directory or single, got "${v}"`);
   return v;
 }
 
@@ -73,8 +79,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     retentionIntervalMs: envInt(env, 'RELAY_RETENTION_INTERVAL_MS', d.retentionIntervalMs, 1),
     retentionBatch: envInt(env, 'RELAY_RETENTION_BATCH', d.retentionBatch, 1),
   };
-  if (relay.backoffMaxMs < relay.backoffInitialMs) throw new Error('RELAY_BACKOFF_MAX_MS must be >= RELAY_BACKOFF_INITIAL_MS');
-  if (relay.mode === 'multi') console.warn('[config] RELAY_MODE=multi: several relays may publish one tenant\'s changes OUT OF ORDER (experiment C8 only)');
+  if (relay.backoffMaxMs < relay.backoffInitialMs) configError('RELAY_BACKOFF_MAX_MS must be >= RELAY_BACKOFF_INITIAL_MS');
+  if (relay.mode === 'multi') logger.warn('[config] RELAY_MODE=multi: several relays may publish one tenant\'s changes OUT OF ORDER (experiment C8 only)');
   return {
     enabled: envBool(env, 'OUTBOX_RELAY_ENABLED', true),
     databaseUrl,

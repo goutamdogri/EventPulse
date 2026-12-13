@@ -12,4 +12,4 @@ python3 infra/observability/dashboards/stage-9/generate.py
 | `gateway.json`: Realtime gateway | 0 (instances, process), extended by 1, 2, 3, 4, 5, 6, 8, 9 |
 
 Data source: Prometheus job `eventpulse-realtime-gateway` (`host.docker.internal:8120`, `:8121`; the second target
-is down until step 8 starts gw-2). Rules: `infra/compose/prometheus/rules/stage-9.yml`.
+is down until step 8 starts gw-2). Rules: `deploy/observability/rules/stage-9.yml`.

@@ -205,6 +205,17 @@ describe('delivery and routing (S5-F8, 9b + 9c)', () => {
     expect(sim.received('/a').map((d) => [d.attempt, d.answered])).toEqual([[1, 500], [2, 200]]);
   });
 
+  it('the delivery SLI: the first attempt of an action is observed once (its delay since the transition), a retry is not', async () => {
+    store.endpoints.set('e_A', endpoint('e_A', '/a'));
+    sim.setMode('fail-n:1', '/a');
+    const a = action('k3b');
+    expect(await n.process(raw(a), 0)).toBe('retry');
+    expect(await n.process(raw(a, tiers[0].headers, 'actions.retry.1'), 1)).toBe('delivered');
+    const m = await (n as any).d.metrics.registry.metrics();
+    expect(m).toMatch(/ep_notifier_first_attempt_delay_seconds_count 1\n/);
+    expect(m).toMatch(/ep_notifier_first_attempt_delay_seconds_bucket\{le="60"\} 1\n/);
+  });
+
   it('429 + Retry-After later than the tier delay raises not_before', async () => {
     store.endpoints.set('e_A', endpoint('e_A', '/a'));
     sim.setMode('retry-after:30', '/a');

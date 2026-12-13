@@ -44,10 +44,16 @@ describe('SIGTERM with queued requests', () => {
       proc.kill('SIGTERM');
 
       const statuses = await Promise.all(requests);
+      const answeredMs = Date.now() - t0;
       const exit = await exited;
+      const exitMs = Date.now() - t0;
       expect(statuses.every((s) => s === 202), `statuses ${statuses.join(',')}\n${log.join('')}`).toBe(true);
-      expect(Date.now() - t0).toBeLessThan(1500); // drained at once, did not wait for the 2 s timer
-      expect(exit.code === 0 || exit.signal === 'SIGTERM').toBe(true);
+      expect(answeredMs).toBeLessThan(1500); // drained at once (phase flush), did not wait for the 2 s timer
+      // Stage 7 step 1b: packages/lifecycle exits 0 after its phases (it used to re-raise SIGTERM). process.exit then
+      // waits ~2 s for librdkafka's native teardown after real traffic; inside SHUTDOWN_DEADLINE_MS (25 s).
+      expect(exit).toEqual({ code: 0, signal: null });
+      expect(exitMs).toBeLessThan(10_000);
+      expect(log.join('')).toMatch(/shutdown phase flush: done/);
       expect(totalOf(await endOffsets()) - before).toBe(50n); // all 50 are in the log
     } finally {
       if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');

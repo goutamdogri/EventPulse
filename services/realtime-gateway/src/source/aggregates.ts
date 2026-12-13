@@ -2,7 +2,7 @@
 //
 // Fan-out by reading, not by a group: every gateway instance reads EVERY partition itself (manual assign, no group
 // membership, nothing committed; client.id gw-<instance>). A browser may land on any instance, and each instance can
-// then answer any tenant from its own state. Step 8 / ADR 0031 records the decision and its cost.
+// then answer any tenant from its own state. Step 8 / ADR 0036 records the decision and its cost.
 //
 // Warm-up: on start, every partition is read from offsetsForTimes(now - GW_WARMUP_HORIZON_MS) up to the high
 // watermark captured at start. Readiness stays false until every partition got there, so no client sees a half

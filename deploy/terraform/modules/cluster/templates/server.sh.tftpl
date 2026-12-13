@@ -1,0 +1,51 @@
+#!/bin/bash
+# EventPulse k3s server (Stage 7 step 8a, modules/cluster). A Terraform template: the values in braces were filled
+# in by Terraform; $NAME are this script's own variables. Log: /var/log/eventpulse-k3s.log
+set -euo pipefail
+exec > >(tee -a /var/log/eventpulse-k3s.log) 2>&1
+echo "[k3s-server] start $(date -u +%FT%TZ)"
+
+imds() { curl -sf -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" "http://169.254.169.254/latest/meta-data/$1"; }
+IMDS_TOKEN=$(curl -sf -X PUT -H "X-aws-ec2-metadata-token-ttl-seconds: 600" http://169.254.169.254/latest/api/token)
+AZ=$(imds placement/availability-zone)
+INSTANCE_ID=$(imds instance-id)
+PUBLIC_IP=$(imds public-ipv4 || true)
+PRIVATE_IP=$(imds local-ipv4)
+
+K3S_TOKEN=$(aws ssm get-parameter --region "${region}" --name "${token_param}" --with-decryption --query Parameter.Value --output text)
+export K3S_TOKEN
+
+# add-ons k3s applies by itself once it runs (EBS CSI driver, the ebs-gp3 StorageClass, the termination handler)
+mkdir -p /var/lib/rancher/k3s/server/manifests
+cat > /var/lib/rancher/k3s/server/manifests/eventpulse-addons.yaml <<'MANIFESTS'
+${manifests}
+MANIFESTS
+
+args=(server
+  --disable=traefik --disable=servicelb
+  --write-kubeconfig-mode=0600
+  --node-ip="$PRIVATE_IP"
+  --tls-san="$PRIVATE_IP"
+  --node-label="topology.kubernetes.io/zone=$AZ"
+  --node-label="eventpulse.io/capacity=${capacity_label}"
+  --kubelet-arg="provider-id=aws:///$AZ/$INSTANCE_ID")
+[ -n "$PUBLIC_IP" ] && args+=(--tls-san="$PUBLIC_IP" --node-external-ip="$PUBLIC_IP")
+%{ if taint != "" ~}
+args+=(--node-taint="${taint}")
+%{ endif ~}
+
+# the official installer, pinned; Amazon Linux 2023 runs SELinux permissive: no k3s-selinux RPM
+curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION="${k3s_version}" INSTALL_K3S_SKIP_SELINUX_RPM=true sh -s - "$${args[@]}"
+
+for _ in $(seq 1 120); do
+  /usr/local/bin/kubectl get --raw /readyz >/dev/null 2>&1 && break
+  sleep 5
+done
+
+# the kubeconfig for the operator: public address, a named context
+sed -e "s#https://127.0.0.1:6443#https://$${PUBLIC_IP:-$PRIVATE_IP}:6443#" -e "s#: default\$#: ${kube_context}#" \
+  /etc/rancher/k3s/k3s.yaml > /root/kubeconfig-public.yaml
+aws ssm put-parameter --region "${region}" --name "${kube_param}" --type SecureString --tier Intelligent-Tiering \
+  --overwrite --value "file:///root/kubeconfig-public.yaml" >/dev/null
+rm -f /root/kubeconfig-public.yaml
+echo "[k3s-server] ready $(date -u +%FT%TZ)"

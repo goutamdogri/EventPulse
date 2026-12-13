@@ -1,0 +1,74 @@
+{
+  "keepalive": {
+    "requests": 4001,
+    "outcomes": {
+      "202": 2199,
+      "429": 1802
+    },
+    "upstream_connections_opened": 18,
+    "closed_by_upstream": 0
+  },
+  "health": {
+    "removed_after_ms": 1008,
+    "outcomes": {
+      "202": 2001
+    }
+  },
+  "outlier": {
+    "requests": 401,
+    "errors_500": 5,
+    "errors_within_ms": 881,
+    "ejections": 1,
+    "outcomes": {
+      "202": 396,
+      "500": 5
+    }
+  },
+  "retries": {
+    "with_idempotency_key": {
+      "202": 30
+    },
+    "without_key": {
+      "202": 14,
+      "503": 16
+    },
+    "retried": 29
+  },
+  "timeouts": {
+    "route_timeout_ms": 2000,
+    "injected_latency_ms": 3000,
+    "status": 504,
+    "answered_after_ms": 2001
+  },
+  "limits": {
+    "body_100KiB": {
+      "status": 413,
+      "from": "envoy"
+    },
+    "body_1_2MiB": {
+      "status": 413,
+      "body": "Payload Too Large"
+    }
+  },
+  "h2c": {
+    "requests": 50,
+    "statuses": {
+      "202": 50
+    },
+    "ms_for_50_concurrent_on_one_connection": 43
+  },
+  "overhead": {
+    "rate_per_s": 200,
+    "seconds_per_round": 15,
+    "rounds": 2,
+    "direct": {
+      "p50_ms": 8.89,
+      "p99_ms": 84.95
+    },
+    "envoy": {
+      "p50_ms": 9.46,
+      "p99_ms": 89.07
+    }
+  },
+  "measured_at": "2026-12-13T04:27:44.527Z"
+}

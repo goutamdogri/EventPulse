@@ -14,12 +14,26 @@
 // Stage 6 (step 5a): with the limiter on a Redis ring, `partitionOf(key)` names the ring node of a key and every node
 // gets its own breaker: a dead node sends only ITS tenants to the failure policy, the others keep their exact limits.
 // The local fallback's buckets are dropped once no partition is degraded any more.
+//
+// Limiter failure policy and lease environment (S5-F4, S5-F2; Stage 7 config docs):
+//   LIMITER_TIMEOUT_MS           budget of one limiter Redis call before the failure policy applies (default 5)
+//   LIMITER_BREAKER_FAILURES     consecutive failures that open the limiter breaker (default 5)
+//   LIMITER_BREAKER_ERROR_RATE   error rate over the window that opens it (default 0.5)
+//   LIMITER_BREAKER_WINDOW_MS    error-rate window (default 10000)
+//   LIMITER_BREAKER_MIN_CALLS    calls in the window before the rate counts (default 20)
+//   LIMITER_BREAKER_PROBE_MS     open breaker: one probe call every this many ms (default 1000)
+//   LIMITER_EXPECTED_NODES       nodes sharing a tenant's limit; the local fallback enforces 1 / this (default 3)
+//   LIMITER_LOCAL_FRACTION       the local fallback's share of the limit (default 1 / LIMITER_EXPECTED_NODES)
+//   LIMITER_FAILCLOSED_RETRY_S   Retry-After of a 503 limiter_unavailable under the closed policy (default 1)
+//   LEASE_TTL_MS                 LIMITER_MODE=lease: a lease expires after this (default 1000)
+//   LEASE_TARGET_MS              LIMITER_MODE=lease: size leases to last about this long at the current rate (default 0 = LEASE_SIZE)
 import { CircuitBreaker } from '@eventpulse/retry';
 import type { BreakerState } from '@eventpulse/retry';
 import { LimitSpecError } from './params.js';
 import { MemoryLimiter } from './limiters.js';
 import type { LimiterMetrics } from './metrics.js';
 import type { Clock, Decision, LimitSpec, LimiterKind, RateLimiter } from './types.js';
+import { configError } from '@eventpulse/lifecycle';
 
 export const FAILURE_POLICIES = ['open', 'closed', 'local'] as const;
 export type FailurePolicy = (typeof FAILURE_POLICIES)[number];
@@ -197,7 +211,7 @@ function num(env: Env, k: string, def: number, min: number, max = Number.MAX_SAF
   const v = env[k];
   if (v === undefined || v === '') return def;
   const n = Number(v);
-  if (!Number.isFinite(n) || n < min || n > max) throw new Error(`${k} must be a number in [${min}, ${max}], got "${v}"`);
+  if (!Number.isFinite(n) || n < min || n > max) configError(`${k} must be a number in [${min}, ${max}], got "${v}"`);
   return n;
 }
 
@@ -209,7 +223,7 @@ function num(env: Env, k: string, def: number, min: number, max = Number.MAX_SAF
  */
 export function resilientConfigFromEnv(env: Env = process.env, defaultPolicy: FailurePolicy = 'local'): ResilientConfig {
   const policy = (env.LIMITER_FAILURE_POLICY || defaultPolicy) as FailurePolicy;
-  if (!FAILURE_POLICIES.includes(policy)) throw new Error(`LIMITER_FAILURE_POLICY must be open, closed or local, got "${policy}"`);
+  if (!FAILURE_POLICIES.includes(policy)) configError(`LIMITER_FAILURE_POLICY must be open, closed or local, got "${policy}"`);
   const nodes = num(env, 'LIMITER_EXPECTED_NODES', 3, 1, 10_000);
   return {
     policy,

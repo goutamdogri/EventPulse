@@ -107,10 +107,10 @@ beforeAll(async () => {
   a = { tenant: ta, key: await createKey(ta), rule: await createRule(ta, rule(ea)) };
   b = { tenant: tb, key: await createKey(tb), rule: await createRule(tb, rule(eb)) };
   // the suite's rule engine: loads the two tenants' rules at start, then follows config.changed (the rule delete)
-  const lock = `rt-alerts-${randomBytes(3).toString('hex')}`;
+  const group = `rt-alerts-${randomBytes(3).toString('hex')}`;
   engine = new ServiceProcess('rule-engine', 8067, {
     DATABASE_URL: stackSetting('admin-api', 'DATABASE_URL'),
-    RULE_TOPIC: AGG_TOPIC, RULE_GROUP_ID: `${lock}-agg`, RULE_CONFIG_GROUP_ID: `${lock}-cfg`, RULE_LOCK_NAME: lock,
+    RULE_TOPIC: AGG_TOPIC, RULE_GROUP_ID: `${group}-agg`, RULE_CONFIG_GROUP_ID: `${group}-cfg`,
     RULE_TENANTS: `${ta},${tb}`, RULE_EVAL_GRACE_MS: '0', RULE_IDLE_PARTITION_MS: '3000', RULE_TICK_MS: '200', LOG_ENABLED: 'true',
   });
   await engine.start();

@@ -135,6 +135,10 @@ promote() {
   log "3/5 promoting $S"
   [ "$(nq "$S" 'SELECT pg_promote(true, 60)')" = t ] || die "pg_promote on $S failed"
   wait_for 30 "$S out of recovery" bash -c "[ \"\$(docker exec $(container_of "$S") psql -U $U -d postgres -Atqc 'SELECT pg_is_in_recovery()')\" = f ]"
+  # a checkpoint on the new timeline now: until one completes, pg_control still names the old timeline, and a pg_rewind
+  # against this node copies that (the rewound standby then refuses to start: "requested timeline N does not contain
+  # minimum recovery point ... on timeline 1"; found in the Kubernetes drill, Stage 7 step 3a)
+  nq "$S" 'CHECKPOINT' >/dev/null
   tl=$(( 16#$(nq "$S" 'SELECT substr(pg_walfile_name(pg_current_wal_lsn()), 1, 8)') ))
   # a fresh slot for the old primary, reserving WAL from now (older WAL it needs after pg_rewind: wal_keep_size)
   nq "$S" "SELECT pg_drop_replication_slot('$(slot_of "$P")') FROM pg_replication_slots WHERE slot_name = '$(slot_of "$P")'" >/dev/null || true
@@ -166,6 +170,7 @@ rebuild_replica() {
   log "1/4 stopping $F"
   docker stop -t 30 "$c" >/dev/null 2>&1 || true
   log "2/4 pg_rewind $F against $P"
+  nq "$P" 'CHECKPOINT' >/dev/null   # pg_control of the source must name its current timeline (see promote)
   local rewind=(docker run --rm --network "$NET" -v "$(volume_of "$F"):/var/lib/postgresql/data" -e PGPASSWORD="$POSTGRES_PASSWORD" "$IMAGE")
   if ! out=$("${rewind[@]}" gosu postgres pg_rewind -D /var/lib/postgresql/data --source-server="host=$P port=5432 user=$U dbname=postgres" --write-recovery-conf --progress 2>&1); then
     if grep -q 'shut down cleanly' <<<"$out"; then

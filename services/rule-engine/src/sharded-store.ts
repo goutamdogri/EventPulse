@@ -20,13 +20,17 @@
 //
 // Rows are read from every shard and kept only where the tenant is placed (a copy left behind by a migration in
 // progress is not evaluated twice).
+//
+// Stage 7 step 6c: every shard transaction also checks the partition claims (rule_engine_owners) of that shard first:
+// a FencedError from one shard stops the tick (shards committed before it were committed by the then-owner; the new
+// owner resumes from the minimum offset and the persisted states suppress what was already done, as above).
 import type { AlertState } from '@eventpulse/rules';
 import type { TenantDb } from '@eventpulse/shard-router';
 import { NotPlacedError, fenceCode } from '@eventpulse/shard-router';
 import type { PlannedAction } from './actions.js';
 import type { StateWrite, TenantTransition } from './evaluator.js';
 import { RuleStore } from './store.js';
-import type { ActionOutbox, EngineStore, PersistResult, RuleRow } from './store.js';
+import type { ActionOutbox, EngineStore, Fence, PersistResult, RuleRow } from './store.js';
 
 export class ShardedRuleStore implements EngineStore {
   /** shard -> partition -> the offset stored there at the last load / save */
@@ -42,11 +46,13 @@ export class ShardedRuleStore implements EngineStore {
     /** step 6b: how long a group fenced by a cutover freeze is retried before the tick fails (and is retried) */
     private readonly freezeRetryMs = 5_000,
     private readonly onFenced: (shardId: string, reason: 'moved' | 'frozen') => void = () => undefined,
+    /** step 6c: idle_in_transaction_session_timeout of each shard's write transactions (0 = off) */
+    private readonly txIdleTimeoutMs = 0,
   ) {}
 
   private store(shardId: string): RuleStore {
     let s = this.stores.get(shardId);
-    if (!s) this.stores.set(shardId, (s = new RuleStore(this.db.poolOf(shardId), this.topic, this.onBadRule)));
+    if (!s) this.stores.set(shardId, (s = new RuleStore(this.db.poolOf(shardId), this.topic, this.onBadRule, this.txIdleTimeoutMs)));
     return s;
   }
 
@@ -89,7 +95,7 @@ export class ShardedRuleStore implements EngineStore {
     return out;
   }
 
-  async persist(transitions: TenantTransition[], writes: StateWrite[], actions: PlannedAction[] = [], out?: ActionOutbox, beforeCommit?: () => void, offsets?: Map<number, bigint>): Promise<PersistResult> {
+  async persist(transitions: TenantTransition[], writes: StateWrite[], actions: PlannedAction[] = [], out?: ActionOutbox, beforeCommit?: () => void, offsets?: Map<number, bigint>, fence?: Fence, evalWm?: number | null): Promise<PersistResult> {
     const result: PersistResult = { transitions: [], actions: { pending: [], suppressed: [], storm: [] } };
     const by = new Map<string, { t: TenantTransition[]; w: StateWrite[]; a: PlannedAction[] }>();
     const part = async (tenantId: string) => {
@@ -119,7 +125,7 @@ export class ShardedRuleStore implements EngineStore {
       if (committed > 0 && (g.t.length > 0 || g.w.length > 0)) this.betweenCommits();
       let r: PersistResult;
       try {
-        r = await this.store(s).persist(g.t, g.w, g.a, out, beforeCommit, offsets);
+        r = await this.store(s).persist(g.t, g.w, g.a, out, beforeCommit, offsets, fence, evalWm);
       } catch (e) {
         const code = fenceCode(e);
         if (code === null || Date.now() > deadline) throw e;
@@ -173,9 +179,38 @@ export class ShardedRuleStore implements EngineStore {
     return new Map([...min].map(([p, o]) => [p, String(o)]));
   }
 
-  async saveOffsets(offsets: Map<number, bigint>): Promise<void> {
+  /**
+   * Step 6c: the claim on EVERY shard (each shard's transactions check their own rows), in a fixed order. A shard
+   * added later is claimed by the first write there (RuleStore.checkFence).
+   */
+  async claim(partitions: number[], ownerId: string, token: string): Promise<Map<number, number>> {
+    const gen = new Map<number, number>();
+    const shards = this.db.shardPools().map((p) => p.shardId).sort();
+    for (const s of shards) for (const [p, g] of await this.store(s).claim(partitions, ownerId, token)) gen.set(p, Math.max(gen.get(p) ?? 0, g));
+    return gen;
+  }
+
+  /**
+   * Step 6c: the minimum over the shards (null when one shard does not know): it pairs with the minimum offset (a crash
+   * between two shards' commits leaves the older pair on one of them).
+   */
+  async loadEvalWatermarks(): Promise<Map<number, number | null>> {
+    const out = new Map<number, number | null>();
     for (const { shardId } of this.db.shardPools()) {
-      await this.store(shardId).saveOffsets(offsets);
+      for (const [p, wm] of await this.store(shardId).loadEvalWatermarks()) {
+        if (!out.has(p)) out.set(p, wm);
+        else {
+          const cur = out.get(p)!;
+          out.set(p, cur === null || wm === null ? null : Math.min(cur, wm));
+        }
+      }
+    }
+    return out;
+  }
+
+  async saveOffsets(offsets: Map<number, bigint>, evalWm?: number | null): Promise<void> {
+    for (const { shardId } of this.db.shardPools()) {
+      await this.store(shardId).saveOffsets(offsets, evalWm);
       this.remember(shardId, offsets);
     }
   }

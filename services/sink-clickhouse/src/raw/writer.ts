@@ -74,7 +74,9 @@ export type Decoded<Row> =
       /** for injected-error markers */
       marker: string;
     }
-  | { ok: false; letter: DeadLetter };
+  | { ok: false; letter: DeadLetter; skip?: undefined }
+  /** not a row and not an error (the processor's watermark punctuation on aggregates.out): consumed, nothing written */
+  | { ok: false; skip: true; letter?: undefined };
 
 /** How a role turns records into rows (raw: events.raw -> events_raw; late: events.late -> late_events). */
 export interface RecordDecoder<Row> {
@@ -131,7 +133,7 @@ export class BatchWriter<Row extends object> {
     for (const m of messages) {
       const r = this.d.decoder.decode(m);
       if (r.ok) good.push(r);
-      else poison.push(r.letter);
+      else if (!r.skip) poison.push(r.letter);
     }
     await this.deadLetter(poison, res);
 

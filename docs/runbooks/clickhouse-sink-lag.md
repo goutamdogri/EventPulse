@@ -56,3 +56,17 @@ These block, by design, instead of dead-lettering good data. Run `make ch-status
 
 - Raw rows are exact under `FINAL` (ADR 0010). A crash or retry during the incident leaves no copies, except for batches cut by the time trigger, which merges collapse. `clickhouse/queries/diagnostics/sink-inserts.sql` shows how many blocks were dropped by their dedup token.
 - If the outage lasted longer than the retention of `events.raw` (`EVENTS_RAW_RETENTION_MS`), records older than that were deleted from Kafka before the sink read them. That is the one way this incident loses data. Check the lag against the retention early.
+
+## On Kubernetes (Stage 7)
+
+The `make` targets above talk to the compose host ports. Against the k3d cluster (or the cloud, with its context) the
+same checks are:
+
+| Compose | Kubernetes |
+| --- | --- |
+| docker logs ep-clickhouse | `kubectl --context k3d-eventpulse -n ep-data logs clickhouse-0 --tail 100` |
+| make ch-status / ch-parts | `kubectl --context k3d-eventpulse -n ep-data exec clickhouse-0 -- clickhouse-client -q "SELECT table, count() FROM system.parts WHERE active GROUP BY table"` |
+| make sink-ch-stats | `kubectl --context k3d-eventpulse -n ep-app port-forward deploy/sink-clickhouse 8030` then `curl localhost:8030/debug/stats` |
+| scripts/lag.sh | `make k8s-status` (consumer lag from kafka-exporter) |
+
+Logs of any service: `kubectl --context k3d-eventpulse -n ep-app logs deploy/<service> --tail 200`, or Loki `{service="<service>"}` in Grafana.

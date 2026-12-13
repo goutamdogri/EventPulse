@@ -1,0 +1,45 @@
+{
+  "name": "@eventpulse/telemetry",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 7 (S7-F8): OpenTelemetry traces for every service. A preload (node --import @eventpulse/telemetry/register) starts the SDK before the app loads: OTLP gRPC exporter, http/pg/ioredis/undici instrumentation, a ratio sampler that always samples requests with x-ep-trace: 1 (W3C tracestate ep=force carries it downstream).",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./register": {
+      "default": "./dist/register.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@eventpulse/kafka-config": "workspace:*",
+    "@eventpulse/metrics": "workspace:*",
+    "@prometheus-io/client": "^0.16.1",
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  },
+  "dependencies": {
+    "@opentelemetry/api": "1.9.1",
+    "@opentelemetry/core": "2.12.1",
+    "@opentelemetry/exporter-trace-otlp-grpc": "0.223.2",
+    "@opentelemetry/instrumentation": "0.223.2",
+    "@opentelemetry/instrumentation-http": "0.223.2",
+    "@opentelemetry/instrumentation-ioredis": "0.71.0",
+    "@opentelemetry/instrumentation-pg": "0.76.0",
+    "@opentelemetry/instrumentation-undici": "0.33.0",
+    "@opentelemetry/resources": "2.12.1",
+    "@opentelemetry/sdk-trace-base": "2.12.1",
+    "@opentelemetry/sdk-trace-node": "2.12.1",
+    "@opentelemetry/semantic-conventions": "^1.45.0"
+  }
+}

@@ -1,0 +1,27 @@
+# PRD section 8 experiment template (Stage 7 step 10.1): pre-filled, NOT run by this plan (status not-run). Before a
+# game day: review the targets and numbers for the environment, set status: ready, write the prediction in
+# chaos/predictions.md, then: make chaos EXP=<id> (docs/runbooks/chaos-game-day.md).
+# Variants: a Kafka broker (ep-data strimzi.io/pool-name=combined, container kafka, path /var/lib/kafka/data-0),
+# Postgres (app.kubernetes.io/name=postgres, container postgres, path /var/lib/postgresql/data).
+id: I5-disk-fill-clickhouse
+prd: I5
+title: Fill ClickHouse's volume to 95 %
+status: not-run
+hypothesis: >
+  A disk filling on a Kafka broker, ClickHouse, or Postgres degrades or stops that component; an alert on disk usage
+  trend should fire long before exhaustion.
+environments: [local, cloud]
+steady_state:
+  - { name: ingest-availability, promql: 'slo:sli_error:ratio_rate5m{slo="ingest-availability"}', max: 0.001 }
+  - { name: lag-raw, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"})', max: 50000 }
+  - { name: canary-lost, promql: 'increase(ep_canary_lost_total[5m])', max: 0 }
+load: { rate: 200, duration: 12m }
+blast_radius: { namespaces: [ep-data], selector: app.kubernetes.io/name=clickhouse, max_pods: 1 }
+inject:
+  - { at: 2m, action: disk-fill, target: { ns: ep-data, selector: app.kubernetes.io/name=clickhouse, container: clickhouse }, path: /var/lib/clickhouse, percent: 95, max_size: 8Gi, duration: 6m }
+abort:
+  - { name: acknowledged-loss, promql: 'increase(ep_canary_lost_total[5m]) > 0' }
+  - { name: volume-almost-full, promql: 'min(kubelet_volume_stats_available_bytes{namespace="ep-data"} / kubelet_volume_stats_capacity_bytes{namespace="ep-data"}) < 0.02' }
+expect: { alerts: [], recover_within: 300s, audit: reconciles }
+record: [disk_free, lag, error_rate, alerts_fired, restarts]
+notes: The hypothesis predicts a disk-trend alert; Stage 7 has none yet (expect.alerts is empty on purpose). A refuted run is the finding.

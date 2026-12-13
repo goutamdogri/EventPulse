@@ -99,10 +99,11 @@ aggregates.out (every partition) ──► Assembler ──► tick ──► Po
 config.changed (kind=rule) ──────────► reload rule ──┘            └─► Redis mirror alert:{tenant}:{rule_id}
 ```
 
-- **One active engine.** A tenant window is spread over several `aggregates.out` partitions (`src_partition` is in
-  the key), so one process must see all of them. The leader holds `pg_try_advisory_lock(hashtext('rule-engine'))`
-  on a dedicated connection; standbys retry every second (`ep_rule_engine_is_leader`). Losing the lock's
-  connection exits the process. Scaling past one leader is a Stage 6 item.
+- **One active engine (Stage 5; replaced in Stage 7 step 6c).** A tenant window was spread over several
+  `aggregates.out` partitions (`src_partition` is in the key), so one process had to see all of them: a leader on
+  `pg_try_advisory_lock(hashtext('rule-engine'))`. Since step 6c the processor puts all of a tenant's records on one
+  partition and every engine instance owns partitions, with per-partition fencing:
+  [ADR 0032](adr/0032-partition-parallel-rule-engine.md).
 - **Assembly.** `(tenant, type, window, window_start)` → the latest version of each `src_partition`'s
   sub-aggregate. A record for a window already evaluated is a **late update**: counted
   (`ep_rule_late_updates_total`) and never re-evaluated. The number of open windows is bounded
@@ -144,7 +145,8 @@ config.changed (kind=rule) ──────────► reload rule ──�
 - **Metrics** (`ep_rule_`): `evaluations_total{outcome}`, `evaluation_lag_seconds{basis=window_end|watermark}` (from the window end: processor + grace included; from the moment the watermark closed it: the engine alone),
   `transitions_total{type}`, `suppressed_total{reason}`, `late_updates_total`, `records_total{outcome}`,
   `open_windows`, `rules_loaded`, `eval_watermark_ms`, `reloads_total{source}`, `ticks_total{trigger}`,
-  `gap_skipped_windows_total`, `engine_is_leader`. `/debug/stats` shows the leader, open windows, watermark per
+  `gap_skipped_windows_total`, `engine_assigned_partitions`, `engine_fenced_writes_total` (Stage 7; `engine_is_leader`
+  was removed at its close-out). `/debug/stats` shows the partitions owned (`assigned`), open windows, watermark per
   partition, positions and saved offsets, and the rules with their state.
 
 ## Actions through the outbox (step 9a, S5-F8)

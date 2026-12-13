@@ -50,7 +50,7 @@ describe('API metrics (S2-F6)', () => {
       'ep_kafka_send_seconds', 'ep_kafka_send_errors_total', 'ep_kafka_messages_acked_total', 'ep_kafka_messages_failed_total',
       'ep_kafka_breaker_state', 'ep_kafka_producer_connected', 'ep_kafka_health_ok', 'ep_kafka_client_queue_messages',
       'ep_kafka_broker_rtt_seconds', 'ep_kafka_broker_in_flight_requests', 'ep_http_503_total',
-      'http_requests_total', 'http_request_duration_seconds', 'eventpulse_event_loop_delay_seconds',
+      'http_server_requests_total', 'http_server_request_duration_seconds', 'http_server_requests_in_flight', 'eventpulse_event_loop_delay_seconds',
     ]) expect(text, name).toContain(`# TYPE ${name} `);
     expect(text).toMatch(/ep_kafka_messages_acked_total 4\d/);
     expect(text).toContain('ep_kafka_producer_connected 1');

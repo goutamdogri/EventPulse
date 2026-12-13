@@ -1,13 +1,18 @@
 // services/sink-clickhouse (S4-F1 raw, S4-F3 late, S4-F6 agg). One consumer group per role in SINK_ROLES. Plain node:http:
 //
-//   GET  /healthz        process alive
-//   GET  /readyz         joined the group, ClickHouse answers, no partition failing for > CH_UNHEALTHY_AFTER_MS
+//   GET  /healthz        process alive (packages/lifecycle: no check, no I/O)
+//   GET  /readyz         joined the group, ClickHouse answers (background ping every 2 s, never in the request), no
+//                        partition failing for > CH_UNHEALTHY_AFTER_MS; 503 as soon as shutdown begins
 //   GET  /metrics        ep_ch_sink_* + process metrics
 //   GET  /debug/stats    per role: per-partition buffers, last token, last error, counters, dedup hits, lag; config
 //   GET|POST|DELETE /debug/faults   fault injector (only with DEBUG_FAULTS=true)
 //
-// Shutdown (SIGTERM/SIGINT): stop the flush timer, flush every buffered batch and commit, leave the group.
+// Shutdown (SIGTERM/SIGINT, packages/lifecycle): readiness false, then the phases stop_pollers -> flush_and_leave (flush
+// every buffered batch, commit, leave the group, per role) -> close_clients -> drain_http, each time-boxed, within
+// SHUTDOWN_DEADLINE_MS.
+import { debugLog, logger, pinoLogger } from './log.js';
 import { createServer } from 'node:http';
+import { Lifecycle, drainHttpServer, hardenHttpServer, loadConfigOrExit, logHeap } from '@eventpulse/lifecycle';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createPool } from '@eventpulse/pg';
 import { Ch } from '@eventpulse/clickhouse';
@@ -25,17 +30,25 @@ import { SinkMetrics } from './metrics.js';
 import { AGG_POINTS, RAW_POINTS, RawSink } from './raw/raw-sink.js';
 import type { SinkBinding, Writer } from './raw/raw-sink.js';
 import { BatchWriter, RawBatchWriter } from './raw/writer.js';
+import { routeMatcher, standardMetrics } from '@eventpulse/metrics';
+import { instrumentKafkaClients } from '@eventpulse/kafka-config';
+import { slowRequests } from '@eventpulse/logger';
 
-const cfg = loadConfig();
-const log = (s: string) => {
-  if (cfg.logEnabled) console.log(s);
-};
+const cfg = loadConfigOrExit('sink-clickhouse', loadConfig);
+logHeap('sink-clickhouse');
+const log = debugLog;
 const faults = new FaultInjector(cfg.faults);
 const metrics = new SinkMetrics();
+const life = new Lifecycle({ service: 'sink-clickhouse', registry: metrics.registry });
+// Stage 7 step 2a: ep_build_info, HTTP RED by route template, and (every Kafka client created from here on) the
+// standard consumer / producer metrics (packages/metrics, packages/kafka-config instrumentKafkaClients)
+const std = standardMetrics(metrics.registry, 'sink-clickhouse');
+instrumentKafkaClients(metrics.registry, std.identity.service);
+const routeOf = routeMatcher(["/debug/stats", "/debug/faults"]);
 const ch = new Ch(cfg.clickhouse);
 
 const pool = cfg.databaseUrl ? createPool({ url: cfg.databaseUrl, name: 'sink-clickhouse', max: 2 }) : undefined; // S6-F3: PgBouncer
-pool?.on('error', (e) => console.error('[pg idle client error]', e.message));
+pool?.on('error', (e) => logger.error('[pg idle client error]', e.message));
 const registry = new RegistryClient({ url: cfg.schema.registryUrl, timeoutMs: cfg.schema.registryTimeoutMs });
 const insertSettings = cfg.batch.asyncInsert ? ({ async_insert: 1, wait_for_async_insert: 1 } as const) : undefined;
 
@@ -93,7 +106,14 @@ async function pingClickHouse() {
   }
   if (runtimes().every((r) => !r.sink.lastInsertFailureAt)) metrics.clickhouseUp.set(chUp ? 1 : 0);
 }
-const pingTimer = setInterval(() => void pingClickHouse(), 5_000);
+// Readiness: the ping runs in the background (also feeds ep_ch_sink_clickhouse_up); /readyz reads the results.
+life
+  .check('consumer_joined', () => runtimes().every((r) => r.sink.ready))
+  .check('clickhouse', async () => {
+    await pingClickHouse();
+    return chUp;
+  }, { refreshMs: 2_000, timeoutMs: 1_500 })
+  .check('inserts_healthy', () => runtimes().every((r) => !r.sink.unhealthy()));
 
 async function pollLag() {
   for (const r of runtimes()) {
@@ -141,15 +161,9 @@ async function readBody(req: IncomingMessage): Promise<any> {
 
 async function handle(req: IncomingMessage, res: ServerResponse) {
   const path = (req.url ?? '/').split('?')[0];
-  if (req.method === 'GET' && path === '/healthz') return json(res, 200, { status: 'ok' });
-  if (req.method === 'GET' && path === '/readyz') {
-    await pingClickHouse();
-    const checks = { consumer_joined: runtimes().every((r) => r.sink.ready), clickhouse: chUp, inserts_healthy: runtimes().every((r) => !r.sink.unhealthy()) };
-    const ok = Object.values(checks).every(Boolean);
-    return json(res, ok ? 200 : 503, { status: ok ? 'ready' : 'not_ready', checks });
-  }
+  if (life.handle(req, res)) return;
   if (req.method === 'GET' && path === '/metrics') {
-    res.writeHead(200, { 'content-type': 'text/plain; version=0.0.4' });
+    res.writeHead(200, { 'content-type': metrics.registry.contentType });
     return res.end(await metrics.registry.metrics());
   }
   if (req.method === 'GET' && path === '/debug/stats') {
@@ -186,53 +200,55 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   json(res, 404, { message: 'not found' });
 }
 
-const server = createServer((req, res) => {
-  handle(req, res).catch((e) => json(res, 500, { message: (e as Error).message }));
-});
+const server = hardenHttpServer(
+  createServer((req, res) => {
+    handle(req, res).catch((e) => json(res, 500, { message: (e as Error).message }));
+  }),
+);
+std.http.instrument(server, (req) => routeOf((req.url ?? '/').split('?')[0]), { onFinish: slowRequests(pinoLogger) });
 
-let stopping = false;
-async function shutdown(signal: string) {
-  if (stopping) return;
-  stopping = true;
-  console.log(`[sink-clickhouse] ${signal}: flushing buffered batches`);
-  clearInterval(pingTimer);
-  if (lagTimer) clearInterval(lagTimer);
-  if (dlqSizeTimer) clearInterval(dlqSizeTimer);
-  server.close();
-  await Promise.all(
-    runtimes().map(async (r) => {
-      r.dedup.stop();
-      await r.sink.stop().catch((e) => console.error(`[sink-clickhouse] ${r.sink.role} stop: ${(e as Error).message}`));
-      await r.dlq?.disconnect().catch(() => undefined);
-    }),
-  );
-  await pool?.end().catch(() => undefined);
-  await ch.close().catch(() => undefined);
-  process.exit(0);
-}
-process.on('SIGTERM', () => void shutdown('SIGTERM'));
-process.on('SIGINT', () => void shutdown('SIGINT'));
+// The HTTP server stays up to the end: probes see the 503 and /metrics can be scraped while the batches flush.
+life
+  .onShutdown('stop_pollers', () => {
+    if (lagTimer) clearInterval(lagTimer);
+    if (dlqSizeTimer) clearInterval(dlqSizeTimer);
+    for (const r of runtimes()) r.dedup.stop();
+  })
+  .onShutdown('flush_and_leave', () =>
+    Promise.all(
+      runtimes().map(async (r) => {
+        await r.sink.stop().catch((e) => logger.error(`[sink-clickhouse] ${r.sink.role} stop: ${(e as Error).message}`));
+        logger.info(`[sink-clickhouse] ${r.sink.role}: flushed, committed, left group ${r.sink.binding.groupId}`);
+      }),
+    ), { timeoutMs: 15_000 })
+  .onShutdown('close_clients', async () => {
+    await Promise.all(runtimes().map((r) => r.dlq?.disconnect().catch(() => undefined)));
+    await pool?.end().catch(() => undefined);
+    await ch.close().catch(() => undefined);
+  }, { timeoutMs: 3_000 })
+  .onShutdown('drain_http', () => drainHttpServer(server, 2_000), { timeoutMs: 3_000 })
+  .installSignalHandlers();
 
 async function main() {
   if (cfg.faults.crashes.length > 0 || cfg.faults.errors.length > 0) {
-    console.warn(`DEBUG FAULTS ARMED: ${[...cfg.faults.crashes.map(describeCrash), ...cfg.faults.errors.map(describeError)].join(', ')}`);
-  } else if (cfg.faults.enabled) console.warn('DEBUG_FAULTS=true: faults can be armed at runtime through POST /debug/faults');
-  if (!cfg.dlq.enabled) console.warn('SINK_DLQ_ENABLED=false: a poison record blocks its partition');
+    logger.warn(`DEBUG FAULTS ARMED: ${[...cfg.faults.crashes.map(describeCrash), ...cfg.faults.errors.map(describeError)].join(', ')}`);
+  } else if (cfg.faults.enabled) logger.warn('DEBUG_FAULTS=true: faults can be armed at runtime through POST /debug/faults');
+  if (!cfg.dlq.enabled) logger.warn('SINK_DLQ_ENABLED=false: a poison record blocks its partition');
 
   await new Promise<void>((r) => server.listen(cfg.port, '0.0.0.0', r));
-  console.log(
+  logger.info(
     `sink-clickhouse listening on :${cfg.port} pid=${process.pid} roles: ${runtimes().map((r) => `${r.sink.role} (${r.sink.binding.groupId}: ${r.sink.topic} -> ${cfg.clickhouse.database}.${r.sink.binding.table})`).join(', ')}`,
   );
-  await pingClickHouse();
   for (const r of runtimes()) {
     if (r.dlq) await r.dlq.connect();
     await r.sink.start();
     r.dedup.start();
   }
   void pollLag();
+  life.started();
 }
 
 main().catch((e) => {
-  console.error(`[sink-clickhouse] startup failed: ${(e as Error).stack}`);
+  logger.error(`[sink-clickhouse] startup failed: ${(e as Error).stack}`);
   process.exit(1);
 });

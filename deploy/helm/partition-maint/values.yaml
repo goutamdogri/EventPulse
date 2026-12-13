@@ -1,0 +1,19 @@
+# partition-maint: Postgres partition creation and retention (one leader).
+# Defaults: deploy/helm/ep-service (templates/_defaults.tpl, ADR 0029/0030); environment values: deploy/helm/environments/<env>/.
+# Configuration reference: services/partition-maint/CONFIG.md.
+image:
+  repository: eventpulse/partition-maint
+replicas: 2
+port: 8110
+env:
+  PORT: '8110'
+secretEnv:
+  DATABASE_URL:
+    secret: ep-db
+    key: DATABASE_URL
+resources:
+  requests:
+    cpu: 25m
+    memory: 96Mi
+  limits:
+    memory: 192Mi

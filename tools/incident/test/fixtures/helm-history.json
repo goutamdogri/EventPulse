@@ -1,0 +1,3 @@
+[{"revision":11,"updated":"2025-12-14T09:58:00.000000000+00:00","status":"superseded","chart":"ingest-api-0.1.0","app_version":"sha-aaaaaaaaaaaa","description":"Upgrade complete"},
+ {"revision":12,"updated":"2025-12-14T10:02:00.000000000+00:00","status":"superseded","chart":"ingest-api-0.1.0","app_version":"sha-bbbbbbbbbbbb","description":"Upgrade complete"},
+ {"revision":13,"updated":"2025-12-14T10:06:00.000000000+00:00","status":"deployed","chart":"ingest-api-0.1.0","app_version":"sha-aaaaaaaaaaaa","description":"Rollback to 11"}]

@@ -1,0 +1,28 @@
+{
+  "sli": {
+    "valid_events_per_s_5m": {
+      "ingest-availability": 0.3979933110367893,
+      "ingest-latency": 0.3979933110367893,
+      "freshness": 0.19999999999999998
+    },
+    "canary_verified": 261,
+    "canary_lost": 0,
+    "canary_visibility_p99_s": 7.466193181818182
+  },
+  "page": {
+    "fired_after_s": 46,
+    "resolved_after_errors_stopped_s": 12,
+    "receiver": "/alerts/page"
+  },
+  "inhibition": {
+    "target": "ErrorBudgetFastBurn",
+    "state": "suppressed",
+    "inhibited_by": 1
+  },
+  "deadman": {
+    "alarm_after_s": 120,
+    "resolved_after_restart_s": 30,
+    "silence_window_s": 180
+  },
+  "measured_at": "2026-12-13T04:25:44.718Z"
+}

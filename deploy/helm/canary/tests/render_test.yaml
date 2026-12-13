@@ -1,0 +1,17 @@
+suite: canary and deadman
+templates: [templates/all.yaml]
+tests:
+  - it: the canary sends with its tenant key and reads ClickHouse with the read-only user
+    documentSelector: { path: kind, value: Deployment }
+    asserts:
+      - equal: { path: metadata.name, value: canary }
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: { name: CANARY_API_KEY, valueFrom: { secretKeyRef: { name: ep-app, key: CANARY_API_KEY } } }
+  - it: the deadman release is the same image in MODE=deadman on :8121, alerting through webhook-sim
+    values: [../values-deadman.yaml]
+    documentSelector: { path: kind, value: ConfigMap }
+    asserts:
+      - equal: { path: metadata.name, value: deadman-env }
+      - equal: { path: data.MODE, value: deadman }
+      - equal: { path: data.DEADMAN_ALERT_URL, value: "http://webhook-sim:8090/alerts/deadman" }

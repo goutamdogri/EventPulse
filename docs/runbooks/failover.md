@@ -172,3 +172,37 @@ removed `standby.signal` by hand, or started Postgres outside the entrypoint).
   writes stopping when the standby is down.
 - An automatic failover manager (Patroni, pg_auto_failover) with a consensus store and real fencing instead of the
   manual script and pg-directory.
+
+## On Kubernetes (Stage 7, step 3a)
+
+The same procedure runs in the k3d cluster (and the cloud clusters) through `scripts/k8s/pg-failover.sh`: the same
+marker, node entrypoint and fencing, with `kubectl exec` instead of `docker exec`
+([ADR 0028](../adr/0028-stateful-systems-on-kubernetes.md)).
+
+| Compose | Kubernetes |
+| --- | --- |
+| `make pg-failover-status` | `make k8s-pg-failover` (`ARGS=status`) |
+| `make pg-failover-promote` | `make k8s-pg-failover ARGS=promote` (`ARGS="promote --force"`) |
+| `make pg-failover-rebuild` | `make k8s-pg-failover ARGS=rebuild-replica` |
+| `make pg-failover-drill` | `make k8s-pg-failover-drill` |
+| `docker stop ep-postgres` (fence) | the node's StatefulSet is scaled to 0 (a deleted pod would be restarted) |
+| pg_rewind in a helper container | pg_rewind inside the fenced pod: it stays alive (sleep), not ready, volume mounted |
+| `/state/core-hosts` + RELOAD | ConfigMap `pgbouncer-core-hosts` (kept by upgrades) + `/tmp/pgbouncer/core-hosts` and RELOAD in every PgBouncer pod |
+
+- Logs: `kubectl --context k3d-eventpulse -n ep-data logs postgres-replica-0 -c postgres` (`FENCED` lines included).
+- A pod restart is **not** a failover: Kubernetes restarts the primary on its own volume and it comes back as the
+  primary (the marker still names it). Promote only when the primary cannot come back soon.
+
+### Node drain (Kubernetes)
+
+The core pair has one PodDisruptionBudget (`maxUnavailable: 1`): a drain never takes both nodes, but it will take the
+primary if it is on the drained node, which is an unplanned outage of writes until the pod restarts elsewhere (locally
+it cannot: its `local-path` volume is bound to that node). Before draining a node:
+
+1. `kubectl --context k3d-eventpulse -n ep-data get pods -o wide | grep -E '^postgres'`: which node holds the primary
+   (`make k8s-pg-failover` says which pod is the primary).
+2. If it is the node to drain: `make k8s-pg-failover ARGS=promote` first (the standby becomes the primary, the old
+   one is fenced at 0 replicas), then drain, then `make k8s-pg-failover ARGS=rebuild-replica` once the node is back.
+3. Single-pod systems (shards, directory, ClickHouse, the ring nodes) have no PDB on purpose (`minAvailable: 1` on one
+   pod blocks every drain forever): a drain restarts them, a short outage of that system; in the cloud their EBS
+   volume moves with them within the zone.

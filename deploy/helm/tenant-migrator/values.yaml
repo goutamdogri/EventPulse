@@ -1,0 +1,22 @@
+# tenant-migrator: tenant moves between shards and the rebalancer (one leader per migration).
+# Defaults: deploy/helm/ep-service (templates/_defaults.tpl, ADR 0029/0030); environment values: deploy/helm/environments/<env>/.
+# Configuration reference: services/tenant-migrator/CONFIG.md.
+image:
+  repository: eventpulse/tenant-migrator
+replicas: 2
+port: 8100
+env:
+  PORT: '8100'
+secretEnv:
+  DATABASE_URL:
+    secret: ep-db
+    key: DATABASE_URL
+  MIGRATOR_ADMIN_KEY:
+    secret: ep-app
+    key: MIGRATOR_ADMIN_KEY
+resources:
+  requests:
+    cpu: 25m
+    memory: 128Mi
+  limits:
+    memory: 256Mi

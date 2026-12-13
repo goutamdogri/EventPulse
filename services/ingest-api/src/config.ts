@@ -1,3 +1,22 @@
+// ingest-api environment not described in .env.example (Stage 7 config docs; .env.example has the rest):
+//   BODY_LIMIT                   default max request body (e.g. 16kb) when the tenant has no max_payload_bytes
+//   CONFIG_TOPIC                 the config.changed topic (default config.changed)
+//   BATCH_MAX_MESSAGES           micro-batcher: messages per batch (default 500)
+//   BATCH_MAX_WAIT_MS            micro-batcher: a batch waits at most this for more messages (default 5)
+//   BATCH_MAX_BYTES              micro-batcher: bytes per batch, under the broker message.max.bytes (default 900000)
+//   BATCH_MAX_IN_FLIGHT          micro-batcher: batches sent concurrently (default 1: keeps per-tenant order)
+//   BATCH_MAX_QUEUE_BYTES        micro-batcher: queued bytes before new requests get 503 (default 67108864; 0 = unbounded, K10 only)
+//   KAFKA_IDEMPOTENT             idempotent producer (default true; acks 0/1 need false)
+//   KAFKA_ACK_TIMEOUT_MS         a request waits this long for its batch's ack before 503 (default 30000)
+//   KAFKA_BREAKER_COOLDOWN_MS    open Kafka breaker: wait this long before a trial batch (default 5000)
+//   KAFKA_HEALTH_TIMEOUT_MS      timeout of one background Kafka health check (default 2000)
+//   KAFKA_RECONNECT_INITIAL_MS   producer reconnect backoff start (default 500)
+//   KAFKA_RECONNECT_MAX_MS       producer reconnect backoff cap (default 10000)
+//   IDEM_INFLIGHT_TTL_S          idempotency: an in-progress marker expires after this (default 30)
+//   IDEM_BREAKER_COOLDOWN_MS     idempotency breaker: wait this long before a trial call (default 2000)
+//   HOT_LIST_POLL_MS             salting: how often the hot-tenant list is re-read (default 5000)
+//   USAGE_FLUSH_MS               usage counters flushed to Redis every this many ms (default 100)
+
 import { Global, Module } from '@nestjs/common';
 import { directoryUrlFromEnv, readRoutingFromEnv } from '@eventpulse/pg';
 import type { ReadRoutingConfig } from '@eventpulse/pg';
@@ -30,13 +49,15 @@ import type { AuthSource } from '@eventpulse/tenant-auth';
 import { leaseConfigFromEnv, limiterConfigFromEnv, resilientConfigFromEnv } from '@eventpulse/ratelimit';
 import type { Algorithm, LeaseEnvConfig, ResilientConfig } from '@eventpulse/ratelimit';
 import { parseBytes } from './limits/body-limit.js';
+import { configError } from '@eventpulse/lifecycle';
+import { logger } from './log.js';
 
 export const CONFIG = Symbol('CONFIG');
 
 function rateLimitConfig(env: NodeJS.ProcessEnv): AppConfig['rateLimit'] {
   const { algorithm } = limiterConfigFromEnv(env);
   const lease = leaseConfigFromEnv(env);
-  if (lease.mode === 'lease' && algorithm !== 'token') throw new Error(`LIMITER_MODE=lease needs LIMITER_ALGORITHM=token, got ${algorithm}`);
+  if (lease.mode === 'lease' && algorithm !== 'token') configError(`LIMITER_MODE=lease needs LIMITER_ALGORITHM=token, got ${algorithm}`);
   return {
     enabled: envBool(env, 'RATE_LIMIT_ENABLED', true),
     algorithm,
@@ -205,14 +226,14 @@ export interface AppConfig {
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
   const apiKeys = parseApiKeys(env.API_KEYS);
   const authSource = envEnum(env, 'AUTH_SOURCE', AUTH_SOURCES, 'env');
-  if (authSource === 'env' && apiKeys.size === 0) throw new Error('API_KEYS must define at least one key:tenant');
-  if (authSource === 'postgres' && !env.DATABASE_URL) throw new Error('AUTH_SOURCE=postgres needs DATABASE_URL (api_keys)');
+  if (authSource === 'env' && apiKeys.size === 0) configError('API_KEYS must define at least one key:tenant');
+  if (authSource === 'postgres' && !env.DATABASE_URL) configError('AUTH_SOURCE=postgres needs DATABASE_URL (api_keys)');
 
   const acks = envInt(env, 'KAFKA_ACKS', -1);
-  if (acks !== -1 && acks !== 0 && acks !== 1) throw new Error('KAFKA_ACKS must be -1, 0 or 1');
+  if (acks !== -1 && acks !== 0 && acks !== 1) configError('KAFKA_ACKS must be -1, 0 or 1');
   const idempotent = envBool(env, 'KAFKA_IDEMPOTENT', true);
   if (idempotent && acks !== -1) {
-    throw new Error('KAFKA_IDEMPOTENT=true requires KAFKA_ACKS=-1 (set KAFKA_IDEMPOTENT=false to try acks 0/1)');
+    configError('KAFKA_IDEMPOTENT=true requires KAFKA_ACKS=-1 (set KAFKA_IDEMPOTENT=false to try acks 0/1)');
   }
 
   const batcher: BatcherConfig = {
@@ -230,7 +251,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     // timeout: it also expires queued messages, which would silently cap the queue at about rate x timeout.
     batcher.maxQueueBytes = 0;
     batcher.sendTimeoutMs = 0;
-    console.warn(
+    logger.warn(
       '[config] WARNING: BATCH_MAX_QUEUE=0 = UNBOUNDED mode: no queue limit (count or bytes), no circuit breaker, ' +
         'no send timeout / queue expiry. Memory is NOT bounded while Kafka is down. Use only for experiment K10.',
     );
@@ -240,7 +261,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     cooldownMs: envInt(env, 'KAFKA_BREAKER_COOLDOWN_MS', 5_000, 1),
   };
   if (batcher.maxBytes > MAX_BATCH_BYTES_LIMIT) {
-    throw new Error(`BATCH_MAX_BYTES must be <= ${MAX_BATCH_BYTES_LIMIT} (broker message.max.bytes)`);
+    configError(`BATCH_MAX_BYTES must be <= ${MAX_BATCH_BYTES_LIMIT} (broker message.max.bytes)`);
   }
 
   const redis = redisConfigFromEnv(env);
@@ -257,12 +278,12 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     breakerCooldownMs: envInt(env, 'IDEM_BREAKER_COOLDOWN_MS', 2_000, 1),
     keyPrefix: env.IDEM_KEY_PREFIX || 'idem',
   };
-  if (idempotency.inflightTtlS > idempotency.ttlS) throw new Error('IDEM_INFLIGHT_TTL_S must be <= IDEM_TTL_S');
-  if (!/^[A-Za-z0-9_.-]{1,32}$/.test(idempotency.keyPrefix)) throw new Error('IDEM_KEY_PREFIX must be 1-32 of [A-Za-z0-9_.-]');
+  if (idempotency.inflightTtlS > idempotency.ttlS) configError('IDEM_INFLIGHT_TTL_S must be <= IDEM_TTL_S');
+  if (!/^[A-Za-z0-9_.-]{1,32}$/.test(idempotency.keyPrefix)) configError('IDEM_KEY_PREFIX must be 1-32 of [A-Za-z0-9_.-]');
   if (idempotency.enabled && batcher.sendTimeoutMs > 0 && idempotency.inflightTtlS * 1000 <= batcher.sendTimeoutMs) {
     // A request may hold its inflight key for up to the send timeout; a shorter TTL would let a retry produce a
     // second copy while the first is still waiting for its ack.
-    throw new Error('IDEM_INFLIGHT_TTL_S must be longer than KAFKA_SEND_TIMEOUT_MS');
+    configError('IDEM_INFLIGHT_TTL_S must be longer than KAFKA_SEND_TIMEOUT_MS');
   }
 
   return {
@@ -325,9 +346,15 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   };
 }
 
+let preloaded: AppConfig | undefined;
+/** main.ts loads the config once (every error collected, exit 78: packages/lifecycle) and hands it to the module. */
+export function preloadConfig(c: AppConfig): void {
+  preloaded = c;
+}
+
 @Global()
 @Module({
-  providers: [{ provide: CONFIG, useFactory: () => loadConfig() }],
+  providers: [{ provide: CONFIG, useFactory: () => preloaded ?? loadConfig() }],
   exports: [CONFIG],
 })
 export class ConfigModule {}

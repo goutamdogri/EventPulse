@@ -1,0 +1,30 @@
+{
+  "name": "@eventpulse/logger",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 7 (S7-F8): one structured logger for every service. pino, JSON lines on stdout with service/version/pod and the request context (request_id, tenant_id, trace_id, span_id) from AsyncLocalStorage; LOG_LEVEL; redaction.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  },
+  "dependencies": {
+    "@opentelemetry/api": "1.9.1",
+    "pino": "^10.4.0",
+    "pino-pretty": "^13.2.0"
+  }
+}

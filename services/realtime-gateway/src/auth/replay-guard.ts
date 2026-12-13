@@ -1,4 +1,4 @@
-// Single use of a ticket (plan step 1, ADR 0028): the first handshake that presents a jti claims it in the main Redis
+// Single use of a ticket (plan step 1, ADR 0034): the first handshake that presents a jti claims it in the main Redis
 // with SET NX and a TTL that outlives the ticket; any later presentation finds the key and is refused as "replayed".
 // Every gateway instance shares the key, so a ticket cannot be used once per instance either.
 

@@ -424,7 +424,7 @@ is still required.
 ### `POST /v1/realtime/ticket` (Stage 9, S9-F5)
 
 A short-lived ticket to open one realtime stream on the gateway ([realtime protocol](realtime-protocol.md) §3,
-[ADR 0028](adr/0028-realtime-auth-tickets.md)). Same key as every query endpoint; no body.
+[ADR 0034](adr/0034-realtime-auth-tickets.md)). Same key as every query endpoint; no body.
 
 ```http
 POST /v1/realtime/ticket

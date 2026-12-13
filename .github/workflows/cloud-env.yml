@@ -1,0 +1,227 @@
+# EventPulse cloud environments (Stage 7 step 8b, S7-F3): create, destroy and leak-check cloud-test (or the demo)
+# from GitHub, and the hourly safety net that destroys a cloud-test past its expires_at. The logic is scripts/cloud
+# (make cloud-up / cloud-down / cloud-leak-check run the same on a laptop); this workflow only prepares the runner.
+#
+# Setup (deploy/terraform/envs/account/README.md): repository variables
+#   AWS_ROLE_ARN      the account root's github_deploy_role_arn output (OIDC: no AWS key is stored)
+#   TF_STATE_BUCKET   the bootstrap bucket          AWS_REGION   default ap-south-1
+#   OPERATOR_CIDRS    optional: your address(es) for the Kubernetes API, comma separated (default: nobody; the
+#                     runner opens itself a temporary rule, scripts/cloud/runner-access.sh)
+# Without AWS_ROLE_ARN / TF_STATE_BUCKET every job prints a notice and does nothing (forks, a fresh repository).
+# Create / destroy run in the GitHub environment of the same name: give it required reviewers.
+name: cloud-env
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: what to do
+        type: choice
+        options: [create, destroy, leak-check]
+        default: create
+      environment:
+        description: which environment
+        type: choice
+        options: [cloud-test, demo]
+        default: cloud-test
+      hours:
+        description: cloud-test only, hours until expires_at (auto-destroy)
+        type: string
+        default: "8"
+      version:
+        description: image tag sha-<12 hex> to deploy (default the head of the branch; its images must be in GHCR)
+        type: string
+        default: ""
+      skip_deploy:
+        description: infrastructure only (no helmfile, no smoke)
+        type: boolean
+        default: false
+  schedule:
+    - cron: "17 * * * *" # hourly: destroy a cloud-test past its expires_at
+
+# one lifecycle operation per environment at a time; never cancel a running create or destroy halfway
+concurrency:
+  group: cloud-env-${{ github.event.inputs.environment || 'cloud-test' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+  AWS_REGION: ${{ vars.AWS_REGION || 'ap-south-1' }}
+  TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+  CLOUD_ENV: ${{ github.event.inputs.environment || 'cloud-test' }}
+  TF_IN_AUTOMATION: "1"
+
+jobs:
+  config:
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.c.outputs.ready }}
+    steps:
+      - id: c
+        run: |
+          if [ -n "$AWS_ROLE_ARN" ] && [ -n "$TF_STATE_BUCKET" ]; then echo "ready=true" >> "$GITHUB_OUTPUT"; else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=cloud-env skipped::set the repository variables AWS_ROLE_ARN and TF_STATE_BUCKET (deploy/terraform/envs/account/README.md)"
+          fi
+
+  create:
+    needs: config
+    if: needs.config.outputs.ready == 'true' && github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'create'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    environment: ${{ github.event.inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          install_args: terraform kubectl helm helmfile
+      - name: Helm plugins and chart repositories
+        if: github.event.inputs.skip_deploy != 'true'
+        run: |
+          helm plugin install https://github.com/databus23/helm-diff --verify=false
+          helmfile -f deploy/helmfile.yaml.gotmpl repos
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-duration-seconds: 3600
+      - name: Create (scripts/cloud/create.sh)
+        env:
+          AUTO_APPROVE: "1"
+          RUNNER_ACCESS: "1"
+          HOURS: ${{ github.event.inputs.hours }}
+          SKIP_DEPLOY: ${{ github.event.inputs.skip_deploy == 'true' && '1' || '0' }}
+          OPERATOR_CIDRS: ${{ vars.OPERATOR_CIDRS || '203.0.113.0/32' }}
+          OWNER: ${{ github.repository_owner }}
+          VERSION_INPUT: ${{ github.event.inputs.version }}
+        run: |
+          EP_IMAGE_TAG=${VERSION_INPUT:-sha-$(git rev-parse --short=12 HEAD)}
+          EP_IMAGE_REGISTRY=ghcr.io/$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          export EP_IMAGE_TAG EP_IMAGE_REGISTRY
+          scripts/cloud/create.sh
+      - name: Summary
+        if: always()
+        run: |
+          f=.run/cloud/$CLOUD_ENV/session.json
+          [ -f "$f" ] || exit 0
+          { echo "### $CLOUD_ENV"; echo '```json'; jq 'del(.kubeconfig)' "$f"; echo '```'
+            echo "Kubeconfig: \`aws ssm get-parameter --with-decryption --name /eventpulse/$CLOUD_ENV/kubeconfig --query Parameter.Value --output text\`"
+            echo "Destroy: run this workflow with action=destroy (or make cloud-down)."; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Close the runner's access
+        if: always()
+        run: scripts/cloud/runner-access.sh close || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cloud-${{ env.CLOUD_ENV }}-create
+          path: |
+            .run/cloud/
+            !.run/cloud/**/*.yaml
+          if-no-files-found: ignore
+
+  destroy:
+    needs: config
+    if: needs.config.outputs.ready == 'true' && github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'destroy'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: ${{ github.event.inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          install_args: terraform kubectl helm helmfile
+      - name: Chart repositories (helmfile destroy)
+        run: helmfile -f deploy/helmfile.yaml.gotmpl repos
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-duration-seconds: 3600
+      - name: Destroy + leak check (scripts/cloud/destroy.sh)
+        env:
+          AUTO_APPROVE: "1"
+          RUNNER_ACCESS: "1"
+          OWNER: ${{ github.repository_owner }}
+        run: scripts/cloud/destroy.sh
+      - name: Close the runner's access
+        if: always()
+        run: scripts/cloud/runner-access.sh close || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cloud-${{ env.CLOUD_ENV }}-destroy
+          path: |
+            docs/generated/cost/
+            .run/cloud/
+            !.run/cloud/**/*.yaml
+          if-no-files-found: ignore
+
+  leak-check:
+    needs: config
+    if: needs.config.outputs.ready == 'true' && github.event_name == 'workflow_dispatch' && github.event.inputs.action == 'leak-check'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Leak check (scripts/cloud/leak-check.sh)
+        run: scripts/cloud/leak-check.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cloud-${{ env.CLOUD_ENV }}-leak-check
+          path: docs/generated/cost/
+          if-no-files-found: ignore
+
+  # The safety net. Runs on main (schedule): the deploy role trusts main. A failure here (destroy failed, leaks,
+  # orphans) fails the run, and GitHub emails the workflow's owner.
+  auto-destroy:
+    needs: config
+    if: needs.config.outputs.ready == 'true' && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CLOUD_ENV: cloud-test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          install_args: terraform kubectl helm helmfile
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-duration-seconds: 3600
+      - name: Destroy cloud-test if past its expires_at (scripts/cloud/auto-destroy.sh)
+        env:
+          RUNNER_ACCESS: "1"
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          helmfile -f deploy/helmfile.yaml.gotmpl repos >/dev/null
+          scripts/cloud/auto-destroy.sh
+      - name: Close the runner's access
+        if: always()
+        run: scripts/cloud/runner-access.sh close || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cloud-test-auto-destroy
+          path: docs/generated/cost/
+          if-no-files-found: ignore

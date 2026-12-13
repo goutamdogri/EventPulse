@@ -1,0 +1,28 @@
+suite: ingest-api renders with the library defaults
+templates: [templates/all.yaml]
+tests:
+  - it: a hardened Deployment with the PRD probes and a computed heap
+    documentSelector: { path: "kind", value: Deployment }
+    asserts:
+      - equal: { path: "metadata.name", value: ingest-api }
+      - equal: { path: "spec.strategy.rollingUpdate", value: { maxSurge: 1, maxUnavailable: 0 } }
+      - equal: { path: "spec.template.spec.securityContext.runAsUser", value: 65532 }
+      - equal: { path: "spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem", value: true }
+      - equal: { path: "spec.template.spec.containers[0].livenessProbe.httpGet.path", value: /healthz }
+      - equal: { path: "spec.template.spec.containers[0].readinessProbe.httpGet.path", value: /readyz }
+      - equal: { path: "spec.template.spec.containers[0].lifecycle.preStop.sleep.seconds", value: 8 }
+      - isNull: { path: "spec.template.spec.containers[0].resources.limits.cpu" }
+      - contains:
+          path: "spec.template.spec.containers[0].env"
+          content: { name: NODE_OPTIONS, value: "--max-old-space-size=288" }
+  - it: pulls by digest when the deploy pins one (S7 step 7b), by tag otherwise
+    documentSelector: { path: "kind", value: Deployment }
+    set:
+      image.tag: sha-0123456789ab
+      image.digests: { ingest-api: "sha256:0000000000000000000000000000000000000000000000000000000000000001", query-api: "sha256:0000000000000000000000000000000000000000000000000000000000000002" }
+    asserts:
+      - equal: { path: "spec.template.spec.containers[0].image", value: "k3d-ep-registry.localhost:5005/eventpulse/ingest-api:sha-0123456789ab@sha256:0000000000000000000000000000000000000000000000000000000000000001" }
+  - it: refuses a digest that is not sha256
+    set: { image.digests: { ingest-api: "latest" } }
+    asserts:
+      - failedTemplate: {}

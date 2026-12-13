@@ -17,7 +17,7 @@ try {
   cfg = loadConfig();
 } catch (e) {
   // The message names the variable, never its value (secrets).
-  console.error(`realtime-gateway: bad configuration: ${(e as Error).message}`);
+  process.stderr.write(`realtime-gateway: bad configuration: ${(e as Error).message}\n`);
   process.exit(2);
 }
 const log = createLogger(cfg.instanceId, cfg.logLevel);

@@ -1,0 +1,17 @@
+# Accepted trivy findings for the EventPulse images (make images-scan, Stage 7 step 1a).
+# Every entry: the finding id, the images (paths) it applies to when not all, WHY it is accepted, and expired_at:
+# trivy stops ignoring an expired entry, so it has to be reviewed again (fixed upstream? still unreachable?).
+#
+# vulnerabilities:
+#   - id: CVE-YYYY-NNNNN
+#     paths: ["app/services/ingest-api/node_modules/.pnpm/x@1.2.3/node_modules/x/package.json"]
+#     statement: "only reachable through <feature> which EventPulse does not use; upstream fix pending"
+#     expired_at: 2027-03-01
+# secrets:
+#   - id: <rule id>
+#     paths: ["app/..."]
+#     statement: "a test fixture, not a credential"
+#     expired_at: 2027-03-01
+
+vulnerabilities: []
+secrets: []
