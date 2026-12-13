@@ -77,7 +77,8 @@ export const formatEventId = (e: EventId): string => `${e.boot}.${e.session}.${e
 export function parseEventId(v: unknown): EventId | null {
   if (typeof v !== 'string' || v.length > 2048) return null;
   const m = /^([A-Za-z0-9_-]{1,64})\.([A-Za-z0-9_-]{1,64})\.((?:\d{1,15})(?:,\d{1,15})*)?$/.exec(v);
-  if (!m) return null;
-  const seqs = m[3] ? m[3].split(',').map(Number) : [];
-  return { boot: m[1], session: m[2], seqs };
+  const [, boot, session, list] = m ?? [];
+  if (!boot || !session) return null;
+  const seqs = list ? list.split(',').map(Number) : [];
+  return { boot, session, seqs };
 }

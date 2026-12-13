@@ -62,6 +62,9 @@ describe('everything through the edge (:8080)', () => {
     const from = encodeURIComponent(new Date(Date.now() - 3_600_000).toISOString());
     const to = encodeURIComponent(new Date().toISOString());
     for (const path of [`/v1/types?from=${from}&to=${to}`, '/v1/alerts', '/v1/rules', '/v1/usage']) expect((await fetch(`${EDGE_URL}${path}`, { headers: h })).status, path).toBe(200);
-    expect((await fetch(`${EDGE_URL}/metrics`)).status).toBe(404);
+    // the dashboard route (GET / and /assets/*) opens nothing else: the services' own endpoints stay inside
+    for (const path of ['/metrics', '/healthz', '/readyz', '/debug/stats', '/index.html', '/v1/nope'])
+      expect((await fetch(`${EDGE_URL}${path}`)).status, path).toBe(404);
+    expect((await fetch(`${EDGE_URL}/`, { method: 'POST' })).status, 'POST /').toBe(404);
   });
 });

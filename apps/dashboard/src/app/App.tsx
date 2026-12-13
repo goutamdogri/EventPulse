@@ -1,0 +1,120 @@
+import { useLayoutEffect, useRef, useState } from 'react';
+import { useAppDispatch, useAppSelector } from './hooks';
+import { KeyGate } from '../features/auth/KeyGate';
+import { selectHasKey, selectKeyLabel, signedOut } from '../features/auth/authSlice';
+import { VIEWS, useHashView, type View } from '../lib/useHashView';
+import { Button, cx } from '../components/ui';
+import { LogoMark } from '../components/Trace';
+
+const TITLES: Record<View, string> = { overview: 'Overview', alerts: 'Alerts', explore: 'Explore', demo: 'Demo' };
+
+// What each view will show; filled by the plan's steps 4-6 (docs/plans/stage-9-dashboard-plan.md).
+const COMING: Record<View, string> = {
+  overview: 'Live throughput by event type, the busiest types and how fresh the data is.',
+  alerts: 'Alerts firing now and the ones that fired recently, from your rules.',
+  explore: 'Any past time range, by event type and metric, from stored aggregates.',
+  demo: 'Accepted and rate-limited events per tenant, with the demo scenario marked on the timeline.',
+};
+
+/** The tab underline: one pen line that slides to the selected view (motion that answers the click). */
+function useUnderline(active: View) {
+  const refs = useRef(new Map<View, HTMLButtonElement>());
+  const [box, setBox] = useState<{ left: number; width: number } | null>(null);
+  useLayoutEffect(() => {
+    const measure = () => {
+      const el = refs.current.get(active);
+      if (el) setBox({ left: el.offsetLeft, width: el.offsetWidth });
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    void document.fonts?.ready.then(measure); // the display font changes the tab widths once it loads
+    return () => window.removeEventListener('resize', measure);
+  }, [active]);
+  return { refs, box };
+}
+
+/** The view tabs. Their own component, so the underline is measured when the tabs mount (after the key gate). */
+function ViewTabs({ view, go }: { view: View; go: (v: View) => void }) {
+  const { refs, box } = useUnderline(view);
+  return (
+    <nav aria-label="Views" className="relative flex h-full items-stretch overflow-x-auto">
+      {VIEWS.map((v) => (
+        <button
+          key={v}
+          ref={(el) => {
+            if (el) refs.current.set(v, el);
+            else refs.current.delete(v);
+          }}
+          type="button"
+          aria-current={v === view ? 'page' : undefined}
+          onClick={() => go(v)}
+          className={cx(
+            'cursor-pointer rounded-field px-3 text-graphite transition-colors hover:text-ink focus-visible:outline-offset-[-8px]',
+            v === view && 'font-medium text-ink',
+          )}
+        >
+          {TITLES[v]}
+        </button>
+      ))}
+      {box && (
+        <span
+          aria-hidden="true"
+          className="absolute bottom-0 h-0.5 rounded-full bg-pen transition-[left,width] duration-300 ease-out"
+          style={{ left: box.left, width: box.width }}
+        />
+      )}
+    </nav>
+  );
+}
+
+export function App() {
+  const dispatch = useAppDispatch();
+  const hasKey = useAppSelector(selectHasKey);
+  const label = useAppSelector(selectKeyLabel);
+  const [view, go] = useHashView();
+
+  if (!hasKey) return <KeyGate />;
+
+  return (
+    <div className="flex min-h-screen flex-col">
+      <header className="border-b border-grid-strong bg-sheet">
+        {/* phones: brand and sign out on one row, the tabs on their own row below; wider: one row */}
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-6 px-4 sm:h-14 sm:flex-nowrap sm:px-8">
+          <span className="flex h-12 items-center gap-2 font-display text-lg font-semibold tracking-tight [font-stretch:90%] sm:h-auto">
+            <LogoMark className="h-4 w-7 text-pen" />
+            EventPulse
+          </span>
+
+          <div className="order-last -mx-1 h-11 w-full sm:order-none sm:mx-0 sm:h-full sm:w-auto">
+            <ViewTabs view={view} go={go} />
+          </div>
+
+          <span className="flex-1" />
+
+          {/* the connection badge and data age replace this in step 3 */}
+          <span className="hidden items-center gap-2 text-sm whitespace-nowrap text-graphite sm:flex">
+            <span className="size-2 rounded-full bg-offline" aria-hidden="true" />
+            Not connected
+          </span>
+          <span className="hidden text-sm whitespace-nowrap text-ink md:inline">{label ?? 'Tenant key'}</span>
+          <Button className="whitespace-nowrap" onClick={() => dispatch(signedOut())}>
+            Sign out
+          </Button>
+        </div>
+      </header>
+
+      {/* reconnect / pipeline stalled / firing alert banner: steps 3 and 5 */}
+      <div aria-live="polite" className="empty:hidden" />
+
+      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-8 sm:px-8 sm:py-10">
+        <h1 className="font-display text-4xl font-semibold tracking-[-0.025em] [font-stretch:92%]">{TITLES[view]}</h1>
+        <section
+          aria-label={`${TITLES[view]} (not built yet)`}
+          className="bg-graph mt-6 grid min-h-80 place-items-center rounded-sheet border border-grid-strong p-8"
+        >
+          <p className="max-w-md rounded-field bg-sheet/90 px-4 py-3 text-center text-graphite">{COMING[view]}</p>
+        </section>
+      </main>
+    </div>
+  );
+}

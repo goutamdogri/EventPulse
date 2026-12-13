@@ -1,0 +1,89 @@
+@import 'tailwindcss';
+
+/*
+ * EventPulse design system: "strip chart". The pipeline is read like a chart recorder: pale graph paper, an ink pen
+ * trace, red ink for alarms. See docs/dashboard.md "Design system" for the rules. Tailwind CSS v4, CSS-first: these
+ * tokens become utilities (bg-paper, text-ink, border-grid, text-pen, bg-alarm, ...). Components style themselves with
+ * utility classes; this file holds tokens, fonts and the page base only.
+ */
+@theme {
+  /* paper and ink */
+  --color-paper: #eef3f0; /* the page: cool green-grey graph paper */
+  --color-sheet: #fbfdfc; /* a raised surface: a sheet on the paper */
+  --color-grid: #d3dfda; /* graph lines, borders */
+  --color-grid-strong: #b6c8c1;
+  --color-ink: #14262b; /* text and the main trace */
+  --color-graphite: #5e7277; /* secondary text */
+
+  /* pens */
+  --color-pen: #2148c9; /* actions, focus, the live trace */
+  --color-pen-deep: #1a3aa6;
+  --color-pen-soft: #dfe6fb;
+  --color-alarm: #c8372d; /* alerts, errors */
+  --color-alarm-soft: #f8e1de;
+
+  /* data states (step 3) */
+  --color-live: #1e8e5e;
+  --color-stale: #b7791f;
+  --color-offline: #8a9a9e;
+
+  --font-display: 'Bricolage Grotesque Variable', 'Bricolage Grotesque', ui-sans-serif, system-ui, sans-serif;
+  --font-sans: 'IBM Plex Sans Variable', 'IBM Plex Sans', ui-sans-serif, system-ui, sans-serif;
+
+  --radius-sheet: 10px;
+  --radius-field: 8px;
+
+  --animate-trace: trace-draw 1.8s cubic-bezier(0.45, 0, 0.25, 1) 0.2s both;
+
+  @keyframes trace-draw {
+    from {
+      transform: scaleX(0);
+    }
+    to {
+      transform: scaleX(1);
+    }
+  }
+}
+
+/* graph paper: a 24 px grid with a stronger line every 5 squares, the chart recorder's major divisions */
+@utility bg-graph {
+  background-color: var(--color-paper);
+  background-image:
+    linear-gradient(to right, color-mix(in oklab, var(--color-grid) 70%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in oklab, var(--color-grid) 70%, transparent) 1px, transparent 1px),
+    linear-gradient(to right, var(--color-grid-strong) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--color-grid-strong) 1px, transparent 1px);
+  background-size:
+    24px 24px,
+    24px 24px,
+    120px 120px,
+    120px 120px;
+}
+
+@layer base {
+  :root {
+    color-scheme: light;
+  }
+
+  body {
+    @apply bg-paper font-sans text-[15px]/[1.5] text-ink antialiased;
+    font-feature-settings: 'tnum' 1; /* every number lines up in columns */
+  }
+
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-pen;
+  }
+
+  ::selection {
+    @apply bg-pen-soft;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}

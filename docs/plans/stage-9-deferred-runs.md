@@ -57,6 +57,15 @@ Start every session with `make up`, `make edge-up`, `make toxiproxy`; `k6 versio
 | D11.5 | `make prom-rules-test` and `make metrics-lint` (services up) | green; `ep_gw_usage_*` within the cardinality guard | nothing |
 | D11.6 | tag: **not yet**. `stage-9-complete` waits for the dashboard plan's exit criteria too (frame rate, long tasks, browser heap over 1 h) | | |
 
+## Dashboard plan
+
+The browser half ([stage-9-dashboard-plan.md](stage-9-dashboard-plan.md), Appendix C). Rows are added as each step is
+built; the light checks (unit and component tests, typecheck, lint, production build) pass on the laptop.
+
+| Id | Run | Passes when | Then update |
+| --- | --- | --- | --- |
+| D-0.1 | `make up`, `make dashboard-preview`, then `curl -i localhost:8080/` and open http://localhost:8080 | `/` is 200 with the dashboard's `index.html`, `/assets/*.js` is 200; the edge's dashboard cluster is healthy (`curl -s localhost:9902/clusters \| grep dashboard`); `make realtime-e2e`'s edge test still green (every other path 404, `POST /` 404) | the plan's step 0 Done-when box |
+
 ## Knobs and switches not built (on purpose)
 
 - `GW_SERIALIZE_ONCE=0` and `GW_SNAPSHOT_CACHE=0` (Appendix B, experiments U3 and U6): serialize-once and the snapshot

@@ -24,6 +24,13 @@ upstreams:
     maxPending: 1024
     # long-lived streams: a closing stream is not an error (envoy.yaml, outlier detection)
     streams: true
+  # Stage 9 dashboard: the production build served by `make dashboard-preview` (vite preview :4173) on the host. A
+  # static server has no /readyz: its health check is the page itself. Kubernetes has no dashboard upstream yet (no
+  # image; the chart's values leave it out, so / stays 404 there) - docs/plans/stage-9-dashboard-plan.md step 0.
+  dashboard:
+    endpoints:
+      - { host: host.docker.internal, port: 4173 }
+    healthPath: /
 realtime:
   enabled: true
 tracing:

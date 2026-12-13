@@ -33,3 +33,6 @@ deploy/helm/*/charts/
 
 # Stage 7 step 4a: the SLO test profile the live alerting test writes into the rules directory while it runs
 deploy/observability/rules/zz-slo-test-profile.yml
+# Stage 9 dashboard: Playwright output
+apps/dashboard/test-results/
+apps/dashboard/playwright-report/

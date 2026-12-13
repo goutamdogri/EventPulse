@@ -1,0 +1,31 @@
+{
+  "$schema": "../../services/ingest-api/node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "react", "jsx-a11y", "import"],
+  "env": { "browser": true },
+  "ignorePatterns": ["mock-public/**", "dist/**"],
+  "rules": {
+    "react-hooks/rules-of-hooks": "error",
+    "react-hooks/exhaustive-deps": "error",
+    "react/jsx-key": "error",
+    "react/no-array-index-key": "warn",
+    "no-console": "error",
+    "no-restricted-imports": [
+      "error",
+      {
+        "paths": [
+          {
+            "name": "react-redux",
+            "importNames": ["useSelector", "useDispatch", "useStore"],
+            "message": "Use the typed hooks from src/app/hooks.ts (useAppSelector, useAppDispatch, useAppStore)."
+          }
+        ]
+      }
+    ]
+  },
+  "overrides": [
+    {
+      "files": ["src/app/hooks.ts"],
+      "rules": { "no-restricted-imports": "off" }
+    }
+  ]
+}

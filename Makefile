@@ -363,8 +363,8 @@ lifecycle-e2e: ## S7-F1 (G34, G35): liveness independence (Toxiproxy cuts), SIGT
 # S7 step 2a (S7-F8): structured logs, standard metrics, cardinality guard
 .PHONY: lint-console metrics-lint metrics-lint-cloud observability-int dashboards
 OXLINT := services/ingest-api/node_modules/.bin/oxlint
-lint-console: ## S7-F8: no console.* in service code (CLIs excepted): every line goes through packages/logger
-	$(OXLINT) -A all -D no-console --ignore-pattern '**/*.spec.ts' --ignore-pattern '**/cli.ts' services/*/src
+lint-console: ## S7-F8: no console.* in service code and the dashboard (CLIs excepted): every line goes through packages/logger
+	$(OXLINT) -A all -D no-console --ignore-pattern '**/*.spec.ts' --ignore-pattern '**/*.spec.tsx' --ignore-pattern '**/cli.ts' services/*/src apps/*/src
 metrics-lint: ## S7-F8: cardinality guard over the running services (make up): forbidden labels, caps, series budget [ARGS="--budget 2000 url..."]
 	node tools/metrics-lint/src/cli.ts --profile local $(ARGS)
 metrics-lint-cloud: ## S7-F8: the same with the cloud caps (services started with METRICS_TENANT_LABELS=off)
@@ -438,7 +438,7 @@ rules-partitioned-e2e: migrate-test migrate-shards-test ## S7-F4 step 6c (compos
 # job can be run on the laptop exactly as CI runs it.
 .PHONY: lint typecheck shellcheck actionlint ci-lint ci-rules ci-charts ci-integration ci-env terraform-check images-sbom ci-gate-drill ci-local
 lint: ## S7-F7: oxlint over every workspace (errors fail; warnings are reported) + lint-console
-	$(OXLINT) packages services tools tests chaos
+	$(OXLINT) packages services tools tests chaos apps
 	$(MAKE) -s lint-console
 typecheck: ## S7-F7: tsc --noEmit in every workspace project (the shared packages are built first: their .d.ts)
 	pnpm --filter "./packages/*" build >/dev/null
@@ -591,6 +591,20 @@ demo: ## S9 step 10.3: make demo SCENARIO=steady|spike|noisy|chaos|full [CHAOS=b
 	$(DEMO) run $(or $(SCENARIO),full) $(if $(CHAOS),--chaos $(CHAOS)) $(if $(DURATION),--duration $(DURATION)) $(if $(filter 1,$(FLOOD)),--flood) $(if $(SPIKE_X),--spike-x $(SPIKE_X)) $(if $(filter 1,$(SHORT)),--short) $(if $(filter 1,$(DRY)),--dry-run)
 demo-smoke: ## S9 step 10.5: every scenario and chaos kind with 15 s phases, then /readyz of every service, no stopped containers, no toxics ([DRY=1]; ~12 min; needs make up, make toxiproxy, make demo-seed, k6)
 	$(DEMO) smoke $(if $(filter 1,$(DRY)),--dry-run)
+# Stage 9 dashboard (docs/plans/stage-9-dashboard-plan.md): apps/dashboard, React + Redux Toolkit + RTK Query
+.PHONY: dashboard-dev dashboard-mock dashboard-build dashboard-preview dashboard-test
+DASH := pnpm --filter @eventpulse/dashboard
+dashboard-dev: ## Dashboard dev server :5173, API through the edge :8080 (VITE_GATEWAY=http://localhost:8120 VITE_QUERY=http://localhost:8050 without the edge; needs make up)
+	$(DASH) dev
+dashboard-mock: ## Dashboard dev server :5173 with no backend: MSW answers the HTTP API in the page (any key works)
+	$(DASH) mock
+dashboard-build: ## Production build -> apps/dashboard/dist (what the edge serves on /)
+	$(DASH) build
+dashboard-preview: dashboard-build ## Serve the production build on :4173 (the edge's dashboard upstream in compose)
+	$(DASH) preview
+dashboard-test: ## Dashboard unit and component tests (Vitest + React Testing Library + MSW, jsdom; no backend)
+	$(DASH) test
+
 realtime-e2e: ## Realtime end-to-end suites against the running pipeline (make up; tests/realtime/test/*.e2e-spec.ts); writes the realtime-e2e report (G37, G39)
 	@mkdir -p $(REPORT_TMP)
 	pnpm --filter @eventpulse/kafka-config --filter @eventpulse/schema --filter @eventpulse/realtime-protocol build >/dev/null
@@ -701,7 +715,7 @@ stage5-unit: ## Stage 5 unit tables that prove guarantees (G19 limiter propertie
 	pnpm --filter @eventpulse/ratelimit --filter @eventpulse/ssrf-guard build >/dev/null
 	pnpm --filter @eventpulse/ratelimit test $(call json_report,ratelimit-unit); $(call stamp,ratelimit-unit)
 	pnpm --filter @eventpulse/ssrf-guard test $(call json_report,ssrf-guard-unit); $(call stamp,ssrf-guard-unit)
-test-all: test stream-test stage5-unit test-e2e stream-e2e correctness ## Everything above, in order (Stage 5: + rules-e2e, isolation-e2e SHORT=1; Stage 6: + sharding-int, migration-int, skew-int, prom-rules-test), then guarantees (Stage 7: + lifecycle-e2e, config-docs-check, lint-console, observability-int, metrics-lint; Stage 9: + realtime-test, realtime-int-test, realtime-e2e, envoy-validate)
+test-all: test stream-test stage5-unit test-e2e stream-e2e correctness ## Everything above, in order (Stage 5: + rules-e2e, isolation-e2e SHORT=1; Stage 6: + sharding-int, migration-int, skew-int, prom-rules-test), then guarantees (Stage 7: + lifecycle-e2e, config-docs-check, lint-console, observability-int, metrics-lint; Stage 9: + realtime-test, dashboard-test, realtime-int-test, realtime-e2e, envoy-validate)
 	$(MAKE) rules-e2e
 	$(MAKE) isolation-e2e SHORT=1
 	$(MAKE) sharding-int
@@ -714,6 +728,7 @@ test-all: test stream-test stage5-unit test-e2e stream-e2e correctness ## Everyt
 	$(MAKE) observability-int
 	$(MAKE) metrics-lint
 	$(MAKE) realtime-test
+	$(MAKE) dashboard-test
 	$(MAKE) realtime-int-test
 	$(MAKE) realtime-e2e
 	$(MAKE) envoy-validate

@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "dashboard-mock",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["--filter", "@eventpulse/dashboard", "mock"],
+      "port": 5173
+    }
+  ]
+}

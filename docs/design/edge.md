@@ -19,7 +19,8 @@ renders compose's copy from the same chart with `deploy/envoy/values-compose.yam
 | `/v1/realtime/ticket` (Stage 9) | query-api | 10 s | none: a POST that reached query-api may have issued a ticket |
 | `/v1/realtime/…` (Stage 9 step 8: WS, SSE, status; `realtime.enabled`, compose only for now) | realtime gateway | none (streams); idle 120 s | once, only when the gateway marks the refusal `x-ep-retry-elsewhere` (draining, node full: no ticket spent), on another host |
 | `/v1/admin…` | admin-api | 5 s | none; not exposed in the cloud values (port-forward only) |
-| anything else (`/metrics`, `/debug`, `/healthz`) | none: 404 at the edge | | |
+| Stage 9 dashboard: `GET /` and `GET /assets/*` (compose only: `make dashboard-preview` on `:4173`; Kubernetes has no dashboard upstream yet) | dashboard (health check `/`) | 10 s | none |
+| anything else (`/metrics`, `/debug`, `/healthz`, `/index.html`, any `POST /`) | none: 404 at the edge | | |
 
 Paths are logged without their query string (`%PATH(NQ)%`, Stage 9 step 8): a realtime ticket travels in it.
 

@@ -59,8 +59,12 @@ export const dataAgeS = (gatewayNow: number, dts: number): number => Math.max(0,
  */
 export class ClockOffset {
   private readonly samples: number[] = [];
+  private readonly keep: number;
 
-  constructor(private readonly keep = 20) {}
+  // no parameter property: this file is also compiled by the dashboard (erasableSyntaxOnly)
+  constructor(keep = 20) {
+    this.keep = keep;
+  }
 
   /** offset in ms to add to the local clock; 0 before any sample */
   get offset(): number {

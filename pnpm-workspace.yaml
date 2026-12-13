@@ -10,3 +10,5 @@ allowBuilds:
   '@confluentinc/kafka-javascript': true
   # Stage 7 (OpenTelemetry's gRPC exporter): its postinstall only prints a version notice; not needed
   protobufjs: false
+  # Stage 9 dashboard: msw's postinstall only copies its service worker; apps/dashboard runs `msw init` itself
+  msw: false

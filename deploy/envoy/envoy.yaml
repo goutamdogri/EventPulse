@@ -221,6 +221,19 @@ static_resources:
                         - match: { prefix: /v1/admin }
                           route: { cluster: admin, timeout: {{ $v.timeouts.admin }} }
                         {{- end }}
+                        {{- if $v.upstreams.dashboard }}
+                        # Stage 9 dashboard: the single-page app on / and its hashed assets. Only these two paths, so
+                        # /metrics, /debug, /healthz and any other unknown path keep their 404 (the views are #/hash
+                        # routes, never server paths)
+                        - match:
+                            path: /
+                            headers: [{ name: ":method", string_match: { exact: GET } }]
+                          route: { cluster: dashboard, timeout: {{ $v.timeouts.query }} }
+                        - match:
+                            prefix: /assets/
+                            headers: [{ name: ":method", string_match: { exact: GET } }]
+                          route: { cluster: dashboard, timeout: {{ $v.timeouts.query }} }
+                        {{- end }}
                         # nothing else is exposed (/metrics, /debug, /healthz stay inside)
                         - match: { prefix: / }
                           direct_response: { status: 404, body: { inline_string: "{\"statusCode\":404,\"error\":\"Not Found\"}" } }
@@ -333,7 +346,7 @@ static_resources:
           unhealthy_threshold: {{ $v.health.unhealthyThreshold }}
           healthy_threshold: {{ $v.health.healthyThreshold }}
           no_traffic_interval: {{ $v.health.noTrafficInterval }}
-          http_health_check: { path: /readyz }
+          http_health_check: { path: {{ $u.healthPath | default "/readyz" }} }
       # passive: a host that answers 5xx (or cannot be reached) is ejected for a while; never more than half the hosts
       outlier_detection:
         consecutive_5xx: {{ $v.outlier.consecutive5xx }}

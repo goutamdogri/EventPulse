@@ -98,7 +98,7 @@ docs/dashboard.md    (how to run, key entry, mock mode, what each state means)  
 | Cross-slice reactions | `createListenerMiddleware`: e.g. an alert resolving on the live channel invalidates the `AlertHistory` tag; a `4010 revoked` close clears credentials | reactions stay declarative and testable instead of living in components | 2, 5 |
 | Charts | Canvas. **uPlot** is the candidate, compared against one SVG library (Recharts) in a measured spike, decided in ADR 0038 | PRD §2 asks for the comparison; U8 needs both available | 4 |
 | Router | None: four views behind a tab state stored in the URL hash (`#/overview`) | four screens, no nesting; a router adds nothing to the demo | 0 |
-| Styling | One CSS file with CSS variables, a dark theme for the video, no UI kit | PRD: "Over-investing in UI polish" is a named pitfall | 0 |
+| Styling | **Tailwind CSS v4** (`@tailwindcss/vite`, CSS-first: tokens as `@theme` variables in `src/styles.css`, utility classes in components, shared primitives in `src/components/`). The visual identity is the **"strip chart" design system** in [docs/dashboard.md](../dashboard.md#design-system-strip-chart): graph paper, a blue pen trace, red ink for alarms; Bricolage Grotesque + IBM Plex Sans, self-hosted. Every view is planned against it before it is built (palette, type, layout), then screenshotted and critiqued in the mock mode | the dashboard is the video's demo vehicle: it must look like a product with its own identity, not a template (no SaaS card kit, no dark-plus-one-neon, no all-caps labels); one bold element (the trace), everything else quiet | 0 |
 | Origin | Always same-origin: the edge `:8080` in deployments, the **Vite proxy** in development, mirroring the edge routes (`/v1/realtime/*` with `ws: true` -> gateways, `/v1/*` -> query-api) | the SSE resume cookie and the ticket need same origin (server plan 5.7, 8.7); no CORS in the browser path | 0 |
 | Credentials | The tenant API key is pasted once into a key gate, kept **in memory and `sessionStorage` only** (never `localStorage`, never in a URL, **never in Redux state**: Redux holds only `hasKey` and a label), read by RTK Query's `prepareHeaders` and sent only as `Authorization: Bearer` to the same origin. The ticket comes from an RTK Query **mutation** (never cached) and goes in the WS/SSE URL (protocol §3.1). DevTools gets an `actionSanitizer`/`stateSanitizer` that blanks the ticket | keys and tickets never leak to history, logs, DevTools or a state export; the tenant comes from the key, never from the UI | 0, 1 |
 | Transport | WebSocket by default; SSE selectable (`?transport=sse`) for U10 and the "read-only embed" case; **mock** selectable (`?transport=mock`) | ADR 0037 made WebSocket the dashboard's transport | 1 |
@@ -152,7 +152,7 @@ gateway --frames--> connection core (step 1) --onFrame--> realtimeMiddleware
 1. `apps/dashboard/package.json` (`@eventpulse/dashboard`, private, `type: module`), with these dependencies:
    - runtime: `react`, `react-dom`, `@reduxjs/toolkit` (2.x, which includes RTK Query and infinite queries),
      `react-redux` (9.x), `uplot`; Recharts is added only in step 4's measurement branch;
-   - dev: `@vitejs/plugin-react`, `@types/react`, `@types/react-dom`, `jsdom`, `@testing-library/react`,
+   - dev: `@vitejs/plugin-react`, `tailwindcss` + `@tailwindcss/vite` (v4), `@types/react`, `@types/react-dom`, `jsdom`, `@testing-library/react`,
      `@testing-library/user-event`, `@testing-library/jest-dom`, `msw` (2.x), `@playwright/test`.
 
    **Installing these needs a download (your permission).** They are not in the local pnpm store. A Chromium build
@@ -163,7 +163,7 @@ gateway --frames--> connection core (step 1) --onFrame--> realtimeMiddleware
    by default, or a gateway `:8120` plus query-api `:8050` when there is no edge.
 3. `tsconfig.json`: extend the repo base, add the DOM libs and `jsx: react-jsx`, and keep `erasableSyntaxOnly` like the
    rest of the repo.
-4. The shell: `App.tsx` with a key gate, hash tabs (Overview, Alerts, Explore, Demo), an empty banner slot and one CSS file.
+4. The shell: `App.tsx` with a key gate, hash tabs (Overview, Alerts, Explore, Demo) and an empty banner slot, styled with Tailwind (tokens in `src/styles.css`).
 5. The Redux foundation, following the RTK TypeScript quick start:
    - `src/app/store.ts`: `setupStore(preloadedState?)` built with `combineSlices` (slices and `api` added lazily by
      features with `.inject`), `configureStore` with `api.middleware`, the listener middleware and (step 2) the
@@ -194,17 +194,86 @@ gateway --frames--> connection core (step 1) --onFrame--> realtimeMiddleware
 ### 0.2 Done when
 
 Light:
-- [ ] `pnpm --filter @eventpulse/dashboard build` produces `dist/`.
-- [ ] `make typecheck` and `make lint` pass with the new package.
-- [ ] A smoke test renders the shell through `renderWithProviders`; an MSW-backed test proves `prepareHeaders` sends the key and a `401` dispatches `auth/keyRejected`; the DevTools sanitizer blanks a ticket (unit test).
-- [ ] `make envoy-validate` passes with the `/` route, and Stage 7's edge test expects the new `/` behaviour.
+- [x] `pnpm --filter @eventpulse/dashboard build` produces `dist/`. *320 kB JS (102 kB gzip); no MSW code in it.*
+- [x] `make typecheck` and `make lint` pass with the new package. *No lint findings in `apps/`.*
+- [x] A smoke test renders the shell through `renderWithProviders`; an MSW-backed test proves `prepareHeaders` sends the key and a `401` dispatches `auth/keyRejected`; the DevTools sanitizer blanks a ticket (unit test). *14 tests.*
+- [x] `make envoy-validate` passes with the `/` route, and Stage 7's edge test expects the new `/` behaviour.
+- [x] Mock mode in a real browser: `make dashboard-mock`, key gate, the shell, the MSW worker answers `/v1/realtime/status`, nothing in `localStorage`, no console errors.
 
 Deferred:
-- [ ] D-0.1 (Appendix C): `curl :8080/` serves the dashboard through the edge.
+- [ ] D-0.1 (Appendix C, and [stage-9-deferred-runs.md](stage-9-deferred-runs.md)): `curl :8080/` serves the dashboard through the edge.
 
 ### 0.3 Implementation notes
 
-*(fill in while building)*
+- **Versions:** React 19.3, Redux Toolkit 2.16, react-redux 9.3, MSW 2.15, Vite 8.3 with `@vitejs/plugin-react` 5.2,
+  Vitest 4.1, jsdom 27, uPlot 1.6.32. `@playwright/test` is pinned to **1.60.0**, whose Chromium (revision 1223) is
+  already in `~/.cache/ms-playwright`, so no browser is downloaded. MSW's postinstall (it only copies the worker
+  file) is turned off in `pnpm-workspace.yaml` `allowBuilds`.
+- **MSW layout:** `src/mocks/` (`handlers.ts`, `browser.ts`, `node.ts`; MSW's own convention), not `src/test/`. The
+  worker file is generated into `mock-public/` (`msw init mock-public`). Vite serves that folder **only in mock
+  mode** (`publicDir: false` otherwise), so a production build never ships a service worker. `main.tsx` imports
+  the worker behind `import.meta.env.MODE === 'mock'`, so the production bundle has no MSW code (checked).
+- **Store:** `combineSlices(api, authSlice).withLazyLoadedSlices<LazyLoadedSlices>()`. Features extend the
+  `LazyLoadedSlices` interface and `inject` their slices. The listener middleware is prepended, `api.middleware`
+  appended.
+- **Key handling:**
+  - Redux keeps `{ hasKey, label, rejected }`. `label` is a name the user types; it is never derived from the key.
+  - A `401` from any endpoint dispatches `keyRejected('bad_key')`. The listener then clears the stored key and
+    resets the RTK Query cache. That reset also drops the failing query's own entry, so its caller sees an
+    uninitialised result; the test reads the outcome from the auth state.
+- **Lint:** oxlint, not ESLint (the repo's linter). `apps/dashboard/.oxlintrc.json` is picked up as a nested config.
+  - It turns on the react, react-hooks, jsx-a11y and import plugins and `no-console`.
+  - `no-restricted-imports` forbids `useSelector` / `useDispatch` / `useStore` from `react-redux` everywhere except
+    `src/app/hooks.ts` (checked with a probe file).
+  - `make lint` and `make lint-console` now include `apps`.
+- **Protocol package:** the dashboard compiles its source directly (Vite alias plus a tsconfig `paths` entry; no build
+  step). Under the app's stricter flags two lines failed, and both were fixed without changing behaviour (56 package
+  tests and 226 gateway tests still pass):
+  - `noUncheckedIndexedAccess`: the regex groups in `parseEventId`;
+  - `erasableSyntaxOnly`: a parameter property in `ClockOffset`.
+- **Edge `/` route:**
+  - **Only `GET /` and `GET /assets/*`** go to the dashboard upstream. The views are hash routes, so no other server
+    path is needed, and `/metrics`, `/healthz`, `/readyz`, `/debug/stats`, `/index.html` and `POST /` stay 404.
+  - The upstream exists only in the compose values: `make dashboard-preview`, Vite preview on `:4173`, health check
+    on `/` through a new optional per-upstream `healthPath`.
+  - The Kubernetes values have no dashboard upstream, so the k8s render is unchanged and `/` is still 404 there. A
+    dashboard image and Service come with the cloud work, Stage 7 or 8.
+  - The plan assumed a Stage 7 test asserting 404 on `/`. There is none: the only one checks `/metrics`. So
+    `tests/realtime/test/edge.e2e-spec.ts` now asserts every internal path above is still 404 (typechecked; it runs
+    in D9.3 / D-0.1).
+- **Make targets:** `dashboard-dev`, `dashboard-mock`, `dashboard-build`, `dashboard-preview` and `dashboard-test`
+  exist now, and `test-all` runs `dashboard-test`. `dashboard-e2e` and `dashboard-perf` come with the specs in steps
+  7 and 8.
+- **Tailwind CSS** (added after the first pass of step 0, at your request: the frontend uses Tailwind from the start):
+  - v4.3 with `@tailwindcss/vite`; no `tailwind.config.js` and no PostCSS config (v4's CSS-first setup).
+  - `src/styles.css` is `@import 'tailwindcss'`, the design tokens in `@theme` (`canvas`, `panel`, `line`, `ink`,
+    `muted`, `accent`, and the status colours `live`, `stale`, `bad` that step 3 uses), and the body base. Every
+    other style is a utility class in the component.
+  - Shared primitives `Button` (variants `default`, `primary`, `link`; the active tab via
+    `aria-[current=page]:`) and `Input` live in `src/components/ui.tsx`.
+  - The key gate's labels now point at their inputs with `useId` + `htmlFor` (jsx-a11y could not see a custom input
+    inside a `<label>`).
+  - The production CSS is 9.4 kB (2.8 kB gzip), with only the classes in use.
+  - The Prettier class-sorting plugin was left out: the repo has no shared Prettier setup.
+- **Design system** (redone at your request: modern, distinctive, not generic):
+  - The direction is "strip chart" (docs/dashboard.md). I rejected a first idea, dark petrol with one cyan accent,
+    because it is the near-black-plus-neon look of most generated dashboards. A chart recorder's graph paper and pen
+    ink is the vernacular of measuring a signal over time, which is what EventPulse shows.
+  - `src/components/Trace.tsx` draws the pen trace from a seeded, deterministic series: steady traffic, one spike,
+    then recovery. It scales from zero, so the spike's height is honest.
+  - Its draw-in is a clip that grows from the left. A `stroke-dashoffset` animation broke under
+    `vector-effect: non-scaling-stroke`, which measures dashes in screen pixels.
+  - Fonts are self-hosted variable fonts. `unicode-range` subsets mean a Latin page loads about 175 kB of fonts.
+  - Things caught in screenshot review and fixed:
+    - the trace ended at the content edge;
+    - steady traffic was pinned to the bottom edge;
+    - the tab underline never measured (the tabs mounted after the key gate, so they now measure in their own
+      component);
+    - phone header overflow (the tabs now get their own row);
+    - the tab focus ring was clipped by the scrolling tab row (now inset).
+  - 3 tests for the trace.
+- **Launch config:** `.claude/launch.json` has a `dashboard-mock` entry so the mock app can be opened in the desktop
+  app's browser pane.
 
 ---
 
