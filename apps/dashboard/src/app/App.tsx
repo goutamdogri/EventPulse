@@ -2,14 +2,21 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { useAppDispatch, useAppSelector } from './hooks';
 import { KeyGate } from '../features/auth/KeyGate';
 import { selectHasKey, selectKeyLabel, signedOut } from '../features/auth/authSlice';
-import { VIEWS, useHashView, type View } from '../lib/useHashView';
+import { TAB_VIEWS, useHashView, type View } from '../lib/useHashView';
+import { FramesDebug } from '../features/realtime/FramesDebug';
 import { Button, cx } from '../components/ui';
 import { LogoMark } from '../components/Trace';
 
-const TITLES: Record<View, string> = { overview: 'Overview', alerts: 'Alerts', explore: 'Explore', demo: 'Demo' };
+const TITLES: Record<View, string> = {
+  overview: 'Overview',
+  alerts: 'Alerts',
+  explore: 'Explore',
+  demo: 'Demo',
+  debug: 'Connection',
+};
 
 // What each view will show; filled by the plan's steps 4-6 (docs/plans/stage-9-dashboard-plan.md).
-const COMING: Record<View, string> = {
+const COMING: Record<Exclude<View, 'debug'>, string> = {
   overview: 'Live throughput by event type, the busiest types and how fresh the data is.',
   alerts: 'Alerts firing now and the ones that fired recently, from your rules.',
   explore: 'Any past time range, by event type and metric, from stored aggregates.',
@@ -23,7 +30,7 @@ function useUnderline(active: View) {
   useLayoutEffect(() => {
     const measure = () => {
       const el = refs.current.get(active);
-      if (el) setBox({ left: el.offsetLeft, width: el.offsetWidth });
+      setBox(el ? { left: el.offsetLeft, width: el.offsetWidth } : null); // a view with no tab: no underline
     };
     measure();
     window.addEventListener('resize', measure);
@@ -38,7 +45,7 @@ function ViewTabs({ view, go }: { view: View; go: (v: View) => void }) {
   const { refs, box } = useUnderline(view);
   return (
     <nav aria-label="Views" className="relative flex h-full items-stretch overflow-x-auto">
-      {VIEWS.map((v) => (
+      {TAB_VIEWS.map((v) => (
         <button
           key={v}
           ref={(el) => {
@@ -108,12 +115,16 @@ export function App() {
 
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-8 sm:px-8 sm:py-10">
         <h1 className="font-display text-4xl font-semibold tracking-[-0.025em] [font-stretch:92%]">{TITLES[view]}</h1>
-        <section
-          aria-label={`${TITLES[view]} (not built yet)`}
-          className="bg-graph mt-6 grid min-h-80 place-items-center rounded-sheet border border-grid-strong p-8"
-        >
-          <p className="max-w-md rounded-field bg-sheet/90 px-4 py-3 text-center text-graphite">{COMING[view]}</p>
-        </section>
+        {view === 'debug' ? (
+          <FramesDebug />
+        ) : (
+          <section
+            aria-label={`${TITLES[view]} (not built yet)`}
+            className="bg-graph mt-6 grid min-h-80 place-items-center rounded-sheet border border-grid-strong p-8"
+          >
+            <p className="max-w-md rounded-field bg-sheet/90 px-4 py-3 text-center text-graphite">{COMING[view]}</p>
+          </section>
+        )}
       </main>
     </div>
   );

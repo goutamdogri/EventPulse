@@ -65,6 +65,8 @@ built; the light checks (unit and component tests, typecheck, lint, production b
 | Id | Run | Passes when | Then update |
 | --- | --- | --- | --- |
 | D-0.1 | `make up`, `make dashboard-preview`, then `curl -i localhost:8080/` and open http://localhost:8080 | `/` is 200 with the dashboard's `index.html`, `/assets/*.js` is 200; the edge's dashboard cluster is healthy (`curl -s localhost:9902/clusters \| grep dashboard`); `make realtime-e2e`'s edge test still green (every other path 404, `POST /` 404) | the plan's step 0 Done-when box |
+| D-1.1 | `make up`, `make dashboard-dev`, a key from `make demo-seed`, open http://localhost:5173/#/debug, then again with `?transport=sse` | both reach "Connected" (gateway instance shown), snapshots then updates arrive; no console errors | the plan's step 1 Done-when box |
+| D-1.2 | with D-1.1 open, `docker restart` one gateway (`docker compose ps` for the name) | the page reconnects within the backoff window: either `resumed` frames (same instance) or snapshots "because other instance"; never a stop; with two gateways, the other one serves it | step 1 |
 
 ## Knobs and switches not built (on purpose)
 

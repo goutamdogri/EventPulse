@@ -354,17 +354,63 @@ store and wrapped by the realtime middleware in step 2.
 ### 1.3 Done when
 
 Light:
-- [ ] All tests above pass.
-- [ ] `make dashboard-mock` connects and shows raw frames in a debug view.
+- [x] All tests above pass.
+- [x] `make dashboard-mock` connects and shows raw frames in a debug view.
 
 Deferred:
 - [ ] D-1.1: against the real gateway through the edge, WS and SSE both reach `live`.
-- [ ] D-1.2: `docker restart` of one gateway; the client reconnects with resume, without a full snapshot, within the
-  backoff window.
+- [ ] D-1.2: `docker restart` of one gateway; the client reconnects within the backoff window, never stops. *(Corrected
+  while building: a restarted process has a new boot, so the protocol answers a snapshot "other instance", not a
+  resume; resume without a snapshot is for a dropped network or a `4009` on the same process, covered by the tests.
+  The original wording was: reconnects with resume, without a full snapshot, within the backoff window.)*
 
 ### 1.4 Implementation notes
 
-*(fill in while building)*
+- **Files:**
+  - `src/realtime/`: `transport.ts`, `ws.ts`, `sse.ts`, `backoff.ts`, `connection.ts`, `mock.ts`.
+  - `src/features/realtime/`: `realtimeApi.ts` (the `issueTicket` mutation and `ticketFetcher`), `FramesDebug.tsx`
+    (`#/debug`, a view with no tab) and `MockFaults.tsx`.
+  - Docs: [docs/dashboard.md](../dashboard.md#the-realtime-connection).
+- **Interface, as built:**
+  - `Transport.open(req, callbacks)` takes `{ticket, subs, lastEventId}` and `onOpen` / `onFrame` / `onClose(code |
+    undefined)`. The plan's `open(url, ...)` became a request object because SSE needs the subscriptions and the
+    resume id at open time.
+  - `bidirectional` tells the core whether it can send frames (WebSocket, mock) or must reopen (SSE).
+  - The URLs are always the page's own origin: the ticket response's absolute `ws_url` / `sse_url` are not used.
+- **Subscription shape:** the core's `SubscribeSpec` is a union, `aggregates` with metric / window / types, or
+  `alerts` / `usage` with none. Found by the mock: the gateway's parser refuses `metric` on those channels, and
+  the protocol type `SubscribeFrame` (the normalized form) had hidden it.
+- **4010 follows the table.** It reconnects with a new ticket; the ticket's `401` then stops the connection as
+  `bad_key`. A special-cased stop was written first and removed: one table decides, as the requirement says.
+- **Bug found in the browser:** `goaway`'s `reconnect_after_ms` was counted from the close, so the client waited
+  twice. It now counts from the goaway frame (`goawayUntil`). A test pins both cases (closed at once, and closed
+  3 s into a 4 s delay).
+- **Liveness:**
+  - A browser sees neither WebSocket ping frames nor SSE comments, so on WebSocket the client sends `ping` at half
+    the heartbeat.
+  - On SSE the gateway's 5 s `status` is the signal (§9 sends it on every connection).
+  - The watch runs every second; offline is no frame for 2 × `heartbeat_ms`.
+- **SSE gap:** a one-way stream cannot ask for a resync, so a gap reopens the stream (fresh snapshots, no
+  `last_event_id`), batched with subscription changes (50 ms).
+- **Mock gateway** (`mock.ts`):
+  - Every frame is typed by the protocol package, and client frames go through `parseClientFrame`.
+  - It keeps the gateway's rules that the client can observe: resume within a boot for 30 s with a 64-frame ring,
+    the 2 s `resync_limited`, `idle`, status on every pipeline change.
+  - `kill` moves to a new boot at once, so reconnects reach "another instance" (as through the edge).
+  - It is loaded with `import()` only in mock mode, so a production build does not contain it.
+  - Traffic: five types, minute buckets for 24 h of history.
+- **Tests:** 37 new (54 in all):
+  - `backoff.spec.ts` (6), including 1,000 clients spread evenly over 50 ms buckets;
+  - `connection.spec.ts` (20): every `CloseCode`, ticket errors, goaway, connect timeout, offline, clock, resume,
+    gap, server resync, `resync_limited`, unsubscribe, and every mock fault;
+  - `transports.spec.ts` (8): WS and SSE wire details, SSE reopen and resume;
+  - `realtimeApi.spec.ts` (3): with `?debug=1` on, the key is in no URL, log line, thrown error or state through a
+    whole connection.
+- **Checked in the browser (mock mode):**
+  - connect and stream;
+  - "Lose one update": seq 35 skipped, 36 held back, one resync, snapshot 37 "because client";
+  - "Restart the gateway": goaway with 524 ms, reconnect 0.94 s later, snapshots "because other instance".
+
 
 ---
 
@@ -836,7 +882,7 @@ same way: command, what passing looks like, which doc to update.
 | --- | --- | --- | --- |
 | D-0.1 | 0 | `curl -i :8080/` with the edge up | 200, the dashboard's `index.html` |
 | D-1.1 | 1 | dashboard through the edge, WS then `?transport=sse` | `live` on both |
-| D-1.2 | 1 | `docker restart` one gateway under the dashboard | reconnect with `resumed`, no full snapshot |
+| D-1.2 | 1 | `docker restart` one gateway under the dashboard | reconnects within the backoff window (snapshot "other instance": a restart is a new boot) |
 | D-3.1 | 3 | stop the processor, then start it | `stalled`, then `live`; no flat line |
 | D-3.2 | 3 | stop both gateways, then start them | `offline` within 2 heartbeats, recovers without reload |
 | D-4.1 | 4 | ADR 0038 comparison at 4× and 6× CPU throttling | numbers in the ADR |

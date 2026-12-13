@@ -1,7 +1,10 @@
 import { useCallback, useSyncExternalStore } from 'react';
 
 // Four views, no nesting: the view is the URL hash (#/overview), so a link or a reload opens the same one. No router.
-export const VIEWS = ['overview', 'alerts', 'explore', 'demo'] as const;
+export const TAB_VIEWS = ['overview', 'alerts', 'explore', 'demo'] as const;
+/** Views with no tab: `#/debug` shows the realtime connection's raw frames (dashboard plan step 1). */
+export const HIDDEN_VIEWS = ['debug'] as const;
+export const VIEWS = [...TAB_VIEWS, ...HIDDEN_VIEWS] as const;
 export type View = (typeof VIEWS)[number];
 export const DEFAULT_VIEW: View = 'overview';
 

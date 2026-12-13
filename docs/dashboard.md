@@ -70,7 +70,7 @@ Rules:
 
 | Mode | Command | Backend | Open |
 | --- | --- | --- | --- |
-| Mock | `make dashboard-mock` | none: MSW answers the HTTP API in the page | http://localhost:5173 (any key) |
+| Mock | `make dashboard-mock` | none: MSW answers the HTTP API, a mock gateway in the page answers the realtime connection | http://localhost:5173 (any key) |
 | Development | `make dashboard-dev` | `make up` (includes the edge :8080) | http://localhost:5173 |
 | Development, no edge | `VITE_GATEWAY=http://localhost:8120 VITE_QUERY=http://localhost:8050 make dashboard-dev` | `make up` | http://localhost:5173 |
 | Through the edge | `make dashboard-preview` (production build on `:4173`) | `make up` | http://localhost:8080 |
@@ -80,6 +80,58 @@ The browser always talks to one origin. In development the Vite server proxies `
 query-api and `/v1/realtime/*` (WebSocket and SSE) to the gateways, the same routes as the edge
 (`deploy/envoy/envoy.yaml`). Through the edge, `GET /` and `GET /assets/*` go to the dashboard; every other unknown
 path is still a 404.
+
+## The realtime connection
+
+`src/realtime/` is the connection core, plain TypeScript with no React or Redux. The realtime middleware (plan step
+2) owns it; until then `#/debug` runs one.
+
+- **Every attempt gets a new single-use ticket** (`issueTicket`, an RTK Query mutation with `track: false`, so no
+  ticket is kept in state).
+- **WebSocket** by default. With `?transport=sse`, **Server-Sent Events** instead:
+  - the subscriptions go in `subs=`, and a change of the list opens a new stream;
+  - the browser's own retry (session cookie, `Last-Event-ID`) is left alone;
+  - when the browser gives up, a new ticket and `last_event_id=` resume the stream.
+- **Every close goes through `closeAction`**, the protocol package's one table:
+  - `4003` stops;
+  - any other code reconnects with a new ticket, after full-jitter backoff (base 500 ms, cap 30 s);
+  - the attempt counter resets only after 30 s of being connected.
+  - A revoked key (`4010`) is not a special case: the next ticket request answers `401` and the connection stops as
+    "key not accepted".
+- **Floors** on top of the backoff:
+  - `slow` (`4009`): 5 s;
+  - policy, too-big and protocol errors: 10 s;
+  - a `429` on the ticket: `Retry-After`;
+  - `goaway`: `reconnect_after_ms`, counted from the goaway frame.
+- **Resume:**
+  - after a reconnect, each `subscribe` carries the previous `hello`'s session and boot and the last seq applied;
+  - `SeqTracker` drops duplicates and holds frames back after a gap;
+  - a gap sends one `resync`, repeated after `resync_limited`.
+- **Offline:** no frame for 2 × `heartbeat_ms`. Browsers cannot see WebSocket pings or SSE comments, so the client
+  pings at half the heartbeat and the gateway's 5 s `status` keeps a quiet connection talking.
+- **Clock offset:** `ClockOffset` reads every `ts` / `server_time`, for data age (step 3).
+
+### `#/debug` and the mock gateway
+
+`#/debug` has no tab. It shows the connection's state and the last 150 frames that reached the app (newest first;
+click a row for its JSON). In mock mode (`make dashboard-mock`) the gateway is `src/realtime/mock.ts`, running in the
+page:
+
+- **Traffic:** five event types, two alerts that change over time, and usage per second.
+- **Rules it keeps:** the gateway's own (the protocol parser, seq per subscription, resume within a boot for 30 s,
+  `resync_limited`, `idle`, `status`).
+- **Faults** (buttons on `#/debug`; `?mock=stall,flood` turns toggles on at load):
+
+| Fault | What happens |
+| --- | --- |
+| Stall the pipeline | status says `stalled`, data stops |
+| Stop the traffic | data stops, the pipeline stays live, subscriptions get `idle` |
+| Flood | ten times the traffic; frames stay at `rate_hz`, usage shows rate-limited events |
+| Lose one update | each subscription skips a seq: gap, resync, snapshot "because client" |
+| Restart the gateway | `goaway`, close `1012`, a new boot: snapshots "because other instance" |
+| Close as too slow | close `4009`: a 5 s floor, then a resume of the same session (no snapshot) |
+
+The mock gateway is loaded only in mock mode; a production build does not contain it.
 
 ## The API key
 
@@ -98,6 +150,7 @@ The dashboard asks for a tenant API key once. To get one locally: `make demo-see
 ```
 src/app/        store (setupStore), typed hooks, listener middleware, DevTools sanitizers, App shell
 src/services/   RTK Query api slice, credentials (the key, outside Redux)
+src/realtime/   connection core (no React, no Redux): transports (ws, sse, mock gateway), backoff, state machine
 src/features/   one folder per feature: slice, selectors, injected endpoints, components
 src/components/ shared primitives: Button, Input, Trace (the pen trace) and LogoMark
 src/mocks/      MSW handlers (shared by tests and mock mode), browser worker, node server
