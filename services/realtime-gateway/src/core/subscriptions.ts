@@ -20,6 +20,10 @@
 // top_changed + top, which a paused or detached subscription keeps (pendingTop) for the update it gets later. An
 // `alerts` subscription's snapshot comes from the AlertStore (PENDING, FIRING, RESOLVED of the last GW_ALERT_RECENT_MS);
 // its updates are the latest state per rule, with the same seq, ring, resume and backpressure as aggregates.
+//
+// Step 9 (core/wire.ts): an update's body is serialized once per group flush and shared by every member's frame; a
+// snapshot's data once per view until the next change of it (SnapshotCache). Pending state flushed after a pause or a
+// resume goes out in frames of at most GW_MAX_CELLS_PER_FRAME items, back to back, seq contiguous.
 
 import type { Metric, SnapshotReason, SubscribeFrame } from '@eventpulse/realtime-protocol';
 import type { AlertStore } from '../state/alert-store.js';
@@ -31,6 +35,8 @@ import { GroupScheduler, effectiveRate, toWire } from './scheduler.js';
 import type { SchedulerHooks, WireItem } from './scheduler.js';
 import { topSnapshot } from './top.js';
 import type { Session } from './session.js';
+import { SnapshotCache, UpdatePayload, spliceJson, updateFrame } from './wire.js';
+import type { SerializeHook } from './wire.js';
 
 export { toWire };
 
@@ -101,6 +107,8 @@ export interface IndexHooks {
   onResume?: (result: ResumeResult, replayedFrames: number, transport: string, session: Session) => void;
   onPendingOverflow?: () => void;
   onResumeEvicted?: (reason: 'ttl' | 'bytes') => void;
+  /** Step 9: one serialization of an update body or snapshot data (seconds), or a frame that reused one (null). */
+  onSerialize?: SerializeHook;
 }
 
 export interface IndexOptions {
@@ -112,6 +120,8 @@ export interface IndexOptions {
   now?: () => number;
   /** Step 7: the alerts channel's state, and how long a RESOLVED alert stays in snapshots (GW_ALERT_RECENT_MS). */
   alerts?: { store: AlertStore; recentMs: number };
+  /** Step 9: most items per update frame (GW_MAX_CELLS_PER_FRAME); unbounded when absent. */
+  maxCellsPerFrame?: number;
 }
 
 const RESUME_OFF: ResumeConfig = { enabled: false, ttlMs: 30_000, frames: 64, ringBytes: 262_144, maxBytes: 64 * 1024 * 1024 };
@@ -149,6 +159,8 @@ export class SubscriptionIndex {
   private readonly pendingMaxCells: number;
   private readonly now: () => number;
   private readonly alerts?: { store: AlertStore; recentMs: number };
+  private readonly maxCellsPerFrame: number;
+  private readonly snapshots: SnapshotCache;
 
   /** throttle null = no throttle (every change sent at once), as GW_RATE_HZ=0. */
   constructor(
@@ -162,16 +174,26 @@ export class SubscriptionIndex {
     this.pendingMaxCells = o.pendingMaxCells ?? 10_000;
     this.now = o.now ?? throttle?.now ?? Date.now;
     this.alerts = o.alerts;
-    this.scheduler = new GroupScheduler((sub, data, remove, top) => this.sendUpdate(sub, data, remove, top), {
-      tickMs: throttle?.tickMs ?? 25,
+    this.maxCellsPerFrame = o.maxCellsPerFrame ?? Infinity;
+    const tickMs = throttle?.tickMs ?? 25;
+    this.snapshots = new SnapshotCache(tickMs);
+    this.scheduler = new GroupScheduler((sub, data, remove, top, payload) => this.sendUpdate(sub, data, remove, top, payload), {
+      tickMs,
       now: throttle?.now,
       random: throttle?.random,
       hooks: throttle?.hooks,
       store,
+      maxCellsPerFrame: o.maxCellsPerFrame,
     });
     this.resumes = new ResumeStore(o.resume ?? RESUME_OFF, (sub) => this.scheduler.forget(sub), this.now, { onEvicted: (r) => hooks.onResumeEvicted?.(r) });
-    store.onChange((c) => this.scheduler.changed(c));
-    o.alerts?.store.onChange((c) => this.scheduler.alertChanged(c));
+    store.onChange((c) => {
+      this.snapshots.invalidate(`${c.tenant}\u0000${c.spec}`);
+      this.scheduler.changed(c);
+    });
+    o.alerts?.store.onChange((c) => {
+      this.snapshots.invalidate(`${c.tenant}\u0000\u0001alerts`);
+      this.scheduler.alertChanged(c);
+    });
   }
 
   start(): void {
@@ -351,17 +373,23 @@ export class SubscriptionIndex {
       sub.pending.clear();
       sub.pendingRemove.clear();
       sub.pendingTop = undefined;
-      this.writeUpdate(sub, data, remove, top);
+      const max = this.maxCellsPerFrame;
+      if (data.length <= max) return this.writeUpdate(sub, new UpdatePayload(data, remove, top));
+      // bounded frames, back to back (the client applies them in seq order); removes and top go with the first
+      data.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+      for (let i = 0; i < data.length && !sub.session.closed; i += max) {
+        this.writeUpdate(sub, i === 0 ? new UpdatePayload(data.slice(0, max), remove, top) : new UpdatePayload(data.slice(i, i + max), []));
+      }
     }
   }
 
   /** An update from the scheduler: sent now, or merged into the pending state of a paused or detached subscription. */
-  sendUpdate(sub: Subscription, data: WireItem[], remove: string[], top?: string[]): void {
+  sendUpdate(sub: Subscription, data: WireItem[], remove: string[], top?: string[], payload?: UpdatePayload): void {
     if (sub.detached) return this.queue(sub, data, remove, top);
     const a = this.backpressure?.admit(sub.session) ?? 'send';
     if (a === 'gone') return;
     if (a === 'queue') return this.queue(sub, data, remove, top);
-    this.writeUpdate(sub, data, remove, top);
+    this.writeUpdate(sub, payload ?? new UpdatePayload(data, remove, top));
   }
 
   queue(sub: Subscription, data: WireItem[], remove: string[], top?: string[]): void {
@@ -371,51 +399,64 @@ export class SubscriptionIndex {
   private sendSnapshot(sub: Subscription, extra?: { reason?: SnapshotReason; resumed?: false }): void {
     const t0 = performance.now();
     const tenant = sub.session.tenant;
-    let frame: Record<string, unknown>;
+    const hook = this.hooks.onSerialize;
+    let text: string;
     let cells: number;
     if (sub.channel === 'alerts') {
       const recentMs = this.alerts?.recentMs ?? 0;
-      const data = this.alerts?.store.snapshot(tenant, this.now(), recentMs) ?? [];
-      cells = data.length;
+      const view = this.snapshots.get(`${tenant}\u0000\u0001alerts`, String(recentMs), () => this.alerts?.store.snapshot(tenant, this.now(), recentMs) ?? [], hook);
+      cells = view.cells;
       sub.seq++;
-      frame = { type: 'snapshot', sub: sub.id, seq: sub.seq, ts: this.now(), channel: 'alerts', rate_hz: sub.rateHz, recent_ms: recentMs, data };
+      text = spliceJson({ type: 'snapshot', sub: sub.id, seq: sub.seq, ts: this.now(), channel: 'alerts', rate_hz: sub.rateHz, recent_ms: recentMs }, 'data', view.json, this.snapshotTail(extra));
     } else {
-      let data;
+      let view: { json: string; cells: number };
       let top: string[] | undefined;
+      const route = `${tenant}\u0000${sub.spec}`;
       if (sub.top > 0) {
         top = [...(this.scheduler.groupOfSub(sub)?.lastTop ?? [])];
-        data = topSnapshot(this.store, tenant, sub.spec, sub.metric, top);
+        view = this.snapshots.get(route, `${sub.metric}\u0000top\u0000${top.join('\u0001')}`, () => topSnapshot(this.store, tenant, sub.spec, sub.metric, top!), hook);
       } else {
-        data = [];
-        for (const type of [...sub.types].sort()) for (const c of this.store.cellsOf(tenant, sub.spec, type)) data.push(toWire(c, sub.metric));
+        const types = [...sub.types].sort();
+        view = this.snapshots.get(
+          route,
+          `${sub.metric}\u0000${types.join('\u0001')}`,
+          () => {
+            const data = [];
+            for (const type of types) for (const c of this.store.cellsOf(tenant, sub.spec, type)) data.push(toWire(c, sub.metric));
+            return data;
+          },
+          hook,
+        );
       }
-      cells = data.length;
+      cells = view.cells;
       sub.seq++;
-      frame = { type: 'snapshot', sub: sub.id, seq: sub.seq, ts: this.now(), window: sub.spec, metric: sub.metric, rate_hz: sub.rateHz, data, truncated: this.store.truncated(tenant, sub.spec) };
-      if (top) frame.top = top;
+      const tail: Record<string, unknown> = { truncated: this.store.truncated(tenant, sub.spec) };
+      if (top) tail.top = top;
+      text = spliceJson({ type: 'snapshot', sub: sub.id, seq: sub.seq, ts: this.now(), window: sub.spec, metric: sub.metric, rate_hz: sub.rateHz }, 'data', view.json, { ...tail, ...this.snapshotTail(extra) });
     }
-    if (extra?.reason) frame.reason = extra.reason;
-    if (extra?.resumed === false) frame.resumed = false;
-    this.emit(sub, 'snapshot', frame);
+    this.emit(sub, 'snapshot', text, Buffer.byteLength(text));
     this.hooks.onSnapshot?.({ cells, ms: performance.now() - t0 });
+  }
+
+  private snapshotTail(extra?: { reason?: SnapshotReason; resumed?: false }): Record<string, unknown> {
+    const t: Record<string, unknown> = {};
+    if (extra?.reason) t.reason = extra.reason;
+    if (extra?.resumed === false) t.resumed = false;
+    return t;
   }
 
   private sendResync(sub: Subscription, reason: SnapshotReason): void {
     sub.seq++;
-    this.emit(sub, 'resync', { type: 'resync', sub: sub.id, seq: sub.seq, ts: this.now(), reason });
+    const text = JSON.stringify({ type: 'resync', sub: sub.id, seq: sub.seq, ts: this.now(), reason });
+    this.emit(sub, 'resync', text, Buffer.byteLength(text));
     this.hooks.onResync?.(reason);
   }
 
-  private writeUpdate(sub: Subscription, data: WireItem[], remove: string[], top?: string[]): void {
+  private writeUpdate(sub: Subscription, p: UpdatePayload): void {
     if (sub.session.closed) return;
     sub.seq++;
-    const frame: Record<string, unknown> = { type: 'update', sub: sub.id, seq: sub.seq, ts: this.now(), data };
-    if (remove.length) frame.remove = remove;
-    if (top) {
-      frame.top_changed = true;
-      frame.top = top;
-    }
-    const bytes = this.emit(sub, 'update', frame);
+    const f = updateFrame(sub.id, sub.seq, this.now(), p, this.hooks.onSerialize);
+    const bytes = this.emit(sub, 'update', f.text, f.bytes);
     this.hooks.onUpdate?.(sub, bytes);
   }
 
@@ -437,17 +478,15 @@ export class SubscriptionIndex {
     return n;
   }
 
-  /** Serialize once, send, keep in the ring (oldest dropped beyond GW_RESUME_FRAMES or the ring's byte cap). */
-  private emit(sub: Subscription, type: string, frame: Record<string, unknown>): number {
+  /** Send an already serialized frame and keep it in the ring (oldest dropped beyond GW_RESUME_FRAMES or the byte cap). */
+  private emit(sub: Subscription, type: string, text: string, n: number): number {
     if (type !== 'resync') {
       sub.lastDataAt = this.now();
       sub.idleSent = false;
     }
-    const text = JSON.stringify(frame);
-    const bytes = sub.session.sendText(text, type);
+    const bytes = sub.session.sendText(text, type, undefined, n);
     const cfg = this.resumes.cfg;
     if (cfg.enabled) {
-      const n = Buffer.byteLength(text);
       sub.ring.push({ seq: sub.seq, type, text, bytes: n });
       sub.ringBytes += n;
       while (sub.ring.length > cfg.frames || (sub.ringBytes > cfg.ringBytes && sub.ring.length > 1)) sub.ringBytes -= sub.ring.shift()!.bytes;

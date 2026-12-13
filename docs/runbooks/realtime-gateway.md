@@ -63,6 +63,7 @@ climbing.
 | `ep_gw_state_cells`, `/debug/stats` `state.approx_bytes` | the aggregate state (about 0.6-1.3 KB per cell): more tenants / types / retention |
 | `ep_gw_pending_cells` | updates kept for paused connections: bounded by each subscription's key space |
 | `ep_gw_connections` | many connections: each costs a socket and its kernel buffers |
+| `ep_gw_detached_bytes`, connections x subscriptions | the resume rings: up to `GW_RESUME_RING_BYTES` (256 KB) per subscription; measured ~0.4 MB per connection with 2 full rings (step 9) |
 
 ### 2. Buffered bytes high
 
@@ -174,6 +175,22 @@ from query-api, `ep_gw_snapshot_seconds` p99 up, CPU on the gateways at the limi
 3. Do not restart the survivors to "clear" it: their clients join the storm. Bring the missing instance back
    (`make gw-up N=<n>`); the edge's slow start (30 s) ramps traffic to it instead of sending it every new connection.
 4. If one tenant dominates `rate_tenant`, it is that tenant's tabs reconnecting: expected, it settles in a minute.
+
+## Capacity of one instance (step 9)
+
+Measured on one laptop ([capacity report](../reports/stage-9-gateway-capacity.md), [budget](../perf-budget.md)): about
+**5,000 connections** per instance (2 subscriptions each at 4 Hz). What runs out first is **CPU of the event loop**,
+spent writing frames to sockets (one write per frame per connection), then memory (resume rings, ~0.4 MB per
+connection).
+
+| Sign | Means | Do |
+| --- | --- | --- |
+| `ep_gw_event_loop_delay_seconds{quantile="0.99"}` above 0.05 for minutes, process CPU near 1 core | the instance is at its frame-write capacity: handshakes queue behind it (connect latency rises before connects fail) | add instances (`make gw-up N=`); clients spread as they reconnect. Lowering `GW_RATE_HZ` cuts frames out proportionally |
+| `ep_gw_tick_overruns_total` rising | flushing due groups takes longer than `GW_TICK_MS`: frames arrive late, rates hold on average | same |
+| RSS ~0.4 MB x connections above the state's own size | resume rings | lower `GW_RESUME_RING_BYTES` / `GW_RESUME_FRAMES` (fewer resumes honored, more snapshots) |
+| `ep_gw_frame_bytes{type="update"}` p99 above 16 KB | big changes per period (backfills, top_changed) | `GW_MAX_CELLS_PER_FRAME` caps it; `GW_PERMESSAGE_DEFLATE=on` cuts bytes ~4x for ~+20% CPU and ~0.2 MB per connection |
+
+Re-measure: `make ws-load-ramp` (connections), `make ws-soak` (1 h memory trend), `make agg-flood` for input alone.
 
 ## Fan-out: every instance reads everything (step 8, ADR 0036)
 

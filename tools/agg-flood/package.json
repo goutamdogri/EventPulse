@@ -1,0 +1,22 @@
+{
+  "name": "@eventpulse/agg-flood",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Stage 9 (S9-F9, step 9.1): synthetic aggregates.out-shaped records (Avro, same schema) at a target rate with an optional spike, to the dev-only topic aggregates.synthetic for tenants synthetic-*; and `report`: the gateway memory trend of a gw-sample CSV.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "flood": "node --env-file-if-exists=../../infra/compose/.env src/cli.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@eventpulse/kafka-config": "workspace:*",
+    "@eventpulse/schema": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
+  }
+}

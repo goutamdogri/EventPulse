@@ -1,0 +1,54 @@
+{
+  "generated_by": "make realtime-int-test (tests/realtime/test/flood.int-spec.ts)",
+  "date": "2026-12-13T06:26:10.184Z",
+  "params": {
+    "steady_rps": 200,
+    "spike_x": 100,
+    "phases_s": {
+      "steadyS": 10,
+      "spikeS": 30,
+      "afterS": 10
+    },
+    "tenants": 10,
+    "cells": 300,
+    "connections": 20,
+    "subscriptions_per_connection": 2
+  },
+  "phases": {
+    "before": {
+      "seconds": 10,
+      "records_in_per_s": 263,
+      "cpu_pct": 4.9,
+      "bytes_out_per_s": 64503,
+      "conflated_pct": 42.8
+    },
+    "spike": {
+      "seconds": 30,
+      "records_in_per_s": 19972,
+      "cpu_pct": 31.2,
+      "bytes_out_per_s": 300841,
+      "conflated_pct": 96.2
+    },
+    "after": {
+      "seconds": 10,
+      "records_in_per_s": 199,
+      "cpu_pct": 3.7,
+      "bytes_out_per_s": 72513,
+      "conflated_pct": 30.4
+    }
+  },
+  "max_updates_per_subscription": 200,
+  "elapsed_s": 52,
+  "min_span_of_5_updates_ms": 968,
+  "agg_flood": [
+    "t=5s target=200/s achieved=200/s total=1005",
+    "t=10s target=20000/s achieved=587/s total=3958",
+    "t=15s target=20000/s achieved=20000/s total=104405",
+    "t=20s target=20000/s achieved=20000/s total=204897",
+    "t=25s target=20000/s achieved=20000/s total=305095",
+    "t=30s target=20000/s achieved=20000/s total=405294",
+    "t=35s target=20000/s achieved=20000/s total=505745",
+    "t=40s target=200/s achieved=19220/s total=601950",
+    "t=45s target=200/s achieved=200/s total=602953"
+  ]
+}

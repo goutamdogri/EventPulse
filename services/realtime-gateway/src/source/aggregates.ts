@@ -12,6 +12,10 @@
 // A record that does not decode is counted and skipped (the gateway is a reader: the DLQ belongs to producers).
 // Reserved tenants (__probe) never enter the tenant state; their records feed the pipeline status (step 6), as do the
 // emitted_at / watermark of every record and this reader's own lag.
+//
+// Step 9: the same class reads the dev-only synthetic topic (GW_SYNTHETIC_TOPIC, tools/agg-flood) next to
+// aggregates.out; `accept` keeps each reader to its tenants (synthetic-* there, everything else here), so synthetic
+// and real data never meet in one tenant's state. A synthetic reader feeds no pipeline status.
 
 import { randomUUID } from 'node:crypto';
 import Confluent from '@confluentinc/kafka-javascript';
@@ -35,7 +39,13 @@ export interface AggregatesSourceOptions {
   batch?: number;
   isReserved: (tenant: string) => boolean;
   pipeline?: PipelineStatus;
+  /** Step 9: tenants this reader may apply (others are dropped, reason tenant_filter); all when absent. */
+  accept?: (tenant: string) => boolean;
 }
+
+/** Tenants of the synthetic input (tools/agg-flood). */
+export const SYNTHETIC_TENANT_PREFIX = 'synthetic-';
+export const isSynthetic = (tenant: string) => tenant.startsWith(SYNTHETIC_TENANT_PREFIX);
 
 interface PartitionState {
   /** Next offset to read (last consumed + 1). */
@@ -190,6 +200,7 @@ export class AggregatesSource {
           const reserved = this.o.isReserved(r.tenant_id);
           this.o.pipeline?.onRecord(r, reserved);
           if (reserved) this.metrics.recordsDropped.labels('reserved_tenant').inc();
+          else if (this.o.accept && !this.o.accept(r.tenant_id)) this.metrics.recordsDropped.labels('tenant_filter').inc();
           else {
             const out = this.store.apply(r);
             if (out === 'applied') this.metrics.cellsChanged.inc();

@@ -6,7 +6,8 @@ import { RedisMetrics, createRedis, describeRedis } from '@eventpulse/redis';
 import { RedisReplayGuard } from './auth/replay-guard.js';
 import { RESERVED_TENANTS } from './auth/handshake.js';
 import { RevocationListener } from './auth/revocation.js';
-import { AggregatesSource } from './source/aggregates.js';
+import { AggregatesSource, isSynthetic } from './source/aggregates.js';
+import { MultiSource } from './source/multi.js';
 import { AlertsSource } from './source/alerts.js';
 import { loadConfig } from './config.js';
 import { Gateway } from './gateway.js';
@@ -25,22 +26,29 @@ const log = createLogger(cfg.instanceId, cfg.logLevel);
 // Hot profile: a handshake waits for this SET NX, so it fails fast (REDIS_COMMAND_TIMEOUT_MS) instead of queueing.
 const redisLog = { log: (m: string) => log.info(m), warn: (m: string) => log.warn(m) };
 const gw = new Gateway(cfg, log, {
-  source: (store, metrics, pipeline) =>
-    new AggregatesSource(
-      {
-        instance: cfg.instanceId,
-        topic: cfg.source.topic,
-        kafka: cfg.revocation.kafka,
-        registry: cfg.revocation.registry,
-        horizonMs: cfg.source.horizonMs,
-        batch: cfg.source.batch,
-        isReserved: (t) => RESERVED_TENANTS.includes(t),
-        pipeline,
-      },
-      store,
-      metrics,
-      log,
-    ),
+  source: (store, metrics, pipeline) => {
+    const reader = (topic: string, accept: ((t: string) => boolean) | undefined, withPipeline: boolean) =>
+      new AggregatesSource(
+        {
+          instance: cfg.instanceId,
+          topic,
+          kafka: cfg.revocation.kafka,
+          registry: cfg.revocation.registry,
+          horizonMs: cfg.source.horizonMs,
+          batch: cfg.source.batch,
+          isReserved: (t) => RESERVED_TENANTS.includes(t),
+          pipeline: withPipeline ? pipeline : undefined,
+          accept,
+        },
+        store,
+        metrics,
+        log,
+      );
+    if (!cfg.syntheticTopic) return reader(cfg.source.topic, undefined, true);
+    // Step 9: the synthetic input next to the real one; each keeps to its own tenants.
+    log.warn('synthetic input on (dev only)', { topic: cfg.syntheticTopic });
+    return new MultiSource({ aggregates: reader(cfg.source.topic, (t) => !isSynthetic(t), true), synthetic: reader(cfg.syntheticTopic, isSynthetic, false) });
+  },
   alerts: (store, metrics) =>
     new AlertsSource(
       { instance: cfg.instanceId, topic: cfg.alerts.topic, kafka: cfg.revocation.kafka, registry: cfg.revocation.registry, isReserved: (t) => RESERVED_TENANTS.includes(t) },

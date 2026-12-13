@@ -35,6 +35,10 @@
 // Step 8 (S9-F6):
 //   ep_gw_drain_closed_total{transport}           connections closed by the SIGTERM drain (goaway + 1012)
 //   ep_gw_reconnects_total{transport}             connections that came back (WS resume, SSE Last-Event-ID or cookie)
+// Step 9 (S9-F9):
+//   ep_gw_serialize_seconds{kind}                 one serialization of an update body (per group flush) or snapshot data
+//   ep_gw_serialize_reuse_total{kind}             frames built from an already serialized body (serialize-once at work)
+//   ep_gw_frame_bytes{type}                       size of frames to clients (update, snapshot), bytes before deflate
 
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from '@prometheus-io/client';
@@ -75,6 +79,9 @@ export class GatewayMetrics {
   readonly sourceBytesIn: Counter<'topic'>;
   readonly drainClosed: Counter<'transport'>;
   readonly reconnects: Counter<'transport'>;
+  readonly serializeSeconds: Histogram<'kind'>;
+  readonly serializeReuse: Counter<'kind'>;
+  readonly frameBytes: Histogram<'type'>;
   readonly decodeErrors: Counter;
   readonly recordsDropped: Counter<'reason'>;
   readonly cellsChanged: Counter;
@@ -195,6 +202,11 @@ export class GatewayMetrics {
     this.drainClosed = new Counter({ name: 'ep_gw_drain_closed_total', help: 'Connections closed by the SIGTERM drain (goaway, then 1012 spread over GW_DRAIN_MS).', labelNames: ['transport'], registers });
     this.reconnects = new Counter({ name: 'ep_gw_reconnects_total', help: 'Connections that came back: a subscribe with resume (WS) or a Last-Event-ID / session cookie (SSE), counted once per connection.', labelNames: ['transport'], registers });
     for (const t of ['ws', 'sse']) (this.drainClosed.labels(t), this.reconnects.labels(t));
+    // Step 9: serialize once, payload bounds
+    this.serializeSeconds = new Histogram({ name: 'ep_gw_serialize_seconds', help: 'One serialization: an update body (once per group flush, shared by its members) or the data of a snapshot view.', labelNames: ['kind'], buckets: [0.00001, 0.00005, 0.0001, 0.0005, 0.001, 0.005, 0.01, 0.05], registers });
+    this.serializeReuse = new Counter({ name: 'ep_gw_serialize_reuse_total', help: 'Frames built from an already serialized body: group members after the first, snapshots from the cache.', labelNames: ['kind'], registers });
+    this.frameBytes = new Histogram({ name: 'ep_gw_frame_bytes', help: 'Size of update and snapshot frames to clients (before permessage-deflate).', labelNames: ['type'], buckets: [256, 1024, 4096, 16384, 65536, 262144, 1048576], registers });
+    for (const k of ['update', 'snapshot']) (this.serializeSeconds.labels(k), this.serializeReuse.labels(k), this.frameBytes.labels(k));
     // Step 7: alerts.changed
     this.alertRecords = new Counter({ name: 'ep_gw_alert_records_total', help: 'alerts.changed records read, by outcome: applied, stale (relay duplicate), removed / absent (tombstone), decode_error.', labelNames: ['outcome'], registers });
     for (const o of ['applied', 'stale', 'removed', 'absent', 'decode_error']) this.alertRecords.labels(o);

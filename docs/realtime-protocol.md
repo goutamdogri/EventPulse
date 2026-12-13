@@ -490,6 +490,25 @@ with another alert), and why history (every transition, every window) comes from
 changes and get the same frames (each with its own `seq`). This is invisible to clients, except that two such
 subscriptions always receive identical data.
 
+**Bounded frames (step 9).** An update frame carries at most `GW_MAX_CELLS_PER_FRAME` cells (500). A bigger change
+(a backfill, a burst over many windows) goes out over the subscription's next frames, in key order, still at most
+`rate_hz` frames a second; a key that changes again before its turn is sent once, with the newest value. After a
+pause (backpressure, §8) or a resume (§6.3), what was missed goes out in frames of that size back to back, `seq`
+contiguous. `top` and `alerts` frames are bounded by N and by the rule count and are not split.
+
+**Numbers on the wire.** `avg` is rounded to 6 significant digits (no `0.30000000000000004`); counts, sums, min and max
+are sent as computed.
+
+**Serialize once.** Frames of subscriptions that share a group are byte-identical but for `sub`, `seq` and `ts`: the
+gateway serializes the body once per frame and shares it; snapshots of one view are serialized once until the next
+change of it. Nothing a client can see changes; 1,000 dashboards of one view cost one serialization per frame, plus
+1,000 socket writes.
+
+**Guaranteed input rate (frontend hand-off).** The update rate to the browser does not depend on the input rate:
+measured with 100x the steady input (20,000 records/s for 30 s, `docs/generated/realtime-flood.json`), no
+subscription got more than 4 frames in any second. What grows with the input is the frame size (more keys changed per
+period), up to `GW_MAX_CELLS_PER_FRAME`. Budgets and measurements: [perf-budget.md](perf-budget.md).
+
 See [ADR 0035](adr/0035-throttle-rate-and-conflation.md) for the 4 Hz default and the scheduler design.
 
 ## 8. Backpressure
@@ -632,6 +651,7 @@ the alternatives (tenant-sharded gateway pools, a per-tenant bus).
 | Subscription id | 1-32 of `A-Z a-z 0-9 _ -` | `SUB_ID_PATTERN` |
 | Types per subscription | 50 (or `"*"`, step 7) | `MAX_TYPES_PER_SUB` |
 | Update rate per subscription | at most 4 frames/s (server maximum) | `DEFAULT_RATE_HZ`, env `GW_RATE_HZ` |
+| Cells per update frame | 500 (a bigger change is split over the next frames) | env `GW_MAX_CELLS_PER_FRAME` |
 | Heartbeat | 15 s (actual value in `hello`); no frame for 2x = offline | `DEFAULT_HEARTBEAT_MS` |
 
 The gateway's env can make these stricter, never looser.

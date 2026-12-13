@@ -117,8 +117,21 @@ describe('realtime-gateway config', () => {
     [{ ...K, NODE_ENV: 'production', CORS_ORIGINS: '*' }, /CORS_ORIGINS=\* is dev only/],
     [{ ...K, GW_SHUTDOWN_TIMEOUT_MS: '10000' }, /GW_DRAIN_GRACE_MS \+ GW_DRAIN_MS \+ 1000 must be <= GW_SHUTDOWN_TIMEOUT_MS/],
     [{ ...K, GW_TRUSTED_PROXIES: 'edge' }, /GW_TRUSTED_PROXIES/],
+    [{ ...K, GW_MAX_CELLS_PER_FRAME: '5' }, /GW_MAX_CELLS_PER_FRAME must be >= 10/],
+    [{ ...K, GW_MAX_CELLS_PER_FRAME: '20000' }, /GW_MAX_CELLS_PER_FRAME must be <= 10000/],
+    [{ ...K, GW_PERMESSAGE_DEFLATE: 'gzip' }, /GW_PERMESSAGE_DEFLATE/],
+    [{ ...K, NODE_ENV: 'production', GW_SYNTHETIC_TOPIC: 'aggregates.synthetic' }, /GW_SYNTHETIC_TOPIC is a dev-only knob/],
   ])('fails fast with the variable name: %j', (env, msg) => {
     expect(() => loadConfig(env)).toThrow(msg);
+  });
+
+  it('step 9 variables: payload bounds, deflate, synthetic input', () => {
+    expect(loadConfig(K)).toMatchObject({ maxCellsPerFrame: 500, permessageDeflate: false, syntheticTopic: null });
+    expect(loadConfig({ ...K, GW_MAX_CELLS_PER_FRAME: '50', GW_PERMESSAGE_DEFLATE: 'on', GW_SYNTHETIC_TOPIC: 'aggregates.synthetic' })).toMatchObject({
+      maxCellsPerFrame: 50,
+      permessageDeflate: true,
+      syntheticTopic: 'aggregates.synthetic',
+    });
   });
 
   it('never echoes a secret in a config error', () => {

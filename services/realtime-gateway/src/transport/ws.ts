@@ -30,8 +30,14 @@ export class WsTransport implements Transport {
   }
 }
 
-export function createWsServer(maxPayload: number): WebSocketServer {
-  return new WebSocketServer({ noServer: true, maxPayload, perMessageDeflate: false, clientTracking: false });
+/**
+ * deflate (GW_PERMESSAGE_DEFLATE, step 9): permessage-deflate for frames of 1 KB or more, when the client offers it.
+ * No server context takeover: no zlib window is kept per connection between frames (memory per connection stays flat;
+ * repeated keys of one frame still compress). Off by default: the trade (CPU for bytes) is measured in perf-budget.md.
+ */
+export function createWsServer(maxPayload: number, deflate = false): WebSocketServer {
+  const perMessageDeflate = deflate ? { threshold: 1024, serverNoContextTakeover: true, clientNoContextTakeover: true } : false;
+  return new WebSocketServer({ noServer: true, maxPayload, perMessageDeflate, clientTracking: false });
 }
 
 /** Refuse an upgrade with a plain HTTP response. */

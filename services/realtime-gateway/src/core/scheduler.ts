@@ -19,6 +19,12 @@
 // Step 7: a `top` group (types ["*"]) takes every type's change and `__total__`'s, and builds its frame with
 // flushTop() (core/top.ts): the top N, `__other__`, and top_changed when the membership moves. An `alerts` group is
 // routed by tenant alone; its dirty map holds the latest state per rule (null = the rule was deleted).
+//
+// Step 9: a flush serializes its frame body once (wire.ts UpdatePayload) for all members. A plain aggregates group
+// with more dirty cells than `maxCellsPerFrame` (GW_MAX_CELLS_PER_FRAME) sends the first ones in key order and keeps
+// the rest dirty for its next slot: frames stay bounded, the rate stays the group's rate, latest-wins still holds (a
+// newer value of a held key replaces it) and members' seq stay contiguous. Removes go with the first part. Top and
+// alerts frames are bounded by N and the rule count and are not split.
 
 import type { Metric, WireAlert, WireCell } from '@eventpulse/realtime-protocol';
 import type { AlertChange } from '../state/alert-store.js';
@@ -26,6 +32,7 @@ import type { Cell, CellChange, SeriesStore } from '../state/series-store.js';
 import { cellKey } from '../state/series-store.js';
 import type { Subscription } from './subscriptions.js';
 import { flushTop, rankTop, toWireCell } from './top.js';
+import { UpdatePayload } from './wire.js';
 
 export const toWire = toWireCell;
 
@@ -62,10 +69,12 @@ export interface SchedulerOptions {
   hooks?: SchedulerHooks;
   /** Step 7: the store, for top groups (ranking, `__other__`). */
   store?: SeriesStore;
+  /** Step 9: most cells in one update frame of a plain aggregates group (the rest waits for the next slot). */
+  maxCellsPerFrame?: number;
 }
 
-/** `top` set: the top N of a top group changed (the new list). */
-type Send = (sub: Subscription, data: WireItem[], remove: string[], top?: string[]) => void;
+/** `top` set: the top N of a top group changed (the new list). `payload`: the same, serialized once for all members. */
+type Send = (sub: Subscription, data: WireItem[], remove: string[], top: string[] | undefined, payload: UpdatePayload) => void;
 
 export class Group {
   readonly members = new Set<Subscription>();
@@ -276,22 +285,38 @@ export class GroupScheduler {
       g.alertDirty.clear();
     } else {
       if (g.dirty.size === 0 && g.removed.size === 0) return;
-      if (g.top > 0 && this.o.store) ({ data, remove, top } = flushTop(this.o.store, g));
-      else {
+      const max = this.o.maxCellsPerFrame ?? Infinity;
+      if (g.top > 0 && this.o.store) {
+        ({ data, remove, top } = flushTop(this.o.store, g));
+        g.dirty.clear();
+      } else if (g.dirty.size > max) {
+        // first `max` keys in key order now, the rest at the next slot
+        for (const k of [...g.dirty.keys()].sort().slice(0, max)) {
+          data.push(toWire(g.dirty.get(k)!, g.metric));
+          g.dirty.delete(k);
+        }
+        remove = [...g.removed];
+      } else {
         for (const c of g.dirty.values()) data.push(toWire(c, g.metric));
         remove = [...g.removed];
+        g.dirty.clear();
       }
-      g.dirty.clear();
       g.removed.clear();
       if (data.length === 0 && remove.length === 0 && !top) return; // e.g. only types outside the top changed
     }
+    const payload = new UpdatePayload(data, remove, top);
     const now = this.now();
     const start = this.tickStart ?? performance.now();
     for (const sub of g.members) {
       const last = this.lastSentAt.get(sub);
-      this.send(sub, data, remove, top);
+      this.send(sub, data, remove, top, payload);
       this.lastSentAt.set(sub, now);
       this.hooks.onSent?.(data.length, last === undefined ? null : now - last, performance.now() - start);
+    }
+    // a split frame: the rest at the next slot (at once when unthrottled), unless the group is gone
+    if (g.channel === 'aggregates' && g.dirty.size > 0 && this.groups.get(g.key) === g) {
+      if (g.rate === 0) this.flush(g);
+      else this.schedule(g);
     }
   }
 }

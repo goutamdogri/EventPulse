@@ -78,7 +78,8 @@ pnpm --filter @eventpulse/tenant-migrator build >/dev/null   # S6-F6
 start() { # name dir port
   # Stage 7 step 2b: the OpenTelemetry preload (packages/telemetry) patches http/pg/ioredis/undici before the app loads;
   # traces go to the collector on :4317 (OTEL_SDK_DISABLED=true turns it off)
-  (cd "services/$2" && exec node --import @eventpulse/telemetry/register --env-file=.env dist/main.js) >"$RUN/$1.log" 2>&1 &
+  # Stage 9 step 9.4: a gateway holds one fd per connection; a soft limit of 1024 is the first wall it would hit
+  (cd "services/$2" && { [ "$2" != realtime-gateway ] || ulimit -n "$(ulimit -Hn)" 2>/dev/null || true; } && exec node --import @eventpulse/telemetry/register --env-file=.env dist/main.js) >"$RUN/$1.log" 2>&1 &
   echo $! >"$RUN/$1.pid"
   for i in $(seq 1 60); do curl -sf "localhost:$3/readyz" >/dev/null && return 0; sleep 1; done
   echo "$1 not ready after 60 s, see $RUN/$1.log"; return 1

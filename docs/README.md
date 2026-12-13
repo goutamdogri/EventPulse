@@ -113,4 +113,4 @@ Scaler choices (HPA on CPU for the APIs, KEDA on lag for the consumers, singleto
 - [Stage 5 server build plan](plans/stage-5-server-build-plan.md)
 - [Stage 6 server build plan](plans/stage-6-server-build-plan.md)
 - [Stage 7 server build plan](plans/stage-7-server-build-plan.md)
-- [Stage 9 server build plan](plans/stage-9-server-build-plan.md) (Stage 8 comes later); [realtime protocol](realtime-protocol.md)
+- [Stage 9 server build plan](plans/stage-9-server-build-plan.md) (Stage 8 comes later); [realtime protocol](realtime-protocol.md); [performance budget](perf-budget.md) and [gateway capacity report](reports/stage-9-gateway-capacity.md)

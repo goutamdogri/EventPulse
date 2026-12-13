@@ -147,7 +147,8 @@ export class Gateway {
       },
       onPendingOverflow: () => m.pendingOverflow.inc(),
       onResumeEvicted: (reason) => m.resumeEvictions.labels(reason).inc(),
-    }, { boot: this.boot, resume: cfg.resume, pendingMaxCells: cfg.backpressure.pendingMaxCells, now: this.now, alerts: { store: this.alertStore, recentMs: cfg.alerts.recentMs } });
+      onSerialize: (kind, seconds) => (seconds === null ? m.serializeReuse.labels(kind).inc() : m.serializeSeconds.labels(kind).observe(seconds)),
+    }, { boot: this.boot, resume: cfg.resume, pendingMaxCells: cfg.backpressure.pendingMaxCells, now: this.now, alerts: { store: this.alertStore, recentMs: cfg.alerts.recentMs }, maxCellsPerFrame: cfg.maxCellsPerFrame });
     this.backpressure = new Backpressure(cfg.backpressure, {
       now: this.now,
       sessions: () => this.sessions.all(),
@@ -199,7 +200,7 @@ export class Gateway {
     this.readiness.register('alerts_warmup', () => this.alertsSource?.warmedUp ?? true);
     // Single use is a security property: with the closed policy a node that cannot reach Redis takes no new connections.
     if (cfg.tickets.singleUse && cfg.tickets.replayPolicy === 'closed') this.readiness.register('ticket_store', () => this.replay.healthy());
-    this.wss = createWsServer(cfg.limits.maxClientFrameBytes);
+    this.wss = createWsServer(cfg.limits.maxClientFrameBytes, cfg.permessageDeflate);
     this.server = createServer((req, res) => {
       this.handle(req, res).catch((e) => {
         this.log.error('request failed', { path: pathOf(req), error: (e as Error).message });
@@ -462,9 +463,13 @@ export class Gateway {
 
   private counter(transport: 'ws' | 'sse') {
     const bytes = this.metrics.bytesOut.labels(transport);
+    const updates = this.metrics.frameBytes.labels('update');
+    const snapshots = this.metrics.frameBytes.labels('snapshot');
     return (type: string, n: number) => {
       this.metrics.framesOut.labels(transport, type).inc();
       bytes.inc(n);
+      if (type === 'update') updates.observe(n);
+      else if (type === 'snapshot') snapshots.observe(n);
     };
   }
 

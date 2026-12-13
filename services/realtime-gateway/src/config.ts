@@ -93,6 +93,16 @@
 //                            client IP of the per-IP connect limit is the LAST X-Forwarded-For entry (the one the edge
 //                            appended: one trusted hop). Compose: 172.16.0.0/12 (Envoy reaches the host from a Docker
 //                            network)
+//
+// Step 9 (S9-F9: performance budget):
+//   GW_MAX_CELLS_PER_FRAME   most cells in one update frame (500, 10-10000): a bigger change is split across the group's
+//                            next slots in key order (latest-wins, seq contiguous); pending state after a pause goes out
+//                            in frames of this size back to back
+//   GW_PERMESSAGE_DEFLATE    off (default) | on: WebSocket permessage-deflate for frames of 1 KB or more, no server
+//                            context takeover (no per-connection zlib window kept). CPU for bytes: docs/perf-budget.md
+//   GW_SYNTHETIC_TOPIC       dev only (refused with NODE_ENV=production): a second aggregates topic, written by
+//                            tools/agg-flood, read like aggregates.out but only for tenants named synthetic-*; with it
+//                            set, aggregates.out records of synthetic-* tenants are dropped, so the two never mix
 
 import { isIP } from 'node:net';
 import { hostname } from 'node:os';
@@ -141,6 +151,10 @@ export interface GatewayConfig {
   drain: { graceMs: number; windowMs: number };
   /** Step 8: CIDRs whose X-Forwarded-For is believed (normalized "addr/prefix"). */
   trustedProxies: string[];
+  /** Step 9: payload bounds, deflate, the synthetic input (null = off). */
+  maxCellsPerFrame: number;
+  permessageDeflate: boolean;
+  syntheticTopic: string | null;
   rateHz: number;
   tickMs: number;
   resume: { enabled: boolean; ttlMs: number; frames: number; ringBytes: number; maxBytes: number };
@@ -235,6 +249,10 @@ export function loadConfig(env: Env = process.env): GatewayConfig {
   const trustedProxies = (env.GW_TRUSTED_PROXIES ?? '').split(',').map((c) => c.trim()).filter(Boolean).map(parseCidr);
   const tickMs = envInt(env, 'GW_TICK_MS', 25, 1);
   if (tickMs > 1000) throw new Error(`GW_TICK_MS must be <= 1000, got ${tickMs}`);
+  const maxCellsPerFrame = envInt(env, 'GW_MAX_CELLS_PER_FRAME', 500, 10);
+  if (maxCellsPerFrame > 10_000) throw new Error(`GW_MAX_CELLS_PER_FRAME must be <= 10000, got ${maxCellsPerFrame}`);
+  const syntheticTopic = env.GW_SYNTHETIC_TOPIC || null;
+  if (syntheticTopic && production) throw new Error('GW_SYNTHETIC_TOPIC is a dev-only knob (tools/agg-flood), refused with NODE_ENV=production');
 
   return {
     port,
@@ -260,6 +278,9 @@ export function loadConfig(env: Env = process.env): GatewayConfig {
     },
     drain,
     trustedProxies,
+    maxCellsPerFrame,
+    permessageDeflate: envEnum(env, 'GW_PERMESSAGE_DEFLATE', ['off', 'on'] as const, 'off') === 'on',
+    syntheticTopic,
     rateHz,
     tickMs,
     resume,

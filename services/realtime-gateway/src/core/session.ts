@@ -73,11 +73,11 @@ export class Session {
     return this.sendText(JSON.stringify(frame), String((frame as { type?: unknown }).type));
   }
 
-  /** Writes an already serialized frame (subscription frames are serialized once and kept for resume). */
-  sendText(text: string, type: string, replay?: { sub: string; seq: number }): number {
+  /** Writes an already serialized frame (subscription frames are serialized once and kept for resume); `knownBytes`: its UTF-8 size when the caller has it. */
+  sendText(text: string, type: string, replay?: { sub: string; seq: number }, knownBytes?: number): number {
     if (this.closed) return 0;
     this.transport.send(text, this.eventId?.(replay));
-    const bytes = Buffer.byteLength(text);
+    const bytes = knownBytes ?? Buffer.byteLength(text);
     this.onSend?.(type, bytes);
     return bytes;
   }

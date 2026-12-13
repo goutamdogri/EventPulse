@@ -1009,13 +1009,49 @@ Single origin `http://localhost:8080` (or Vite proxy config mirroring the edge r
 
 ### 9.8 Implementation notes
 
-*(fill in while building)*
+- **Serialize once** (`core/wire.ts`): `UpdatePayload` serializes a flush's body (`data`, `remove`, `top_changed`,
+  `top`) once; each member's frame is a fixed head (`type`, `sub`, `seq`, `ts`) + that body, byte-identical to
+  `JSON.stringify` of the whole frame (property test over 500 random frames with escapes and non-ASCII types). Paused
+  and detached members still merge cells, not strings. `SnapshotCache` keys a view by route (tenant + spec, or the
+  tenant's alerts) and (metric, types or top list); dropped by the next change of the route and emptied once per tick
+  (alert snapshots depend on the clock; nothing piles up). In the load runs each update body was reused ~8 times;
+  snapshot reuse was rare (data changes faster than reconnects arrive), it is there for reconnect waves.
+- **Split frames**: only plain aggregates groups split (first `GW_MAX_CELLS_PER_FRAME` keys in key order now, the rest
+  at the next slot; removes with the first part). Top and alerts frames are bounded by N and the rule count. Pending
+  state after a pause or resume is chunked back to back (contiguous seq).
+- **Synthetic input**: a second `AggregatesSource` on `GW_SYNTHETIC_TOPIC` with an `accept` filter (`synthetic-*`);
+  the main reader drops `synthetic-*` while it is on; `MultiSource` makes readiness wait for both. No pipeline status
+  from synthetic records (they would make the pipeline look fresh). Tickets: the load harness and the flood test give
+  their own gateway a key ring of their own and sign tickets locally (query-api only issues them for real tenants; a
+  seeded API key for synthetic tenants is step 10's).
+- **agg-flood**: `--backfill N` writes every cell of the last N minutes first. Without it the gateway's state grows
+  for an hour as windows roll (60 kept per type), which a soak would read as a leak.
+- **k6**: `k6/websockets` (stable in k6 2.x). k6 offers permessage-deflate only with `compression: 'deflate'`; the
+  first deflate run measured nothing until that was set. At thousands of VUs k6 stamps queued messages late, so the
+  ramp's rate bound is read from the gateway's `ep_gw_sub_send_interval_seconds`; the soak (500 VUs) checks it
+  client-side (`ws_sub_span5_ms`: 5 consecutive frames span >= 900 ms).
+- **Results** ([budget](../perf-budget.md), [report](../reports/stage-9-gateway-capacity.md)): ~5,000 connections per
+  instance; the limit is event-loop CPU in socket writes (16% of a profile, serialization 0.5%), then resume rings
+  (~0.4 MB per connection). The event-loop target (p99 < 20 ms at 5k) is not met on the laptop. 100x input: rate
+  bound held, ~6x CPU, ~4.7x bytes out. Deflate: -74% bytes, +10 points of a core, +0.2 MB per connection.
+- **Warm-up found unbounded**: compaction only cleans closed segments; with broker-default segments (7 days / 1 GB)
+  a gateway replays every record inside its horizon. The synthetic topic had 11.6 million after a day of runs and a
+  load gateway did not get ready. agg-flood's topic now has 10-minute segments; `aggregates.out` has the same
+  defaults (proposed `segment.ms` ~1 h, a decision for the topic's owners, not made here).
+- **Load runs stopped** at the user's request (the laptop's capacity): the spike soak was not repeated after the
+  agg-flood fix, and the full `make realtime-int-test` / `realtime-e2e` were not re-run for this step (unit tests,
+  typecheck, lint and the flood integration test passed).
+- **Not done here**: coalescing a connection's frames per tick into one write (the next CPU lever), and choosing the
+  resume ring size from reconnect data; both in the report's next levers.
+
 
 ### Done when
 
-- [ ] Serialize-once and payload caps in place; deflate knob measured.
-- [ ] `agg-flood`, k6 ramp and soak harness work; the 1 h soak shows no memory trend.
-- [ ] Connections per node and memory per connection measured; limiting resource named in the report.
+- [x] Serialize-once and payload caps in place; deflate knob measured.
+- [ ] `agg-flood`, k6 ramp and soak harness work; the 1 h soak shows no memory trend. *Harness works; the 1 h soak
+  shows a flat heap but RSS +5.2 MB / 10 min in steps (budget < 1): not decided in an hour (3 h soak to run). The
+  spike soak ran once, partly (agg-flood OOM, fixed, not re-run).*
+- [x] Connections per node and memory per connection measured; limiting resource named in the report.
 
 ---
 

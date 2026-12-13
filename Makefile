@@ -546,7 +546,7 @@ cloud-scripts-test: ## S7-F3 test: the lifecycle scripts against a fake AWS CLI 
 # --- Stage 9 realtime (docs/plans/stage-9-server-build-plan.md; services/realtime-gateway gw-1 :8120, gw-2 :8121, edge :8080) ---
 GW       := pnpm --filter @eventpulse/realtime-gateway
 RT_TESTS := pnpm --filter @eventpulse/realtime-tests
-.PHONY: gw-up gw-down gw-logs gw-stats gw-image realtime-test realtime-int-test realtime-e2e realtime-fanout
+.PHONY: gw-up gw-down gw-logs gw-stats gw-image realtime-test realtime-int-test realtime-e2e realtime-fanout agg-flood ws-load-ramp ws-soak
 gw-up: ## Build and start ONE gateway instance N=1..4 (default 1: gw-1 :8120; gw-2 :8121, gw-3 :8122, gw-4 :8124) in the background; make up starts GW_INSTANCES of them
 	@[ -f services/realtime-gateway/.env ] || { echo "services/realtime-gateway/.env missing (copy .env.example)"; exit 1; }
 	@n=$(or $(N),1); case $$n in 1|2|3|4) ;; *) echo "N must be 1-4"; exit 1 ;; esac; \
@@ -554,7 +554,7 @@ gw-up: ## Build and start ONE gateway instance N=1..4 (default 1: gw-1 :8120; gw
 	@mkdir -p .run
 	$(GW) build >/dev/null
 	@n=$(or $(N),1); port=$$((8119 + n)); [ $$n = 4 ] && port=8124; \
-	  (cd services/realtime-gateway && PORT=$$port GW_INSTANCE_ID=gw-$$n exec node --import @eventpulse/telemetry/register --env-file=.env dist/main.js) > .run/realtime-gateway-$$n.log 2>&1 & echo $$! > .run/realtime-gateway-$$n.pid; \
+	  (cd services/realtime-gateway && { ulimit -n $$(ulimit -Hn) 2>/dev/null || true; } && PORT=$$port GW_INSTANCE_ID=gw-$$n exec node --import @eventpulse/telemetry/register --env-file=.env dist/main.js) > .run/realtime-gateway-$$n.log 2>&1 & echo $$! > .run/realtime-gateway-$$n.pid; \
 	  for i in $$(seq 1 60); do curl -sf localhost:$$port/readyz >/dev/null && { echo "gw-$$n ready on :$$port (log .run/realtime-gateway-$$n.log)"; exit 0; }; sleep 1; done; echo "not ready after 60 s, see .run/realtime-gateway-$$n.log"; exit 1
 gw-down: ## Stop gateway instance N (default 1) with SIGTERM: drain (grace, goaway, spread closes), exit within GW_SHUTDOWN_TIMEOUT_MS
 	@n=$(or $(N),1); f=.run/realtime-gateway-$$n.pid; [ -f $$f ] || { echo "gw-$$n: not started"; exit 0; }; \
@@ -574,6 +574,14 @@ realtime-int-test: ## Realtime integration suites against make up (query-api, ga
 realtime-fanout: ## S9 step 8.4: fan-out cost of every instance reading everything (1, 2, 4 gateways on a private topic; TENANTS TYPES MINUTES INSTANCES LIVE_RPS; needs make up, ~5 min)
 	pnpm --filter @eventpulse/kafka-config --filter @eventpulse/schema --filter @eventpulse/realtime-protocol build >/dev/null
 	$(RT_TESTS) bench:fanout
+AGG_FLOOD := pnpm --filter @eventpulse/kafka-config --filter @eventpulse/schema build >/dev/null && node --env-file-if-exists=infra/compose/.env tools/agg-flood/src/cli.ts
+GW_BUILD  := $(GW) build >/dev/null
+agg-flood: ## S9 step 9.1: synthetic aggregates to aggregates.synthetic (dev only): make agg-flood RATE=5000/s [SPIKE=1 (x100 60 s at 30 s)] [ARGS="--tenants 50 --duration 10m"]
+	$(AGG_FLOOD) run --rate $(or $(RATE),2000/s) $(if $(filter 1,$(SPIKE)),--spike-at 30s --spike-x 100 --spike-for 60s) $(ARGS)
+ws-load-ramp: ## S9 step 9.4: connections per node, k6 1k -> 5k -> 10k on one gateway (:8139, synthetic input; STEPS RAMP HOLD RATE DEFLATE=on; needs make up and k6, ~12 min)
+	$(GW_BUILD) && pnpm --filter @eventpulse/kafka-config --filter @eventpulse/schema build >/dev/null && tests/ws-load/run.sh ramp
+ws-soak: ## S9 step 9.4: 500 connections for 1 h at a steady rate, gateway memory trend (CONNS DURATION RATE SPIKE=1 DEFLATE=on; needs make up and k6)
+	$(GW_BUILD) && pnpm --filter @eventpulse/kafka-config --filter @eventpulse/schema build >/dev/null && tests/ws-load/run.sh soak
 realtime-e2e: ## Realtime end-to-end suites against the running pipeline (make up; tests/realtime/test/*.e2e-spec.ts)
 	pnpm --filter @eventpulse/kafka-config --filter @eventpulse/schema --filter @eventpulse/realtime-protocol build >/dev/null
 	$(RT_TESTS) test:e2e

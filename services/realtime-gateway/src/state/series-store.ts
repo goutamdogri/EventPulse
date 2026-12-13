@@ -19,6 +19,7 @@
 // it, since the total ring's newest window is the newest of all types). Not counted against the type cap. Records of a
 // real type named `__total__` or `__other__` are dropped (reserved_type): the names belong to the synthetic series.
 
+import { round6 } from '../core/wire.js';
 import { combine } from '@eventpulse/rules';
 import { OTHER_TYPE, TOTAL_TYPE } from '@eventpulse/realtime-protocol';
 
@@ -112,7 +113,7 @@ export function project(m: Merged, metric: ProjectedMetric): number | null {
     case 'max':
       return m.max;
     case 'avg':
-      return m.value_cnt > 0 ? m.sum / m.value_cnt : null;
+      return m.value_cnt > 0 ? round6(m.sum / m.value_cnt) : null; // step 9: no float noise on the wire
   }
 }
 

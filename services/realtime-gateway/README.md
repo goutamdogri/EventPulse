@@ -71,8 +71,10 @@ aggregates.out (every partition, manual assign, no group)          src/source/ag
 - **Cardinality.** `GW_MAX_TYPES_PER_TENANT` (200) per (tenant, spec); snapshots say `truncated`.
 - **Warm-up.** On start every partition is read from `offsetsForTimes(now - GW_WARMUP_HORIZON_MS)` (default 25 h)
   to the high watermark of the start; `/readyz` stays 503 (`warmup: false`) until then. Measured locally on the dev
-  stack: about 1,000 records in 0.6 s (the topic is `compact,delete`, so the replay is bounded by the distinct window
-  keys inside the horizon, not by traffic). Step 9 measures it at load.
+  stack: about 1,000 records in 0.6 s. The topic is `compact,delete`, but compaction only cleans **closed** segments:
+  with the broker defaults (`segment.ms` 7 days, `segment.bytes` 1 GB) nothing is compacted for days, and the replay
+  is every record inside the horizon, not the distinct window keys. Step 9 hit it on the synthetic topic: 11.6 million
+  records after a day of load runs, no warm-up within 2 minutes. Measured at step 8: 300,000 records in 3.7 s.
 
 ## Throttling and conflation (step 3)
 
@@ -172,6 +174,18 @@ open. Rolling restarts and reconnect storms: [runbook](../../docs/runbooks/realt
 the Envoy edge on `:8080` (`/v1/realtime/`). `make gw-up N=2` / `make gw-down N=2` start or drain one. Each reads all
 of aggregates.out and alerts.changed itself ([ADR 0036](../../docs/adr/0036-gateway-fan-out.md); cost:
 `make realtime-fanout`). Behind the edge, set `GW_TRUSTED_PROXIES` so the per-IP limit sees the client, not the edge.
+
+## Performance budget (step 9)
+
+- **Serialize once**: a group's update body is serialized once per frame and shared by its members; a view's snapshot
+  data once until it changes (`core/wire.ts`, `ep_gw_serialize_seconds`, `ep_gw_serialize_reuse_total`).
+- **Bounded frames**: `GW_MAX_CELLS_PER_FRAME` (500); `avg` rounded to 6 significant digits; `GW_PERMESSAGE_DEFLATE`
+  (off). Frame sizes: `ep_gw_frame_bytes{type}`.
+- **Synthetic input** (dev only): `GW_SYNTHETIC_TOPIC=aggregates.synthetic` reads `tools/agg-flood`'s records for
+  tenants `synthetic-*` (`make agg-flood RATE=5000/s` creates the topic; set the variable, then restart the gateway).
+- **Capacity** (one laptop): ~5,000 connections per instance, CPU of the event loop in socket writes first, ~0.4 MB per
+  connection with full resume rings. `make ws-load-ramp`, `make ws-soak`; numbers in
+  [perf-budget.md](../../docs/perf-budget.md) and the [capacity report](../../docs/reports/stage-9-gateway-capacity.md).
 
 ## Container image (cloud readiness)
 
