@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, InputHTMLAttributes } from 'react';
+import type { ButtonHTMLAttributes, InputHTMLAttributes, SelectHTMLAttributes } from 'react';
 
 // Shared primitives, styled with Tailwind utilities over the "strip chart" tokens (src/styles.css). Variants are
 // plain class maps; callers add layout through `className`. Flat on purpose: no shadows, no gradients.
@@ -36,5 +36,51 @@ export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElem
       )}
       {...props}
     />
+  );
+}
+
+export function Select({ className, ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
+  return (
+    <select
+      className={cx(
+        'cursor-pointer rounded-field border border-grid-strong bg-sheet py-2 pr-8 pl-3 text-ink',
+        'hover:border-graphite focus:border-pen focus:outline-none focus:ring-3 focus:ring-pen-soft',
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+/** One choice of a few, as a row of buttons (presets): `aria-pressed` on the chosen one. */
+export function Segmented<T extends string>({
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  label: string;
+  options: readonly { value: T; label: string }[];
+  value: T | null;
+  onChange: (v: T) => void;
+}) {
+  return (
+    <fieldset className="inline-flex rounded-field border border-grid-strong bg-sheet p-0.5">
+      <legend className="sr-only">{label}</legend>
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          aria-pressed={o.value === value}
+          onClick={() => onChange(o.value)}
+          className={cx(
+            'cursor-pointer rounded-[6px] px-3 py-1.5 text-sm transition-colors',
+            o.value === value ? 'bg-pen text-sheet' : 'text-graphite hover:bg-paper hover:text-ink',
+          )}
+        >
+          {o.label}
+        </button>
+      ))}
+    </fieldset>
   );
 }

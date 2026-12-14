@@ -21,6 +21,10 @@ export interface ApiError {
   message: string;
   /** From `Retry-After` on 429 / 503. */
   retryAfterS: number | null;
+  /** The body's `reason` (`too_many_points`, `clickhouse_unavailable`, ...), when there is one. */
+  reason: string | null;
+  /** The rest of the error body (e.g. `suggested_window` with `too_many_points`); null without a JSON body. */
+  body: Readonly<Record<string, unknown>> | null;
 }
 
 export const TAG_TYPES = ['Types', 'Rules', 'Alerts', 'AlertHistory', 'Usage'] as const;
@@ -45,23 +49,40 @@ function retryAfter(res: Response | undefined): number | null {
 
 export function toApiError(e: FetchBaseQueryError, res?: Response): ApiError {
   if (typeof e.status === 'number') {
-    const body = (e.data ?? {}) as { error?: unknown; message?: unknown };
+    const data = e.data !== null && typeof e.data === 'object' ? (e.data as Record<string, unknown>) : null;
+    const body = data ?? {};
     return {
       status: e.status,
       code: typeof body.error === 'string' ? body.error : null,
       message: typeof body.message === 'string' ? body.message : `HTTP ${e.status}`,
       retryAfterS: retryAfter(res),
+      reason: typeof body.reason === 'string' ? body.reason : null,
+      body: data,
     };
   }
   switch (e.status) {
     case 'FETCH_ERROR':
-      return { status: 'network', code: null, message: 'network error', retryAfterS: null };
+      return { status: 'network', code: null, message: 'network error', retryAfterS: null, reason: null, body: null };
     case 'PARSING_ERROR':
-      return { status: 'parse', code: null, message: 'unreadable response', retryAfterS: null };
+      return {
+        status: 'parse',
+        code: null,
+        message: 'unreadable response',
+        retryAfterS: null,
+        reason: null,
+        body: null,
+      };
     case 'TIMEOUT_ERROR':
-      return { status: 'timeout', code: null, message: 'request timed out', retryAfterS: null };
+      return {
+        status: 'timeout',
+        code: null,
+        message: 'request timed out',
+        retryAfterS: null,
+        reason: null,
+        body: null,
+      };
     default:
-      return { status: 'network', code: null, message: e.error, retryAfterS: null };
+      return { status: 'network', code: null, message: e.error, retryAfterS: null, reason: null, body: null };
   }
 }
 

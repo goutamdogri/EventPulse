@@ -1,4 +1,4 @@
-import { createEntityAdapter, createSlice, type EntityState } from '@reduxjs/toolkit';
+import { createEntityAdapter, createSelector, createSlice, type EntityState } from '@reduxjs/toolkit';
 import type { WireAlert } from '@eventpulse/realtime-protocol';
 import { framesFlushed, realtimeStopped } from '../realtime/realtimeActions';
 
@@ -52,3 +52,13 @@ export const alertsSlice = createSlice({
 });
 
 export const alertsSelectors = alertsAdapter.getSelectors();
+
+const rootSelectors = alertsAdapter.getSelectors((s: { alerts: AlertsState }) => s.alerts);
+/** Every live alert, firing first (the adapter's sort). */
+export const selectLiveAlerts = rootSelectors.selectAll;
+/** Firing alerts only, for the global banner; the same array until one starts or stops firing. */
+export const selectFiringAlerts = createSelector([selectLiveAlerts], (all) => all.filter((a) => a.state === 'FIRING'), {
+  memoizeOptions: {
+    resultEqualityCheck: (a: WireAlert[], b: WireAlert[]) => a.length === b.length && a.every((x, i) => x === b[i]),
+  },
+});

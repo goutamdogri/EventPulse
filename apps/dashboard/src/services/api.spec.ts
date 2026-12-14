@@ -105,7 +105,14 @@ describe('base query', () => {
     const store = setupStore();
     store.dispatch(enterKey(MOCK_API_KEY));
     const res = await store.dispatch(testApi.endpoints.probe.initiate());
-    expect(res.error).toEqual({ status: 429, code: 'rate_limited', message: 'slow down', retryAfterS: 3 });
+    expect(res.error).toEqual({
+      status: 429,
+      code: 'rate_limited',
+      message: 'slow down',
+      retryAfterS: 3,
+      reason: null,
+      body: { statusCode: 429, error: 'rate_limited', message: 'slow down' },
+    });
     expect(selectHasKey(store.getState())).toBe(true);
   });
 
@@ -118,6 +125,8 @@ describe('base query', () => {
       code: null,
       message: 'HTTP 502',
       retryAfterS: null,
+      reason: null,
+      body: null,
     });
   });
 });

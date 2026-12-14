@@ -35,7 +35,7 @@ describe('issueTicket', () => {
       ticketResult({ data: { ticket: 'tk', expires_at: '', ws_url: '', sse_url: '', heartbeat_ms: 15_000 } }),
     ).toEqual({ ok: true, ticket: 'tk' });
     const err = (status: number | 'network', retryAfterS: number | null = null) => ({
-      error: { status, code: null, message: '', retryAfterS },
+      error: { status, code: null, message: '', retryAfterS, reason: null, body: null },
     });
     expect(ticketResult(err(401))).toEqual({ ok: false, reason: 'bad_key' });
     expect(ticketResult(err(429, 3))).toEqual({ ok: false, reason: 'retry', retryAfterMs: 3_000 });

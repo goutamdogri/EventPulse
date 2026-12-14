@@ -8,6 +8,7 @@ import { cx } from '../../components/ui';
 import { selectConnection } from './connectionSlice';
 import { realtimeTap } from './realtimeMiddleware';
 import { useRealtimeSubscription } from './useRealtimeSubscription';
+import { ALERTS_SPEC } from '../alerts/alertsSpec';
 import { DataAge } from '../../components/status/DataAge';
 import { StaleOverlay } from '../../components/status/StaleOverlay';
 import { LiveLine } from '../../components/charts/LiveLine';
@@ -21,7 +22,7 @@ const KEEP = 150;
 /** What the page subscribes to: one series, the alerts and the usage channel. */
 const SUBS: SubscribeSpec[] = [
   { id: 'agg', channel: 'aggregates', metric: 'count', window: '1m', types: ['checkout.started', 'order.placed'] },
-  { id: 'al', channel: 'alerts' },
+  ALERTS_SPEC, // the shell's own alerts subscription (ref-counted: shared, not a second one)
   { id: 'us', channel: 'usage' },
 ];
 
@@ -87,7 +88,7 @@ export function FramesDebug() {
   );
   const resyncingAl = useAppSelector((s) => s.alerts.resyncing);
   const resyncingUs = useAppSelector((s) => s.usage.resyncing);
-  const resyncing = [resyncingAgg, resyncingAl && 'al', resyncingUs && 'us'].filter(Boolean).join(', ');
+  const resyncing = [resyncingAgg, resyncingAl && ALERTS_SPEC.id, resyncingUs && 'us'].filter(Boolean).join(', ');
   const rate = useFlushRate();
   const [rows, setRows] = useState<Row[]>([]);
   const [mock, setMock] = useState<MockGateway | undefined>();

@@ -72,7 +72,7 @@ const DRIFT: Record<string, { amp: number; periodMin: number; phase: number }> =
   'payment.captured': { amp: 0.15, periodMin: 9, phase: Math.PI },
 };
 
-function rateAt(t: string, ms: number): number {
+export function rateAt(t: string, ms: number): number {
   const d = DRIFT[t];
   const base = MOCK_TYPES[t] ?? 0;
   return d ? base * (1 + d.amp * Math.sin((2 * Math.PI * ms) / (d.periodMin * 60_000) + d.phase)) : base;

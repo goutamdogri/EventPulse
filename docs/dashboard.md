@@ -103,6 +103,32 @@ freshness panel. The current minute is dashed until it is complete. Colours foll
 Charts are uPlot on canvas ([ADR 0038](adr/0038-dashboard-chart-library.md)); `?chart=svg` draws the same chart with
 Recharts, for comparison (experiment U8). `?mock=flood` (mock mode) gives the load the ADR measured.
 
+### Alerts
+
+`#/alerts` has two parts:
+- **Now:** alerts firing or pending, and those resolved recently, from the live `alerts` channel. Firing alerts come
+  first. Each row shows the value against the threshold and links to Explore at the alert's window.
+- **History:** every change of the last 7 days from `GET /v1/alerts/history`, newest first, with a rule filter.
+  - "Show older" loads the next 100. The list never holds more than 200; once the newest page leaves, "Back to
+    newest" returns to it.
+  - The history refetches by itself 5 s after an alert resolves (no polling).
+
+A firing alert also shows in a banner on every view.
+
+### Explore
+
+`#/explore` shows any past range from the query API's stored aggregates:
+- **Range:** a preset (15 min to 7 days) or a custom from/to in your time zone.
+- **Types:** up to 8 chosen, or the busiest 8 of the range.
+- **Metric:** count, sum, average, smallest, largest.
+- **Window:** automatic, or chosen yourself.
+
+The view lives in the URL, so a link opens the same view:
+`#/explore?range=1h&types=a,b&metric=avg&window=1h`, or `from` / `to` in place of `range`.
+
+The automatic window is the finest that fits the chart (1 minute up to 2 days, else 1 hour). If the API answers
+`too_many_points`, Explore uses the window the API suggests and notes it above the chart.
+
 ### Data age and connection status
 
 Every value says how old it is, and why when that is not "live". The state comes from the protocol's `uiState` rule

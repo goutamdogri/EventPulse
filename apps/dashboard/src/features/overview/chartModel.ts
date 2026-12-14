@@ -48,6 +48,45 @@ export function clockLabel(gatewayMs: number, offsetMs: number): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+const MIN = 60_000;
+const TICK_STEPS = [1, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440, 2880].map((m) => m * MIN);
+
+/**
+ * Time-axis ticks: the smallest round step that leaves about 90 px per label, on round values of the viewer's local
+ * clock (with a +5:30 zone, hourly ticks read 06:00, not 05:30). Times are gateway ms; `offsetMs` maps them to the
+ * viewer's clock.
+ */
+export function timeTicks(x0: number, x1: number, width: number, offsetMs: number): number[] {
+  const most = Math.max(2, Math.floor(width / 90));
+  const step = TICK_STEPS.find((s) => (x1 - x0) / s <= most) ?? TICK_STEPS[TICK_STEPS.length - 1]!;
+  const zone = -new Date(x0 - offsetMs).getTimezoneOffset() * MIN; // local = UTC + zone
+  const out: number[] = [];
+  for (let t = Math.ceil((x0 - offsetMs + zone) / step) * step - zone + offsetMs; t <= x1; t += step) out.push(t);
+  return out;
+}
+
+const dayLabel = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+const weekdayTime = new Intl.DateTimeFormat(undefined, {
+  weekday: 'short',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+});
+
+/** A point's time for the tooltip: with the weekday when the chart spans more than a day. */
+export function pointLabel(t: number, m: Pick<ChartModel, 'x0' | 'x1' | 'offsetMs'>): string {
+  return m.x1 - m.x0 > 20 * 60 * MIN ? weekdayTime.format(t - m.offsetMs) : clockLabel(t, m.offsetMs);
+}
+
+/** A tick's label: "14:05" within a day, "Mon 06:00" over days, "Dec 14" on day steps. */
+export function tickLabel(t: number, ticks: readonly number[], offsetMs: number): string {
+  const step = ticks.length > 1 ? ticks[1]! - ticks[0]! : 0;
+  const span = ticks.length ? ticks[ticks.length - 1]! - ticks[0]! : 0;
+  if (step >= 1440 * MIN) return dayLabel.format(t - offsetMs);
+  if (span >= 20 * 60 * MIN) return weekdayTime.format(t - offsetMs);
+  return clockLabel(t, offsetMs);
+}
+
 /** The y-axis top: the highest value (tails included) plus headroom, rounded up to 1, 2, 2.5 or 5 x 10^n. */
 export function yTop(m: { lines: readonly Pick<ThroughputLine, 'ys' | 'tail'>[] }): number {
   let max = 0;

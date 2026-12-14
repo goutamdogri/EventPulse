@@ -798,8 +798,8 @@ Deferred:
 ### 5.3 Done when
 
 Light:
-- [ ] Tests pass.
-- [ ] Both views run in mock mode on the MSW browser worker, with the handlers shared with the tests.
+- [x] Tests pass.
+- [x] Both views run in mock mode on the MSW browser worker, with the handlers shared with the tests.
 
 Deferred:
 - [ ] D-5.1: real alerts. The `orders spike` rule fires during `SCENARIO=spike` and resolves after it.
@@ -808,7 +808,41 @@ Deferred:
 
 ### 5.4 Implementation notes
 
-*(fill in while building)*
+- **No `max_points`: a correction to 5.1.** The query API has no `max_points` parameter and does not downsample. It
+  answers 400 `too_many_points` (with `points`, `max_points` and `suggested_window`) when windows x types would pass
+  20,000. So Explore:
+  - picks the window itself (`autoWindow` in `range.ts`): the finest of `1m` / `1h` whose points fit the range limit,
+    two points per chart pixel and the 20,000 limit (`5m_s1m` is a smoothing choice, never automatic);
+  - on `too_many_points`, re-asks with `suggested_window` for that exact range and types, and says so above the chart;
+  - the test asserts the two requests (`1m` then `1h`) and that `max_points` is never sent.
+- **`ApiError` gained `reason` and `body`.** The API's `reason` (e.g. `too_many_points`) and the parsed JSON body, so a
+  view can read `suggested_window` without parsing again. Transport errors have both `null`.
+- **Mock HTTP data is generated apart from the live mock.** `src/mocks/data.ts` makes deterministic aggregates (a
+  daily curve with noise, per-minute counts up to 6 h, hourly beyond), four rules and 30 days of alert transitions. The
+  handlers validate like the API (zone required, range limits, `too_many_points`, a cursor bound to its query). Live
+  values in the mock gateway and stored values here come from the same per-type rates (`rateAt`), so they look alike
+  but are not the same numbers; D-5.2 checks the real consistency.
+- **One alerts subscription for the whole shell** (`ALERTS_SPEC`), held by `App` while signed in, so the firing banner
+  shows on every view. The debug page names the same spec (subscriptions are ref-counted, so it is shared).
+- **History refresh:** a listener on `framesFlushed` alerts upserts with a `RESOLVED` transition (not snapshots):
+  `cancelActiveListeners()`, `delay(5000)`, then `invalidateTags(['AlertHistory'])`. A burst of resolves is one
+  refetch, 5 s after the last.
+- **History range:** the last 7 days up to the minute the view opened, fixed, so the cursor stays valid. With
+  `maxPages: 2` the newest page leaves when a third is loaded; the view says so and offers "Back to newest", which
+  moves the range to now.
+- **Explore and the URL:** the store is the source while the view is open; user actions write the hash with
+  `replaceState`. On load (a link, back / forward) the hash loads into the store in a layout effect, and the view
+  renders nothing until they match, so a link from an alert never sends the default view's requests first (tested).
+- **Presets end at the next whole minute** after now, so the same preset within a minute is one cache entry, and the
+  range moves on with the clock (a timer on each minute boundary).
+- **429** shows "Too many requests. Trying again in N s." and refetches after `Retry-After`; **503 / 504 / network**
+  show their message with "Try again" (`refetch()`); a 400 range error shows at the range fields.
+- **Time axis:** ticks now adapt to the span and width (1 min up to 2 days, aligned to the viewer's local clock), with
+  weekday or date labels over days. The Overview uses the same code.
+- **Narrow screens:** the alert tables scroll sideways in their own box. A screen-reader-only cell is absolutely
+  positioned, so the box is `relative`, or it widens the page. The Explore links carry an `aria-label` ("Explore
+  <rule>").
+- Bundle: main chunk 153 KB gzip (145 KB at step 4).
 
 ---
 

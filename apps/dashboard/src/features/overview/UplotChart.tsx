@@ -4,7 +4,9 @@ import 'uplot/dist/uPlot.min.css';
 import {
   INK,
   chartPerf,
-  clockLabel,
+  pointLabel,
+  tickLabel,
+  timeTicks,
   formatCount,
   lineDash,
   lineWidth,
@@ -93,13 +95,8 @@ function options(
         font: INK.font,
         grid: { stroke: INK.grid, width: 1 },
         ticks: { stroke: INK.grid, width: 1, size: 4 },
-        splits: (_u, _i, min, max) => {
-          const step = 10 * 60_000;
-          const out: number[] = [];
-          for (let t = Math.ceil(min / step) * step; t <= max; t += step) out.push(t);
-          return out;
-        },
-        values: (_u, splits) => splits.map((t) => clockLabel(t, m().offsetMs)),
+        splits: (u, _i, min, max) => timeTicks(min, max, u.bbox.width / devicePixelRatio, m().offsetMs),
+        values: (_u, splits) => splits.map((t) => tickLabel(t, splits, m().offsetMs)),
       },
       {
         stroke: INK.axis,
@@ -154,7 +151,7 @@ function options(
                 : `<div class="flex items-center gap-2"><span class="inline-block h-0.5 w-3 rounded-full" style="background:${l.color}"></span><span class="flex-1 truncate">${escapeHtml(l.label)}</span><span class="tabular-nums">${formatCount(v)}${open ? ' so far' : ''}</span></div>`;
             })
             .join('');
-          tip.innerHTML = `<div class="mb-1 text-graphite">${clockLabel(t, cur.offsetMs)}</div>${rows}`;
+          tip.innerHTML = `<div class="mb-1 text-graphite">${pointLabel(t, cur)}</div>${rows}`;
           tip.hidden = false;
           const left = u.cursor.left + u.bbox.left / devicePixelRatio;
           const flip = left > u.width - 220;

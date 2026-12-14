@@ -5,6 +5,11 @@ import { selectHasKey, selectKeyLabel, signedOut } from '../features/auth/authSl
 import { TAB_VIEWS, useHashView, type View } from '../lib/useHashView';
 import { FramesDebug } from '../features/realtime/FramesDebug';
 import { Overview } from '../features/overview/Overview';
+import { AlertsView } from '../features/alerts/AlertsView';
+import { AlertBanner } from '../features/alerts/AlertBanner';
+import { ALERTS_SPEC } from '../features/alerts/alertsSpec';
+import { ExploreView } from '../features/explore/ExploreView';
+import { useRealtimeSubscription } from '../features/realtime/useRealtimeSubscription';
 import { realtimeStarted, realtimeStopped } from '../features/realtime/realtimeActions';
 import { Button, cx } from '../components/ui';
 import { LogoMark } from '../components/Trace';
@@ -20,9 +25,7 @@ const TITLES: Record<View, string> = {
 };
 
 // What each view will show; filled by the plan's steps 4-6 (docs/plans/stage-9-dashboard-plan.md).
-const COMING: Record<Exclude<View, 'debug' | 'overview'>, string> = {
-  alerts: 'Alerts firing now and the ones that fired recently, from your rules.',
-  explore: 'Any past time range, by event type and metric, from stored aggregates.',
+const COMING: Record<Exclude<View, 'debug' | 'overview' | 'alerts' | 'explore'>, string> = {
   demo: 'Accepted and rate-limited events per tenant, with the demo scenario marked on the timeline.',
 };
 
@@ -91,6 +94,8 @@ export function App() {
       dispatch(realtimeStopped());
     };
   }, [hasKey, dispatch]);
+  // the alerts channel for the whole shell: the firing banner shows on every view
+  useRealtimeSubscription(hasKey ? ALERTS_SPEC : null);
 
   if (!hasKey) return <KeyGate />;
 
@@ -120,9 +125,10 @@ export function App() {
         </div>
       </header>
 
-      {/* connection and pipeline banner (step 3); a firing alert joins it in step 5 */}
+      {/* connection and pipeline banner (step 3), firing alerts (step 5) */}
       <div aria-live="polite" className="empty:hidden">
         <ReconnectBanner />
+        <AlertBanner onAlertsView={view === 'alerts'} />
       </div>
 
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-8 sm:px-8 sm:py-10">
@@ -131,6 +137,10 @@ export function App() {
           <FramesDebug />
         ) : view === 'overview' ? (
           <Overview />
+        ) : view === 'alerts' ? (
+          <AlertsView />
+        ) : view === 'explore' ? (
+          <ExploreView />
         ) : (
           <section
             aria-label={`${TITLES[view]} (not built yet)`}

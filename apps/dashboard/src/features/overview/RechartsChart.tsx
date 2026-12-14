@@ -1,6 +1,16 @@
 import { useMemo } from 'react';
 import { CartesianGrid, Line, LineChart, ReferenceArea, Tooltip, XAxis, YAxis } from 'recharts';
-import { INK, yTop, clockLabel, formatCount, lineDash, lineWidth, type ChartProps } from './chartModel';
+import {
+  INK,
+  yTop,
+  clockLabel,
+  tickLabel,
+  timeTicks,
+  formatCount,
+  lineDash,
+  lineWidth,
+  type ChartProps,
+} from './chartModel';
 
 // The same throughput chart in SVG (Recharts), kept behind `?chart=svg` for ADR 0038 and experiment U8. Every store
 // update re-renders the SVG tree through React; that is the difference being measured.
@@ -25,12 +35,10 @@ export default function RechartsChart({ model, width, height, xAxis = true, name
 
   const top = yTop(model);
   const yTicks = [0, top / 2, top];
-  const ticks = useMemo(() => {
-    const step = 10 * 60_000;
-    const out: number[] = [];
-    for (let t = Math.ceil(model.x0 / step) * step; t <= model.x1; t += step) out.push(t);
-    return out;
-  }, [model.x0, model.x1]);
+  const ticks = useMemo(
+    () => timeTicks(model.x0, model.x1, width - 70, model.offsetMs),
+    [model.x0, model.x1, width, model.offsetMs],
+  );
 
   return (
     <div data-testid="recharts" data-chart={name}>
@@ -43,7 +51,7 @@ export default function RechartsChart({ model, width, height, xAxis = true, name
           domain={[model.x0, model.x1]}
           allowDataOverflow
           ticks={ticks}
-          tickFormatter={(t: number) => clockLabel(t, model.offsetMs)}
+          tickFormatter={(t: number) => tickLabel(t, ticks, model.offsetMs)}
           stroke={INK.axis}
           tick={{ fontSize: 12 }}
         />

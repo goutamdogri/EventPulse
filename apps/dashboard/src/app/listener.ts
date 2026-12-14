@@ -3,7 +3,7 @@ import type { AppDispatch, RootState } from './store';
 import { keyRejected, signedOut } from '../features/auth/authSlice';
 import { credentials } from '../services/credentials';
 import { api } from '../services/api';
-import { realtimeStopped } from '../features/realtime/realtimeActions';
+import { framesFlushed, realtimeStopped } from '../features/realtime/realtimeActions';
 
 // Cross-slice reactions live here (Redux style guide: side effects in middleware, not in components or reducers).
 // Features add theirs with startAppListening (step 2: close codes; step 5: alert-history invalidation).
@@ -20,5 +20,21 @@ startAppListening({
     dispatch(realtimeStopped());
     credentials.clear();
     dispatch(api.util.resetApiState());
+  },
+});
+
+/** At most one history refetch per this long, however many alerts resolve. */
+export const HISTORY_REFRESH_MS = 5_000;
+
+// An alert resolved on the live channel: the history has a new row. Invalidate it (no polling), debounced: a burst of
+// resolves (a deploy, a resync) ends in one refetch, 5 s after the last one. Snapshots are not news: only updates.
+startAppListening({
+  predicate: (action) =>
+    framesFlushed.match(action) &&
+    action.payload.batches.some((b) => b.channel === 'alerts' && b.upserts.some((a) => a.transition === 'RESOLVED')),
+  effect: async (_action, { cancelActiveListeners, delay, dispatch }) => {
+    cancelActiveListeners();
+    await delay(HISTORY_REFRESH_MS);
+    dispatch(api.util.invalidateTags(['AlertHistory']));
   },
 });
