@@ -25,7 +25,7 @@ const STEADY_S = Number(process.env.PERF_STEADY_S ?? (target() === 'mock' ? 10 :
 const SPIKE_S = Number(process.env.PERF_SPIKE_S ?? (target() === 'mock' ? 10 : 60));
 
 for (const rate of target() === 'mock' ? [Number(process.env.PERF_CPU ?? 1)] : cpuRates()) {
-  test(`Overview through a x100 spike at ${rate}x CPU throttling`, async ({ page, context }) => {
+  test(`[G41.spike] Overview through a x100 spike at ${rate}x CPU throttling`, async ({ page, context }) => {
     test.setTimeout((STEADY_S + SPIKE_S + 120) * 1000);
     const cdp = await context.newCDPSession(page);
     await openOverview(context, page);

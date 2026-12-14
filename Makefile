@@ -592,7 +592,9 @@ demo: ## S9 step 10.3: make demo SCENARIO=steady|spike|noisy|chaos|full [CHAOS=b
 demo-smoke: ## S9 step 10.5: every scenario and chaos kind with 15 s phases, then /readyz of every service, no stopped containers, no toxics ([DRY=1]; ~12 min; needs make up, make toxiproxy, make demo-seed, k6)
 	$(DEMO) smoke $(if $(filter 1,$(DRY)),--dry-run)
 # Stage 9 dashboard (docs/plans/stage-9-dashboard-plan.md): apps/dashboard, React + Redux Toolkit + RTK Query
-.PHONY: dashboard-dev dashboard-mock dashboard-build dashboard-preview dashboard-test dashboard-perf-preview dashboard-perf dashboard-soak
+.PHONY: dashboard-dev dashboard-mock dashboard-build dashboard-preview dashboard-test dashboard-perf-preview dashboard-perf dashboard-soak dashboard-e2e
+# Playwright (apps/dashboard/playwright.config.ts): its JSON report goes where PW_JSON_REPORT says, then stamped
+DASH_PW = (cd apps/dashboard && PW_JSON_REPORT=$(REPORT_TMP)/$(1).json npx playwright test --project=$(2) $(3))
 DASH := pnpm --filter @eventpulse/dashboard
 dashboard-dev: ## Dashboard dev server :5173, API through the edge :8080 (VITE_GATEWAY=http://localhost:8120 VITE_QUERY=http://localhost:8050 without the edge; needs make up)
 	$(DASH) dev
@@ -602,14 +604,20 @@ dashboard-build: ## Production build -> apps/dashboard/dist (what the edge serve
 	$(DASH) build
 dashboard-preview: dashboard-build ## Serve the production build on :4173 (the edge's dashboard upstream in compose)
 	$(DASH) preview
-dashboard-test: ## Dashboard unit and component tests (Vitest + React Testing Library + MSW, jsdom; no backend)
-	$(DASH) test
+dashboard-test: ## Dashboard unit and component tests (Vitest + React Testing Library + MSW, jsdom; no backend); writes the dashboard-unit report (G40-G42 draft)
+	@mkdir -p $(REPORT_TMP)
+	$(DASH) exec vitest run $(call json_report,dashboard-unit); $(call stamp,dashboard-unit)
+dashboard-e2e: ## S9 dashboard end to end through the edge (Playwright, Chromium): live, SSE, gateways frozen, processor frozen, consistency, revoked key; writes the dashboard-e2e report (G40). Needs make up (AUTH_SOURCE=postgres), edge-up, dashboard-preview
+	@mkdir -p $(REPORT_TMP)
+	$(call DASH_PW,dashboard-e2e,e2e,); $(call stamp,dashboard-e2e)
 dashboard-perf-preview: ## S9-F9: perf build (?perf=1 overlay, React profiling) served on :4173 behind the edge, in place of dashboard-preview
 	$(DASH) build:perf && $(DASH) preview
-dashboard-perf: ## S9-F9 spike run (Playwright, Chromium, CPU 4x then 6x; starts agg-flood): needs make up, demo-seed, dashboard-perf-preview [PERF_CPU=4,6] [PERF_TARGET=mock DASHBOARD_URL=http://localhost:5173]
-	cd apps/dashboard && npx playwright test e2e/perf.spec.ts
-dashboard-soak: ## S9-F9 1 h soak, heap after GC every 30 s, fails on a growth trend (needs what dashboard-perf needs) [SOAK_MIN=60] [SOAK_MAX_MB_PER_H=5]
-	cd apps/dashboard && npx playwright test e2e/soak.spec.ts
+dashboard-perf: ## S9-F9 spike run (Playwright, Chromium, CPU 4x then 6x; starts agg-flood); writes the dashboard-perf report (G41): needs make up, demo-seed, dashboard-perf-preview [PERF_CPU=4,6] [PERF_TARGET=mock DASHBOARD_URL=http://localhost:5173]
+	@mkdir -p $(REPORT_TMP)
+	$(call DASH_PW,dashboard-perf,perf,e2e/perf.spec.ts); $(call stamp,dashboard-perf)
+dashboard-soak: ## S9-F9 1 h soak, heap after GC every 30 s, fails on a growth trend; writes the dashboard-soak report (G42) (needs what dashboard-perf needs) [SOAK_MIN=60] [SOAK_MAX_MB_PER_H=5]
+	@mkdir -p $(REPORT_TMP)
+	$(call DASH_PW,dashboard-soak,perf,e2e/soak.spec.ts); $(call stamp,dashboard-soak)
 
 realtime-e2e: ## Realtime end-to-end suites against the running pipeline (make up; tests/realtime/test/*.e2e-spec.ts); writes the realtime-e2e report (G37, G39)
 	@mkdir -p $(REPORT_TMP)

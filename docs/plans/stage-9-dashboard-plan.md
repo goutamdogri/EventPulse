@@ -1058,9 +1058,9 @@ Deferred:
 ### 8.2 Done when
 
 Light:
-- [ ] `make dashboard-test`, typecheck, lint and `vite build` pass.
-- [ ] Every e2e spec compiles.
-- [ ] Guarantees drafted.
+- [x] `make dashboard-test`, typecheck, lint and `vite build` pass.
+- [x] Every e2e spec compiles.
+- [x] Guarantees drafted.
 
 Deferred:
 - [ ] D-8.1: run `make dashboard-e2e` against the full stack.
@@ -1069,7 +1069,39 @@ Deferred:
 
 ### 8.3 Implementation notes
 
-*(fill in while building)*
+- **Four spec files, six tests, a fresh tenant each** (`e2e/stack.ts`: a tenant and key through admin-api, events
+  through the edge, `GET /v1/aggregates`). Nothing else writes to the tenant, so the consistency spec compares exact
+  counts, and the live spec sends its own traffic instead of needing `make demo` running.
+  - `live.spec.ts`: WebSocket and `?transport=sse`; the total strip's newest value grows within 10 s.
+  - `resilience.spec.ts`: "kill both gateways" is a **SIGSTOP** of every gateway make up started (a dead peer: no
+    close, no frames), which is what "offline within 2 heartbeats" is about; a real kill closes the socket and shows
+    "Reconnecting" instead, which the unit tests cover. SIGCONT brings "Live" back: no reload (a window marker
+    survives), no page error. The processor is frozen the same way; for 70 s (a minute boundary at least) the newest
+    drawn point must not move.
+  - `consistency.spec.ts`: 7, 13 and 21 events of three types in the previous minute; the "Last minute" cells and
+    `GET /v1/aggregates` must both say exactly that.
+  - `access.spec.ts`: revoking the key closes the stream (4010); the reconnect's ticket is refused, so the dashboard
+    returns to the key screen ("That key was refused"); at most two ticket requests in the next 20 s; the key is gone
+    from the tab.
+- **What the specs read from a canvas:** each chart's host carries its newest point (`chartProbe`: `data-last-x`,
+  `data-last-y`, `data-gap`), and the "Last minute" cells carry the exact window and count (`data-ws`, `data-v`; the
+  text is abbreviated). A few attributes, no test-only code path.
+- **Two Playwright projects**, `e2e` and `perf`, so `make dashboard-e2e` never starts the hour-long soak.
+- **Stamped reports:** `make dashboard-test` (`dashboard-unit`), `dashboard-e2e`, `dashboard-perf`, `dashboard-soak`.
+  `tools/guarantee-check` now reads Playwright's JSON reporter too (`normalizeReport`: nested titles, files from the
+  report's `rootDir`, only "expected" passes, flaky never proves a claim, a run error fails the report; checked against
+  a real report written by `playwright test --list`), and its source hash covers `apps/` (every existing report was
+  already stale from the Stage 9 server work, so this costs no extra reruns). The Playwright call runs in a subshell,
+  so the stamp step runs from the repo root (`make -n` caught it).
+- **Guarantees G40-G42** are drafted in `stage-9-guarantees-draft.md` with their 21 test ids: 13 unit tests tagged in
+  place (uiState, the middleware, the slices, the table throttle) and the e2e, spike and soak runs. The spike run also
+  checks at most 10 store flushes a second now (`flushesPerSMax` in `budget.ts`, G41).
+- **Docs:** `docs/dashboard.md` is final (status, the Tests section, the e2e hooks); `docs/runbooks/dashboard.md`
+  ("the dashboard says X": every banner and indicator, what it means, where to look), linked from `docs/README.md`;
+  the server plan's Appendix A browser column ticked; the tag checklist is in `stage-9-deferred-runs.md`.
+- Run here: `make dashboard-test` (stamped `dashboard-unit`), typecheck, lint, the production build, the checker's
+  tests, `playwright test --list`. Not run here: `make dashboard-e2e`, `dashboard-perf`, `dashboard-soak` (D-8.1,
+  D-7.1, D-7.2).
 
 ---
 

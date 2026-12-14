@@ -209,7 +209,7 @@ describe('ColorBook', () => {
 });
 
 describe('useThrottled (the table order)', () => {
-  it('a flood of order changes shows at most one change per second, and the newest wins', () => {
+  it('[G41.table] a flood of order changes shows at most one change per second, and the newest wins', () => {
     vi.useFakeTimers();
     let order = ['a', 'b', 'c'];
     const seen: string[] = [];

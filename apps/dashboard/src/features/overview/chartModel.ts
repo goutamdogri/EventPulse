@@ -149,3 +149,34 @@ export const chartPerf = {
 if (import.meta.env.DEV && typeof window !== 'undefined') {
   (window as unknown as { __chartPerf: typeof chartPerf }).__chartPerf = chartPerf;
 }
+
+/**
+ * What a chart drew last, as data attributes on its host, for the e2e specs (a canvas has no DOM to read):
+ * `data-last-x` the newest x any line reaches (gateway ms; while the data has stopped it must not follow the clock:
+ * no flat line), `data-last-y` the first line's newest value (open window included), `data-gap` whether the "data
+ * stopped" band is drawn.
+ */
+export function chartProbe(m: ChartModel): Record<'data-last-x' | 'data-last-y' | 'data-gap', string> {
+  let x: number | null = null;
+  let y: number | null = null;
+  m.lines.forEach((l, li) => {
+    let lx: number | null = null;
+    let ly: number | null = null;
+    const tail = l.tail?.[l.tail.length - 1];
+    if (tail) [lx, ly] = tail;
+    else
+      for (let i = l.ys.length - 1; i >= 0; i--)
+        if (l.ys[i] !== null && l.ys[i] !== undefined) {
+          lx = m.xs[i] ?? null;
+          ly = l.ys[i]!;
+          break;
+        }
+    if (lx !== null && (x === null || lx > x)) x = lx;
+    if (li === 0) y = ly;
+  });
+  return {
+    'data-last-x': x === null ? '' : String(x),
+    'data-last-y': y === null ? '' : String(y),
+    'data-gap': String(!!m.gap),
+  };
+}

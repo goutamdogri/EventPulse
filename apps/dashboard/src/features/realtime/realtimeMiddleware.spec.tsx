@@ -140,7 +140,7 @@ afterEach(() => {
 });
 
 describe('realtime middleware', () => {
-  it('400 frames per second in: at most 10 framesFlushed per second, and the store has the latest value', async () => {
+  it('[G41.flushes] 400 frames per second in: at most 10 framesFlushed per second, and the store has the latest value', async () => {
     const { store, flushes } = setup();
     const { push } = await connect(store);
     flushes.length = 0;
@@ -170,7 +170,7 @@ describe('realtime middleware', () => {
     store.dispatch(realtimeStopped());
   });
 
-  it('hidden tab: no flushes and no clock ticks; showing it gives one flush with the latest values', async () => {
+  it('[G41.hidden] hidden tab: no flushes and no clock ticks; showing it gives one flush with the latest values', async () => {
     const { store, flushes, doc } = setup();
     const { push } = await connect(store);
     await vi.advanceTimersByTimeAsync(200);
@@ -250,7 +250,7 @@ describe('realtime middleware', () => {
 });
 
 describe('no render per message', () => {
-  it('under a 400 frames/s flood, a subscribed chart commits at most ~10 times per second; an unrelated one not at all', async () => {
+  it('[G41.commits] under a 400 frames/s flood, a subscribed chart commits at most ~10 times per second; an unrelated one not at all', async () => {
     const { store } = setup();
     const commits = { a: 0, b: 0 };
     function Series({ id }: { id: 'a' | 'b' }) {

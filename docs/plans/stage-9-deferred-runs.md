@@ -77,6 +77,29 @@ built; the light checks (unit and component tests, typecheck, lint, production b
 | D-7.1 | the spike run: `make up` with `GW_SYNTHETIC_TOPIC` set, `make edge-up`, `make demo-seed` (keys for the synthetic tenants), `make dashboard-perf-preview`, then `make dashboard-perf` (starts agg-flood itself; CPU 4x, then 6x) | both phases pass at 4x (frame rate p50 >= 55, long tasks <= 2 a minute and none over 250 ms, data age p95 <= 5 s); 6x is recorded whether it passes or not | `docs/perf-budget.md` browser "Measured" table (spike), with the machine; the plan's step 7 Done-when box |
 | D-7.2 | the soak: as D-7.1, then `make dashboard-soak` (60 min; `SOAK_MIN=5` first, as a rehearsal) | heap slope <= 5 MB/h after the 5 min warm-up, and the D-7.1 budget over the hour; if the slope is noise around 0, set `SOAK_MAX_MB_PER_H` from it | the soak table; the threshold in `soak.spec.ts` |
 | D-7.3 | the "before" runs: D-7.1 at 4x (`PERF_CPU=4`) with `PERF_URL_EXTRA=&render=per-message`, then `PERF_URL_EXTRA=&cap=0` (with `PERF_STEADY_S=600`, 10 min) | numbers recorded (these are expected to be worse; nothing has to pass) | the experiment-modes table; the before-and-after charts (PRD §10 artifact 3) |
+| D-8.1 | `make up` (`AUTH_SOURCE=postgres`), `make edge-up`, `make dashboard-preview`, then `make dashboard-e2e` (about 6 minutes; it creates one tenant per spec file through admin-api and freezes the gateways and the processor with SIGSTOP, always resumed) | all six specs green and the stamped report `docs/generated/test-reports/dashboard-e2e.json` with `success: true`; `[G40.offline]` records its time to "Offline" (at most 2 heartbeats + 5 s) | the plan's step 8 Done-when box; D-3.1, D-3.2 and D-5.2 are covered by it |
+| D-8.2 | after D-7.1, D-7.2 and D-8.1 pass, and `make dashboard-test` on the same tree: promote G40-G42 as [stage-9-guarantees-draft.md](stage-9-guarantees-draft.md) says (sections into `delivery-guarantees.md`, the four dashboard suites into `REQUIRED_SUITES`) | `make guarantees` green with G34-G42 | `docs/delivery-guarantees.md` |
+| D-8.3 | the tag: every item of "Tag checklist" below | all ticked | `git tag stage-9-complete` (on the user's go-ahead) |
+
+## Tag checklist: `stage-9-complete`
+
+Tag only when every line is ticked, on a clean tree, with the stamped reports current (`make guarantees` reports none
+stale).
+
+- [ ] Server plan runs D9.1-D9.3, D10.1-D10.5 and D11.1-D11.3 (the sections above), with their documents updated.
+- [ ] Dashboard runs D-0.1 to D-8.2 (the table above; D-3.1, D-3.2 and D-5.2 may be ticked by D-8.1).
+- [ ] `make test-all` and `make guarantees` green on that tree, G34-G42 promoted.
+- [ ] PRD §12 exit criteria, except "Experiments U1 through U12 recorded" (recorded separately, with the experiment
+      helper):
+  - gateway serves snapshots and throttled updates over WebSocket and SSE (G35, D-8.1 live and live-sse);
+  - conflation, backpressure, resume and resync implemented and tested (G35-G37);
+  - authorization tests pass, no cross-tenant access (G34);
+  - the dashboard meets the performance budget during a 100x spike and over a one-hour soak (D-7.1, D-7.2);
+  - two gateway instances behind the load balancer, per-node connection capacity measured (server step 8 and 9);
+  - stale-data and offline states shown correctly during failures (G39, G40);
+  - demo scenarios scripted, the 5-minute video recorded (D-6.1, then the recording in video mode).
+- [ ] The video: recorded from `#/video` at 1920x1080 during `make demo SCENARIO=full`, linked from
+      `docs/demo-script.md`.
 
 ## Knobs and switches not built (on purpose)
 

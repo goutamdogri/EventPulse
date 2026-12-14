@@ -100,6 +100,7 @@ Scaler choices (HPA on CPU for the APIs, KEDA on lag for the consumers, singleto
 - [Schema change](runbooks/schema-change.md)
 - [The ClickHouse raw sink is lagging](runbooks/clickhouse-sink-lag.md)
 - [Backfill / reprocess Path B](runbooks/backfill.md)
+- [The dashboard says X](runbooks/dashboard.md): every banner and indicator of the Stage 9 dashboard, what it means, where to look
 - [Processor recovery and checkpoints](runbooks/processor-recovery.md)
 - Stage 6: [tenant migration and rebalance](runbooks/tenant-migration.md), [core failover](runbooks/failover.md), [Redis ring nodes](runbooks/redis-add-node.md), [partition maintenance](runbooks/partition-maint.md), [skew](runbooks/skew.md)
 - Stage 7 pages: [ingest availability](runbooks/ingest-availability.md), [ingest latency](runbooks/ingest-latency.md), [freshness](runbooks/freshness.md), [notification delivery](runbooks/notification-delivery.md), [acknowledged event lost](runbooks/acknowledged-event-lost.md), [Kafka brokers down](runbooks/kafka-brokers-down.md), [Postgres primary down](runbooks/pg-primary-down.md), [core split brain](runbooks/core-split-brain.md), [watchdog](runbooks/watchdog.md), [rule-engine partitioning](runbooks/rule-engine-partitioning.md)
@@ -113,4 +114,4 @@ Scaler choices (HPA on CPU for the APIs, KEDA on lag for the consumers, singleto
 - [Stage 5 server build plan](plans/stage-5-server-build-plan.md)
 - [Stage 6 server build plan](plans/stage-6-server-build-plan.md)
 - [Stage 7 server build plan](plans/stage-7-server-build-plan.md)
-- [Stage 9 server build plan](plans/stage-9-server-build-plan.md) (Stage 8 comes later); [Stage 9 dashboard plan](plans/stage-9-dashboard-plan.md) and [dashboard](dashboard.md); [realtime protocol](realtime-protocol.md); [performance budget](perf-budget.md) and [gateway capacity report](reports/stage-9-gateway-capacity.md); [demo script](demo-script.md); [runs deferred to a bigger machine or the cloud](plans/stage-9-deferred-runs.md)
+- [Stage 9 server build plan](plans/stage-9-server-build-plan.md) (Stage 8 comes later); [Stage 9 dashboard plan](plans/stage-9-dashboard-plan.md) and [dashboard](dashboard.md) (its runbook: [the dashboard says X](runbooks/dashboard.md); guarantees G34-G42 drafted in [stage-9-guarantees-draft.md](plans/stage-9-guarantees-draft.md)); [realtime protocol](realtime-protocol.md); [performance budget](perf-budget.md) and [gateway capacity report](reports/stage-9-gateway-capacity.md); [demo script](demo-script.md); [runs deferred to a bigger machine or the cloud](plans/stage-9-deferred-runs.md)

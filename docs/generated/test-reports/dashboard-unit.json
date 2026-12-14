@@ -1,0 +1,806 @@
+{
+  "suite": "dashboard-unit",
+  "generatedAt": "2026-12-14T07:03:53.201Z",
+  "commit": "18e6767a",
+  "dirty": true,
+  "sourceHash": "df272c6087cd3c59959c1a50ed0fe20e5414b100709c25456f7b258f2d684c85",
+  "success": true,
+  "numTotalTests": 159,
+  "tests": [
+    {
+      "file": "apps/dashboard/src/app/App.spec.tsx",
+      "title": "App shell asks for a key, then shows the views; the key goes to credentials, not to Redux or the URL",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/app/App.spec.tsx",
+      "title": "App shell a wrong key is refused on the first ticket request and returns to the gate",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/app/App.spec.tsx",
+      "title": "App shell switches views through the URL hash",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/app/App.spec.tsx",
+      "title": "App shell a rejected key returns to the gate with the reason",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/app/App.spec.tsx",
+      "title": "App shell sign out forgets the key",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/app/App.spec.tsx",
+      "title": "viewFromHash maps the hash to a known view, defaulting to overview",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/app/sanitize.spec.ts",
+      "title": "DevTools sanitizers blank a ticket anywhere in an action (the RTK Query mutation result)",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/app/sanitize.spec.ts",
+      "title": "DevTools sanitizers blank secrets in state, inside arrays too, and leave other values alone",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/components/Trace.spec.tsx",
+      "title": "Trace the illustrative series is deterministic, steady, with one spike where asked",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/components/Trace.spec.tsx",
+      "title": "Trace the path spans the width and, from zero, puts a constant rate at the top",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/components/Trace.spec.tsx",
+      "title": "Trace is decorative: hidden from assistive tech; drawing adds the reveal clip",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/backoff.spec.ts",
+      "title": "Backoff full jitter: every delay is within [0, min(cap, base x 2^n)]",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/backoff.spec.ts",
+      "title": "Backoff the ceiling grows per failed attempt and stops at the cap",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/backoff.spec.ts",
+      "title": "Backoff a floor from the server is never undercut, and gets up to a second of its own jitter",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/backoff.spec.ts",
+      "title": "Backoff floors follow the close code: slow and policy-like closes back off, others do not",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/backoff.spec.ts",
+      "title": "Backoff the attempt counter resets only after a stable connection, so a crash loop never reconnects fast",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/backoff.spec.ts",
+      "title": "Backoff 1,000 clients dropped at once spread their reconnects over the window (no wall)",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/connection.spec.ts",
+      "title": "connection: lifecycle and close codes ticket, connect, hello: open; the subscriptions go out after hello",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/connection.spec.ts",
+      "title": "connection: lifecycle and close codes every close code follows closeAction: stop for 4003, otherwise a new ticket after backoff",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/connection.spec.ts",
+      "title": "connection: lifecycle and close codes 4012 (reauth) and an expired ticket mean a new ticket and a reconnect",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/connection.spec.ts",
+      "title": "connection: lifecycle and close codes a revoked key: 4010, a new ticket is refused (401), stop; a 429 on the ticket waits Retry-After",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/connection.spec.ts",
+      "title": "connection: lifecycle and close codes goaway's reconnect_after_ms is the floor of the reconnect after the 1012",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/connection.spec.ts",
+      "title": "connection: lifecycle and close codes no hello within the connect timeout: the attempt is given up and retried",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/connection.spec.ts",
+      "title": "connection: lifecycle and close codes offline: no frame for 2 x heartbeat_ms closes and reconnects; a status every few seconds keeps it open",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/connection.spec.ts",
+      "title": "connection: lifecycle and close codes the clock offset comes from ts / server_time",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/connection.spec.ts",
+      "title": "connection: sequence, resume, resync (scripted) after a reconnect every subscribe carries resume {previous session, boot, last seq}; resumed continues",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/connection.spec.ts",
+      "title": "connection: sequence, resume, resync (scripted) a skipped seq sends exactly one resync; nothing is applied until the new snapshot",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/connection.spec.ts",
+      "title": "connection: sequence, resume, resync (scripted) a server resync replaces the series: resyncing until its snapshot",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/connection.spec.ts",
+      "title": "connection: sequence, resume, resync (scripted) resync_limited: the request is repeated after the interval while still resyncing",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/connection.spec.ts",
+      "title": "connection: sequence, resume, resync (scripted) unsubscribe is sent and its frames are dropped; a changed spec under the same id replaces it",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/connection.spec.ts",
+      "title": "connection: the mock gateway as harness (every fault mode) connects, snapshots every channel, then updates at no more than rate_hz",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/connection.spec.ts",
+      "title": "connection: the mock gateway as harness (every fault mode) flood: ten times the traffic, still at most rate_hz frames; usage shows rate-limited events",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/connection.spec.ts",
+      "title": "connection: the mock gateway as harness (every fault mode) stall: status says stalled at once and data stops; idle: data stops and `idle` arrives",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/connection.spec.ts",
+      "title": "connection: the mock gateway as harness (every fault mode) lag / unknown: status says so and data keeps coming; late: data stops but no idle (stale); silent: nothing",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/connection.spec.ts",
+      "title": "connection: the mock gateway as harness (every fault mode) top: the snapshot carries the top 8 and __other__; drift changes the membership with top_changed",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/connection.spec.ts",
+      "title": "connection: the mock gateway as harness (every fault mode) drop: the gap is seen, exactly one resync asked, a client snapshot repairs it",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/connection.spec.ts",
+      "title": "connection: the mock gateway as harness (every fault mode) drop twice within 2 s: resync_limited, retried, repaired",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/connection.spec.ts",
+      "title": "connection: the mock gateway as harness (every fault mode) slow (4009): backs off at least 5 s, then resumes the same session without a snapshot",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/connection.spec.ts",
+      "title": "connection: the mock gateway as harness (every fault mode) kill: goaway, 1012 no sooner than announced, then a snapshot from \"another instance\"",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/transports.spec.ts",
+      "title": "WebSocket transport connects to /v1/realtime/ws on the page origin (wss for https) with only the ticket in the URL",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/transports.spec.ts",
+      "title": "WebSocket transport JSON frames both ways; a malformed frame is dropped, not thrown",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/transports.spec.ts",
+      "title": "WebSocket transport server close codes pass through; 1005 / 1006 (no code) become undefined; our own close reports nothing",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/transports.spec.ts",
+      "title": "SSE transport the subscriptions go into subs= (JSON), with the ticket; a resume adds last_event_id",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/transports.spec.ts",
+      "title": "SSE transport events are frames; the last event id is kept; the close event maps to the same code as on WebSocket",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/transports.spec.ts",
+      "title": "SSE transport the browser's own retry (cookie resume) is left alone; when it gives up, the transport reports a close",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/transports.spec.ts",
+      "title": "connection over SSE a change of the subscription list opens a new stream with the whole list (one reconnect for a batch)",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/realtime/transports.spec.ts",
+      "title": "connection over SSE when the browser gives up (no session cookie), a new ticket and last_event_id resume the stream",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/services/api.spec.ts",
+      "title": "credentials keeps the key in memory and in the given storage only, trimmed",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/services/api.spec.ts",
+      "title": "credentials refuses an empty key and survives a storage that throws",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/services/api.spec.ts",
+      "title": "credentials never puts the key into Redux state",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/services/api.spec.ts",
+      "title": "base query sends the key as a Bearer header, same origin",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/services/api.spec.ts",
+      "title": "base query a 401 rejects the key: auth state cleared, stored key forgotten, API cache reset",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/services/api.spec.ts",
+      "title": "base query maps API errors to one shape, with Retry-After",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/services/api.spec.ts",
+      "title": "base query maps transport failures",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/alerts/alerts.spec.tsx",
+      "title": "live alerts ranks firing, then pending, then resolved; a resolved alert moves down",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/alerts/alerts.spec.tsx",
+      "title": "live alerts drops a cancelled pending alert",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/alerts/alerts.spec.tsx",
+      "title": "live alerts keeps the firing list the same array until one starts or stops firing",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/alerts/alerts.spec.tsx",
+      "title": "live alerts shows the banner while an alert fires, with a link to the Alerts view",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/alerts/alerts.spec.tsx",
+      "title": "alert history loads older pages and never holds more than 200 rows",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/alerts/alerts.spec.tsx",
+      "title": "alert history filters by rule",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/alerts/alerts.spec.tsx",
+      "title": "alert history links each row to Explore at its window, with the rule’s type and metric",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/alerts/alerts.spec.tsx",
+      "title": "alert history refetches the history once, 5 s after a burst of resolves, and not for a snapshot",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/alerts/alerts.spec.tsx",
+      "title": "alert history shows an error with a way to try again",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/demo/demo.spec.tsx",
+      "title": "UsageChart draws a null second as a labelled gap, never as a bar of 0",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/demo/demo.spec.tsx",
+      "title": "UsageChart draws each marker at its time, labelled where it fits",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/demo/demo.spec.tsx",
+      "title": "UsageChart marker labels go right, else left, else nowhere",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/demo/demo.spec.tsx",
+      "title": "tenant keys keeps watched keys in the given storage only, and forgets them all on clear",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/demo/demo.spec.tsx",
+      "title": "two tenants opens one connection per tenant, each with its own ticket, and never mixes their usage",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/demo/demo.spec.tsx",
+      "title": "two tenants a watched tenant’s wrong key stops only that connection, and signs nobody out",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/demo/demo.spec.tsx",
+      "title": "Demo and video views adds a watched tenant: the key goes to tenantKeys, the label to the store",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/demo/demo.spec.tsx",
+      "title": "Demo and video views video mode shows throughput, alerts and usage, without tabs, sign-out or debug controls",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/demo/demo.spec.tsx",
+      "title": "Demo and video views signing out forgets the watched tenants’ keys too",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/explore/explore.spec.tsx",
+      "title": "range and window a preset ends at the next whole minute",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/explore/explore.spec.tsx",
+      "title": "range and window picks the finest window that fits the range, the chart and the point limit",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/explore/explore.spec.tsx",
+      "title": "range and window the 15m preset asks for that range",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/explore/explore.spec.tsx",
+      "title": "range and window the 1h preset asks for that range",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/explore/explore.spec.tsx",
+      "title": "range and window the 6h preset asks for that range",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/explore/explore.spec.tsx",
+      "title": "range and window the 24h preset asks for that range",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/explore/explore.spec.tsx",
+      "title": "range and window the 7d preset asks for that range",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/explore/explore.spec.tsx",
+      "title": "range and window on too_many_points, uses the window the server suggests and says so",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/explore/explore.spec.tsx",
+      "title": "range and window with no types chosen, shows the busiest 8 of the range",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/explore/explore.spec.tsx",
+      "title": "answers and errors a slow answer for an older range never replaces the newer one",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/explore/explore.spec.tsx",
+      "title": "answers and errors keeps the previous answer, dimmed, while the next one loads",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/explore/explore.spec.tsx",
+      "title": "answers and errors a second identical query makes no request",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/explore/explore.spec.tsx",
+      "title": "answers and errors shows a range the API refuses at the range fields",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/explore/explore.spec.tsx",
+      "title": "answers and errors on 429, says so and asks again after Retry-After",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/explore/explore.spec.tsx",
+      "title": "answers and errors on 503, says the service is unavailable and retries on request",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/explore/explore.spec.tsx",
+      "title": "answers and errors on a network failure, says there is no connection",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/explore/explore.spec.tsx",
+      "title": "the URL hash round-trips {\"range\":{\"preset\":\"1h\"},\"types\":[],\"metric\":\"count\",\"window\":\"auto\"}",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/explore/explore.spec.tsx",
+      "title": "the URL hash round-trips {\"range\":{\"preset\":\"7d\"},\"types\":[\"a.b\",\"c\"],\"metric\":\"avg\",\"window\":\"1h\"}",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/explore/explore.spec.tsx",
+      "title": "the URL hash round-trips {\"range\":{\"from\":1797238820000,\"to\":1797242420000},\"types\":[],\"metric\":\"max\",\"window\":\"5m_s1m\"}",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/explore/explore.spec.tsx",
+      "title": "the URL hash falls back to defaults for what it cannot read, and keeps at most 8 types",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/explore/explore.spec.tsx",
+      "title": "the URL hash a link opens the view it names, with no request for the default view first",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/overview/overview.spec.tsx",
+      "title": "Overview subscribes with exactly the two specs, and unsubscribes both on unmount",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/overview/overview.spec.tsx",
+      "title": "Overview \"Other types\" and \"All types\" are present and labelled, in the legend and the table",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/overview/overview.spec.tsx",
+      "title": "Overview the open minute is not on the solid line: it is the dashed tail",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/overview/overview.spec.tsx",
+      "title": "Overview a type keeps its colour when its rank changes; a newcomer takes a free colour",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/overview/overview.spec.tsx",
+      "title": "Overview a remove takes a type out of the table too (within a second)",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/overview/overview.spec.tsx",
+      "title": "ColorBook assigns the palette in order, keeps slots across rank changes, gives a returning type its slot back",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/overview/overview.spec.tsx",
+      "title": "useThrottled (the table order) [G41.table] a flood of order changes shows at most one change per second, and the newest wins",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/overview/overview.spec.tsx",
+      "title": "FreshnessPanel shows the status endpoint and polls it every 10 s",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/perf/perf.spec.ts",
+      "title": "PerfMonitor frame rate from rAF deltas: p50, p5 and frames over 20 ms per second",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/perf/perf.spec.ts",
+      "title": "PerfMonitor a hidden tab is not a slow frame: the frame clock restarts when it is shown",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/perf/perf.spec.ts",
+      "title": "PerfMonitor the window rolls: figures describe the last 10 s only",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/perf/perf.spec.ts",
+      "title": "PerfMonitor long tasks from the observer: in the window and in all; stop disconnects and cancels the frame loop",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/perf/perf.spec.ts",
+      "title": "PerfMonitor no longtask support: the observer throws, the figure stays 0",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/perf/perf.spec.ts",
+      "title": "PerfMonitor heap in MB where the browser has it, null where not",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/perf/perf.spec.ts",
+      "title": "PerfMonitor React commits per second and their duration",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/perf/perf.spec.ts",
+      "title": "PerfMonitor dispatches by type, flush cost, and update-to-paint latency from receive time to the frame after the commit",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/perf/perf.spec.ts",
+      "title": "PerfMonitor a commit with no flushed frame pending records no latency",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/perf/perf.spec.ts",
+      "title": "PerfMonitor measureUserAgentSpecificMemory at most every 30 s",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/perf/perf.spec.ts",
+      "title": "PerfMonitor the snapshot is plain JSON (what Playwright reads)",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/perf/perf.spec.ts",
+      "title": "timing middleware times next(action) and passes framesFlushed receive times",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/perf/perf.spec.ts",
+      "title": "perf flags reads the URL in perf-capable builds only",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/perf/perf.spec.ts",
+      "title": "perf flags ?cap=0: series are never trimmed",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/perf/perf.spec.ts",
+      "title": "budget a smooth minute passes",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/perf/perf.spec.ts",
+      "title": "budget fails on frame rate, long tasks, a long long task and data age",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/perf/perf.spec.ts",
+      "title": "budget heap: a flat hour passes, a steady climb fails; the warm-up is left out",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/perf/perf.spec.ts",
+      "title": "budget stats: nearest-rank percentile and least-squares slope",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/realtimeApi.spec.ts",
+      "title": "issueTicket maps 201 to a ticket, 401 to bad_key, 429 to retry with Retry-After, 503 / network to retry",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/realtimeApi.spec.ts",
+      "title": "issueTicket the key is sent only as the Bearer header, and the ticket is not kept in Redux state",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/realtimeApi.spec.ts",
+      "title": "issueTicket through a whole connection the key is in no URL, no thrown error and no log line",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/realtimeMiddleware.spec.tsx",
+      "title": "realtime middleware [G41.flushes] 400 frames per second in: at most 10 framesFlushed per second, and the store has the latest value",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/realtimeMiddleware.spec.tsx",
+      "title": "realtime middleware ?render=per-message (experiment mode): one framesFlushed per data frame, no batching",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/realtimeMiddleware.spec.tsx",
+      "title": "realtime middleware [G41.hidden] hidden tab: no flushes and no clock ticks; showing it gives one flush with the latest values",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/realtimeMiddleware.spec.tsx",
+      "title": "realtime middleware connection state, status and clock reach the store; stop closes the transport and leaves no timers",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/realtimeMiddleware.spec.tsx",
+      "title": "realtime middleware subscriptions are ref-counted: the last user leaving unsubscribes and drops the data",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/realtimeMiddleware.spec.tsx",
+      "title": "realtime middleware a start after a stop opens a new connection and subscribes what views still hold",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/realtimeMiddleware.spec.tsx",
+      "title": "no render per message [G41.commits] under a 400 frames/s flood, a subscribed chart commits at most ~10 times per second; an unrelated one not at all",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/streamSlices.spec.ts",
+      "title": "pushCapped [G42.cap] appends, replaces and inserts in order, and never exceeds the cap (oldest leave first)",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/streamSlices.spec.ts",
+      "title": "pushCapped parses cell keys at the LAST \"|\" (types may contain one)",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/streamSlices.spec.ts",
+      "title": "seriesSlice a snapshot replaces the subscription, updates upsert by window, remove deletes a point and an empty series",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/streamSlices.spec.ts",
+      "title": "seriesSlice resync sets and the next snapshot clears resyncing; subscriptionEnded and stop drop the data",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/streamSlices.spec.ts",
+      "title": "seriesSlice [G42.series] bounded memory: 100,000 frames leave at most SERIES_CAP points per series and one entity per type",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/streamSlices.spec.ts",
+      "title": "selectors series columns keep their identity when another series changes, and change when theirs does",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/streamSlices.spec.ts",
+      "title": "selectors top types: the gateway's list when sent, otherwise by latest value; the same array until the order changes",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/streamSlices.spec.ts",
+      "title": "frame buffer [G42.buffer] 1,000 updates of one key between flushes become one row with the last value",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/streamSlices.spec.ts",
+      "title": "frame buffer a snapshot after pending updates wins; remove then re-add keeps the row; add then remove drops it",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/streamSlices.spec.ts",
+      "title": "frame buffer frames of an unknown (unsubscribed) subscription are ignored; resync marks resyncing",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/streamSlices.spec.ts",
+      "title": "alerts and usage slices alerts: firing first, then pending, then resolved; a cancelled pending (OK) and a deleted rule leave",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/streamSlices.spec.ts",
+      "title": "alerts and usage slices [G42.usage] usage: merged by second, oldest first, never more than window_s rows",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/uiState.spec.tsx",
+      "title": "uiState from the store (protocol §9.2, one test per row) live: connected, pipeline live, data 2 s old",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/uiState.spec.tsx",
+      "title": "uiState from the store (protocol §9.2, one test per row) [G40.derive-offline] offline: no frame of any kind for 2 x heartbeat, on an open connection",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/uiState.spec.tsx",
+      "title": "uiState from the store (protocol §9.2, one test per row) [G40.derive-offline] offline at once while reconnecting (the old values keep their age)",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/uiState.spec.tsx",
+      "title": "uiState from the store (protocol §9.2, one test per row) unknown: no status yet, or pipeline unknown",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/uiState.spec.tsx",
+      "title": "uiState from the store (protocol §9.2, one test per row) [G40.derive-stalled] stalled: says since the last probe",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/uiState.spec.tsx",
+      "title": "uiState from the store (protocol §9.2, one test per row) lagging: values shown with their age",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/uiState.spec.tsx",
+      "title": "uiState from the store (protocol §9.2, one test per row) no_new_data: live pipeline, the subscription got idle; new data ends it",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/uiState.spec.tsx",
+      "title": "uiState from the store (protocol §9.2, one test per row) [G40.derive-stale] stale: live pipeline, data older than 10 s, not idle; recovers with new data",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/uiState.spec.tsx",
+      "title": "uiState from the store (protocol §9.2, one test per row) the clock offset is applied: a gateway clock 5 s ahead gives the true age, not 7 s or a negative one",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/uiState.spec.tsx",
+      "title": "uiState from the store (protocol §9.2, one test per row) [G40.derive-order] first match wins: offline over stalled over stale",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/uiState.spec.tsx",
+      "title": "uiState from the store (protocol §9.2, one test per row) the result keeps its identity while nothing visible changed (ticks between 0.1 s steps)",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/uiState.spec.tsx",
+      "title": "uiState from the store (protocol §9.2, one test per row) banner: no access wins, and nothing shows before the first connect",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/uiState.spec.tsx",
+      "title": "liveExtent: the \"no flat line\" rule [G40.no-flat-line] the line ends at the newest real point and the time since is a labelled gap",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/uiState.spec.tsx",
+      "title": "liveExtent: the \"no flat line\" rule no gap when live or when the data is current; short gaps are not shaded",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/uiState.spec.tsx",
+      "title": "liveExtent: the \"no flat line\" rule keeps one point left of the window so the line enters from the edge; nulls break it",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/uiState.spec.tsx",
+      "title": "status components DataAge says the age, in amber when stale, and \"no new events since\" when idle",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/uiState.spec.tsx",
+      "title": "status components StaleOverlay greys the chart when stalled; LiveLine shades the gap and stops the trace",
+      "status": "passed"
+    },
+    {
+      "file": "apps/dashboard/src/features/realtime/uiState.spec.tsx",
+      "title": "status components ConnectionBadge and ReconnectBanner follow the connection",
+      "status": "passed"
+    }
+  ]
+}

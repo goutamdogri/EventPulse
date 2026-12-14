@@ -257,14 +257,17 @@ describe('perf flags', () => {
 });
 
 describe('budget', () => {
-  const snap = (i: number, o: { fps?: number; age?: number; long?: number; longMax?: number } = {}): PerfSnapshot => ({
+  const snap = (
+    i: number,
+    o: { fps?: number; age?: number; long?: number; longMax?: number; flushes?: number } = {},
+  ): PerfSnapshot => ({
     at: 1_000_000 + i * 1000,
     windowS: 10,
     fps: { p50: o.fps ?? 60, p5: (o.fps ?? 60) - 5, slowFramesPerS: 0 },
     longTasks: { inWindow: 0, inWindowMs: 0, total: o.long ?? 0, totalMs: 0, maxMs: o.longMax ?? 0 },
     heap: { usedMB: 40, uaMB: null },
     commits: { perS: 4, p50Ms: 1, p95Ms: 2 },
-    redux: { dispatchesPerS: 8, byType: {}, flushP50Ms: 0.5, flushP95Ms: 1 },
+    redux: { dispatchesPerS: 8, byType: { 'realtime/framesFlushed': o.flushes ?? 4 }, flushP50Ms: 0.5, flushP95Ms: 1 },
     latency: { p50Ms: 40, p95Ms: 80 },
     dataAgeS: o.age ?? 0.6,
     modes: { perMessage: false, uncapped: false },
@@ -284,6 +287,9 @@ describe('budget', () => {
     expect(judgeRun(run(60, () => ({ longMax: 400 }))).failures).toEqual(['a long task of 400 ms > 250 ms']);
     expect(judgeRun(run(60, (i) => ({ age: i < 50 ? 1 : 9 }))).failures[0]).toMatch(/data age p95 9 s/);
     expect(judgeRun(run(3)).failures).toContain('only 3 samples');
+    expect(judgeRun(run(60, (i) => ({ flushes: i === 30 ? 12 : 4 }))).failures).toEqual([
+      '12 store flushes a second > 10',
+    ]);
   });
 
   it('heap: a flat hour passes, a steady climb fails; the warm-up is left out', () => {

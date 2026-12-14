@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
 import {
+  chartProbe,
   INK,
   chartPerf,
   markerLayout,
@@ -243,7 +244,7 @@ export function UplotChart({ model, width, height, xAxis = true, name }: ChartPr
 
   return (
     <div className="relative" onMouseLeave={() => tip.current && (tip.current.hidden = true)}>
-      <div ref={host} data-testid="uplot" data-chart={name} />
+      <div ref={host} data-testid="uplot" data-chart={name} {...chartProbe(model)} />
       <div
         ref={tip}
         hidden

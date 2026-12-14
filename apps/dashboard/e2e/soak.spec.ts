@@ -15,7 +15,7 @@ const MINUTES = Number(process.env.SOAK_MIN ?? 60);
 const MAX_MB_PER_H = Number(process.env.SOAK_MAX_MB_PER_H ?? 5);
 const HEAP_EVERY_S = 30;
 
-test(`Overview for ${MINUTES} min: no heap growth trend`, async ({ page, context }) => {
+test(`[G42.soak] Overview for ${MINUTES} min: no heap growth trend`, async ({ page, context }) => {
   test.setTimeout((MINUTES * 60 + 180) * 1000);
   const cdp = await context.newCDPSession(page);
   await openOverview(context, page);

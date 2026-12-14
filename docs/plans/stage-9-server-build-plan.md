@@ -1186,18 +1186,18 @@ Each scenario prints a timeline (what to point at, and when), writes markers (`e
 
 ## Appendix A: Requirement coverage
 
-| Requirement | Step | Server deliverables | Browser half (dashboard plan) |
+| Requirement | Step | Server deliverables | Browser half (dashboard plan; all built, end-to-end runs in D-8.1) |
 | --- | --- | --- | --- |
-| S9-F1 | 2 | consumption, merged state, snapshot + updates, WS and SSE from one core | connection layer for both transports |
+| S9-F1 | 2 | consumption, merged state, snapshot + updates, WS and SSE from one core | connection layer for both transports: built (dashboard plan step 1) |
 | S9-F2 | 3 | throttle (default 4/s, configurable), per-key conflation, counters | - |
-| S9-F3 | 4 | pause/conflate/slow-close/hard cap/node guard, isolation | honor `slow` close and backoff |
-| S9-F4 | 5 | seq, resume (WS + SSE cookie), resync, bounded buffers | gap detector (shared package), resync UI state |
-| S9-F5 | 1 | ticket endpoint, handshake auth, subscription authorization, limits, revocation | ticket fetch, close-code handling |
-| S9-F6 | 8 | two instances, Envoy edge, drain, fan-out ADR | single origin, `goaway` |
-| S9-F7 | 7 | alerts topic + channel, top-N, query endpoints, CORS | the three views |
-| S9-F8 | 6 | `status`, `idle`, `dts`, heartbeats, `/v1/realtime/status` | data-age indicator, connection status, stale marking |
-| S9-F9 | 9 | bounded rate, serialize once, payload caps, load/soak harness, gateway budget measured | frame rate, long tasks, heap over 1 h |
-| S9-F10 | 10 | seed, `usage` channel, scenarios, demo script | the views the video shows |
+| S9-F3 | 4 | pause/conflate/slow-close/hard cap/node guard, isolation | honor `slow` close and backoff: built (step 1) |
+| S9-F4 | 5 | seq, resume (WS + SSE cookie), resync, bounded buffers | gap detector (shared package), resync UI state: built (steps 1, 3) |
+| S9-F5 | 1 | ticket endpoint, handshake auth, subscription authorization, limits, revocation | ticket fetch, close-code handling: built (step 1) |
+| S9-F6 | 8 | two instances, Envoy edge, drain, fan-out ADR | single origin, `goaway`: built (steps 0, 1) |
+| S9-F7 | 7 | alerts topic + channel, top-N, query endpoints, CORS | the three views: built (steps 4, 5) |
+| S9-F8 | 6 | `status`, `idle`, `dts`, heartbeats, `/v1/realtime/status` | data-age indicator, connection status, stale marking: built (step 3) |
+| S9-F9 | 9 | bounded rate, serialize once, payload caps, load/soak harness, gateway budget measured | frame rate, long tasks, heap over 1 h: built (step 7), runs deferred (D-7.1, D-7.2) |
+| S9-F10 | 10 | seed, `usage` channel, scenarios, demo script | the views the video shows: built (step 6, video mode) |
 
 ## Appendix B: Knobs for the experiments (U1-U12, not planned here)
 

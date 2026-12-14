@@ -4,8 +4,11 @@ The React dashboard in `apps/dashboard`: Overview, Alerts, Explore and a Demo pa
 Query API. Plan: [stage-9-dashboard-plan.md](plans/stage-9-dashboard-plan.md). Wire protocol:
 [realtime-protocol.md](realtime-protocol.md).
 
-Status: **step 0** (foundations). The shell, the key gate and the Redux / RTK Query foundation are in place; the
-views arrive in steps 1-6.
+Status: **built** (plan steps 0-8). Every view, the demo panel, video mode and the performance tooling are in place
+and tested without a backend. The runs that need the whole stack, a real browser under load or an hour are listed in
+[stage-9-deferred-runs.md](plans/stage-9-deferred-runs.md) (D-0.1 to D-8.3); its guarantees G40-G42 are drafted in
+[stage-9-guarantees-draft.md](plans/stage-9-guarantees-draft.md). When it says something unexpected:
+[runbooks/dashboard.md](runbooks/dashboard.md).
 
 ## Stack
 
@@ -75,6 +78,8 @@ Rules:
 | Development, no edge | `VITE_GATEWAY=http://localhost:8120 VITE_QUERY=http://localhost:8050 make dashboard-dev` | `make up` | http://localhost:5173 |
 | Through the edge | `make dashboard-preview` (production build on `:4173`) | `make up` | http://localhost:8080 |
 | Tests | `make dashboard-test` | none | |
+| End to end | `make dashboard-e2e` | `make up` (`AUTH_SOURCE=postgres`), the edge, `make dashboard-preview` | (Playwright) |
+| Performance | `make dashboard-perf-preview`, then `make dashboard-perf` / `make dashboard-soak` | as above, plus `make demo-seed` | (Playwright) |
 
 The browser always talks to one origin. In development the Vite server proxies `/v1/realtime/ticket` and `/v1/*` to
 query-api and `/v1/realtime/*` (WebSocket and SSE) to the gateways, the same routes as the edge
@@ -264,7 +269,26 @@ src/features/   one folder per feature: slice, selectors, injected endpoints, co
 src/components/ shared primitives: Button, Input, Trace (the pen trace) and LogoMark
 src/mocks/      MSW handlers (shared by tests and mock mode), browser worker, node server
 src/test/       setup (MSW, jest-dom), renderWithProviders
+e2e/            Playwright: the end-to-end specs (project e2e) and the measurements (project perf)
 mock-public/    the MSW service worker, served only in mock mode (production builds have no public dir)
 ```
+
+## Tests
+
+| Suite | Command | Report | What |
+| --- | --- | --- | --- |
+| Unit and component | `make dashboard-test` | `dashboard-unit` | Vitest in jsdom with MSW and the mock gateway: slices, selectors, the middleware's flush rule, the connection core, every view; no backend |
+| End to end | `make dashboard-e2e` | `dashboard-e2e` | Playwright through the edge, each spec on a fresh tenant: live over WebSocket and SSE (`live.spec.ts`), gateways and processor frozen (`resilience.spec.ts`), Overview against the Query API (`consistency.spec.ts`), a revoked key (`access.spec.ts`) |
+| Spike | `make dashboard-perf` | `dashboard-perf` | 60 s steady and 60 s at x100 at 4x and 6x CPU throttling, judged by `budget.ts` |
+| Soak | `make dashboard-soak` | `dashboard-soak` | an hour; heap after GC every 30 s, no growth trend |
+
+Each writes a stamped report to `docs/generated/test-reports/` (Playwright's JSON reporter, converted by
+`tools/guarantee-check`), so `make guarantees` can check the claims G40-G42 once they are promoted. Test titles carry
+their claim ids (`[G40.offline]`).
+
+The e2e specs touch only what `make up` started: they freeze a gateway or the processor with SIGSTOP (by its pid in
+`.run/`) and always send SIGCONT, also when a test fails. The charts are canvases, so each chart's host carries its
+newest point as data attributes (`data-last-x`, `data-last-y`, `data-gap`), and the "Last minute" cells their exact
+window and count (`data-ws`, `data-v`): what the specs read.
 
 `?debug=1` turns on the only logger (`src/lib/debug.ts`).

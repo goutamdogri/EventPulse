@@ -40,7 +40,15 @@ function Row({
         />
         {labelOf(type)}
       </th>
-      <td className="py-2.5 pr-4 text-right tabular-nums">{last ? formatCount(last.v) : '–'}</td>
+      {/* data-ws / data-v: the exact window and count, for the e2e consistency spec (the text is abbreviated) */}
+      <td
+        className="py-2.5 pr-4 text-right tabular-nums"
+        data-testid="last-minute"
+        data-ws={last?.ws}
+        data-v={last?.v ?? undefined}
+      >
+        {last ? formatCount(last.v) : '–'}
+      </td>
       <td aria-label={`${labelOf(type)}, last 30 minutes`} className="hidden w-40 py-1.5 pr-4 sm:table-cell">
         <LiveLine sub={sub} type={type} spanMs={SPARK_MS} color={color} windowMs={WINDOW_MS} compact className="h-7" />
       </td>

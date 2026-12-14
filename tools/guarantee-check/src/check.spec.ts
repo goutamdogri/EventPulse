@@ -2,7 +2,7 @@ import { checkGuarantees } from './check.ts';
 import type { CheckInput } from './check.ts';
 import { parseDoc } from './doc.ts';
 import { hashFiles } from './source-hash.ts';
-import { idsOf, testsOf } from './reports.ts';
+import { idsOf, normalizeReport, testsOf } from './reports.ts';
 
 const claim = (id: string, refs: string, extra = '') => `### ${id} Title of ${id}
 - Claim: something holds.
@@ -131,6 +131,41 @@ describe('parsing', () => {
       '/repo',
     );
     expect(tests).toEqual([{ file: 'tests/a.e2e-spec.ts', title: 'd [G1.a] x', status: 'passed' }, { file: 'tests/b.e2e-spec.ts', title: '(file failed: beforeAll threw)', status: 'failed' }]);
+  });
+
+  it('playwright JSON: nested titles, repo-relative files, only "expected" passes, run errors fail the report', () => {
+    const pw = (over: Record<string, unknown> = {}) => ({
+      config: { rootDir: '/repo/apps/dashboard/e2e' },
+      suites: [
+        {
+          title: 'live.spec.ts',
+          file: 'live.spec.ts',
+          specs: [{ title: '[G40.live] goes live', file: 'live.spec.ts', tests: [{ status: 'expected' }] }],
+          suites: [
+            {
+              title: 'gateways',
+              file: 'live.spec.ts',
+              specs: [{ title: '[G40.offline] offline', file: 'live.spec.ts', tests: [{ status: 'unexpected' }] }],
+            },
+          ],
+        },
+      ],
+      errors: [],
+      stats: { expected: 1, unexpected: 1, flaky: 0, skipped: 0 },
+      ...over,
+    });
+    const r = normalizeReport(pw(), '/repo');
+    expect(r.tests).toEqual([
+      { file: 'apps/dashboard/e2e/live.spec.ts', title: '[G40.live] goes live', status: 'passed' },
+      { file: 'apps/dashboard/e2e/live.spec.ts', title: 'gateways [G40.offline] offline', status: 'failed' },
+    ]);
+    expect(r).toMatchObject({ success: false, numTotalTests: 2 });
+    expect(normalizeReport(pw({ stats: { expected: 2, unexpected: 0, flaky: 0 } }), '/repo').success).toBe(true);
+    expect(normalizeReport(pw({ stats: { expected: 1, unexpected: 0, flaky: 1 } }), '/repo').success).toBe(false);
+    const broken = normalizeReport(pw({ errors: [{ message: 'no such file' }], stats: { expected: 2, unexpected: 0 } }), '/repo');
+    expect(broken.success).toBe(false);
+    expect(broken.tests.at(-1)).toMatchObject({ title: '(run error: no such file)', status: 'failed' });
+    expect(normalizeReport({ success: true, numTotalTests: 0, testResults: [] }, '/repo')).toEqual({ success: true, numTotalTests: 0, tests: [] });
   });
 
   it('source hash: order of files does not matter, any content change does', () => {

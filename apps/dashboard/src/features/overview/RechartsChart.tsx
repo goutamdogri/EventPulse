@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { CartesianGrid, Line, LineChart, ReferenceArea, ReferenceLine, Tooltip, XAxis, YAxis } from 'recharts';
 import {
+  chartProbe,
   INK,
   yTop,
   clockLabel,
@@ -41,7 +42,7 @@ export default function RechartsChart({ model, width, height, xAxis = true, name
   );
 
   return (
-    <div data-testid="recharts" data-chart={name}>
+    <div data-testid="recharts" data-chart={name} {...chartProbe(model)}>
       <LineChart width={width} height={height} data={rows} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
         <CartesianGrid stroke={INK.grid} />
         <XAxis

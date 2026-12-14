@@ -37,7 +37,7 @@ const reduceSeries = (state: ReturnType<typeof seriesSlice.reducer> | undefined,
 const M = 60_000;
 
 describe('pushCapped', () => {
-  it('appends, replaces and inserts in order, and never exceeds the cap (oldest leave first)', () => {
+  it('[G42.cap] appends, replaces and inserts in order, and never exceeds the cap (oldest leave first)', () => {
     const s: Pick<Series, 't' | 'v'> = { t: [], v: [] };
     for (let i = 0; i < 10; i++) pushCapped(s, i * 10, i, 5);
     expect(s.t).toEqual([50, 60, 70, 80, 90]);
@@ -79,7 +79,7 @@ describe('seriesSlice', () => {
     expect(seriesSlice.reducer(st, realtimeStopped()).ids).toEqual([]);
   });
 
-  it('bounded memory: 100,000 frames leave at most SERIES_CAP points per series and one entity per type', () => {
+  it('[G42.series] bounded memory: 100,000 frames leave at most SERIES_CAP points per series and one entity per type', () => {
     const store = setupStore();
     store.dispatch(framesFlushed(flush(snapAgg('s', [cell('a', 0, 0), cell('b', 0, 0)]))));
     for (let batch = 0; batch < 1_000; batch++) {
@@ -132,7 +132,7 @@ describe('frame buffer', () => {
   const upd = (seq: number, data: WireCell[], remove?: string[]) =>
     ({ type: 'update', sub: 's', seq, ts: 0, data, ...(remove ? { remove } : {}) }) as const;
 
-  it('1,000 updates of one key between flushes become one row with the last value', () => {
+  it('[G42.buffer] 1,000 updates of one key between flushes become one row with the last value', () => {
     const b = buf();
     for (let i = 1; i <= 1_000; i++) b.add(upd(i, [cell('a', 0, i)]), i);
     expect(b.framesIn).toBe(1_000);
@@ -228,7 +228,7 @@ describe('alerts and usage slices', () => {
     expect(alertsSelectors.selectIds(st)).toEqual(['r4', 'r2']);
   });
 
-  it('usage: merged by second, oldest first, never more than window_s rows', () => {
+  it('[G42.usage] usage: merged by second, oldest first, never more than window_s rows', () => {
     const u = (ts: number): WireUsage => ({
       key: String(ts),
       ts,

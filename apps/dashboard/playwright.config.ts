@@ -17,5 +17,10 @@ export default defineConfig({
     baseURL: process.env.DASHBOARD_URL ?? 'http://localhost:8080',
     trace: 'retain-on-failure',
   },
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  // two projects: the e2e specs (make dashboard-e2e, plan step 8) and the measurements (make dashboard-perf and
+  // dashboard-soak, step 7), so the e2e run never starts an hour-long soak
+  projects: [
+    { name: 'e2e', testIgnore: /(perf|soak)\.spec\.ts$/, use: { ...devices['Desktop Chrome'] } },
+    { name: 'perf', testMatch: /(perf|soak)\.spec\.ts$/, use: { ...devices['Desktop Chrome'] } },
+  ],
 });

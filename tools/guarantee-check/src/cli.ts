@@ -6,7 +6,7 @@
 //       guarantees) on the COMMITTED reports, which must match the committed source.
 //   node tools/guarantee-check/src/cli.ts embed-freshness
 //       G18 (S4-F10): rewrites the freshness block of docs/delivery-guarantees.md from docs/generated/freshness.json.
-//   node tools/guarantee-check/src/cli.ts stamp <suite> <vitest-json-file>
+//   node tools/guarantee-check/src/cli.ts stamp <suite> <vitest-or-playwright-json-file>
 //       Turns a Vitest --reporter=json output into docs/generated/test-reports/<suite>.json, with the commit and the
 //       source hash. Called by `make test-e2e` and `make correctness` after each suite (also when it failed).
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -17,7 +17,7 @@ import { REQUIRED_SUITES } from './cli-config.ts';
 import { embedFreshness } from './freshness.ts';
 import type { FreshnessFile } from './freshness.ts';
 import type { CrashMatrixFile } from './check.ts';
-import { testsOf } from './reports.ts';
+import { normalizeReport } from './reports.ts';
 import type { StampedReport } from './reports.ts';
 import { fileHash, gitCommit, sourceHash } from './source-hash.ts';
 
@@ -82,9 +82,7 @@ function stamp(suite: string, file: string): number {
     commit,
     dirty,
     sourceHash: sourceHash(REPO),
-    success: raw.success === true,
-    numTotalTests: raw.numTotalTests ?? 0,
-    tests: testsOf(raw, REPO),
+    ...normalizeReport(raw, REPO),
   };
   mkdirSync(REPORTS, { recursive: true });
   writeFileSync(resolve(REPORTS, `${suite}.json`), `${JSON.stringify(out, null, 2)}\n`);

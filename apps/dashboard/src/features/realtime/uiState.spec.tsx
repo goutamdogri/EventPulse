@@ -96,14 +96,14 @@ describe('uiState from the store (protocol §9.2, one test per row)', () => {
     expect(selectBanner(store.getState())).toBeNull();
   });
 
-  it('offline: no frame of any kind for 2 x heartbeat, on an open connection', () => {
+  it('[G40.derive-offline] offline: no frame of any kind for 2 x heartbeat, on an open connection', () => {
     const store = liveStore();
     tick(store, T0 + 31_000, 2 * HB + 1);
     expect(uiOf(store, 'click')).toMatchObject({ state: 'offline', ageS: 33, since: T0 + 31_000 - (2 * HB + 1) });
     expect(selectBanner(store.getState())).toEqual({ kind: 'offline' });
   });
 
-  it('offline at once while reconnecting (the old values keep their age)', () => {
+  it('[G40.derive-offline] offline at once while reconnecting (the old values keep their age)', () => {
     const store = liveStore();
     store.dispatch(connectionChanged({ ...open, phase: 'backoff', attempt: 2, retryInMs: 3_000 }));
     expect(uiOf(store, 'click')).toMatchObject({ state: 'offline', ageS: 2, since: null });
@@ -122,7 +122,7 @@ describe('uiState from the store (protocol §9.2, one test per row)', () => {
     expect(selectBanner(store.getState())).toEqual({ kind: 'unknown' });
   });
 
-  it('stalled: says since the last probe', () => {
+  it('[G40.derive-stalled] stalled: says since the last probe', () => {
     const store = liveStore();
     status(store, 'stalled', T0 - 40_000);
     expect(uiOf(store, 'click')).toEqual({ state: 'stalled', ageS: 2, since: T0 - 40_000 });
@@ -146,7 +146,7 @@ describe('uiState from the store (protocol §9.2, one test per row)', () => {
     expect(uiOf(store, 'click').state).toBe('live');
   });
 
-  it('stale: live pipeline, data older than 10 s, not idle; recovers with new data', () => {
+  it('[G40.derive-stale] stale: live pipeline, data older than 10 s, not idle; recovers with new data', () => {
     const store = liveStore();
     tick(store, T0 + 8_000);
     expect(uiOf(store, 'click')).toMatchObject({ state: 'live', ageS: 10 });
@@ -166,7 +166,7 @@ describe('uiState from the store (protocol §9.2, one test per row)', () => {
     expect(uiOf(store, 'click').ageS).toBe(0);
   });
 
-  it('first match wins: offline over stalled over stale', () => {
+  it('[G40.derive-order] first match wins: offline over stalled over stale', () => {
     const store = liveStore();
     status(store, 'stalled');
     tick(store, T0 + 60_000, 2 * HB + 1);
@@ -198,7 +198,7 @@ describe('liveExtent: the "no flat line" rule', () => {
   const t = [T0 - 5 * M, T0 - 4 * M, T0 - 3 * M];
   const v = [1, 5, 3];
 
-  it('the line ends at the newest real point and the time since is a labelled gap', () => {
+  it('[G40.no-flat-line] the line ends at the newest real point and the time since is a labelled gap', () => {
     const e = liveExtent(t, v, T0 - 3 * M + 30_000, T0, 10 * M, 'stalled');
     expect(e.points).toEqual([
       [T0 - 5 * M, 1],

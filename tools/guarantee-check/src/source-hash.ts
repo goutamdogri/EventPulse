@@ -6,7 +6,8 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-export const SOURCE_DIRS = ['packages', 'services', 'tests', 'tools', 'db', 'schemas', 'clickhouse'];
+// Stage 9 (dashboard plan step 8): apps, for the dashboard's suites (dashboard-unit, dashboard-e2e, dashboard-perf).
+export const SOURCE_DIRS = ['packages', 'services', 'tests', 'tools', 'db', 'schemas', 'clickhouse', 'apps'];
 /** Docs, and this checker itself (changing it does not change any test result). */
 export const SOURCE_EXCLUDE = [/\.md$/i, /^tools\/guarantee-check\//];
 

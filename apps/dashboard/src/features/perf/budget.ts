@@ -13,6 +13,8 @@ export const BUDGET = {
   longTaskMaxMs: 250,
   /** p95 of the data age over the run: the freshness SLO */
   dataAgeP95MaxS: 5,
+  /** store updates from the stream per second, in any 10 s window (G41; the middleware's 100 ms floor) */
+  flushesPerSMax: 10,
 } as const;
 
 export interface RunVerdict {
@@ -31,6 +33,8 @@ export interface RunVerdict {
     commitsPerS: number | null;
     flushP95Ms: number | null;
     latencyP95Ms: number | null;
+    /** the most framesFlushed in any sample's window, per second (G41: at most 10) */
+    flushesPerSMax: number;
     dataAgeP95S: number | null;
     heapMB: { first: number | null; last: number | null };
   };
@@ -62,6 +66,7 @@ export function judgeRun(samples: readonly PerfSnapshot[], budget = BUDGET): Run
     ),
     flushP95Ms: round(percentile(nums(samples.map((s) => s.redux.flushP95Ms)), 50), 2),
     latencyP95Ms: round(percentile(nums(samples.map((s) => s.latency.p95Ms)), 50)),
+    flushesPerSMax: samples.reduce((m, s) => Math.max(m, s.redux.byType['realtime/framesFlushed'] ?? 0), 0),
     dataAgeP95S: round(percentile(nums(samples.map((s) => s.dataAgeS)), 95)),
     heapMB: { first: first?.heap.usedMB ?? null, last: last?.heap.usedMB ?? null },
   };
@@ -72,6 +77,8 @@ export function judgeRun(samples: readonly PerfSnapshot[], budget = BUDGET): Run
     failures.push(`${summary.longTasksPerMin} long tasks per minute > ${budget.longTasksPerMinMax}`);
   if (summary.longTaskMaxMs > budget.longTaskMaxMs)
     failures.push(`a long task of ${summary.longTaskMaxMs} ms > ${budget.longTaskMaxMs} ms`);
+  if (summary.flushesPerSMax > budget.flushesPerSMax)
+    failures.push(`${summary.flushesPerSMax} store flushes a second > ${budget.flushesPerSMax}`);
   if (summary.dataAgeP95S === null) failures.push('no data age: is the Overview receiving data?');
   else if (summary.dataAgeP95S > budget.dataAgeP95MaxS)
     failures.push(`data age p95 ${summary.dataAgeP95S} s > ${budget.dataAgeP95MaxS} s`);
