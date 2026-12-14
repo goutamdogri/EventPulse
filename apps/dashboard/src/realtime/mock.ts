@@ -44,13 +44,39 @@ export const MOCK_ACTIONS = ['drop', 'kill', 'slow'] as const;
 export type MockToggle = (typeof MOCK_TOGGLES)[number];
 export type MockAction = (typeof MOCK_ACTIONS)[number];
 
+/** events per second per type (before drift) */
 export const MOCK_TYPES: Record<string, number> = {
   'checkout.started': 18,
   'order.placed': 11,
   'payment.captured': 10,
   'search.performed': 46,
   'user.signed_up': 2.5,
+  'product.viewed': 30,
+  'cart.item_added': 14,
+  'session.started': 9,
+  'email.opened': 6,
+  'coupon.applied': 5,
+  'review.posted': 2.2,
+  'refund.requested': 1.2,
 };
+
+/**
+ * Slow drift, so the ranking changes on its own: email / coupon / user.signed_up trade places around rank 8 (the
+ * edge of `top: 8`) every few minutes, and order / payment swap now and then.
+ */
+const DRIFT: Record<string, { amp: number; periodMin: number; phase: number }> = {
+  'email.opened': { amp: 0.45, periodMin: 7, phase: 0 },
+  'coupon.applied': { amp: 0.6, periodMin: 7, phase: Math.PI },
+  'user.signed_up': { amp: 0.5, periodMin: 11, phase: Math.PI / 2 },
+  'order.placed': { amp: 0.15, periodMin: 9, phase: 0 },
+  'payment.captured': { amp: 0.15, periodMin: 9, phase: Math.PI },
+};
+
+function rateAt(t: string, ms: number): number {
+  const d = DRIFT[t];
+  const base = MOCK_TYPES[t] ?? 0;
+  return d ? base * (1 + d.amp * Math.sin((2 * Math.PI * ms) / (d.periodMin * 60_000) + d.phase)) : base;
+}
 
 const MINUTE = 60_000;
 const WINDOWS: Record<string, { size: number; step: number; retain: number }> = {
@@ -312,11 +338,15 @@ export class MockGateway {
     return out;
   }
 
-  /** The N busiest types over the retained windows (step 7 `top`). */
+  /**
+   * The N busiest types (protocol §4.6): by count in the newest final minute (final 5 s after it ends), ties by
+   * name.
+   */
   topTypes(n: number): string[] {
+    const ws = Math.floor((this.now() - 5_000 - MINUTE) / MINUTE) * MINUTE;
     return Object.keys(MOCK_TYPES)
-      .map((t) => [t, [...(this.minutes.get(t)?.values() ?? [])].reduce((a, b) => a + b, 0)] as const)
-      .sort((a, b) => b[1] - a[1])
+      .map((t) => [t, this.minutes.get(t)?.get(ws) ?? 0] as const)
+      .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
       .slice(0, n)
       .map(([t]) => t);
   }
@@ -358,14 +388,14 @@ export class MockGateway {
     const now = this.now();
     const thisMinute = Math.floor(now / MINUTE) * MINUTE;
     const r = prng(7);
-    for (const [t, rate] of Object.entries(MOCK_TYPES)) {
+    for (const t of Object.keys(MOCK_TYPES)) {
       const m = new Map<number, number>();
       for (let i = 24 * 60; i >= 1; i--) {
         const ws = thisMinute - i * MINUTE;
         const daily = 1 + 0.35 * Math.sin(((ws / 3_600_000) % 24) * (Math.PI / 12));
-        m.set(ws, Math.round(rate * 60 * daily * (0.85 + 0.3 * r())));
+        m.set(ws, Math.round(rateAt(t, ws) * 60 * daily * (0.85 + 0.3 * r())));
       }
-      m.set(thisMinute, Math.round(rate * ((now - thisMinute) / 1000)));
+      m.set(thisMinute, Math.round(rateAt(t, now) * ((now - thisMinute) / 1000)));
       this.minutes.set(t, m);
     }
     const total = Object.values(MOCK_TYPES).reduce((a, b) => a + b, 0);
@@ -396,22 +426,30 @@ export class MockGateway {
     this.tickTimer = this.alertTimer = undefined;
   }
 
+  private lastIngestAt: number | undefined;
+
   private ingest(): void {
-    if (this.toggles.has('stall') || this.toggles.has('idle') || this.toggles.has('late')) return;
+    if (this.toggles.has('stall') || this.toggles.has('idle') || this.toggles.has('late')) {
+      this.lastIngestAt = undefined; // stopped traffic is not owed afterwards
+      return;
+    }
     const now = this.now();
     const minute = Math.floor(now / MINUTE) * MINUTE;
-    const factor = (this.toggles.has('flood') ? 10 : 1) * (this.o.tickMs / 1000);
+    // the time that really passed (a background tab runs intervals late), at most 5 s so a long sleep is not a burst
+    const elapsedS = Math.min(5, Math.max(0, now - (this.lastIngestAt ?? now - this.o.tickMs)) / 1000);
+    this.lastIngestAt = now;
+    const factor = (this.toggles.has('flood') ? 10 : 1) * elapsedS;
     let offered = 0;
-    for (const [t, rate] of Object.entries(MOCK_TYPES)) {
+    for (const t of Object.keys(MOCK_TYPES)) {
       const m = this.minutes.get(t)!;
-      const add = rate * factor * (0.7 + 0.6 * this.random());
+      const add = rateAt(t, now) * factor * (0.7 + 0.6 * this.random());
       offered += add;
       m.set(minute, (m.get(minute) ?? 0) + add);
       m.delete(minute - 24 * 60 * MINUTE);
     }
     const second = Math.floor(now / 1000) * 1000;
     const u = this.usage.get(second) ?? { accepted: 0, rate_limited: 0, payload_rejected: 0 };
-    const room = Math.max(0, (QUOTA_PER_S * this.o.tickMs) / 1000);
+    const room = Math.max(0, QUOTA_PER_S * elapsedS);
     u.accepted += Math.round(Math.min(offered, room));
     u.rate_limited += Math.round(Math.max(0, offered - room));
     this.usage.set(second, u);
@@ -705,6 +743,7 @@ class MockConn {
   private tick(s: SubState): void {
     const now = this.gw.clock;
     let data: unknown[];
+    let topChanged = false;
     const keys = new Map<string, string>();
     if (s.spec.channel === 'alerts') {
       data = this.gw.alertsNow();
@@ -713,12 +752,19 @@ class MockConn {
       data = this.gw.usageNow();
       for (const u of data as WireUsage[]) keys.set(u.key, fingerprint(u));
     } else {
+      if (s.spec.top) {
+        const top = this.gw.topTypes(s.spec.top);
+        if (top.join() !== s.top?.join()) {
+          s.top = top; // membership or order changed: the new list goes with this update (protocol §4.6)
+          topChanged = true;
+        }
+      }
       data = this.gw.cells(s.spec, s.top);
       for (const c of data as WireCell[]) keys.set(c.key, fingerprint([c.v, c.f]));
     }
     const changed = (data as { key: string }[]).filter((x) => s.sent.get(x.key) !== keys.get(x.key));
     const remove = [...s.sent.keys()].filter((k) => !keys.has(k));
-    if (changed.length === 0 && remove.length === 0) {
+    if (changed.length === 0 && remove.length === 0 && !topChanged) {
       const quiet = !this.gw.toggles.has('late'); // late: the gateway does not know the input is merely delayed
       if (quiet && !s.idleSent && this.gw.pipeline === 'live' && now - s.lastDataAt >= this.gw.idleMs) {
         s.idleSent = true;
@@ -739,6 +785,7 @@ class MockConn {
       seq: ++s.seq,
       ts: now,
       ...(remove.length ? { remove } : {}),
+      ...(topChanged ? { top_changed: true as const, top: s.top } : {}),
     };
     const frame: ServerFrame =
       s.spec.channel === 'alerts'

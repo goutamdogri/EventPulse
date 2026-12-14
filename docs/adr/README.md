@@ -43,5 +43,6 @@ design docs around it, is in [docs/README.md](../README.md).
 | [0035](0035-throttle-rate-and-conflation.md) | Realtime updates throttled to 4 frames/s per subscription by default (`max_hz` down to 0.2, never above the server's), latest value per cell key between frames, subscriptions sharing a group per (tenant, spec, metric, types, rate), one timing wheel with a random phase per group |
 | [0036](0036-gateway-fan-out.md) | Every realtime gateway instance reads all of `aggregates.out` and `alerts.changed` itself (no shared bus, no tenant sharding); broker egress and per-instance state grow with the instance count, measured; revisit at the thresholds in the ADR |
 | [0037](0037-sse-vs-websocket.md) | WebSocket is the dashboard's transport; SSE is kept equivalent (same frames, seq, resume by `Last-Event-ID`, status) for read-only embeds and networks that break the Upgrade |
+| [0038](0038-dashboard-chart-library.md) | uPlot (canvas) draws the dashboard's live charts: 0.3 ms per store update against Recharts' 9.3 ms under the mock flood; Recharts is kept behind `?chart=svg` for experiment U8 |
 
-Stage 9 (realtime, [plan](../plans/stage-9-server-build-plan.md)): 0034-0037.
+Stage 9 (realtime, [plan](../plans/stage-9-server-build-plan.md)): 0034-0037; dashboard ([plan](../plans/stage-9-dashboard-plan.md)): 0038.

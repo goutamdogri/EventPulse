@@ -688,17 +688,57 @@ Deferred:
 ### 4.3 Done when
 
 Light:
-- [ ] Tests pass.
-- [ ] ADR 0038 written with the mock numbers.
-- [ ] The view runs in `make dashboard-mock`.
+- [x] Tests pass.
+- [x] ADR 0038 written with the mock numbers.
+- [x] The view runs in `make dashboard-mock`.
 
 Deferred:
-- [ ] D-4.1: ADR 0038's throttled-CPU numbers (Chromium 4×, then 6×).
+- [ ] D-4.1 ([deferred runs](stage-9-deferred-runs.md)): ADR 0038's throttled-CPU numbers (Chromium 4×, then 6×).
 - [ ] D-4.2: with `make demo SCENARIO=steady`, the Overview shows the three demo tenants' traffic.
 
 ### 4.4 Implementation notes
 
-*(fill in while building)*
+- **Files:** `src/features/overview/`: `Overview.tsx`, `ThroughputPanel.tsx`, `UplotChart.tsx`, `RechartsChart.tsx`
+  (lazy, `?chart=svg`), `chartModel.ts`, `throughput.ts` (the selector), `TopTypesTable.tsx`, `FreshnessPanel.tsx`,
+  `overviewApi.ts`, `colorBook.ts`, `hooks.ts`, `specs.ts`. ADR: [0038](../adr/0038-dashboard-chart-library.md).
+- **Subscriptions:** two specs, `ov-top` (`types: ["*"], top: 8`) and `ov-total` (`types: ["__total__"]`): protocol
+  §4.6 sends `__other__` with `top` but never `__total__`, so "plus `__total__`" is a second subscription.
+- **Deviation: the total is its own strip, not a bold line in the chart.** With one y-axis, a line several times
+  larger than any type (about 12,000 per minute against 300-4,000) pressed every type into the bottom fifth of the
+  chart. The panel is two charts on one time axis: "All types" (104 px, no time labels) above the types chart (300 px).
+  Same data, same colours, still one figure.
+- **The open minute** (found in step 3): the newest window is still being counted, so its value is low and looked like
+  traffic collapsing. `selectThroughput` cuts open windows (`ws + window > dts`) from the solid line and returns them as
+  a dashed `tail` from the last closed point. The tooltip says "so far". The table's "Last minute" and its ranking
+  use the last closed window, and the sparklines (`LiveLine windowMs`) leave the open window out. The series slice did
+  not need the cells' `f` flag: `dts` already says how far the data goes.
+- **Colours:** eight pen inks validated as a categorical set on the sheet (adjacent CVD ΔE >= 10.0, normal-vision
+  ΔE >= 16.7, every ink >= 3:1; no red, which is the alarm colour). `ColorBook` hands out slots in fixed order and keeps
+  them: a type keeps its colour while present and gets it back on return if still free. "All types" is ink (bold),
+  "Other types" graphite (dotted). The legend and the table are HTML, so identity is never colour alone.
+- **The table** reorders at most once a second (`useThrottled` on the `top` list); rows are keyed by type. Share is
+  the type's last closed minute over All types' value for the same minute.
+- **Freshness panel:** pipeline from the stream (instant), watermark and p50 / p99 from `GET /v1/realtime/status`
+  (`getRealtimeStatus`, polled every 10 s while focused), and All types' data age. Wording for users: "Event to chart,
+  typical / slowest 1%", "Complete up to".
+- **Mock changes:** 12 types (was 5) with slow drift, so `top: 8` has an `__other__` and the membership changes every
+  few minutes; `top` is now ranked as the protocol says (the newest final minute) and recomputed on every update with
+  `top_changed`; ingest adds traffic for the time that really passed, because a background tab ran the timers late and
+  the counts dipped.
+- **Tests:** jsdom gets a no-op canvas context, `Path2D` and `matchMedia` (uPlot needs them); tests read the chart
+  through its model, legend and table. The plan's "assert on the mock's received frames" is done by wrapping the mock
+  transport's `send`.
+- **ADR 0038 numbers (mock flood, no throttling):** uPlot 0.3 ms main-thread time per store update and no long tasks;
+  Recharts 9.3 ms per update, 32 long tasks in 10 s (2.5 s, longest 98 ms), heap 60 -> 105 MB. Frame rate in the
+  browser pane depends on whether the window is in view, so it is not in the evidence; D-4.1 takes it in a visible
+  window with throttling.
+- **Bundle:** main chunk 145 KB gzip (uPlot about 22 KB of it); Recharts is a separate 106 KB chunk loaded only by
+  `?chart=svg`. No mock code in the build.
+- **New dependency:** `recharts` 3.11 (for the comparison and U8).
+- **Tests:** 9 new (101 in all): `overview.spec.tsx` (8: the two specs and unsubscribe, labels, the open-minute tail
+  and y-axis top, colour stability and a newcomer's colour, a remove leaving chart and table, `ColorBook`, the
+  throttled order, the freshness panel's polling) and one mock test for the changing top.
+
 
 ---
 

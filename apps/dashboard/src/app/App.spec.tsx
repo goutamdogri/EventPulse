@@ -27,7 +27,7 @@ describe('App shell', () => {
     expect(window.location.href).not.toContain(MOCK_API_KEY);
     // the shell opened the realtime connection (the in-page mock gateway in tests)
     await vi.waitFor(() => expect(store.getState().connection.phase).toBe('open'));
-    expect(await screen.findByText('Live')).toBeInTheDocument();
+    await vi.waitFor(() => expect(screen.getByTestId('connection-badge')).toHaveTextContent('Live'));
   });
 
   it('a wrong key is refused on the first ticket request and returns to the gate', async () => {

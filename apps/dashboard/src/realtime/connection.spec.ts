@@ -4,6 +4,8 @@ import {
   PROTOCOL_VERSION,
   type HelloFrame,
   type ServerFrame,
+  type SnapshotFrame,
+  type UpdateFrame,
   type SubscribeFrame,
   type WireUsage,
 } from '@eventpulse/realtime-protocol';
@@ -452,6 +454,21 @@ describe('connection: the mock gateway as harness (every fault mode)', () => {
     frames.length = 0;
     await tick(12_000);
     expect(frames).toHaveLength(0); // no status, no heartbeat: the client's offline rule
+    gw.dispose();
+  });
+
+  it('top: the snapshot carries the top 8 and __other__; drift changes the membership with top_changed', async () => {
+    const { conn, frames, gw } = withMock();
+    conn.subscribe({ id: 'top', channel: 'aggregates', metric: 'count', window: '1m', types: ['*'], top: 8 });
+    await tick(1_000);
+    const snap = of(frames, 'snapshot', 'top')[0] as SnapshotFrame;
+    expect(snap.top).toHaveLength(8);
+    expect(new Set(snap.data.map((c) => c.t))).toEqual(new Set([...snap.top!, '__other__']));
+    await tick(12 * 60_000);
+    const changes = (of(frames, 'update', 'top') as UpdateFrame[]).filter((f) => f.top_changed);
+    expect(changes.length).toBeGreaterThan(0);
+    const left = changes.find((f) => f.remove?.length);
+    expect(left).toBeDefined(); // a type that left the top goes in remove
     gw.dispose();
   });
 

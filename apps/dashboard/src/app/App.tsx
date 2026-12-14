@@ -4,6 +4,7 @@ import { KeyGate } from '../features/auth/KeyGate';
 import { selectHasKey, selectKeyLabel, signedOut } from '../features/auth/authSlice';
 import { TAB_VIEWS, useHashView, type View } from '../lib/useHashView';
 import { FramesDebug } from '../features/realtime/FramesDebug';
+import { Overview } from '../features/overview/Overview';
 import { realtimeStarted, realtimeStopped } from '../features/realtime/realtimeActions';
 import { Button, cx } from '../components/ui';
 import { LogoMark } from '../components/Trace';
@@ -19,8 +20,7 @@ const TITLES: Record<View, string> = {
 };
 
 // What each view will show; filled by the plan's steps 4-6 (docs/plans/stage-9-dashboard-plan.md).
-const COMING: Record<Exclude<View, 'debug'>, string> = {
-  overview: 'Live throughput by event type, the busiest types and how fresh the data is.',
+const COMING: Record<Exclude<View, 'debug' | 'overview'>, string> = {
   alerts: 'Alerts firing now and the ones that fired recently, from your rules.',
   explore: 'Any past time range, by event type and metric, from stored aggregates.',
   demo: 'Accepted and rate-limited events per tenant, with the demo scenario marked on the timeline.',
@@ -129,6 +129,8 @@ export function App() {
         <h1 className="font-display text-4xl font-semibold tracking-[-0.025em] [font-stretch:92%]">{TITLES[view]}</h1>
         {view === 'debug' ? (
           <FramesDebug />
+        ) : view === 'overview' ? (
+          <Overview />
         ) : (
           <section
             aria-label={`${TITLES[view]} (not built yet)`}

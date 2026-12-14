@@ -94,6 +94,15 @@ path is still a 404.
 - a hidden tab gets no flushes and no ticks (the socket stays, the buffer conflates); showing it flushes once;
 - the store keeps `connection`, `status`, `series` (at most 600 points per series), `alerts` and `usage`.
 
+### Overview
+
+`#/overview` shows events per minute for the last hour: "All types" as its own strip, the 8 busiest types and "Other
+types" below, the busiest-types table (last complete minute, a 30-minute sparkline, share of all events) and a
+freshness panel. The current minute is dashed until it is complete. Colours follow the type, never its rank.
+
+Charts are uPlot on canvas ([ADR 0038](adr/0038-dashboard-chart-library.md)); `?chart=svg` draws the same chart with
+Recharts, for comparison (experiment U8). `?mock=flood` (mock mode) gives the load the ADR measured.
+
 ### Data age and connection status
 
 Every value says how old it is, and why when that is not "live". The state comes from the protocol's `uiState` rule

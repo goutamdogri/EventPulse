@@ -18,11 +18,20 @@ export function LiveLine({
   type,
   spanMs,
   className,
+  color,
+  compact = false,
+  windowMs,
 }: {
   sub: string;
   type: string;
   spanMs: number;
   className?: string;
+  /** the series' identity colour while live (default: the pen) */
+  color?: string;
+  /** sparkline: no gap label, no border */
+  compact?: boolean;
+  /** when given, windows of this size that the data does not cover yet (still being counted) are left out */
+  windowMs?: number;
 }) {
   const select = useMemo(() => makeSelectSeriesColumns(), []);
   const key = seriesKey(sub, type);
@@ -31,13 +40,30 @@ export function LiveLine({
   const now = useAppSelector((s) => s.status.gatewayNow);
   const ui = useSeriesUi({ sub, type });
 
-  const e = useMemo(() => liveExtent(t, v, dts, now, spanMs, ui.state), [t, v, dts, now, spanMs, ui.state]);
+  const e = useMemo(() => {
+    let n = t.length;
+    if (windowMs !== undefined && dts !== null) while (n > 0 && t[n - 1]! + windowMs > dts) n--;
+    return liveExtent(
+      n === t.length ? t : t.slice(0, n),
+      n === v.length ? v : v.slice(0, n),
+      dts,
+      now,
+      spanMs,
+      ui.state,
+    );
+  }, [t, v, dts, now, spanMs, ui.state, windowMs]);
   const max = useMemo(() => Math.max(1, ...e.points.map(([, y]) => y ?? 0)) * 1.15, [e]);
   const d = extentPath(e, W, H, max);
   const x = (ms: number) => ((ms - e.x0) / (e.x1 - e.x0)) * 100;
 
   return (
-    <div className={cx('bg-graph relative overflow-hidden rounded-field border border-grid', className)}>
+    <div
+      className={cx(
+        'relative overflow-hidden',
+        compact ? undefined : 'bg-graph rounded-field border border-grid',
+        className,
+      )}
+    >
       <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="block size-full" aria-hidden="true">
         {e.gap && (
           <rect
@@ -65,12 +91,13 @@ export function LiveLine({
           d={d}
           fill="none"
           vectorEffect="non-scaling-stroke"
-          strokeWidth={1.75}
+          strokeWidth={compact ? 1.5 : 1.75}
           strokeLinejoin="round"
+          style={color && (ui.state === 'live' || ui.state === 'lagging') ? { stroke: color } : undefined}
           className={cx(ui.state === 'live' || ui.state === 'lagging' ? 'stroke-pen' : 'stroke-graphite')}
         />
       </svg>
-      {e.gap?.label && (
+      {!compact && e.gap?.label && (
         <span
           className="absolute top-1.5 truncate px-2 text-xs text-graphite"
           style={{ left: `${x(e.gap.from)}%`, maxWidth: `${x(e.gap.to) - x(e.gap.from)}%` }}
