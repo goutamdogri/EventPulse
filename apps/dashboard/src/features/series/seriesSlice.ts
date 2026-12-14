@@ -9,6 +9,12 @@ import { framesFlushed, realtimeStopped, subscriptionEnded } from '../realtime/r
 /** Points kept per series: 10 min at one point per second, far above the gateway's 60 retained windows. */
 export const SERIES_CAP = 600;
 
+let cap = SERIES_CAP;
+/** `?cap=0` (dev and perf builds, experiment U7's "before"): Infinity, so series are never trimmed. */
+export function setSeriesCap(n: number): void {
+  cap = n;
+}
+
 export interface Series {
   /** `<sub>:<type>` */
   key: string;
@@ -61,7 +67,7 @@ export function parseCellKey(key: string): { type: string; ws: number } | null {
  * Insert or replace the point at `ws`, keeping `t` ascending, then trim the oldest past `cap`. Works in place on Immer
  * drafts. The common case, a later window, is an append.
  */
-export function pushCapped(s: Pick<Series, 't' | 'v'>, ws: number, v: number | null, cap = SERIES_CAP): void {
+export function pushCapped(s: Pick<Series, 't' | 'v'>, ws: number, v: number | null, max = cap): void {
   const n = s.t.length;
   if (n === 0 || ws > s.t[n - 1]!) {
     s.t.push(ws);
@@ -80,7 +86,7 @@ export function pushCapped(s: Pick<Series, 't' | 'v'>, ws: number, v: number | n
       s.v.splice(lo, 0, v);
     }
   }
-  const over = s.t.length - cap;
+  const over = s.t.length - max;
   if (over > 0) {
     s.t.splice(0, over);
     s.v.splice(0, over);

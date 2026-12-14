@@ -980,9 +980,9 @@ Deferred:
 ### 7.3 Done when
 
 Light:
-- [ ] Overlay shows all five figures in mock mode.
-- [ ] The specs compile.
-- [ ] `perf-budget.md` browser half has its method written.
+- [x] Overlay shows all five figures in mock mode.
+- [x] The specs compile.
+- [x] `perf-budget.md` browser half has its method written.
 
 Deferred:
 - [ ] D-7.1: the spike run at 4× and 6× CPU throttling.
@@ -991,7 +991,37 @@ Deferred:
 
 ### 7.4 Implementation notes
 
-*(fill in while building)*
+- **One monitor, injected clocks.** `src/features/perf/perfMonitor.ts` is a plain class: rAF, the clocks, the
+  `PerformanceObserver`, the heap readers and the data-age reader are passed in, so 18 unit tests drive it with a fake
+  rAF, a fake observer and a fake clock. Every figure covers a rolling 10 s window; long tasks are also counted since
+  start. `window.__ep_perf` is a getter: each read is a fresh snapshot, plain JSON.
+- **Frame rate p5 is the rate at the deltas' p95** (a slow frame is a long delta). Frames over 20 ms are counted per
+  second. A tab that was hidden restarts the frame clock on `visibilitychange`, so the hidden time is not a slow frame.
+- **Redux cost:** a timing middleware first in the chain times `next(action)`, which is the reducers plus the store's
+  subscribers (react-redux's notify); `framesFlushed` also hands over its frames' receive time.
+- **Update to paint:** from the newest frame in a flush to the first animation frame after the next React commit. It
+  is a lower bound (older frames in the same flush waited longer); the gateway's conflation is not in it.
+- **Builds:** the tooling loads only in development, mock mode and a new **perf build** (`vite build --mode perf`,
+  `make dashboard-perf-preview`), and only when the URL asks. The perf build aliases `react-dom/client` to
+  `react-dom/profiling`, so `<Profiler>` reports in an optimised bundle (+6 KB gzip on the main chunk). The production
+  bundle has none of it: checked by grepping `dist` (the build check had to be written out in `main.tsx`; an imported
+  `PERF_BUILD` constant was not folded, and the two perf chunks shipped).
+- **Experiment modes:** `?render=per-message` makes the middleware flush on every data frame (a unit test: 50 frames, 50
+  flushes); `?cap=0` sets the series cap to Infinity (`setSeriesCap`). A red banner says so on every view. In the
+  browser on the mock: 7.5 flushes a second instead of 1.1.
+- **The budget is code** (`budget.ts`, unit-tested): `judgeRun` for a phase's once-a-second snapshots (frame rate p50
+  >= 55, long tasks <= 2 a minute and none over 250 ms, data age p95 <= 5 s) and `judgeHeap` (least-squares slope after
+  a 5-minute warm-up, <= 5 MB/h as a first guess). The specs write every sample and the verdict to
+  `test-results/perf/*.json`; an experiment-mode run is recorded and not judged.
+- **The specs start the input themselves:** `perf.spec.ts` starts `make agg-flood` once the page is live, so the steady
+  and spike phases line up with the samples (`PERF_FLOOD=0` when it already runs). The key is `KEY_SYNTHETIC_0` from
+  `.run/demo/keys.env`, read by the spec and put in sessionStorage, never printed or written to the results.
+  `PERF_TARGET=mock` runs them against the mock gateway's flood (no backend).
+- **What the browser pane showed (mock mode):** every figure fills in. Its frame rate means nothing: the desktop app's
+  pane throttles animation frames while it is not being used (an independent rAF loop got 16 frames in 3 s, the same as
+  the counter). That also made update-to-paint about 150 ms there. The real numbers need Playwright's Chromium: D-7.1.
+- Not run here (the laptop): the optional 20 s mock perf spec in headless Chromium. `playwright test --list` finds the
+  three runs (two CPU rates and the soak).
 
 ---
 

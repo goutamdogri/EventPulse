@@ -42,13 +42,65 @@ the CPU and memory are the node's limits; turn it on where client bandwidth is t
 
 ## Browser (dashboard plan)
 
-To be filled by the dashboard plan with `make agg-flood` and the synthetic tenants (`GW_SYNTHETIC_TOPIC`):
+The requirement (S9-F9): about 55 frames per second or more on a mid-range laptop during a 100x spike; long tasks rare
+and recorded; the JS heap without a growth trend over an hour; data age within the 5 s SLO. Measured by the dashboard
+itself (`?perf=1`, `window.__ep_perf`, [dashboard.md](dashboard.md#performance-perf1-and-the-experiment-modes)) and
+judged by code ([`budget.ts`](../apps/dashboard/src/features/perf/budget.ts)), so the numbers below and the pass/fail
+of a run come from the same place.
 
-| Area | Target | Measured | How |
-| --- | --- | --- | --- |
-| Frame rate | | | |
-| Long tasks | | | |
-| JS heap over 1 h | | | |
+### Method
+
+- **Build:** the perf build (`make dashboard-perf-preview`: `vite build --mode perf`, React's profiling build, served
+  on :4173 behind the edge). Not the dev server: development React is several times slower and would fail the budget
+  on its own.
+- **Browser:** Playwright's Chromium (revision 1223, `@playwright/test` 1.60.0), headless, 1280x720, one tab, nothing
+  else open. CPU throttled through CDP (`Emulation.setCPUThrottlingRate`) to stand for a mid-range laptop: **4x and
+  6x** on the machine that runs the stack. Record that machine (cores, CPU model, memory) with every number.
+- **Input:** `tools/agg-flood` into `aggregates.synthetic` (server step 9.1; the gateway with `GW_SYNTHETIC_TOPIC`),
+  200 synthetic tenants x 20 types x 5 windows at 2,000 cells/s; the dashboard signed in as `synthetic-0` (its key from
+  `make demo-seed`). The gateway conflates to at most 4 frames per subscription per second whatever the input: the
+  spike shows what that is worth, not that the browser can take 200,000 cells a second.
+- **Spike run** (`make dashboard-perf`, `e2e/perf.spec.ts`): the Overview, live; 60 s steady, then 60 s at x100
+  (`--spike-x 100`); one snapshot a second. Each phase is judged on its own.
+- **Soak** (`make dashboard-soak`, `e2e/soak.spec.ts`): the Overview for 60 min at the steady rate. Every 30 s a forced
+  GC (`HeapProfiler.collectGarbage`) then the heap (`Runtime.getHeapUsage`); the first 5 min are left out (series fill
+  to their caps); a least-squares slope over the rest.
+- **Results:** `apps/dashboard/test-results/perf/*.json` (every sample, and the verdict), not committed; the numbers
+  go into the tables below.
+
+### Budget
+
+| Area | Target | How it is judged |
+| --- | --- | --- |
+| Frame rate | p50 >= 55 fps | median over the phase of each sample's 10 s p50 (rAF deltas) |
+| Long tasks | <= 2 a minute, none over 250 ms | the observer's count over the phase; its longest |
+| JS heap over 1 h | slope <= 5 MB/h after the warm-up | first guess: set from the first runs |
+| Data age | p95 <= 5 s | the "All types" badge's age, sampled each second |
+
+### Measured
+
+Spike run (D-7.1):
+
+| CPU | Phase | Frame rate p50 | Worst 10 s p5 | Long tasks / min (max ms) | Commits / s | Flush p95 | Update to paint p95 | Data age p95 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 4x | steady | | | | | | | |
+| 4x | x100 | | | | | | | |
+| 6x | steady | | | | | | | |
+| 6x | x100 | | | | | | | |
+
+Soak (D-7.2):
+
+| Minutes | Heap after GC, first / last (MB) | Slope (MB/h) | Long tasks | Frame rate p50 | Data age p95 |
+| --- | --- | --- | --- | --- | --- |
+| 60 | | | | | |
+
+Experiment modes (D-7.3, the "before" half of U1, U7 and U8; the same spike at 4x):
+
+| Mode | Frame rate p50 | Commits / s | Dispatches / s | Heap at 10 min (MB) |
+| --- | --- | --- | --- | --- |
+| the dashboard (after) | | | | |
+| `?render=per-message` (U8, U1) | | | | |
+| `?cap=0` (U7) | | | | |
 
 The server guarantees what the browser can rely on: at most 4 update frames per subscription per second whatever the
 input, each at most `GW_MAX_CELLS_PER_FRAME` cells, numbers without float noise (`avg` to 6 significant digits).

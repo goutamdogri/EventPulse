@@ -79,7 +79,7 @@ function fakeDoc() {
   };
 }
 
-function setup() {
+function setup(extra: { perMessage?: boolean } = {}) {
   const flushes: number[] = [];
   const counter: Middleware<object, unknown> = () => (next) => (action) => {
     if (framesFlushed.match(action)) flushes.push(Date.now());
@@ -95,6 +95,7 @@ function setup() {
       caf: (id) => clearTimeout(id),
       doc: doc as unknown as Document,
       random: () => 0.5,
+      ...extra,
     },
   });
   return { store, flushes, doc };
@@ -153,6 +154,19 @@ describe('realtime middleware', () => {
     expect(flushes.length).toBeLessThanOrEqual(31); // 10 / s over 3 s, plus the final flush
     for (let i = 1; i < flushes.length; i++) expect(flushes[i]! - flushes[i - 1]!).toBeGreaterThanOrEqual(100);
     expect(store.getState().series.entities['agg:a']!.v).toEqual([last]);
+    store.dispatch(realtimeStopped());
+  });
+
+  it('?render=per-message (experiment mode): one framesFlushed per data frame, no batching', async () => {
+    const { store, flushes } = setup({ perMessage: true });
+    const { push } = await connect(store);
+    await vi.advanceTimersByTimeAsync(200);
+    flushes.length = 0;
+    for (let i = 0; i < 50; i++) {
+      push();
+      await vi.advanceTimersByTimeAsync(2);
+    }
+    expect(flushes).toHaveLength(50); // the real mode would give 1
     store.dispatch(realtimeStopped());
   });
 

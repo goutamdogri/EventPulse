@@ -215,6 +215,33 @@ page:
 
 The mock gateway is loaded only in mock mode; a production build does not contain it.
 
+### Performance: `?perf=1` and the experiment modes
+
+`?perf=1` (in development, mock mode and a perf build) shows the browser's counters in a corner and publishes them as
+`window.__ep_perf`, for the Playwright specs. Every figure covers the last 10 s:
+
+| Figure | From |
+| --- | --- |
+| Frame rate | the time between animation frames: p50 and p5 (from the time's p50 and p95), frames over 20 ms per second |
+| Long tasks | `PerformanceObserver('longtask')`: count and time in the window, and since the page loaded (Chromium) |
+| JS heap | `performance.memory` (Chromium); `measureUserAgentSpecificMemory` every 30 s when the page is cross-origin isolated |
+| React commits | a `<Profiler>` at the root: commits per second, their p50 and p95 |
+| Dispatches, flush cost | a timing middleware first in the chain: actions per second by type, and the reducers plus subscribers per `framesFlushed` |
+| Update to paint | from the newest frame in a flush to the first animation frame after the commit that drew it |
+| Data age | what the Overview's "All types" badge says |
+
+Two experiment modes break a rule on purpose, for the "before" half of experiments U1, U7 and U8. A red banner says so
+on every view:
+- `?render=per-message`: one store update per data frame, not at most 10 a second.
+- `?cap=0`: series are never trimmed, so memory grows without bound.
+
+A production build has none of this (the code is not in the bundle). `make dashboard-perf-preview` serves a **perf
+build** instead (`vite build --mode perf`: optimised, with React's profiling build so `<Profiler>` reports). The specs
+in `e2e/` run against it; see [perf-budget.md](perf-budget.md#browser-dashboard-plan).
+
+The browser pane in the desktop app throttles animation frames while you are not using it (about 16 frames in 3 s),
+so its frame rate means nothing; measure in Playwright's Chromium.
+
 ## The API key
 
 The dashboard asks for a tenant API key once. To get one locally: `make demo-seed`, then take a key from

@@ -31,7 +31,12 @@ export default defineConfig(({ mode }) => {
     plugins: [react(), tailwindcss()],
     resolve: {
       // the protocol package is browser-safe TypeScript: use its source, no build step in development
-      alias: { '@eventpulse/realtime-protocol': protocolSrc },
+      alias: {
+        '@eventpulse/realtime-protocol': protocolSrc,
+        // perf builds (`vite build --mode perf`, plan step 7): React's profiling build, so <Profiler> reports commits
+        // in an optimised bundle (the production build drops onRender)
+        ...(mode === 'perf' ? { 'react-dom/client': 'react-dom/profiling' } : {}),
+      },
     },
     // the MSW service worker exists only in mock mode; production builds never ship it
     publicDir: mode === 'mock' ? 'mock-public' : false,

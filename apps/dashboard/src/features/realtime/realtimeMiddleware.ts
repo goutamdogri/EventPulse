@@ -55,6 +55,11 @@ export interface RealtimeMiddlewareOptions {
   /** least time between two flushes (100 ms = at most 10 per second) */
   flushMinMs?: number;
   tickMs?: number;
+  /**
+   * `?render=per-message` (dev and perf builds; experiments U8 and U1's "before"): one framesFlushed per data frame,
+   * at once, breaking the at-most-10-per-second rule on purpose.
+   */
+  perMessage?: boolean;
 }
 
 /** WebSocket by default; `?transport=sse` for SSE; the in-page mock gateway in mock mode (and in tests). */
@@ -250,7 +255,10 @@ export function createRealtimeMiddleware(o: RealtimeMiddlewareOptions = {}): Mid
               for (const fn of realtimeTap.frames) fn(f, at);
               if (f.type === 'status') dispatch(statusReceived({ frame: f, receivedAt: at }));
               else if (f.type === 'idle') dispatch(idleReceived(f));
-              else buffer.add(f, at);
+              else {
+                buffer.add(f, at);
+                if (o.perMessage && visible()) flush();
+              }
             },
             onResyncing: (sub, on) => {
               if (gen === generation) buffer.setResyncing(sub, on);
