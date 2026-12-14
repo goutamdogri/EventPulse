@@ -6,6 +6,25 @@ import type { ThroughputLine } from './throughput';
 export interface ChartLine extends ThroughputLine {
   label: string;
   color: string;
+  /** drawn faded and thin, under the others: not one of the lines in focus */
+  muted?: boolean;
+}
+
+/** How many of the busiest types are drawn in full colour when nothing is focused (more lines tangle, U8 aside). */
+export const FOCUS_N = 4;
+
+/**
+ * Which lines are muted: with a focused type, every other type line; without one, all but the busiest FOCUS_N (the
+ * lines come ranked). "All types" is never muted. Muted lines go first, so they are drawn underneath.
+ */
+export function withFocus(lines: readonly ChartLine[], focus: string | null): ChartLine[] {
+  let rank = 0;
+  const out = lines.map((l): ChartLine => {
+    if (l.kind === 'total') return { ...l, muted: false };
+    const r = l.kind === 'type' ? rank++ : Infinity;
+    return { ...l, muted: focus !== null ? l.type !== focus : r >= FOCUS_N };
+  });
+  return [...out.filter((l) => l.muted), ...out.filter((l) => !l.muted)];
 }
 
 export interface ChartModel {
@@ -36,15 +55,18 @@ export interface ChartProps {
 
 // The chart's ink, as hex: canvas cannot read CSS variables (kept equal to the @theme tokens in styles.css).
 export const INK = {
-  grid: '#d3dfda',
-  axis: '#5e7277',
-  gapFill: 'rgba(238, 243, 240, 0.85)',
-  gapEdge: '#b6c8c1',
+  grid: '#efeeeb',
+  axis: '#8a8a93',
+  gapFill: 'rgba(243, 242, 239, 0.85)',
+  gapEdge: '#e6e4e0',
   marker: '#6c4fd8',
   font: '12px "IBM Plex Sans Variable", "IBM Plex Sans", system-ui, sans-serif',
 } as const;
 
-export const lineWidth = (l: ChartLine) => (l.kind === 'total' ? 2.75 : 1.75);
+export const lineWidth = (l: ChartLine) => (l.kind === 'total' ? 2.5 : l.muted ? 1.25 : 1.75);
+/** A muted line keeps its own colour (the legend still names it), at about a third of its strength. */
+export const lineColor = (l: Pick<ChartLine, 'color' | 'muted'>) =>
+  l.muted && /^#[0-9a-f]{6}$/i.test(l.color) ? `${l.color}55` : l.color;
 export const lineDash = (l: ChartLine): number[] => (l.kind === 'other' ? [2, 3] : []);
 
 /**
@@ -164,6 +186,8 @@ export function chartProbe(m: ChartModel): Record<'data-last-x' | 'data-last-y' 
     let ly: number | null = null;
     const tail = l.tail?.[l.tail.length - 1];
     if (tail) [lx, ly] = tail;
+    if (l.open)
+      [lx, ly] = [Math.max(lx ?? 0, l.open.ws), l.open.count]; // the true count, not the pace
     else
       for (let i = l.ys.length - 1; i >= 0; i--)
         if (l.ys[i] !== null && l.ys[i] !== undefined) {

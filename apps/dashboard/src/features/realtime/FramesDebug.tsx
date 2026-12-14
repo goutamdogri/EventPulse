@@ -118,7 +118,10 @@ export function FramesDebug() {
   return (
     <div className="mt-6 grid gap-6 lg:grid-cols-[18rem_1fr]">
       <aside className="flex flex-col gap-6">
-        <section aria-label="Connection state" className="rounded-sheet border border-grid-strong bg-sheet p-5">
+        <section
+          aria-label="Connection state"
+          className="rounded-sheet border border-grid-strong/70 bg-sheet shadow-card p-5"
+        >
           <p className="flex items-center gap-2 font-medium">
             <span
               aria-hidden="true"
@@ -175,7 +178,7 @@ export function FramesDebug() {
         <LivePreview />
         <section
           aria-label="Frames received"
-          className="min-w-0 overflow-x-auto rounded-sheet border border-grid-strong bg-sheet"
+          className="min-w-0 overflow-x-auto rounded-sheet border border-grid-strong/70 bg-sheet shadow-card"
         >
           <p className="border-b border-grid px-5 py-3 text-sm text-graphite">
             Newest first, the last {KEEP}. Duplicates and frames after a gap never reach this list.
@@ -210,7 +213,7 @@ export function FramesDebug() {
 function LivePreview() {
   const types = (SUBS[0] as { types: string[] }).types;
   return (
-    <section aria-label="Live preview" className="rounded-sheet border border-grid-strong bg-sheet p-5">
+    <section aria-label="Live preview" className="rounded-sheet border border-grid-strong/70 bg-sheet shadow-card p-5">
       <div className="flex items-baseline justify-between gap-4">
         <p className="font-medium">Live preview</p>
         <DataAge target={{ sub: 'agg' }} />

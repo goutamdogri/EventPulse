@@ -99,6 +99,18 @@ const toLocalInput = (ms: number) => {
 };
 const fromLocalInput = (v: string) => (v ? new Date(v).getTime() : Number.NaN);
 
+const dayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+const timeFmt = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
+/** "Mon, Dec 14, 14:45 to 15:45" or, across days, "Sun, Dec 13, 09:00 to Mon, Dec 14, 09:00". */
+export function rangeSummary(from: number, to: number): string {
+  const a = new Date(from);
+  const b = new Date(to);
+  const sameDay = a.toDateString() === b.toDateString();
+  return sameDay
+    ? `${dayFmt.format(a)}, ${timeFmt.format(a)} to ${timeFmt.format(b)}`
+    : `${dayFmt.format(a)}, ${timeFmt.format(a)} to ${dayFmt.format(b)}, ${timeFmt.format(b)}`;
+}
+
 function CustomRange({
   from,
   to,
@@ -127,35 +139,57 @@ function CustomRange({
     return () => clearTimeout(id);
   }, [f, t, valid, from, to, onChange]);
   const message = !valid ? 'The start must be before the end.' : error;
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   return (
-    <fieldset className="flex flex-col gap-1">
+    <fieldset className="flex flex-col gap-1.5">
       <legend className="sr-only">Custom range</legend>
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        <label className="flex items-center gap-2 text-graphite">
+      {/* one control: the two ends joined by a dash, in the field style of the rest of the app */}
+      <div
+        className={cx(
+          'flex w-fit max-w-full flex-wrap items-center gap-x-1 rounded-field border bg-sheet py-1 pr-1 pl-3 text-sm',
+          'focus-within:border-pen focus-within:ring-3 focus-within:ring-pen-soft',
+          message ? 'border-alarm' : 'border-grid-strong hover:border-graphite',
+        )}
+      >
+        <svg aria-hidden="true" viewBox="0 0 16 16" className="mr-1 size-4 shrink-0 text-graphite">
+          <rect x="2" y="3" width="12" height="11" rx="2" fill="none" stroke="currentColor" strokeWidth="1.3" />
+          <path d="M2 6.5h12M5.5 1.5v3M10.5 1.5v3" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+        </svg>
+        <label className="sr-only" htmlFor="explore-from">
           From
-          <input
-            type="datetime-local"
-            value={draft.from}
-            onChange={(e) => setDraft((d) => ({ ...d, from: e.target.value }))}
-            aria-invalid={!!message}
-            className="rounded-field border border-grid-strong bg-sheet px-2 py-1.5 text-ink focus:border-pen focus:outline-none focus:ring-3 focus:ring-pen-soft"
-          />
         </label>
-        <label className="flex items-center gap-2 text-graphite">
-          to
+        <input
+          id="explore-from"
+          type="datetime-local"
+          value={draft.from}
+          onChange={(e) => setDraft((d) => ({ ...d, from: e.target.value }))}
+          aria-invalid={!!message}
+          className="range-end rounded-[6px] px-1.5 py-1 text-ink focus:bg-pen-soft focus:outline-none"
+        />
+        <span className="inline-flex items-center gap-x-1">
+          <span aria-hidden="true" className="px-0.5 text-graphite">
+            –
+          </span>
+          <label className="sr-only" htmlFor="explore-to">
+            To
+          </label>
           <input
+            id="explore-to"
             type="datetime-local"
             value={draft.to}
             onChange={(e) => setDraft((d) => ({ ...d, to: e.target.value }))}
             aria-invalid={!!message}
-            className="rounded-field border border-grid-strong bg-sheet px-2 py-1.5 text-ink focus:border-pen focus:outline-none focus:ring-3 focus:ring-pen-soft"
+            className="range-end rounded-[6px] px-1.5 py-1 text-ink focus:bg-pen-soft focus:outline-none"
           />
-        </label>
-        <span className="text-graphite">your time ({Intl.DateTimeFormat().resolvedOptions().timeZone})</span>
+        </span>
       </div>
-      {message && (
+      {message ? (
         <p role="alert" className="text-sm text-alarm">
           {message}
+        </p>
+      ) : (
+        <p className="text-sm text-graphite">
+          {rangeSummary(from, to)}, your time ({zone}).
         </p>
       )}
     </fieldset>
@@ -264,6 +298,7 @@ function ExploreBody({ s, act }: { s: ExploreState; act: Act }) {
         kind: 'type' as const,
         ys: byType.get(t)!,
         tail: null,
+        open: null,
         dts: 0,
         label: t,
         color: colors.get(t) ?? '',
@@ -300,20 +335,29 @@ function ExploreBody({ s, act }: { s: ExploreState; act: Act }) {
 
   return (
     <div className="mt-6 flex flex-col gap-6">
+      {/* two groups with room between them: when (presets and the exact range) and what (metric, windows) */}
       <section
         aria-label="What to show"
-        className="flex flex-col gap-4 rounded-sheet border border-grid-strong bg-sheet p-5"
+        className="grid gap-x-10 gap-y-6 rounded-sheet border border-grid-strong/70 bg-sheet p-6 shadow-card lg:grid-cols-[minmax(0,1fr)_auto]"
       >
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+        <div className="flex min-w-0 flex-col items-start gap-3">
+          <p className="text-sm font-medium">Time range</p>
           <Segmented<Preset>
             label="Range"
             options={PRESETS.map((p) => ({ value: p, label: PRESET_LABEL[p] }))}
             value={preset}
             onChange={(p) => act(rangeChanged({ preset: p }))}
           />
-          <label className="flex items-center gap-2 text-sm text-graphite">
+          <CustomRange from={from} to={to} error={rangeError} onChange={onRange} />
+        </div>
+        <div className="grid content-start gap-x-4 gap-y-4 sm:grid-cols-2 lg:border-l lg:border-grid lg:pl-10">
+          <label className="flex flex-col gap-2 text-sm font-medium">
             Metric
-            <Select value={s.metric} onChange={(e) => act(metricChanged(e.target.value as Metric))}>
+            <Select
+              className="w-full min-w-52 font-normal"
+              value={s.metric}
+              onChange={(e) => act(metricChanged(e.target.value as Metric))}
+            >
               {METRICS.map((m) => (
                 <option key={m} value={m}>
                   {METRIC_LABEL[m]}
@@ -321,9 +365,13 @@ function ExploreBody({ s, act }: { s: ExploreState; act: Act }) {
               ))}
             </Select>
           </label>
-          <label className="flex items-center gap-2 text-sm text-graphite">
+          <label className="flex flex-col gap-2 text-sm font-medium">
             Windows
-            <Select value={s.window} onChange={(e) => act(windowChanged(e.target.value as WindowChoice))}>
+            <Select
+              className="w-full min-w-52 font-normal"
+              value={s.window}
+              onChange={(e) => act(windowChanged(e.target.value as WindowChoice))}
+            >
               {(['auto', '1m', '5m_s1m', '1h'] as const).map((w) => (
                 <option key={w} value={w}>
                   {WINDOW_LABEL[w]}
@@ -333,12 +381,14 @@ function ExploreBody({ s, act }: { s: ExploreState; act: Act }) {
             </Select>
           </label>
         </div>
-        <CustomRange from={from} to={to} error={rangeError} onChange={onRange} />
       </section>
 
-      <section aria-labelledby="explore-chart" className="rounded-sheet border border-grid-strong bg-sheet p-5">
+      <section
+        aria-labelledby="explore-chart"
+        className="rounded-sheet border border-grid-strong/70 bg-sheet shadow-card p-5"
+      >
         <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
-          <h2 id="explore-chart" className="font-display text-xl font-semibold tracking-[-0.01em]">
+          <h2 id="explore-chart" className="font-display text-[17px] font-medium tracking-[-0.01em]">
             {METRIC_LABEL[s.metric]}, {WINDOW_LABEL[window].toLowerCase()}
           </h2>
           {agg.isFetching && <span className="text-sm text-graphite">Loading</span>}
@@ -416,9 +466,12 @@ function ExploreBody({ s, act }: { s: ExploreState; act: Act }) {
         )}
       </section>
 
-      <section aria-labelledby="types-title" className="rounded-sheet border border-grid-strong bg-sheet p-5">
+      <section
+        aria-labelledby="types-title"
+        className="rounded-sheet border border-grid-strong/70 bg-sheet shadow-card p-5"
+      >
         <div className="flex flex-wrap items-baseline justify-between gap-4">
-          <h2 id="types-title" className="font-display text-xl font-semibold tracking-[-0.01em]">
+          <h2 id="types-title" className="font-display text-[17px] font-medium tracking-[-0.01em]">
             Event types
           </h2>
           <span className="text-sm text-graphite">

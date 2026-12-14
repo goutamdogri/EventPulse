@@ -24,7 +24,7 @@ export function MockFaults({ gw }: { gw: MockGateway }) {
   return (
     <section
       aria-label="Mock gateway faults"
-      className="rounded-sheet border border-grid-strong bg-sheet p-5"
+      className="rounded-sheet border border-grid-strong/70 bg-sheet shadow-card p-5"
       data-version={version}
     >
       <p className="font-medium">Mock gateway</p>

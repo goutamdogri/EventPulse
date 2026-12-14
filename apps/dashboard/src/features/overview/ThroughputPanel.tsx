@@ -1,4 +1,4 @@
-import { Profiler, Suspense, lazy, useMemo, useRef, type ComponentType } from 'react';
+import { Profiler, Suspense, lazy, useMemo, useRef, useState, type ComponentType } from 'react';
 import { TOTAL_TYPE } from '@eventpulse/realtime-protocol';
 import { useAppSelector } from '../../app/hooks';
 import { liveExtent } from '../../components/charts/liveExtent';
@@ -6,7 +6,16 @@ import { DataAge, useSeriesUi } from '../../components/status/DataAge';
 import { StaleOverlay } from '../../components/status/StaleOverlay';
 import { selectSeriesById } from '../series/selectors';
 import { seriesKey } from '../series/seriesSlice';
-import { chartPerf, formatCount, lineDash, type ChartLine, type ChartModel, type ChartProps } from './chartModel';
+import { cx } from '../../components/ui';
+import {
+  chartPerf,
+  formatCount,
+  lineDash,
+  withFocus,
+  type ChartLine,
+  type ChartModel,
+  type ChartProps,
+} from './chartModel';
 import { useElementSize } from './hooks';
 import { OVERVIEW_TOTAL, SPAN_MS } from './specs';
 import { labelOf, lastClosed, selectThroughput } from './throughput';
@@ -41,10 +50,10 @@ function Chart({ svg, ...p }: ChartProps & { svg: boolean }) {
   );
 }
 
-function Swatch({ line }: { line: Pick<ChartLine, 'color' | 'kind'> }) {
+function Swatch({ line }: { line: Pick<ChartLine, 'color' | 'kind' | 'muted'> }) {
   const dash = lineDash(line as ChartLine).join(' ') || undefined;
   return (
-    <svg width="18" height="6" aria-hidden="true" className="shrink-0">
+    <svg width="18" height="6" aria-hidden="true" className={cx('shrink-0', line.muted && 'opacity-40')}>
       <line
         x1="1"
         x2="17"
@@ -75,6 +84,10 @@ export function ThroughputPanel({
   const box = useRef<HTMLDivElement>(null);
   const { width } = useElementSize(box, { width: 800, height: mainHeight });
   const svg = useMemo(() => readSvgFlag(), []);
+  // the legend brings a line forward: hover or keyboard focus previews it, a click keeps it until clicked again
+  const [hovered, setHovered] = useState<string | null>(null);
+  const [pinned, setPinned] = useState<string | null>(null);
+  const focus = hovered ?? pinned;
 
   const lines = useMemo(
     () => data.lines.map((l): ChartLine => ({ ...l, label: labelOf(l.type), color: colors.get(l.type) ?? '' })),
@@ -93,22 +106,32 @@ export function ThroughputPanel({
         ...base,
         gap: gap && { ...gap, label: null },
         markerLabels: true,
-        lines: lines.filter((l) => l.kind !== 'total'),
+        lines: withFocus(
+          lines.filter((l) => l.kind !== 'total'),
+          focus,
+        ),
       },
     ];
-  }, [now, data.xs, lines, gap, offsetMs, markers]);
-  const typeLines = typesModel.lines;
+  }, [now, data.xs, lines, gap, offsetMs, markers, focus]);
+  // the legend keeps the ranked order (the chart's order puts muted lines first, to draw them underneath)
+  const muted = new Set(typesModel.lines.filter((l) => l.muted).map((l) => l.type));
+  const typeLines = lines.filter((l) => l.kind !== 'total').map((l) => ({ ...l, muted: muted.has(l.type) }));
   const last = lastClosed(total);
 
   return (
-    <section aria-labelledby="throughput-title" className="rounded-sheet border border-grid-strong bg-sheet p-5">
+    <section
+      aria-labelledby="throughput-title"
+      className="rounded-sheet border border-grid-strong/70 bg-sheet shadow-card p-5"
+    >
       <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
-        <h2 id="throughput-title" className="font-display text-xl font-semibold tracking-[-0.01em]">
+        <h2 id="throughput-title" className="font-display text-[17px] font-medium tracking-[-0.01em]">
           Events per minute
         </h2>
         <DataAge target={TOTAL} />
       </div>
-      <p className="mt-0.5 text-sm text-graphite">The last hour. The current minute is dashed until it is complete.</p>
+      <p className="mt-0.5 text-sm text-graphite">
+        The last hour. The current minute is dashed, drawn at its pace so far.
+      </p>
 
       <StaleOverlay target={TOTAL} className="mt-4">
         <div ref={box} className="w-full min-w-0">
@@ -130,14 +153,34 @@ export function ThroughputPanel({
               </div>
               <Chart svg={svg} name="total" model={totalModel} width={width} height={STRIP_H} xAxis={false} />
 
-              <ul aria-label="Lines" className="mt-5 flex flex-wrap gap-x-5 gap-y-1.5 text-sm">
+              <ul aria-label="Lines" className="mt-5 flex flex-wrap gap-x-1 gap-y-0.5 text-sm">
                 {typeLines.map((l) => (
-                  <li key={l.type} className="flex items-center gap-2" data-type={l.type} data-color={l.color}>
-                    <Swatch line={l} />
-                    {l.label}
+                  <li key={l.type} data-type={l.type} data-color={l.color} data-muted={l.muted}>
+                    <button
+                      type="button"
+                      aria-pressed={pinned === l.type}
+                      onMouseEnter={() => setHovered(l.type)}
+                      onMouseLeave={() => setHovered(null)}
+                      onFocus={() => setHovered(l.type)}
+                      onBlur={() => setHovered(null)}
+                      onClick={() => setPinned((p) => (p === l.type ? null : l.type))}
+                      className={cx(
+                        'flex cursor-pointer items-center gap-2 rounded-field px-2 py-0.5 transition-colors',
+                        l.muted ? 'text-graphite hover:text-ink' : 'text-ink',
+                        pinned === l.type && 'bg-paper ring-1 ring-grid-strong',
+                      )}
+                    >
+                      <Swatch line={l} />
+                      {l.label}
+                    </button>
                   </li>
                 ))}
               </ul>
+              <p className="mt-1 px-2 text-xs text-graphite">
+                {pinned
+                  ? `${labelOf(pinned)} is in front. Select it again to show the busiest types.`
+                  : 'The four busiest types are in front. Point at a type, or select it, to bring its line forward.'}
+              </p>
               <Chart svg={svg} name="types" model={typesModel} width={width} height={mainHeight} />
             </>
           )}

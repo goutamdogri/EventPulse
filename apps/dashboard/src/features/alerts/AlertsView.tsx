@@ -1,18 +1,20 @@
 import { useMemo, useState } from 'react';
 import type { WireAlert } from '@eventpulse/realtime-protocol';
 import { useAppSelector } from '../../app/hooks';
-import { formatClock } from '../../components/status/format';
 import { Button, Select, cx } from '../../components/ui';
 import { exploreHref } from '../explore/exploreUrl';
 import {
   HISTORY_MAX_PAGES,
   HISTORY_PAGE,
   useGetAlertHistoryInfiniteQuery,
+  useGetAlertTimelineQuery,
   useGetRulesQuery,
   type Rule,
   type Transition,
 } from './alertsApi';
 import { selectLiveAlerts } from './alertsSlice';
+import { AlertCard } from './AlertCard';
+import { AlertTimeline } from './AlertTimeline';
 
 // The Alerts view (S9-F7): what is firing or pending now (the live channel), and every change of the last 7 days
 // (the history, paged). Each row links to Explore at the alert's window.
@@ -61,14 +63,16 @@ const Th = ({ children, className }: { children: React.ReactNode; className?: st
 
 function LiveAlerts({ rules }: { rules: Map<string, Rule> }) {
   const alerts = useAppSelector(selectLiveAlerts);
-  const offsetMs = useAppSelector((s) => s.status.offsetMs);
   const recentMs = useAppSelector((s) => s.alerts.recentMs);
   const firing = alerts.filter((a) => a.state === 'FIRING').length;
   const pending = alerts.filter((a) => a.state === 'PENDING').length;
   return (
-    <section aria-labelledby="now-title" className="rounded-sheet border border-grid-strong bg-sheet p-5">
+    <section
+      aria-labelledby="now-title"
+      className="rounded-sheet border border-grid-strong/70 bg-sheet shadow-card p-5"
+    >
       <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
-        <h2 id="now-title" className="font-display text-xl font-semibold tracking-[-0.01em]">
+        <h2 id="now-title" className="font-display text-[17px] font-medium tracking-[-0.01em]">
           Now
         </h2>
         <p className="text-sm text-graphite">
@@ -81,45 +85,10 @@ function LiveAlerts({ rules }: { rules: Map<string, Rule> }) {
           minutes show here too.
         </p>
       ) : (
-        <div className="relative -mx-5 mt-3 overflow-x-auto px-5">
-          <table className="w-full min-w-[34rem] text-sm">
-            <thead>
-              <tr>
-                <Th>Rule</Th>
-                <Th>State</Th>
-                <Th>Since</Th>
-                <Th className="text-right">Value</Th>
-                <Th className="sr-only">Explore</Th>
-              </tr>
-            </thead>
-            <tbody>
-              {alerts.map((a) => {
-                const rule = rules.get(a.rule_id);
-                return (
-                  <tr key={a.key} data-state={a.state} className="border-t border-grid">
-                    <th scope="row" className="py-2.5 pr-4 text-left font-normal">
-                      <span className="font-medium">{a.rule_name}</span>
-                      <span className="ml-2 text-graphite">{a.severity}</span>
-                    </th>
-                    <td className="py-2.5 pr-4">
-                      <StateMark state={a.state} />
-                    </td>
-                    <td className="py-2.5 pr-4 tabular-nums">{formatClock(a.occurred_at, offsetMs)}</td>
-                    <td className="py-2.5 pr-4 text-right tabular-nums">{versus(a.value, a.threshold, rule)}</td>
-                    <td className="py-2.5 text-right">
-                      <a
-                        className="text-pen underline-offset-3 hover:underline"
-                        aria-label={`Explore ${a.rule_name}`}
-                        href={exploreHref({ at: a.window_start, type: rule?.event_type, metric: rule?.metric })}
-                      >
-                        Explore
-                      </a>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 2xl:grid-cols-3">
+          {alerts.map((a) => (
+            <AlertCard key={a.key} alert={a} rule={rules.get(a.rule_id)} />
+          ))}
         </div>
       )}
     </section>
@@ -139,17 +108,24 @@ function History({ rules }: { rules: Map<string, Rule> }) {
   const { data, error, isFetching, isLoading, hasNextPage, fetchNextPage, isFetchingNextPage, refetch } =
     useGetAlertHistoryInfiniteQuery(arg);
   const rows = data?.pages.flatMap((p) => p.transitions) ?? [];
+  // the timeline draws the whole range: its own read, every page of it (the table keeps its 2 pages of 100)
+  const { data: timeline, isError: timelineFailed } = useGetAlertTimelineQuery(arg);
   // at most 2 pages are kept: once a third is loaded, the newest page leaves (its param was the first, null)
   const dropped = !!data?.pageParams[0];
 
   return (
-    <section aria-labelledby="history-title" className="rounded-sheet border border-grid-strong bg-sheet p-5">
+    <section
+      aria-labelledby="history-title"
+      className="rounded-sheet border border-grid-strong/70 bg-sheet shadow-card p-5"
+    >
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h2 id="history-title" className="font-display text-xl font-semibold tracking-[-0.01em]">
+          <h2 id="history-title" className="font-display text-[17px] font-medium tracking-[-0.01em]">
             History
           </h2>
-          <p className="mt-0.5 text-sm text-graphite">Every change of the last {HISTORY_DAYS} days, newest first.</p>
+          <p className="mt-0.5 text-sm text-graphite">
+            When each rule fired in the last {HISTORY_DAYS} days, then every change, newest first.
+          </p>
         </div>
         <label className="flex items-center gap-2 text-sm text-graphite">
           Rule
@@ -181,7 +157,16 @@ function History({ rules }: { rules: Map<string, Rule> }) {
               <Button onClick={() => setAnchor(Date.now())}>Back to newest</Button>
             </p>
           )}
-          <div className="relative -mx-5 mt-3 overflow-x-auto px-5">
+          <AlertTimeline
+            transitions={timeline?.transitions ?? []}
+            loading={!timeline && !timelineFailed}
+            rules={ruleId ? new Map([...rules].filter(([id]) => id === ruleId)) : rules}
+            from={Date.parse(arg.from)}
+            to={Date.parse(arg.to)}
+            partial={timeline ? !timeline.complete : false}
+          />
+          <h3 className="mt-6 text-sm font-medium">All changes</h3>
+          <div className="relative -mx-5 mt-1 overflow-x-auto px-5">
             <table
               aria-label="Alert history"
               className={cx(

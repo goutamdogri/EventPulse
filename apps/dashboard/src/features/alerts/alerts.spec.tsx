@@ -79,7 +79,7 @@ describe('live alerts', () => {
     expect(selectFiringAlerts(store.getState())).toBe(before);
   });
 
-  it('shows the banner while an alert fires, with a link to the Alerts view', () => {
+  it('shows the bell while an alert fires; it opens the list, with a link to the Alerts view', async () => {
     const store = setupStore();
     const { rerender } = renderWithProviders(<AlertBanner onAlertsView={false} />, { store });
     expect(screen.queryByTestId('alert-banner')).toBeNull();
@@ -88,6 +88,10 @@ describe('live alerts', () => {
     const banner = screen.getByTestId('alert-banner');
     expect(banner).toHaveTextContent('Rule r1 is firing since');
     expect(banner).toHaveTextContent('1 more alert is firing.');
+    const bell = within(banner).getByRole('button', { name: '2 alerts firing' });
+    await userEvent.click(bell);
+    expect(bell).toHaveAttribute('aria-expanded', 'true');
+    expect(within(banner).getByText('Rule r2')).toBeInTheDocument();
     expect(within(banner).getByRole('link', { name: 'Open alerts' })).toHaveAttribute('href', '#/alerts');
 
     rerender(<AlertBanner onAlertsView />);
@@ -104,7 +108,8 @@ describe('alert history', () => {
     const seen: URL[] = [];
     server.events.on('request:start', ({ request }) => {
       const u = new URL(request.url);
-      if (u.pathname === '/v1/alerts/history') seen.push(u);
+      // the table's pages (the timeline reads the same endpoint at 500 a page)
+      if (u.pathname === '/v1/alerts/history' && u.searchParams.get('limit') !== '500') seen.push(u);
     });
     const { store } = renderWithProviders(<AlertsView />);
     const table = await screen.findByRole('table', { name: 'Alert history' });
@@ -145,12 +150,12 @@ describe('alert history', () => {
     });
   });
 
-  it('links each row to Explore at its window, with the rule’s type and metric', async () => {
+  it('links each live alert to Explore at its window, with the rule’s type and metric', async () => {
     const store = setupStore();
     snapshot(store, [alert('r_checkout', 'FIRING')]);
     renderWithProviders(<AlertsView />, { store });
     // scoped to the alert's row: a query over the whole page (100 history links) is slow in jsdom
-    const row = (await screen.findByText('Rule r_checkout', { selector: '.font-medium' })).closest('tr')!;
+    const row = (await screen.findByRole('heading', { name: 'Rule r_checkout' })).closest('article')!;
     const live = within(row).getByRole('link', { name: 'Explore Rule r_checkout' });
     await vi.waitFor(() => expect(live.getAttribute('href')).toContain('types=checkout.started'));
     expect(live.getAttribute('href')).toContain('metric=avg');
@@ -200,5 +205,68 @@ describe('alert history', () => {
     fail = false;
     await user.click(within(msg).getByRole('button', { name: 'Try again' }));
     expect(await screen.findByRole('table', { name: 'Alert history' })).toBeInTheDocument();
+  });
+});
+
+describe('alert presentation', () => {
+  it('groups transitions into episodes: pending, firing, resolved; a cancelled one never fires', async () => {
+    const { episodesOf } = await import('./AlertTimeline');
+    const tr = (alert_id: string, seq: number, transition: string, at: string) =>
+      ({ rule_id: 'r', alert_id, seq, transition, window_start: at }) as never;
+    const eps = episodesOf([
+      tr('a2', 1, 'PENDING', '2026-12-14T11:00:00Z'),
+      tr('a1', 3, 'RESOLVED', '2026-12-14T10:20:00Z'),
+      tr('a1', 1, 'PENDING', '2026-12-14T10:00:00Z'),
+      tr('a1', 2, 'FIRING', '2026-12-14T10:02:00Z'),
+      tr('a2', 2, 'PENDING_CANCELLED', '2026-12-14T11:01:00Z'),
+    ]);
+    expect(eps.map((e) => e.alertId)).toEqual(['a1', 'a2']);
+    expect(eps[0]).toMatchObject({
+      pendingAt: Date.parse('2026-12-14T10:00:00Z'),
+      firingAt: Date.parse('2026-12-14T10:02:00Z'),
+      endAt: Date.parse('2026-12-14T10:20:00Z'),
+    });
+    expect(eps[1]!.firingAt).toBeNull();
+  });
+
+  it('says the rule in words, and how long', async () => {
+    const { ruleSentence, formatSince } = await import('./AlertCard');
+    const rule = {
+      event_type: 'order.created',
+      metric: 'count',
+      window: '1m',
+      op: '>',
+      threshold: 1500,
+      for_windows: 2,
+    };
+    expect(ruleSentence(rule as never)).toBe('order.created, events per minute, above 1,500 for 2 windows in a row');
+    expect(formatSince(30_000)).toBe('under a minute');
+    expect(formatSince(12 * 60_000)).toBe('12 min');
+    expect(formatSince(125 * 60_000)).toBe('2 h 5 min');
+  });
+});
+
+describe('alert timeline read', () => {
+  it('follows every page of the range at 500 a page, and says when it is complete', async () => {
+    const limits: string[] = [];
+    server.events.on('request:start', ({ request }) => {
+      const u = new URL(request.url);
+      if (u.pathname === '/v1/alerts/history') limits.push(u.searchParams.get('limit') ?? '');
+    });
+    const store = setupStore();
+    const arg = { from: '2026-11-14T10:00:00Z', to: '2026-12-14T10:00:00Z' }; // 30 days: more than one page
+    const sub = store.dispatch(alertsApi.endpoints.getAlertTimeline.initiate(arg));
+    const r = await sub;
+    const all = await store.dispatch(
+      alertsApi.endpoints.getAlertHistory.initiate(arg, { initialPageParam: null } as never),
+    );
+    expect(r.data?.complete).toBe(true);
+    expect(limits.filter((l) => l === '500').length).toBeGreaterThan(1);
+    // nothing skipped or repeated across pages
+    const keys = new Set(r.data!.transitions.map((t) => `${t.alert_id}|${t.seq}`));
+    expect(keys.size).toBe(r.data!.transitions.length);
+    expect(all.data?.pages[0]?.transitions[0]).toEqual(r.data!.transitions[0]);
+    sub.unsubscribe();
+    server.events.removeAllListeners();
   });
 });

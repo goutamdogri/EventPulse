@@ -2,6 +2,7 @@ import { OTHER_TYPE, TOTAL_TYPE } from '@eventpulse/realtime-protocol';
 import { useAppSelector } from '../../app/hooks';
 import { LiveLine } from '../../components/charts/LiveLine';
 import { cx } from '../../components/ui';
+import { exploreTypeHref } from '../explore/exploreUrl';
 import { selectSeriesById } from '../series/selectors';
 import { seriesKey } from '../series/seriesSlice';
 import { formatCount } from './chartModel';
@@ -31,14 +32,24 @@ function Row({
   const share = last && total ? last.v / total : null;
   const isTotal = type === TOTAL_TYPE;
   return (
-    <tr data-type={type} className="border-t border-grid">
+    <tr data-type={type} className="border-t border-grid transition-colors hover:bg-paper/60">
       <th scope="row" className={cx('truncate py-2.5 pr-4 text-left', isTotal ? 'font-medium' : 'font-normal')}>
         <span
           aria-hidden="true"
           className="mr-2.5 inline-block h-0.5 w-3 rounded-full align-middle"
           style={{ background: color }}
         />
-        {labelOf(type)}
+        {type === OTHER_TYPE ? (
+          labelOf(type)
+        ) : (
+          // into Explore for this type over the last hour (All types: the busiest types)
+          <a
+            href={exploreTypeHref(isTotal ? undefined : type)}
+            className="underline-offset-3 hover:text-pen-deep hover:underline"
+          >
+            {labelOf(type)}
+          </a>
+        )}
       </th>
       {/* data-ws / data-v: the exact window and count, for the e2e consistency spec (the text is abbreviated) */}
       <td
@@ -81,8 +92,11 @@ export function TopTypesTable({ colors }: { colors: ReadonlyMap<string, string> 
   const totalAt = new Map((total?.t ?? []).map((t, i) => [t, total!.v[i] ?? 0]));
 
   return (
-    <section aria-labelledby="top-title" className="rounded-sheet border border-grid-strong bg-sheet p-5">
-      <h2 id="top-title" className="font-display text-xl font-semibold tracking-[-0.01em]">
+    <section
+      aria-labelledby="top-title"
+      className="rounded-sheet border border-grid-strong/70 bg-sheet shadow-card p-5"
+    >
+      <h2 id="top-title" className="font-display text-[17px] font-medium tracking-[-0.01em]">
         Busiest types
       </h2>
       <p className="mt-0.5 text-sm text-graphite">Ranked by the last complete minute.</p>

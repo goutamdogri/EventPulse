@@ -8,6 +8,7 @@ import { credentials } from '../../services/credentials';
 import { renderWithProviders } from '../../test/utils';
 import { exploreInitialState, type ExploreState } from './exploreSlice';
 import { exploreFromHash, exploreHref, exploreToHash } from './exploreUrl';
+import { rangeSummary } from './ExploreView';
 import { ExploreView } from './ExploreView';
 import { autoWindow, PRESET_MS, resolveRange, type Preset } from './range';
 
@@ -256,5 +257,13 @@ describe('the URL hash', () => {
     await vi.waitFor(() => expect(seen).toHaveLength(1));
     expect(seen[0]!.searchParams.get('type')).toBe('a');
     expect(seen[0]!.searchParams.get('from')).toBe(new Date(NOW - 60 * M).toISOString());
+  });
+});
+
+describe('rangeSummary', () => {
+  it('says the range in words: one day once, across days both', () => {
+    const a = new Date(2026, 11, 14, 14, 45).getTime();
+    expect(rangeSummary(a, a + 60 * 60_000)).toMatch(/Dec 14, 14:45 to 15:45$/);
+    expect(rangeSummary(a - 24 * 3_600_000, a)).toMatch(/Dec 13, 14:45 to .*Dec 14, 14:45$/);
   });
 });

@@ -1,39 +1,44 @@
 @import 'tailwindcss';
 
 /*
- * EventPulse design system: "strip chart". The pipeline is read like a chart recorder: pale graph paper, an ink pen
- * trace, red ink for alarms. See docs/dashboard.md "Design system" for the rules. Tailwind CSS v4, CSS-first: these
- * tokens become utilities (bg-paper, text-ink, border-grid, text-pen, bg-alarm, ...). Components style themselves with
- * utility classes; this file holds tokens, fonts and the page base only.
+ * EventPulse design system: "soft studio". A calm, warm-grey canvas with white cards floating on it, near-black ink for
+ * text and primary actions, and one ember accent for what is live or selected. Tailwind CSS v4, CSS-first: these
+ * tokens become utilities (bg-paper, bg-sheet, text-ink, text-graphite, bg-pen, ...). The names are the old ones
+ * (paper, sheet, ink, pen) so every component follows the theme; see docs/dashboard.md "Design system".
  */
 @theme {
-  /* paper and ink */
-  --color-paper: #eef3f0; /* the page: cool green-grey graph paper */
-  --color-sheet: #fbfdfc; /* a raised surface: a sheet on the paper */
-  --color-grid: #d3dfda; /* graph lines, borders */
-  --color-grid-strong: #b6c8c1;
-  --color-ink: #14262b; /* text and the main trace */
-  --color-graphite: #5e7277; /* secondary text */
+  /* surfaces and ink */
+  --color-paper: #f3f2ef; /* the canvas */
+  --color-sheet: #ffffff; /* cards */
+  --color-grid: #efeeeb; /* hairlines inside a card */
+  --color-grid-strong: #e6e4e0; /* card and field edges */
+  --color-ink: #18181b; /* text, primary buttons, the total line */
+  --color-graphite: #6f6f78; /* secondary text */
 
-  /* pens */
-  --color-pen: #2148c9; /* actions, focus, the live trace */
-  --color-pen-deep: #1a3aa6;
-  --color-pen-soft: #dfe6fb;
-  --color-alarm: #c8372d; /* alerts, errors */
-  --color-alarm-soft: #f8e1de;
+  /* the accent: ember */
+  --color-pen: #f0581f; /* selection, live, highlights */
+  --color-pen-deep: #c8441a; /* the accent as text on white (4.6:1) */
+  --color-pen-soft: #fde9df;
+  --color-alarm: #dc3b35; /* alerts, errors */
+  --color-alarm-soft: #fce5e3;
 
-  /* data states (step 3) */
-  --color-live: #1e8e5e;
-  --color-stale: #b7791f;
-  --color-offline: #8a9a9e;
-  --color-stale-ink: #85560f; /* stale as text: 5.6:1 on paper (the dot colour is 3:1, too light for small text) */
-  --color-stale-soft: #f6ead6;
+  /* data states */
+  --color-live: #17945f;
+  --color-live-soft: #e2f4ea;
+  --color-stale: #c98a12;
+  --color-offline: #9a9aa2;
+  --color-stale-ink: #8a5a08;
+  --color-stale-soft: #faf0da;
 
   --font-display: 'Bricolage Grotesque Variable', 'Bricolage Grotesque', ui-sans-serif, system-ui, sans-serif;
   --font-sans: 'IBM Plex Sans Variable', 'IBM Plex Sans', ui-sans-serif, system-ui, sans-serif;
 
-  --radius-sheet: 10px;
-  --radius-field: 8px;
+  --radius-sheet: 22px;
+  --radius-field: 12px;
+
+  --shadow-card: 0 1px 2px rgb(24 24 27 / 0.04), 0 8px 24px -12px rgb(24 24 27 / 0.08);
+  /* things that float over the page (the alerts list): clearly above the cards under them */
+  --shadow-pop: 0 0 0 1px rgb(24 24 27 / 0.06), 0 4px 8px -2px rgb(24 24 27 / 0.08), 0 20px 48px -12px rgb(24 24 27 / 0.28);
 
   --animate-trace: trace-draw 1.8s cubic-bezier(0.45, 0, 0.25, 1) 0.2s both;
 
@@ -47,19 +52,13 @@
   }
 }
 
-/* graph paper: a 24 px grid with a stronger line every 5 squares, the chart recorder's major divisions */
+/* the canvas: warm grey with a soft ember glow in the top corner (sign-in and the shell) */
 @utility bg-graph {
   background-color: var(--color-paper);
   background-image:
-    linear-gradient(to right, color-mix(in oklab, var(--color-grid) 70%, transparent) 1px, transparent 1px),
-    linear-gradient(to bottom, color-mix(in oklab, var(--color-grid) 70%, transparent) 1px, transparent 1px),
-    linear-gradient(to right, var(--color-grid-strong) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--color-grid-strong) 1px, transparent 1px);
-  background-size:
-    24px 24px,
-    24px 24px,
-    120px 120px,
-    120px 120px;
+    radial-gradient(60rem 30rem at 100% -10%, color-mix(in oklab, var(--color-pen) 14%, transparent), transparent 70%),
+    radial-gradient(40rem 24rem at -10% 110%, color-mix(in oklab, var(--color-pen) 6%, transparent), transparent 70%);
+  background-attachment: fixed;
 }
 
 @layer base {
@@ -68,7 +67,7 @@
   }
 
   body {
-    @apply bg-paper font-sans text-[15px]/[1.5] text-ink antialiased;
+    @apply bg-graph font-sans text-[14px]/[1.55] text-ink antialiased;
     font-feature-settings: 'tnum' 1; /* every number lines up in columns */
   }
 
@@ -88,4 +87,20 @@
       transition-duration: 0.01ms !important;
     }
   }
+}
+
+/* Explore's range ends: native datetime inputs (the platform's picker and keyboard), quieter inside the joined field */
+.range-end {
+  font-variant-numeric: tabular-nums;
+  color-scheme: light;
+  background: transparent;
+}
+.range-end::-webkit-calendar-picker-indicator {
+  cursor: pointer;
+  opacity: 0.45;
+  transition: opacity 120ms;
+}
+.range-end:hover::-webkit-calendar-picker-indicator,
+.range-end:focus::-webkit-calendar-picker-indicator {
+  opacity: 0.9;
 }

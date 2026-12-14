@@ -32,7 +32,7 @@ export function WatchTenantForm() {
 
   return (
     <section aria-labelledby="watch-title" className="rounded-sheet border border-dashed border-grid-strong p-5">
-      <h2 id="watch-title" className="font-display text-xl font-semibold tracking-[-0.01em]">
+      <h2 id="watch-title" className="font-display text-[17px] font-medium tracking-[-0.01em]">
         Watch another tenant
       </h2>
       <p className="mt-0.5 max-w-prose text-sm text-graphite">

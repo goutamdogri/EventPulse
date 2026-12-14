@@ -1,4 +1,4 @@
-import { TOTAL_TYPE } from '@eventpulse/realtime-protocol';
+import { FRESHNESS_SLO_S, TOTAL_TYPE } from '@eventpulse/realtime-protocol';
 import { useAppSelector } from '../../app/hooks';
 import { DataAge } from '../../components/status/DataAge';
 import { formatAge, formatClock } from '../../components/status/format';
@@ -27,6 +27,43 @@ function Item({ label, children }: { label: string; children: React.ReactNode })
 
 const seconds = (s: number | null | undefined) => (s === null || s === undefined ? '–' : formatAge(s));
 
+/**
+ * Event to chart against the freshness target, on one scale from 0 to twice the target: a bar to the slowest 1%, a
+ * mark at the typical time, a line at the target. Past the scale the bar stops at its end and says so in the label.
+ */
+export function FreshnessScale({ p50, p99 }: { p50: number; p99: number }) {
+  const max = 2 * FRESHNESS_SLO_S;
+  const at = (v: number) => `${(Math.min(v, max) / max) * 100}%`;
+  const over = p99 > FRESHNESS_SLO_S;
+  return (
+    <figure className="mt-4">
+      <div
+        // a picture made of boxes, named as one image (an <img> cannot hold them)
+        // eslint-disable-next-line jsx-a11y/prefer-tag-over-role
+        role="img"
+        aria-label={`Event to chart: typically ${formatAge(p50)}, slowest 1% ${formatAge(p99)}, target ${FRESHNESS_SLO_S} s`}
+        className="relative h-9"
+      >
+        <div className="absolute inset-x-0 top-3 h-3 rounded-full bg-paper" />
+        <div
+          className={cx('absolute top-3 left-0 h-3 rounded-full', over ? 'bg-stale/60' : 'bg-live/35')}
+          style={{ width: at(p99) }}
+        />
+        <div
+          className={cx('absolute top-2 h-5 w-1 -translate-x-1/2 rounded-full', over ? 'bg-stale' : 'bg-live')}
+          style={{ left: at(p50) }}
+        />
+        <div className="absolute top-0 bottom-0 w-px bg-ink/70" style={{ left: at(FRESHNESS_SLO_S) }} />
+      </div>
+      <figcaption className="mt-1 flex justify-between text-xs text-graphite tabular-nums">
+        <span>0 s</span>
+        <span className="text-ink">{FRESHNESS_SLO_S} s target</span>
+        <span>{max} s</span>
+      </figcaption>
+    </figure>
+  );
+}
+
 export function FreshnessPanel() {
   const pipeline = useAppSelector((s) => s.status.pipeline);
   const now = useAppSelector((s) => s.status.gatewayNow);
@@ -39,10 +76,16 @@ export function FreshnessPanel() {
   const wm = data?.watermark_ms ?? null;
 
   return (
-    <section aria-labelledby="fresh-title" className="rounded-sheet border border-grid-strong bg-sheet p-5">
-      <h2 id="fresh-title" className="font-display text-xl font-semibold tracking-[-0.01em]">
+    <section
+      aria-labelledby="fresh-title"
+      className="rounded-sheet border border-grid-strong/70 bg-sheet shadow-card p-5"
+    >
+      <h2 id="fresh-title" className="font-display text-[17px] font-medium tracking-[-0.01em]">
         Freshness
       </h2>
+      {typeof data?.freshness?.p50_s === 'number' && typeof data.freshness.p99_s === 'number' && (
+        <FreshnessScale p50={data.freshness.p50_s} p99={data.freshness.p99_s} />
+      )}
       <dl className="mt-3 text-sm">
         <Item label="Pipeline">
           <span className="inline-flex items-center gap-2">

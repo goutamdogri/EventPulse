@@ -53,6 +53,16 @@ export const HISTORY_PAGE = 100;
 /** pages kept in the cache: at most 200 rows, whatever "Show older" was pressed */
 export const HISTORY_MAX_PAGES = 2;
 
+/** The timeline reads the whole range at the largest page the API allows, up to this many pages (10,000 changes). */
+export const TIMELINE_PAGE = 500;
+export const TIMELINE_MAX_PAGES = 20;
+
+export interface TimelineData {
+  transitions: Transition[];
+  /** false: the range has more changes than the timeline reads; the oldest are missing */
+  complete: boolean;
+}
+
 export const alertsApi = api.injectEndpoints({
   endpoints: (builder) => ({
     getRules: builder.query<Rule[], void>({
@@ -79,7 +89,33 @@ export const alertsApi = api.injectEndpoints({
       }),
       providesTags: ['AlertHistory'],
     }),
+    /** Every change of the range, for the timeline: the history's pages followed to the end (or the cap). */
+    getAlertTimeline: builder.query<TimelineData, HistoryArg>({
+      async queryFn(arg, _api, _extra, baseQuery) {
+        const transitions: Transition[] = [];
+        let cursor: string | null = null;
+        for (let page = 0; page < TIMELINE_MAX_PAGES; page++) {
+          const r = await baseQuery({
+            url: 'v1/alerts/history',
+            params: {
+              from: arg.from,
+              to: arg.to,
+              ...(arg.rule_id ? { rule_id: arg.rule_id } : {}),
+              limit: TIMELINE_PAGE,
+              ...(cursor ? { cursor } : {}),
+            },
+          });
+          if (r.error) return { error: r.error };
+          const p = r.data as HistoryPage;
+          transitions.push(...p.transitions);
+          cursor = p.next_cursor;
+          if (!cursor) return { data: { transitions, complete: true } };
+        }
+        return { data: { transitions, complete: false } };
+      },
+      providesTags: ['AlertHistory'],
+    }),
   }),
 });
 
-export const { useGetRulesQuery, useGetAlertHistoryInfiniteQuery } = alertsApi;
+export const { useGetRulesQuery, useGetAlertHistoryInfiniteQuery, useGetAlertTimelineQuery } = alertsApi;

@@ -56,13 +56,13 @@ export function ReconnectBanner() {
       data-testid="status-banner"
       data-kind={banner.kind}
       className={cx(
-        'border-b',
+        'mt-2 rounded-[16px] border',
         m.tone === 'alarm' && 'border-alarm/30 bg-alarm-soft',
         m.tone === 'wait' && 'border-stale/30 bg-stale-soft',
         m.tone === 'note' && 'border-grid-strong bg-sheet',
       )}
     >
-      <p className="mx-auto flex max-w-7xl flex-wrap items-baseline gap-x-3 gap-y-0.5 px-4 py-2.5 text-sm sm:px-8">
+      <p className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 px-4 py-3 text-sm">
         <span
           aria-hidden="true"
           className={cx(

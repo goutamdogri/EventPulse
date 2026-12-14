@@ -8,6 +8,7 @@ import {
   tickLabel,
   timeTicks,
   formatCount,
+  lineColor,
   lineDash,
   lineWidth,
   type ChartProps,
@@ -100,7 +101,7 @@ export default function RechartsChart({ model, width, height, xAxis = true, name
             key={l.type}
             dataKey={l.type}
             name={l.label}
-            stroke={l.color}
+            stroke={lineColor(l)}
             strokeWidth={lineWidth(l)}
             strokeDasharray={lineDash(l).join(' ') || undefined}
             dot={false}
@@ -116,7 +117,7 @@ export default function RechartsChart({ model, width, height, xAxis = true, name
               dataKey={l.type + TAIL}
               legendType="none"
               tooltipType="none"
-              stroke={l.color}
+              stroke={lineColor(l)}
               strokeWidth={lineWidth(l)}
               strokeDasharray="4 4"
               dot={false}

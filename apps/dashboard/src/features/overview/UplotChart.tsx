@@ -10,6 +10,7 @@ import {
   tickLabel,
   timeTicks,
   formatCount,
+  lineColor,
   lineDash,
   lineWidth,
   yTop,
@@ -20,7 +21,7 @@ import {
 // The throughput chart on canvas (uPlot), the default (ADR 0038). React owns the container only: the plot is
 // created once and fed with setData / setScale, so a store update is one canvas redraw, not a React tree.
 
-const seriesShape = (m: ChartModel) => m.lines.map((l) => `${l.type}:${l.color}:${l.kind}`).join('|');
+const seriesShape = (m: ChartModel) => m.lines.map((l) => `${l.type}:${l.color}:${l.kind}:${!!l.muted}`).join('|');
 
 function drawGap(u: uPlot, m: ChartModel) {
   const g = m.gap;
@@ -92,7 +93,7 @@ function drawTails(u: uPlot, m: ChartModel) {
   ctx.clip();
   for (const l of m.lines) {
     if (!l.tail || l.tail.length < 2) continue;
-    ctx.strokeStyle = l.color;
+    ctx.strokeStyle = lineColor(l);
     ctx.lineWidth = lineWidth(l) * devicePixelRatio;
     ctx.setLineDash([4 * devicePixelRatio, 4 * devicePixelRatio]);
     ctx.beginPath();
@@ -130,8 +131,8 @@ function options(
         show: xAxis,
         stroke: INK.axis,
         font: INK.font,
-        grid: { stroke: INK.grid, width: 1 },
-        ticks: { stroke: INK.grid, width: 1, size: 4 },
+        grid: { show: false },
+        ticks: { show: false },
         splits: (u, _i, min, max) => timeTicks(min, max, u.bbox.width / devicePixelRatio, m().offsetMs),
         values: (_u, splits) => splits.map((t) => tickLabel(t, splits, m().offsetMs)),
       },
@@ -139,7 +140,7 @@ function options(
         stroke: INK.axis,
         font: INK.font,
         size: 56,
-        grid: { stroke: INK.grid, width: 1 },
+        grid: { stroke: INK.grid, width: 1, dash: [4, 4] },
         ticks: { show: false },
         values: (_u, splits) => splits.map(formatCount),
       },
@@ -148,8 +149,11 @@ function options(
       {},
       ...model.lines.map((l): uPlot.Series => ({
         label: l.label,
-        stroke: l.color,
+        stroke: lineColor(l),
         width: lineWidth(l),
+        paths: smooth,
+        // the total gets a soft area under it, fading to nothing at the baseline
+        fill: l.kind === 'total' ? (u) => areaFill(u, l.color) : undefined,
         dash: lineDash(l),
         points: { show: false },
         spanGaps: false,
@@ -182,11 +186,12 @@ function options(
           if (t === undefined) return;
           const rows = cur.lines
             .map((l) => {
-              const v = l.ys[i] ?? l.tail?.find(([x]) => x === t)?.[1] ?? null;
-              const open = l.ys[i] === null && v !== null;
-              return v === null
+              const closed = l.ys[i] ?? null;
+              const open = closed === null && l.open?.ws === t ? l.open : null;
+              const text = closed !== null ? formatCount(closed) : open ? `${formatCount(open.count)} so far` : null;
+              return text === null
                 ? ''
-                : `<div class="flex items-center gap-2"><span class="inline-block h-0.5 w-3 rounded-full" style="background:${l.color}"></span><span class="flex-1 truncate">${escapeHtml(l.label)}</span><span class="tabular-nums">${formatCount(v)}${open ? ' so far' : ''}</span></div>`;
+                : `<div class="flex items-center gap-2"><span class="inline-block h-0.5 w-3 rounded-full" style="background:${l.color}"></span><span class="flex-1 truncate">${escapeHtml(l.label)}</span><span class="tabular-nums">${text}</span></div>`;
             })
             .join('');
           tip.innerHTML = `<div class="mb-1 text-graphite">${pointLabel(t, cur)}</div>${rows}`;
@@ -202,6 +207,16 @@ function options(
 
 const escapeHtml = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+
+const smooth = uPlot.paths.spline?.();
+function areaFill(u: uPlot, color: string): CanvasGradient | string {
+  if (!/^#[0-9a-f]{6}$/i.test(color)) return 'transparent';
+  const g = u.ctx.createLinearGradient?.(0, u.bbox.top, 0, u.bbox.top + u.bbox.height);
+  if (!g) return `${color}14`; // a canvas without gradients (tests): a flat tint
+  g.addColorStop(0, `${color}1f`);
+  g.addColorStop(1, `${color}00`);
+  return g;
+}
 
 export function UplotChart({ model, width, height, xAxis = true, name }: ChartProps) {
   const host = useRef<HTMLDivElement>(null);

@@ -13,8 +13,8 @@ export const PALETTE = [
   '#0e86b8', // cyan
 ] as const;
 
-export const TOTAL_COLOR = '#14262b'; // ink
-export const OTHER_COLOR = '#5e7277'; // graphite
+export const TOTAL_COLOR = '#18181b'; // ink: the whole pipeline (ember stays for the interface, not a series)
+export const OTHER_COLOR = '#6f6f78'; // graphite
 /** a 9th type at once (should not happen with top 8): neutral, never a generated hue */
 export const OVERFLOW_COLOR = '#93a5a2';
 

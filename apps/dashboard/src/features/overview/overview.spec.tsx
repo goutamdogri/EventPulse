@@ -16,12 +16,14 @@ import {
   type SubBatch,
 } from '../realtime/realtimeActions';
 import { ColorBook, PALETTE } from './colorBook';
-import { FreshnessPanel } from './FreshnessPanel';
+import { FreshnessPanel, FreshnessScale } from './FreshnessPanel';
 import { sameList, useThrottled } from './hooks';
 import { Overview } from './Overview';
 import { OVERVIEW_TOP, OVERVIEW_TOTAL } from './specs';
-import { selectThroughput } from './throughput';
-import { yTop } from './chartModel';
+import { paceOf, selectThroughput } from './throughput';
+import { FOCUS_N, lineColor, withFocus, yTop, type ChartLine } from './chartModel';
+import userEvent from '@testing-library/user-event';
+import { render } from '@testing-library/react';
 
 // Step 4: the Overview's subscriptions, the chart data, colours that follow the type, the throttled table, the
 // freshness panel's polling.
@@ -141,15 +143,75 @@ describe('Overview', () => {
     expect(a).toHaveTextContent('46%');
   });
 
-  it('the open minute is not on the solid line: it is the dashed tail', () => {
+  it('the open minute is not on the solid line: it is the dashed tail, at its pace, never a dive', () => {
     const store = seeded();
     const total = selectThroughput(store.getState()).lines.find((l) => l.type === TOTAL_TYPE)!;
     expect(total.ys).toEqual([650, 650, null]);
+    // 650 / 3 counted in the 29.5 s the data covers: about 440 a minute, not 217
     expect(total.tail).toEqual([
       [MIN - M, 650],
-      [MIN, 650 / 3],
+      [MIN, ((650 / 3) * M) / 29_500],
     ]);
+    expect(total.open).toEqual({ ws: MIN, count: 650 / 3, coveredS: 29.5 });
     expect(yTop({ lines: [total] })).toBe(1_000); // 650 * 1.08, rounded up to a clean value
+  });
+
+  it('focus: the busiest four types in front, the rest muted and drawn first; a focused type alone in front', () => {
+    const line = (type: string, kind: ChartLine['kind'] = 'type'): ChartLine => ({
+      type,
+      kind,
+      ys: [],
+      tail: null,
+      open: null,
+      dts: 0,
+      label: type,
+      color: '#2148c9',
+    });
+    const ranked = ['t1', 't2', 't3', 't4', 't5', 't6'].map((t) => line(t));
+    const all = [...ranked, line(OTHER_TYPE, 'other')];
+    const out = withFocus(all, null);
+    expect(out.filter((l) => !l.muted).map((l) => l.type)).toEqual(['t1', 't2', 't3', 't4'].slice(0, FOCUS_N));
+    expect(out.slice(0, 3).every((l) => l.muted)).toBe(true); // muted first: drawn underneath
+    expect(
+      withFocus(all, 't6')
+        .filter((l) => !l.muted)
+        .map((l) => l.type),
+    ).toEqual(['t6']);
+    expect(withFocus([line(TOTAL_TYPE, 'total')], 't6')[0]!.muted).toBe(false);
+    // a muted line keeps its own colour, fainter
+    expect(lineColor({ color: '#2148c9', muted: true })).toBe('#2148c955');
+    expect(lineColor({ color: '#2148c9', muted: false })).toBe('#2148c9');
+  });
+
+  it('the legend brings a line forward: selecting a type pins it, selecting it again lets go', async () => {
+    renderWithProviders(<Overview />, { store: seeded() });
+    const legend = screen.getByRole('list', { name: 'Lines' });
+    const item = (t: string) => legend.querySelector(`[data-type="${t}"]`)!;
+    expect(item('b').getAttribute('data-muted')).toBe('false');
+    const b = within(item('b') as HTMLElement).getByRole('button', { name: 'b' });
+    await userEvent.click(b);
+    expect(b).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.unhover(b);
+    (b as HTMLElement).blur();
+    await vi.waitFor(() => expect(item('a').getAttribute('data-muted')).toBe('true'));
+    expect(item('b').getAttribute('data-muted')).toBe('false');
+    expect(screen.getByText(/b is in front/)).toBeInTheDocument();
+    await userEvent.click(b);
+    expect(b).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('the freshness scale: typical and slowest 1% against the 5 s target, said in words too', () => {
+    render(<FreshnessScale p50={0.9} p99={2.4} />);
+    expect(screen.getByRole('img')).toHaveAccessibleName(
+      'Event to chart: typically 0.9 s, slowest 1% 2.4 s, target 5 s',
+    );
+    expect(screen.getByText('5 s target')).toBeInTheDocument();
+  });
+
+  it('pace: the count scaled to a full minute; nothing drawn under 15 s covered', () => {
+    expect(paceOf(100, 0, 30_000)).toBe(200);
+    expect(paceOf(100, 0, 60_000)).toBe(100);
+    expect(paceOf(5, 0, 14_999)).toBeNull();
   });
 
   it('a type keeps its colour when its rank changes; a newcomer takes a free colour', () => {
@@ -266,5 +328,38 @@ describe('FreshnessPanel', () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });
     await vi.waitFor(() => expect(calls).toBe(3));
+  });
+});
+
+describe('KPI cards', () => {
+  it('closed minutes only, oldest first; the change is the newest against the average before it', async () => {
+    const { closedValues, changeOf } = await import('./KpiCards');
+    const M = 60_000;
+    // three closed windows and one still open (dts inside the last window)
+    expect(closedValues({ t: [0, M, 2 * M, 3 * M], v: [10, null, 30, 99], dts: 3 * M + 5_000 })).toEqual([
+      10,
+      null,
+      30,
+    ]);
+    expect(changeOf([100, 100, 100, 110])).toBeCloseTo(0.1);
+    expect(changeOf([100, 110])).toBeNull(); // not enough history
+    expect(changeOf([100, 100, 100, null])).toBeNull();
+  });
+});
+
+describe('What changed', () => {
+  it('the last 5 closed minutes against the closed minutes before; biggest change first, either way', async () => {
+    const { movers } = await import('./movers');
+    const M = 60_000;
+    const mk = (type: string, before: number, recent: number) => {
+      const v = [...Array<number>(15).fill(before), ...Array<number>(5).fill(recent), 999]; // the last one is open
+      return { type, t: v.map((_, i) => i * M), v, dts: 20 * M + 1 };
+    };
+    const out = movers([mk('a', 100, 110), mk('b', 100, 50), mk('c', 100, 100), undefined]);
+    expect(out.map((m) => m.type)).toEqual(['b', 'a', 'c']);
+    expect(out[0]!.change).toBeCloseTo(-0.5);
+    expect(out[1]).toMatchObject({ recent: 110, base: 100 });
+    // not enough history: left out
+    expect(movers([{ type: 'x', t: [0, M], v: [1, 2], dts: 3 * M }])).toEqual([]);
   });
 });

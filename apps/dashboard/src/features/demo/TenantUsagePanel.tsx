@@ -69,7 +69,7 @@ export function TenantUsagePanel({
     <section
       aria-labelledby={titleId}
       data-tenant={tenant ?? SELF}
-      className="flex min-w-0 flex-col rounded-sheet border border-grid-strong bg-sheet p-5"
+      className="flex min-w-0 flex-col rounded-sheet border border-grid-strong/70 bg-sheet shadow-card p-5"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <h2

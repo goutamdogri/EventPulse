@@ -23,51 +23,41 @@ and tested without a backend. The runs that need the whole stack, a real browser
 | Charts | uPlot (canvas), decided in ADR 0038 (step 4) |
 | Tests | Vitest + React Testing Library in jsdom, MSW for HTTP; Playwright (pinned 1.60.0) for e2e and performance |
 
-## Design system: "strip chart"
+## Design system: "soft studio"
 
-The pipeline is read the way a chart recorder is read: pale graph paper, a pen trace, red ink for alarms. That is
-where the identity comes from; the rest stays quiet.
+A calm product dashboard: a warm-grey canvas, white cards floating on it, near-black ink for text and the main
+action, and one ember accent for what is live or selected. The token names are kept from the first design (paper,
+sheet, ink, pen), so components follow the theme without renaming.
 
 | Token | Hex | Use |
 | --- | --- | --- |
-| `paper` | `#EEF3F0` | the page: cool green-grey graph paper (not cream) |
-| `sheet` | `#FBFDFC` | raised surfaces: the header, a panel, a field |
-| `grid` / `grid-strong` | `#D3DFDA` / `#B6C8C1` | graph lines and borders |
-| `ink` | `#14262B` | text |
-| `graphite` | `#5E7277` | secondary text |
-| `pen` (+ `pen-deep`, `pen-soft`) | `#2148C9` | the live trace, the one primary action per screen, the selected tab, focus |
-| `alarm` (+ `alarm-soft`) | `#C8372D` | alerts, errors, thresholds crossed |
-| `live` / `stale` / `offline` | `#1E8E5E` / `#B7791F` / `#8A9A9E` | data states (step 3) |
+| `paper` | `#F3F2EF` | the canvas (with a faint ember glow in the top corner, `bg-graph`) and filled fields |
+| `sheet` | `#FFFFFF` | cards, the sidebar |
+| `grid` / `grid-strong` | `#EFEEEB` / `#E6E4E0` | hairlines inside a card / card and field edges |
+| `ink` | `#18181B` | text, primary buttons, the selected view, the "All types" line |
+| `graphite` | `#6F6F78` | secondary text |
+| `pen` (+ `pen-deep`, `pen-soft`) | `#F0581F` | the ember accent: KPI bars, focus, the key screen's trace; `pen-deep` as text |
+| `alarm` (+ `alarm-soft`) | `#DC3B35` | alerts, errors, falling numbers |
+| `live` (+ `live-soft`) / `stale` / `offline` | `#17945F` / `#C98A12` / `#9A9AA2` | data states, rising numbers |
 
 Rules:
 
-- **The trace is the one bold element.** It is the key screen's hero (the pen draws across the paper once, left to
-  right, the only motion that is not a response to the user) and the logo mark. A view shows a trace only with real
-  data: an illustrative series is brand art, never presented as data.
-- **Type:**
-  - Bricolage Grotesque (slightly condensed, tight tracking) for the wordmark, view titles and, later, big numbers.
-  - IBM Plex Sans for everything else.
-  - Tabular figures everywhere, so numbers line up in columns.
-  - Sentence case. No all-caps labels and no monospace labels.
-- **Flat paper:**
-  - No shadows and no gradients.
-  - Hierarchy comes from paper vs sheet, a grid-strong border, and the graph texture (`bg-graph`) where data will be
-    drawn.
-  - Radii: 10 px for sheets, 8 px for fields and buttons, round only for status dots.
-- **Colour has a meaning:**
-  - Blue is the pen: data, the action, focus.
-  - Red is an alarm and is never decoration.
-  - Green, amber and grey are reserved for the data states.
-- **Motion answers the user:**
-  - The tab underline slides to the selected view.
-  - Fields show a soft pen-blue ring when focused.
-  - Nothing else moves, and `prefers-reduced-motion` turns motion off.
-- **Accessibility floor:**
-  - Visible keyboard focus everywhere. The tab focus ring is inset because the tab row scrolls.
-  - Labels are tied to their fields.
-  - Decorative SVGs are `aria-hidden`.
-  - The layout works down to 375 px: on phones the tabs get their own row.
-- **Copy** names what the user sees and does ("Open dashboard", "Not connected"), never how the system is built.
+- **Shell:** a floating white sidebar (brand, the four views as pills, who is signed in, Sign out); on phones it
+  becomes a top bar with the views as a scrolling row. Each view opens with a breadcrumb, the connection status, a
+  large light title and one line saying what the view is for (the Overview greets by time of day).
+- **Cards:** 22 px radius, a hairline edge and a very soft shadow (`shadow-card`). Fields are 12 px, filled `paper`;
+  buttons and switches are pills (black for the one main action, outlined for the rest).
+- **Numbers lead:** KPI cards put one big light number first (Bricolage Grotesque), a change pill beside it (green up,
+  red down, grey flat) and a small bar picture of the last 30 minutes under it.
+- **Type:** Bricolage Grotesque for the wordmark, titles and big numbers; IBM Plex Sans for everything else. Tabular
+  figures everywhere. Sentence case; no all-caps or monospace labels.
+- **Colour has a meaning:** ember is the interface accent and never a data series; red is an alarm; green, amber and
+  grey are data states. Series colours follow the type (`colorBook.ts`).
+- **Charts:** smooth lines, dashed horizontal gridlines only, a soft area under the total.
+- **Motion answers the user;** `prefers-reduced-motion` turns motion off. The key screen's trace is the one exception.
+- **Accessibility floor:** visible keyboard focus, labels tied to fields, decorative SVGs `aria-hidden`, bar pictures
+  named as one image, layout down to 375 px.
+- **Copy** names what the user sees and does ("Open dashboard", "All quiet"), never how the system is built.
 
 ## Running it
 
@@ -101,7 +91,8 @@ path is still a 404.
 
 ### Overview
 
-`#/overview` shows events per minute for the last hour: "All types" as its own strip, the 8 busiest types and "Other
+`#/overview` opens with four KPI cards (events per minute, the busiest type, event-to-chart time against the 5 s
+target, alerts firing), then events per minute for the last hour: "All types" as its own strip, the 8 busiest types and "Other
 types" below, the busiest-types table (last complete minute, a 30-minute sparkline, share of all events) and a
 freshness panel. The current minute is dashed until it is complete. Colours follow the type, never its rank.
 

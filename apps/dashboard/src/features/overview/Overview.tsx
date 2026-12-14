@@ -4,6 +4,8 @@ import { useAppSelector } from '../../app/hooks';
 import { useRealtimeSubscription } from '../realtime/useRealtimeSubscription';
 import { ColorBook, OTHER_COLOR, TOTAL_COLOR } from './colorBook';
 import { FreshnessPanel } from './FreshnessPanel';
+import { KpiCards } from './KpiCards';
+import { WhatChanged } from './WhatChanged';
 import { OVERVIEW_TOP, OVERVIEW_TOTAL } from './specs';
 import { ThroughputPanel } from './ThroughputPanel';
 import { TopTypesTable } from './TopTypesTable';
@@ -29,14 +31,22 @@ export function Overview() {
   const colors = useOverviewData();
 
   return (
-    <div className="mt-6 grid gap-6 xl:grid-cols-[1fr_20rem]">
-      <div className="flex min-w-0 flex-col gap-6">
-        <ThroughputPanel colors={colors} />
-        <TopTypesTable colors={colors} />
+    <>
+      <KpiCards />
+      {/* the chart full width (a time series reads better wide); below it the table and the freshness figures side by
+          side. Narrower than xl, everything stacks in the same order. */}
+      <div className="mt-4 grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]">
+        <div className="min-w-0 xl:col-span-2">
+          <ThroughputPanel colors={colors} />
+        </div>
+        <div className="min-w-0">
+          <TopTypesTable colors={colors} />
+        </div>
+        <aside className="flex flex-col gap-4">
+          <WhatChanged colors={colors} />
+          <FreshnessPanel />
+        </aside>
       </div>
-      <aside className="flex flex-col gap-6">
-        <FreshnessPanel />
-      </aside>
-    </div>
+    </>
   );
 }

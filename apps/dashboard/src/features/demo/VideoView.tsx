@@ -26,7 +26,7 @@ function VideoAlerts() {
   return (
     <section
       aria-labelledby="video-alerts"
-      className="flex min-w-0 flex-col rounded-sheet border border-grid-strong bg-sheet p-5"
+      className="flex min-w-0 flex-col rounded-sheet border border-grid-strong/70 bg-sheet shadow-card p-5"
     >
       <h2 id="video-alerts" className="font-display text-3xl font-semibold tracking-[-0.01em]">
         Alerts

@@ -54,3 +54,8 @@ export function exploreHref(o: { at: number; type?: string; metric?: string; spa
     window: 'auto',
   });
 }
+
+/** A link into Explore over the last hour, for one type (or the busiest types when none is given). */
+export function exploreTypeHref(type?: string): string {
+  return exploreToHash({ range: { preset: '1h' }, types: type ? [type] : [], metric: 'count', window: 'auto' });
+}

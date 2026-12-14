@@ -33,7 +33,7 @@ export function KeyGate() {
   return (
     <main className="flex min-h-screen flex-col justify-center gap-10 py-12 sm:gap-14">
       <div className="mx-auto w-full max-w-5xl px-6 sm:px-10">
-        <h1 className="flex items-center gap-4 font-display text-6xl font-semibold tracking-[-0.035em] [font-stretch:88%] sm:text-8xl">
+        <h1 className="flex items-center gap-4 font-display text-6xl font-normal tracking-[-0.045em] sm:text-8xl">
           <LogoMark className="h-9 w-16 shrink-0 text-pen sm:h-14 sm:w-24" />
           EventPulse
         </h1>
@@ -42,14 +42,14 @@ export function KeyGate() {
         </p>
       </div>
 
-      <div className="bg-graph h-44 border-y border-grid-strong py-5 sm:h-60">
+      <div className="h-44 py-5 sm:h-60">
         <Trace draw points={220} className="h-full w-full text-pen" strokeWidth={2.25} />
       </div>
 
       <form
         onSubmit={submit}
         aria-label="Enter API key"
-        className="mx-auto grid w-full max-w-5xl gap-x-4 gap-y-3 px-6 sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_auto] sm:items-end sm:px-10"
+        className="mx-4 grid max-w-5xl gap-x-4 gap-y-3 rounded-sheet border border-grid-strong/70 bg-sheet p-6 shadow-card sm:mx-auto sm:w-[calc(100%-5rem)] sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_auto] sm:items-end sm:p-8"
       >
         <div className="grid gap-1.5">
           <label htmlFor={keyId} className="font-medium">
