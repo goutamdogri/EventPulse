@@ -129,6 +129,24 @@ The view lives in the URL, so a link opens the same view:
 The automatic window is the finest that fits the chart (1 minute up to 2 days, else 1 hour). If the API answers
 `too_many_points`, Explore uses the window the API suggests and notes it above the chart.
 
+### Demo
+
+`#/demo` shows each tenant's ingest per second for the last 120 s, from the `usage` channel: accepted, rate limited
+(429) and rejected payload, as stacked bars. Below each chart are today's totals (`GET /v1/usage`).
+- A second the gateway could not read is a hatched gap labelled "usage unavailable", never a 0.
+- Violet dashed lines mark a demo scenario's phase changes (the `demo_marker` events `make demo` writes), here and on
+  the Overview chart.
+
+**Watch another tenant** adds a tenant next to yours, for the noisy-neighbour scene. You give a name and that tenant's
+API key; it gets its own connection. The key stays in this tab (sessionStorage), is never shown again, and is
+forgotten when you sign out.
+
+**Video mode** (`#/video`) is one 1920x1080 screen for recording: throughput, alerts and usage in larger type, with no
+tabs or controls. Esc leaves it.
+
+In mock mode, any key with "noisy" in it is demo-noisy. Its scripted scene starts 15 s after the page loads and loops
+every 4 minutes.
+
 ### Data age and connection status
 
 Every value says how old it is, and why when that is not "live". The state comes from the protocol's `uiState` rule

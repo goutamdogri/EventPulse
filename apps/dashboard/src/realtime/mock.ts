@@ -17,6 +17,7 @@ import {
   type WireUsage,
 } from '@eventpulse/realtime-protocol';
 import type { Timers } from './connection';
+import { scriptedSecond } from '../mocks/demoScript';
 import type { OpenRequest, OutgoingFrame, Transport, TransportCallbacks } from './transport';
 
 // A gateway that runs in the page (dashboard plan step 1.1): `make dashboard-mock` shows the whole UI with no backend,
@@ -84,7 +85,8 @@ const WINDOWS: Record<string, { size: number; step: number; retain: number }> = 
   '5m_s1m': { size: 5 * MINUTE, step: MINUTE, retain: 60 },
   '1h': { size: 60 * MINUTE, step: 60 * MINUTE, retain: 24 },
 };
-const USAGE_WINDOW_S = 300;
+/** GW_USAGE_WINDOW_S */
+const USAGE_WINDOW_S = 120;
 const RESUME_TTL_MS = 30_000;
 const RESUME_FRAMES = 64;
 const RESYNC_MIN_MS = 2_000;
@@ -230,7 +232,9 @@ export class MockGateway {
   attach(conn: MockConn, ticket: string): Session | null {
     if (!ticket) return null;
     if (!this.tickTimer) this.startTicking();
-    const s: Session = { id: `s${++this.sessionCounter}`, tenantKey: 'mock', subs: new Map() };
+    // the mock ticket names its tenant (`rt1.mock.<tenant>`, src/mocks/handlers.ts); a ticket is tenant-scoped
+    const tenantKey = ticket.split('.')[2] || 'demo-acme';
+    const s: Session = { id: `s${++this.sessionCounter}`, tenantKey, subs: new Map() };
     this.sessions.set(s.id, s);
     this.conns.add(conn);
     this.changed();
@@ -358,10 +362,17 @@ export class MockGateway {
     );
   }
 
-  usageNow(): WireUsage[] {
-    const now = Math.floor(this.now() / 1000) * 1000;
+  /** The tenant's last USAGE_WINDOW_S seconds: demo-noisy / demo-globex from the demo script, the rest ingested. */
+  usageNow(tenant = 'demo-acme'): WireUsage[] {
+    // complete seconds only, like the gateway (a sample is the difference between two reads, one second apart)
+    const now = Math.floor(this.now() / 1000) * 1000 - 1000;
     const out: WireUsage[] = [];
     for (let ts = now - (USAGE_WINDOW_S - 1) * 1000; ts <= now; ts += 1000) {
+      const scripted = scriptedSecond(tenant, ts);
+      if (scripted) {
+        out.push(scripted);
+        continue;
+      }
       const u = this.usage.get(ts);
       out.push({
         key: String(ts),
@@ -718,7 +729,7 @@ class MockConn {
       for (const a of data) s.sent.set(a.key, fingerprint(a));
       frame = { ...base, channel: 'alerts', recent_ms: RECENT_ALERTS_MS, data };
     } else if (s.spec.channel === 'usage') {
-      const data = this.gw.usageNow();
+      const data = this.gw.usageNow(this.session.tenantKey);
       for (const u of data) s.sent.set(u.key, fingerprint(u));
       frame = { ...base, channel: 'usage', window_s: USAGE_WINDOW_S, data };
     } else {
@@ -749,7 +760,7 @@ class MockConn {
       data = this.gw.alertsNow();
       for (const a of data as WireAlert[]) keys.set(a.key, fingerprint(a));
     } else if (s.spec.channel === 'usage') {
-      data = this.gw.usageNow();
+      data = this.gw.usageNow(this.session.tenantKey);
       for (const u of data as WireUsage[]) keys.set(u.key, fingerprint(u));
     } else {
       if (s.spec.top) {

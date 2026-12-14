@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { CartesianGrid, Line, LineChart, ReferenceArea, Tooltip, XAxis, YAxis } from 'recharts';
+import { CartesianGrid, Line, LineChart, ReferenceArea, ReferenceLine, Tooltip, XAxis, YAxis } from 'recharts';
 import {
   INK,
   yTop,
@@ -63,6 +63,22 @@ export default function RechartsChart({ model, width, height, xAxis = true, name
           stroke={INK.axis}
           tick={{ fontSize: 12 }}
         />
+        {model.markers
+          ?.filter((k) => k.at >= model.x0 && k.at <= model.x1)
+          .map((k) => (
+            <ReferenceLine
+              key={k.at}
+              x={k.at}
+              stroke={INK.marker}
+              strokeDasharray="4 3"
+              ifOverflow="hidden"
+              label={
+                model.markerLabels
+                  ? { value: k.label, position: 'insideTopLeft', fill: INK.marker, fontSize: 12 }
+                  : undefined
+              }
+            />
+          ))}
         {model.gap && (
           <ReferenceArea
             x1={model.gap.from}

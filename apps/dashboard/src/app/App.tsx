@@ -10,7 +10,10 @@ import { AlertBanner } from '../features/alerts/AlertBanner';
 import { ALERTS_SPEC } from '../features/alerts/alertsSpec';
 import { ExploreView } from '../features/explore/ExploreView';
 import { useRealtimeSubscription } from '../features/realtime/useRealtimeSubscription';
-import { realtimeStarted, realtimeStopped } from '../features/realtime/realtimeActions';
+import { realtimeStarted, realtimeStopped, tenantWatched } from '../features/realtime/realtimeActions';
+import { DemoView } from '../features/demo/DemoView';
+import { VideoView } from '../features/demo/VideoView';
+import { tenantKeys } from '../services/tenantKeys';
 import { Button, cx } from '../components/ui';
 import { LogoMark } from '../components/Trace';
 import { ConnectionBadge } from '../components/status/ConnectionBadge';
@@ -22,11 +25,7 @@ const TITLES: Record<View, string> = {
   explore: 'Explore',
   demo: 'Demo',
   debug: 'Connection',
-};
-
-// What each view will show; filled by the plan's steps 4-6 (docs/plans/stage-9-dashboard-plan.md).
-const COMING: Record<Exclude<View, 'debug' | 'overview' | 'alerts' | 'explore'>, string> = {
-  demo: 'Accepted and rate-limited events per tenant, with the demo scenario marked on the timeline.',
+  video: 'Video mode',
 };
 
 /** The tab underline: one pen line that slides to the selected view (motion that answers the click). */
@@ -90,6 +89,8 @@ export function App() {
   useEffect(() => {
     if (!hasKey) return;
     dispatch(realtimeStarted());
+    // tenants watched before a reload (their keys survive in this tab's sessionStorage)
+    for (const l of tenantKeys.labels()) dispatch(tenantWatched({ label: l }));
     return () => {
       dispatch(realtimeStopped());
     };
@@ -98,6 +99,16 @@ export function App() {
   useRealtimeSubscription(hasKey ? ALERTS_SPEC : null);
 
   if (!hasKey) return <KeyGate />;
+
+  if (view === 'video')
+    return (
+      <>
+        <div aria-live="polite" className="empty:hidden">
+          <ReconnectBanner />
+        </div>
+        <VideoView />
+      </>
+    );
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -142,12 +153,7 @@ export function App() {
         ) : view === 'explore' ? (
           <ExploreView />
         ) : (
-          <section
-            aria-label={`${TITLES[view]} (not built yet)`}
-            className="bg-graph mt-6 grid min-h-80 place-items-center rounded-sheet border border-grid-strong p-8"
-          >
-            <p className="max-w-md rounded-field bg-sheet/90 px-4 py-3 text-center text-graphite">{COMING[view]}</p>
-          </section>
+          <DemoView />
         )}
       </main>
     </div>

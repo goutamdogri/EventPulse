@@ -16,8 +16,15 @@ import {
   statusReceived,
   subscribed,
   subscriptionEnded,
+  tenantUnwatched,
+  tenantWatched,
   unsubscribed,
+  watchedStateChanged,
+  type FlushPayload,
 } from './realtimeActions';
+
+/** What a watched tenant's connection subscribes to: its usage, nothing else (protocol §4.7). */
+export const WATCHED_USAGE: SubscribeSpec = { id: 'usage', channel: 'usage' };
 
 // The realtime middleware (dashboard plan step 2): the only owner of the connection core. The Redux style guide's
 // place for a persistent connection: side effects in middleware, never in reducers or components.
@@ -30,6 +37,9 @@ import {
 //   every 500 ms          clock/ticked, so data age grows without frames
 //   tab hidden            no flushes, no ticks (no render work); the socket stays and the buffer conflates.
 //                         On show: one catch-up flush.
+//   realtime/tenantWatched one more connection, for a watched tenant (Demo view, step 6): a ticket is tenant-scoped,
+//                         so each key has its own. Usage channel only; its frames flush with the others, tagged with
+//                         the tenant's label. Keys stay in tenantKeys; actions carry labels.
 
 export interface RealtimeMiddlewareOptions {
   /** the transport factory, resolved once per start (the mock gateway is loaded lazily) */
@@ -104,18 +114,85 @@ export function createRealtimeMiddleware(o: RealtimeMiddlewareOptions = {}): Mid
     let tickTimer: unknown;
     let lastFlush = -Infinity;
 
+    /** watched tenants (label -> its connection and buffer); kept while stopped, connected while running */
+    const watched = new Map<string, { conn: RealtimeConnection | null; buffer: FrameBuffer; gen: number }>();
+
     const visible = () => !doc || doc.visibilityState !== 'hidden';
+    const pending = () => {
+      if (buffer.size > 0) return true;
+      for (const w of watched.values()) if (w.buffer.size > 0) return true;
+      return false;
+    };
 
     const flush = () => {
       lastFlush = now();
-      const framesIn = buffer.framesIn;
-      dispatch(framesFlushed(buffer.drain()));
+      let framesIn = buffer.framesIn;
+      const out: FlushPayload = buffer.drain();
+      for (const [label, w] of watched) {
+        if (w.buffer.size === 0) continue;
+        framesIn += w.buffer.framesIn;
+        const p = w.buffer.drain();
+        out.receivedAt = Math.max(out.receivedAt, p.receivedAt);
+        for (const b of p.batches) out.batches.push({ ...b, tenant: label });
+      }
+      dispatch(framesFlushed(out));
       for (const fn of realtimeTap.flushes) fn(framesIn);
     };
 
     const loop = () => {
       rafId = raf(loop);
-      if (buffer.size > 0 && now() - lastFlush >= flushMinMs) flush();
+      if (pending() && now() - lastFlush >= flushMinMs) flush();
+    };
+
+    /** a watched tenant's connection, on the transport the main one uses */
+    const connectWatched = (label: string, factory: TransportFactory) => {
+      const w = watched.get(label);
+      if (!w || w.conn) return;
+      const gen = w.gen;
+      const live = () => watched.get(label) === w && w.gen === gen;
+      const c = new RealtimeConnection({
+        transport: factory,
+        getTicket: o.getTicket ?? ticketFetcher(dispatch, label),
+        timers,
+        now,
+        ...(o.random ? { random: o.random } : {}),
+        sink: {
+          onState: (st) => {
+            if (live())
+              dispatch(
+                watchedStateChanged({
+                  label,
+                  phase: st.phase,
+                  ...(st.stopReason ? { stopReason: st.stopReason } : {}),
+                }),
+              );
+          },
+          onFrame: (f, at) => {
+            if (live()) w.buffer.add(f, at); // status / idle of a watched tenant: not shown
+          },
+          onResyncing: (sub, on) => {
+            if (live()) w.buffer.setResyncing(sub, on);
+          },
+        },
+      });
+      w.conn = c;
+      c.subscribe(WATCHED_USAGE);
+      c.start();
+    };
+    let factoryP: Promise<TransportFactory> | null = null;
+    const startWatched = (label: string) => {
+      const gen = generation;
+      void factoryP?.then((f) => {
+        if (gen === generation && running) connectWatched(label, f);
+      });
+    };
+    const stopWatched = (label: string) => {
+      const w = watched.get(label);
+      if (!w) return;
+      w.gen++;
+      w.conn?.stop();
+      w.conn = null;
+      w.buffer.drain();
     };
 
     const tick = () => {
@@ -153,7 +230,9 @@ export function createRealtimeMiddleware(o: RealtimeMiddlewareOptions = {}): Mid
       doc?.addEventListener('visibilitychange', onVisibility);
       tickTimer = timers.setInterval(tick, tickMs);
       startLoop();
-      void transport().then((factory) => {
+      factoryP = transport();
+      for (const label of watched.keys()) startWatched(label);
+      void factoryP.then((factory) => {
         if (gen !== generation) return; // stopped while the transport loaded
         const c = new RealtimeConnection({
           transport: factory,
@@ -190,6 +269,8 @@ export function createRealtimeMiddleware(o: RealtimeMiddlewareOptions = {}): Mid
       generation++; // first, so the core's own "idle" state on stop is not dispatched
       conn?.stop();
       conn = null;
+      for (const label of watched.keys()) stopWatched(label);
+      factoryP = null;
       stopLoop();
       timers.clearInterval(tickTimer);
       doc?.removeEventListener('visibilitychange', onVisibility);
@@ -205,6 +286,23 @@ export function createRealtimeMiddleware(o: RealtimeMiddlewareOptions = {}): Mid
       if (realtimeStopped.match(action)) {
         stop();
         return next(action); // the slices reset after the connection is gone
+      }
+      if (tenantWatched.match(action)) {
+        const { label } = action.payload;
+        if (!watched.has(label)) {
+          watched.set(label, {
+            conn: null,
+            buffer: new FrameBuffer((sub) => (sub === WATCHED_USAGE.id ? 'usage' : undefined)),
+            gen: 0,
+          });
+          if (running) startWatched(label);
+        }
+        return next(action);
+      }
+      if (tenantUnwatched.match(action)) {
+        stopWatched(action.payload.label);
+        watched.delete(action.payload.label);
+        return next(action); // the slices drop the tenant's data
       }
       if (subscribed.match(action)) {
         const spec = action.payload;

@@ -18,6 +18,19 @@ export const unsubscribed = createAction<{ id: string }>('realtime/unsubscribe')
 export const subscriptionEnded = createAction<{ id: string }>('realtime/subscriptionEnded');
 
 export const connectionChanged = createAction<ConnectionState>('realtime/connectionChanged');
+
+/**
+ * Watch another tenant (Demo view): its own connection, usage channel only. The key is already in tenantKeys; the
+ * action carries the label only.
+ */
+export const tenantWatched = createAction<{ label: string }>('realtime/tenantWatched');
+export const tenantUnwatched = createAction<{ label: string }>('realtime/tenantUnwatched');
+/** A watched tenant's connection state (the phase and why it stopped; nothing else of the core's state). */
+export const watchedStateChanged = createAction<{
+  label: string;
+  phase: ConnectionState['phase'];
+  stopReason?: ConnectionState['stopReason'];
+}>('realtime/watchedStateChanged');
 export const statusReceived = createAction<{ frame: StatusFrame; receivedAt: number }>('realtime/statusReceived');
 export const idleReceived = createAction<IdleFrame>('realtime/idleReceived');
 
@@ -41,6 +54,8 @@ export type SubBatch =
 
 interface BatchBase<Row> {
   sub: string;
+  /** a watched tenant's label (Demo view); absent: the signed-in tenant */
+  tenant?: string;
   /** rows by key, latest wins (the browser's own conflation) */
   upserts: Row[];
   removes: string[];

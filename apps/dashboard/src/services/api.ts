@@ -6,6 +6,7 @@ import {
   type FetchBaseQueryError,
 } from '@reduxjs/toolkit/query/react';
 import { credentials } from './credentials';
+import { tenantKeys } from './tenantKeys';
 import { keyRejected } from '../features/auth/authSlice';
 
 // The one RTK Query API slice. Every HTTP call of the dashboard goes through it; features add their endpoints with
@@ -31,14 +32,34 @@ export const TAG_TYPES = ['Types', 'Rules', 'Alerts', 'AlertHistory', 'Usage'] a
 
 const origin = typeof window === 'undefined' ? 'http://localhost' : window.location.origin;
 
+/**
+ * A request for a watched tenant (the Demo view) names it in this header, never its key; the base query swaps the
+ * header for that tenant's key, so the key is not in the endpoint's arguments (actions, cache keys, DevTools).
+ */
+export const TENANT_HEADER = 'x-ep-tenant';
+
+/** The query args of a request on behalf of a watched tenant (no tenant: the signed-in one). */
+export const forTenant = (tenant: string | undefined, args: FetchArgs): FetchArgs =>
+  tenant ? { ...args, headers: { ...(args.headers as Record<string, string>), [TENANT_HEADER]: tenant } } : args;
+
 const rawBaseQuery = fetchBaseQuery({
   baseUrl: `${origin}/`,
   prepareHeaders: (headers) => {
-    const key = credentials.get();
+    const tenant = headers.get(TENANT_HEADER);
+    headers.delete(TENANT_HEADER);
+    const key = tenant === null ? credentials.get() : tenantKeys.get(tenant);
     if (key) headers.set('authorization', `Bearer ${key}`);
     return headers;
   },
 });
+
+const tenantOf = (args: string | FetchArgs): string | null => {
+  if (typeof args === 'string' || !args.headers) return null;
+  const h = args.headers;
+  if (h instanceof Headers) return h.get(TENANT_HEADER);
+  if (Array.isArray(h)) return h.find(([k]) => k?.toLowerCase() === TENANT_HEADER)?.[1] ?? null;
+  return (h as Record<string, string | undefined>)[TENANT_HEADER] ?? null;
+};
 
 function retryAfter(res: Response | undefined): number | null {
   const v = res?.headers.get('retry-after');
@@ -91,7 +112,8 @@ export const baseQuery: BaseQueryFn<string | FetchArgs, unknown, ApiError> = asy
   const result = await rawBaseQuery(args, api, extra);
   if (!result.error) return { data: result.data, meta: result.meta };
   const error = toApiError(result.error, result.meta?.response);
-  if (error.status === 401) api.dispatch(keyRejected('bad_key'));
+  // a watched tenant's 401 is that tenant's problem (the Demo view shows it), not a reason to sign out
+  if (error.status === 401 && tenantOf(args) === null) api.dispatch(keyRejected('bad_key'));
   return { error, meta: result.meta };
 };
 

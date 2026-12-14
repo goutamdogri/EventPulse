@@ -9,6 +9,7 @@ import { selectConnection } from './connectionSlice';
 import { realtimeTap } from './realtimeMiddleware';
 import { useRealtimeSubscription } from './useRealtimeSubscription';
 import { ALERTS_SPEC } from '../alerts/alertsSpec';
+import { USAGE_SPEC } from '../demo/specs';
 import { DataAge } from '../../components/status/DataAge';
 import { StaleOverlay } from '../../components/status/StaleOverlay';
 import { LiveLine } from '../../components/charts/LiveLine';
@@ -23,7 +24,7 @@ const KEEP = 150;
 const SUBS: SubscribeSpec[] = [
   { id: 'agg', channel: 'aggregates', metric: 'count', window: '1m', types: ['checkout.started', 'order.placed'] },
   ALERTS_SPEC, // the shell's own alerts subscription (ref-counted: shared, not a second one)
-  { id: 'us', channel: 'usage' },
+  USAGE_SPEC,
 ];
 
 // `MODE` is a build-time constant: outside mock mode the import is dead code and no chunk is emitted
@@ -87,8 +88,10 @@ export function FramesDebug() {
       .join(', '),
   );
   const resyncingAl = useAppSelector((s) => s.alerts.resyncing);
-  const resyncingUs = useAppSelector((s) => s.usage.resyncing);
-  const resyncing = [resyncingAgg, resyncingAl && ALERTS_SPEC.id, resyncingUs && 'us'].filter(Boolean).join(', ');
+  const resyncingUs = useAppSelector((s) => s.usage.byTenant['']?.resyncing ?? false);
+  const resyncing = [resyncingAgg, resyncingAl && ALERTS_SPEC.id, resyncingUs && USAGE_SPEC.id]
+    .filter(Boolean)
+    .join(', ');
   const rate = useFlushRate();
   const [rows, setRows] = useState<Row[]>([]);
   const [mock, setMock] = useState<MockGateway | undefined>();

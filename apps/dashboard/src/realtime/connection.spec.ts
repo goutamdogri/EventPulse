@@ -476,7 +476,8 @@ describe('connection: the mock gateway as harness (every fault mode)', () => {
     const { frames, sent, resyncing, gw } = withMock();
     await tick(1_000);
     gw.trigger('drop');
-    await tick(1_000);
+    // usage updates come once a second (complete seconds): the one after the dropped one can take up to 2 s
+    await tick(2_500);
     expect(
       sent
         .filter((f) => f.type === 'resync')

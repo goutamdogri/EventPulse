@@ -2,8 +2,9 @@ import { createListenerMiddleware, isAnyOf } from '@reduxjs/toolkit';
 import type { AppDispatch, RootState } from './store';
 import { keyRejected, signedOut } from '../features/auth/authSlice';
 import { credentials } from '../services/credentials';
+import { tenantKeys } from '../services/tenantKeys';
 import { api } from '../services/api';
-import { framesFlushed, realtimeStopped } from '../features/realtime/realtimeActions';
+import { framesFlushed, realtimeStopped, tenantUnwatched } from '../features/realtime/realtimeActions';
 
 // Cross-slice reactions live here (Redux style guide: side effects in middleware, not in components or reducers).
 // Features add theirs with startAppListening (step 2: close codes; step 5: alert-history invalidation).
@@ -18,6 +19,9 @@ startAppListening({
   matcher: isAnyOf(keyRejected, signedOut),
   effect: (_action, { dispatch }) => {
     dispatch(realtimeStopped());
+    // the watched tenants' keys go with the signed-in one (signing out forgets every key in the tab)
+    for (const label of tenantKeys.labels()) dispatch(tenantUnwatched({ label }));
+    tenantKeys.clear();
     credentials.clear();
     dispatch(api.util.resetApiState());
   },

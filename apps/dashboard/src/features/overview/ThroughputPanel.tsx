@@ -11,6 +11,7 @@ import { useElementSize } from './hooks';
 import { OVERVIEW_TOTAL, SPAN_MS } from './specs';
 import { labelOf, lastClosed, selectThroughput } from './throughput';
 import { UplotChart } from './UplotChart';
+import { useMarkers } from '../demo/useMarkers';
 
 // Events per minute over the last hour, as two strips on one time axis: "All types" on top, the busiest types (and
 // "Other types") below. One chart with the total in it would squash every type into its bottom fifth (one axis, a
@@ -58,14 +59,21 @@ function Swatch({ line }: { line: Pick<ChartLine, 'color' | 'kind'> }) {
   );
 }
 
-export function ThroughputPanel({ colors }: { colors: ReadonlyMap<string, string> }) {
+export function ThroughputPanel({
+  colors,
+  mainHeight = MAIN_H,
+}: {
+  colors: ReadonlyMap<string, string>;
+  /** the types chart's height (video mode fits the whole demo on one 1080p screen) */
+  mainHeight?: number;
+}) {
   const data = useAppSelector(selectThroughput);
   const now = useAppSelector((s) => s.status.gatewayNow);
   const offsetMs = useAppSelector((s) => s.status.offsetMs);
   const total = useAppSelector((s) => selectSeriesById(s, seriesKey(TOTAL.sub, TOTAL.type)));
   const ui = useSeriesUi(TOTAL);
   const box = useRef<HTMLDivElement>(null);
-  const { width } = useElementSize(box, { width: 800, height: MAIN_H });
+  const { width } = useElementSize(box, { width: 800, height: mainHeight });
   const svg = useMemo(() => readSvgFlag(), []);
 
   const lines = useMemo(
@@ -76,13 +84,19 @@ export function ThroughputPanel({ colors }: { colors: ReadonlyMap<string, string
     () => (total && now ? liveExtent(total.t, total.v, total.dts || null, now, SPAN_MS, ui.state).gap : null),
     [total, now, ui.state],
   );
+  const markers = useMarkers(SPAN_MS);
   const [totalModel, typesModel] = useMemo((): [ChartModel, ChartModel] => {
-    const base = { x0: now - SPAN_MS, x1: now, xs: data.xs, gap, offsetMs };
+    const base = { x0: now - SPAN_MS, x1: now, xs: data.xs, gap, offsetMs, markers };
     return [
       { ...base, lines: lines.filter((l) => l.kind === 'total') },
-      { ...base, gap: gap && { ...gap, label: null }, lines: lines.filter((l) => l.kind !== 'total') },
+      {
+        ...base,
+        gap: gap && { ...gap, label: null },
+        markerLabels: true,
+        lines: lines.filter((l) => l.kind !== 'total'),
+      },
     ];
-  }, [now, data.xs, lines, gap, offsetMs]);
+  }, [now, data.xs, lines, gap, offsetMs, markers]);
   const typeLines = typesModel.lines;
   const last = lastClosed(total);
 
@@ -124,7 +138,7 @@ export function ThroughputPanel({ colors }: { colors: ReadonlyMap<string, string
                   </li>
                 ))}
               </ul>
-              <Chart svg={svg} name="types" model={typesModel} width={width} height={MAIN_H} />
+              <Chart svg={svg} name="types" model={typesModel} width={width} height={mainHeight} />
             </>
           )}
         </div>

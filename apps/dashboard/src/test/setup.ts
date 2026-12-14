@@ -3,6 +3,7 @@ import { cleanup } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll } from 'vitest';
 import { server } from '../mocks/node';
 import { credentials } from '../services/credentials';
+import { tenantKeys } from '../services/tenantKeys';
 
 // jsdom has no canvas, Path2D or matchMedia; uPlot needs all three. A canvas context that accepts every call and
 // draws nothing: tests read the chart through its HTML (legend, table), not its pixels.
@@ -51,6 +52,7 @@ afterEach(() => {
   server.resetHandlers();
   cleanup();
   credentials.clear();
+  tenantKeys.clear();
   sessionStorage.clear();
   window.location.hash = '';
 });

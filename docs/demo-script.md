@@ -2,7 +2,8 @@
 
 The 5-minute video of the Stage 9 PRD, scene by scene: what runs, what to point at, what to say, and what to do when a
 scene misbehaves. The scenarios are scripted in `tools/demo` (plan step 10). The views they are shown in are the
-dashboard's (the dashboard plan); until it exists, the same facts are on Grafana and in `wscat`/`curl` output.
+dashboard's, recorded in its video mode (`#/video`, dashboard plan step 6). Grafana stays as the backstage view, for
+what the browser does not show (the conflation counter, the trace).
 
 > **Status (step 10): built, not yet run end to end.** The scenarios, seed and runner are unit-tested and dry-run
 > only; the first real runs are listed in [plans/stage-9-deferred-runs.md](plans/stage-9-deferred-runs.md). Expect to
@@ -16,23 +17,27 @@ dashboard's (the dashboard plan); until it exists, the same facts are on Grafana
 3. `make demo-seed`: tenants `demo-acme`, `demo-globex`, `demo-noisy` and `synthetic-0..2`, their limits, a webhook
    endpoint on webhook-sim and the rules "orders spike" and "payment failures"; keys in `.run/demo/keys.env` (never
    commit it). Safe to re-run.
-4. Dashboard open on two tenants, side by side: `demo-acme` (Overview) and `demo-noisy` (its usage panel).
-5. Grafana on the pipeline dashboard. For phase markers as annotations: `GRAFANA_TOKEN=<service account token>`
-   in the environment (without it only the `demo_marker` events are written).
+4. The dashboard: `make dashboard-dev`, open it through the edge (`http://localhost:8080`), sign in with demo-acme's
+   key (from `.run/demo/keys.env`, typed in, never pasted into a chat or a doc).
+   - On **Demo**, under "Watch another tenant", add `demo-noisy` with its key. Its usage panel shows next to acme's.
+   - Then open **video mode** (`#/video`) in a 1920x1080 window: throughput, alerts and both tenants' usage on one
+     screen. The phase markers (violet lines) come from the `demo_marker` events the runner writes; no token needed.
+5. Grafana on the pipeline dashboard, for the conflation counter and the trace. For phase markers there too:
+   `GRAFANA_TOKEN=<service account token>` in the environment.
 6. Rehearse each scene once with `SHORT=1` (15 s phases), then `make demo DRY=1 SCENARIO=full` to print the timeline.
 7. k6 installed (`k6 version`).
 
 ## The video, scene by scene
 
-| Time | PRD scene | Command | Point at | Say |
-| --- | --- | --- | --- | --- |
-| 0:00-0:30 | The problem and architecture | (slides) | the architecture diagram | one sentence per component: ingest, Kafka, processor, ClickHouse, rule engine, gateway, browser |
-| 0:30-1:15 | Live traffic | `make demo SCENARIO=full` starts here (steady phase, 60 s) | per-type throughput of demo-acme, the data-age indicator (about the 5 s SLO), pipeline `live`; one event traced end to end (Tempo) | "Three tenants, live. The number in the corner is how old the data is." |
-| 1:15-2:00 | Spike | (full: spike phase, 60 s at 100x on demo-acme) | the browser update rate stays at 4 per second, conflation counter rising (`ep_gw_conflated_total`), the "orders spike" alert PENDING then FIRING | "A hundred times more traffic. The browser still gets four updates a second: we never push every event." |
-| 2:00-2:30 | Noisy neighbor | (full: noisy phase, demo-noisy at 20x its limit) | demo-noisy's usage panel: `rate_limited` climbing, `accepted` capped at its limit; demo-acme's throughput and data age unchanged | "One tenant floods us. It gets 429s; nobody else notices." |
-| 2:30-3:30 | Chaos | (full: one Kafka broker stopped for 60 s, then started) | ingest still accepting, status `degraded` at most, alerts, recovery; after the run: `audit: reconciled, no loss` | "We stop a broker under load. Nothing is lost: the audit compares every event we sent with what was stored." |
-| 3:30-4:15 | Scaling and cost | **after Stage 7/8** (1, 2, 4, 8 nodes; cost per million events) | | |
-| 4:15-5:00 | Guarantees and evidence | (slides) | `docs/delivery-guarantees.md` (G34-G39 for the realtime path), the crash matrix, the reports | |
+| Time | PRD scene | Command | On the dashboard (video mode) | Also point at | Say |
+| --- | --- | --- | --- | --- | --- |
+| 0:00-0:30 | The problem and architecture | (slides) | | the architecture diagram | one sentence per component: ingest, Kafka, processor, ClickHouse, rule engine, gateway, browser |
+| 0:30-1:15 | Live traffic | `make demo SCENARIO=full` starts here (steady phase, 60 s) | "Events per minute": demo-acme's types live, the "full: steady" marker; the data age ("0.4 s old") in the chart's corner, about the 5 s SLO; the badge says Live | one event traced end to end (Tempo) | "Three tenants, live. The number in the corner is how old the data is." |
+| 1:15-2:00 | Spike | (full: spike phase, 60 s at 100x on demo-acme) | the "full: spike" marker; the throughput climbs and the chart keeps moving smoothly; Alerts: "Orders spike" Pending then Firing (red), and the firing banner on the other views | the conflation counter (`ep_gw_conflated_total`, Grafana); the browser still gets 4 updates a second | "A hundred times more traffic. The browser still gets four updates a second: we never push every event." |
+| 2:00-2:30 | Noisy neighbor | (full: noisy phase, demo-noisy at 20x its limit) | demo-noisy's usage: orange "Rate limited (429)" bars climb, "Accepted" stays at its limit; demo-acme's usage, throughput and data age do not move | | "One tenant floods us. It gets 429s; nobody else notices." |
+| 2:30-3:30 | Chaos | (full: one Kafka broker stopped for 60 s, then started) | the "full: fault:broker" marker; ingest keeps accepting (acme's usage), the status banner says degraded at most; the "full: recovery" marker and live again | after the run: `audit: reconciled, no loss` | "We stop a broker under load. Nothing is lost: the audit compares every event we sent with what was stored." |
+| 3:30-4:15 | Scaling and cost | **after Stage 7/8** (1, 2, 4, 8 nodes; cost per million events) | | | |
+| 4:15-5:00 | Guarantees and evidence | (slides) | | `docs/delivery-guarantees.md` (G34-G39 for the realtime path), the crash matrix, the reports | |
 
 `make demo SCENARIO=full` runs 0:30-3:30 plus 90 s of recovery and the audit (6 minutes); cut the recovery in the
 edit. The `full` timeline: steady 60 s, spike 60 s, cool-down 30 s, noisy 60 s, broker 60 s, recovery 90 s.
@@ -70,6 +75,10 @@ reconciled, 1 possible loss, 2 not drained. Results: `loadtests/results/<run>/`,
 | gateway scene: clients do not come back | the edge is not running (`make edge-up`), so browsers were on :8120 directly | open the dashboard through `:8080` |
 | clickhouse-slow shows nothing | query-api talks to ClickHouse directly | point `CLICKHOUSE_URL` at `:18123` (setup step 2) |
 | audit exit 2 (not drained) | the sink is behind after the chaos | wait, then `scripts/audit.sh end <run>` again |
+| the dashboard says "Key rejected" on demo-noisy | its key was revoked or mistyped | remove it on Demo and add it again (after `make demo-seed NEW_KEYS=1` if revoked) |
+| no violet markers on the dashboard | the markers are events: ingest refused them, or the dashboard is signed in as a tenant that is not a demo tenant | check the runner's log for marker errors; sign in with a demo tenant's key |
+| a usage panel says "Waiting for the first second of usage" | the gateway's usage reads are off (`GW_USAGE=off`) or the main Redis is down (then the chart shows "usage unavailable" gaps) | unset `GW_USAGE`, check Redis |
+| video mode does not fit the screen | the window is not 1920x1080 (or the browser zoom is not 100%) | set the window size; Ctrl+0 |
 | something left broken after a crash of the runner | the runner was killed (not Ctrl-C) | `docker start ep-kafka2`; `make up` restarts missing processes; `curl -X DELETE :8474/proxies/ch/toxics/demo_latency` |
 
 ## After Stage 7/8

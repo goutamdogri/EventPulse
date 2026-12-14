@@ -4,6 +4,7 @@ import 'uplot/dist/uPlot.min.css';
 import {
   INK,
   chartPerf,
+  markerLayout,
   pointLabel,
   tickLabel,
   timeTicks,
@@ -42,6 +43,41 @@ function drawGap(u: uPlot, m: ChartModel) {
     ctx.font = INK.font.replace('12px', `${12 * devicePixelRatio}px`);
     ctx.textBaseline = 'top';
     ctx.fillText(g.label, x0 + 8 * devicePixelRatio, top + 8 * devicePixelRatio, x1 - x0 - 16 * devicePixelRatio);
+  }
+  ctx.restore();
+}
+
+/** Demo phase changes: a thin violet line each, the label at the top where it fits. */
+function drawMarkers(u: uPlot, m: ChartModel) {
+  const all = m.markers?.filter((k) => k.at >= m.x0 && k.at <= m.x1);
+  if (!all?.length) return;
+  const ctx = u.ctx;
+  const dpr = devicePixelRatio;
+  const { top, height, left, width } = u.bbox;
+  ctx.save();
+  ctx.font = INK.font.replace('12px', `${12 * dpr}px`);
+  const placed = markerLayout(
+    all,
+    (t) => u.valToPos(t, 'x', true) / dpr,
+    (left + width) / dpr,
+    (s) => (m.markerLabels ? ctx.measureText(s).width / dpr : Infinity),
+    left / dpr,
+  );
+  ctx.strokeStyle = INK.marker;
+  ctx.fillStyle = INK.marker;
+  ctx.lineWidth = dpr;
+  ctx.setLineDash([4 * dpr, 3 * dpr]);
+  ctx.textBaseline = 'top';
+  for (const p of placed) {
+    const x = Math.round(p.x * dpr) + 0.5;
+    ctx.beginPath();
+    ctx.moveTo(x, top);
+    ctx.lineTo(x, top + height);
+    ctx.stroke();
+    if (p.label) {
+      ctx.textAlign = p.side === 'left' ? 'right' : 'left';
+      ctx.fillText(p.label, p.side === 'left' ? x - 5 * dpr : x + 5 * dpr, top + 4 * dpr);
+    }
   }
   ctx.restore();
 }
@@ -128,6 +164,7 @@ function options(
       draw: [
         (u) => {
           drawTails(u, m());
+          drawMarkers(u, m());
           chartPerf.draws.push(performance.now() - drawStart);
           if (chartPerf.draws.length > 2_000) chartPerf.draws.splice(0, 1_000);
         },

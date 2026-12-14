@@ -1,5 +1,5 @@
 import { PATH_TICKET } from '@eventpulse/realtime-protocol';
-import { api, type ApiError } from '../../services/api';
+import { api, forTenant, type ApiError } from '../../services/api';
 import type { ThunkDispatch, UnknownAction } from '@reduxjs/toolkit';
 import type { TicketResult } from '../../realtime/connection';
 
@@ -15,8 +15,9 @@ export interface TicketResponse {
 export const realtimeApi = api.injectEndpoints({
   endpoints: (builder) => ({
     // a mutation: every attempt needs a new ticket, so nothing is cached or shared between callers
-    issueTicket: builder.mutation<TicketResponse, void>({
-      query: () => ({ url: PATH_TICKET.slice(1), method: 'POST' }),
+    // `tenant`: a watched tenant's label (its key is read by the base query, never passed here); none: the signed-in one
+    issueTicket: builder.mutation<TicketResponse, { tenant?: string } | void>({
+      query: (a) => forTenant(a?.tenant, { url: PATH_TICKET.slice(1), method: 'POST' }),
     }),
   }),
 });
@@ -36,9 +37,11 @@ export type ThunkCapableDispatch = ThunkDispatch<unknown, unknown, UnknownAction
  * The connection core's `getTicket`, from the store's dispatch. `track: false`: the mutation leaves no entry in the
  * api slice, so a ticket never sits in Redux state (or in DevTools).
  */
-export function ticketFetcher(dispatch: ThunkCapableDispatch): () => Promise<TicketResult> {
+export function ticketFetcher(dispatch: ThunkCapableDispatch, tenant?: string): () => Promise<TicketResult> {
   return async () => {
-    const res = await dispatch(realtimeApi.endpoints.issueTicket.initiate(undefined, { track: false }));
+    const res = await dispatch(
+      realtimeApi.endpoints.issueTicket.initiate(tenant ? { tenant } : undefined, { track: false }),
+    );
     return ticketResult(res.error ? { error: res.error as ApiError } : { data: res.data as TicketResponse });
   };
 }

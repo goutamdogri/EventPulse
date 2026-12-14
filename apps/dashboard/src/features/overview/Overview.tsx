@@ -10,19 +10,23 @@ import { TopTypesTable } from './TopTypesTable';
 
 // The Overview (S9-F7): live throughput by event type, the busiest types and how fresh the data is.
 
-export function Overview() {
+/** The Overview's subscriptions and its colours: one per type for the chart, the legend and the table, kept across
+ *  rank changes (colorBook.ts). Video mode uses the same. */
+export function useOverviewData(): ReadonlyMap<string, string> {
   useRealtimeSubscription(OVERVIEW_TOP);
   useRealtimeSubscription(OVERVIEW_TOTAL);
-
-  // one colour per type for the chart, the legend and the table; kept across rank changes (colorBook.ts)
   const [book] = useState(() => new ColorBook());
   const top = useAppSelector((s) => s.series.subs[OVERVIEW_TOP.id]?.top);
-  const colors = useMemo(() => {
+  return useMemo(() => {
     const m = new Map(book.assign(top ?? []));
     m.set(OTHER_TYPE, OTHER_COLOR);
     m.set(TOTAL_TYPE, TOTAL_COLOR);
     return m;
   }, [book, top]);
+}
+
+export function Overview() {
+  const colors = useOverviewData();
 
   return (
     <div className="mt-6 grid gap-6 xl:grid-cols-[1fr_20rem]">

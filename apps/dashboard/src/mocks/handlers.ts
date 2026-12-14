@@ -1,5 +1,6 @@
 import { http, HttpResponse } from 'msw';
 import { PATH_STATUS, PATH_TICKET } from '@eventpulse/realtime-protocol';
+import { dayTotals, markersIn, mockTenantOf, MOCK_TENANT_KEYS } from './demoScript';
 import {
   DAY,
   HOUR,
@@ -26,12 +27,17 @@ export const MOCK_API_KEY = 'mock-key';
 const unauthorized = () =>
   HttpResponse.json({ statusCode: 401, error: 'unauthorized', message: 'invalid API key' }, { status: 401 });
 
+const keyOf = (request: Request) => request.headers.get('authorization')?.replace(/^Bearer /, '') ?? null;
+
 const authorized = (request: Request) => {
-  const auth = request.headers.get('authorization');
+  const key = keyOf(request);
   // mock mode in the browser accepts any key, so the UI can be tried without one
-  if (import.meta.env.MODE === 'mock') return auth !== null;
-  return auth === `Bearer ${MOCK_API_KEY}`;
+  if (import.meta.env.MODE === 'mock') return key !== null;
+  return key !== null && key in MOCK_TENANT_KEYS;
 };
+
+/** the demo tenant a request's key belongs to (src/mocks/demoScript.ts) */
+const tenantOf = (request: Request) => mockTenantOf(keyOf(request) ?? '');
 
 /** Paths of the query API, as the endpoints request them (same origin). */
 export const API = {
@@ -40,6 +46,8 @@ export const API = {
   types: '*/v1/types',
   rules: '*/v1/rules',
   alertHistory: '*/v1/alerts/history',
+  usage: '*/v1/usage',
+  events: '*/v1/events',
 } as const;
 
 export const handlers = [
@@ -48,7 +56,7 @@ export const handlers = [
     const origin = new URL(request.url).origin;
     return HttpResponse.json(
       {
-        ticket: 'rt1.mock.mock',
+        ticket: `rt1.mock.${tenantOf(request)}`, // tenant-scoped, like the real ticket's claims
         expires_at: new Date(Date.now() + 30_000).toISOString(),
         ws_url: `${origin.replace(/^http/, 'ws')}/v1/realtime/ws`,
         sse_url: `${origin}/v1/realtime/sse`,
@@ -72,6 +80,66 @@ export const handlers = [
       freshness: { p50_s: 0.9, p99_s: 2.4 },
     }),
   ),
+
+  // --- Demo (query API: GET /v1/usage, GET /v1/events for the demo_marker events) ---
+
+  http.get(API.usage, ({ request }) => {
+    if (!authorized(request)) return unauthorized();
+    const q = new URL(request.url).searchParams;
+    const now = Date.now();
+    const today = Math.floor(now / DAY) * DAY;
+    const day = (v: string | null, d: number) =>
+      v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? Date.parse(`${v}T00:00:00Z`) : d;
+    const from = day(q.get('from'), today - 6 * DAY);
+    const to = day(q.get('to'), today);
+    if (!Number.isFinite(from) || !Number.isFinite(to) || from > to) return bad('bad range');
+    if ((to - from) / DAY >= 35) return bad('at most 35 days');
+    const tenant = tenantOf(request);
+    const days = [];
+    for (let d = from; d <= to; d += DAY) days.push({ date: iso(d).slice(0, 10), ...dayTotals(tenant, d, now) });
+    const totals = { accepted: 0, rate_limited: 0, payload_rejected: 0 };
+    for (const d of days) {
+      totals.accepted += d.accepted;
+      totals.rate_limited += d.rate_limited;
+      totals.payload_rejected += d.payload_rejected;
+    }
+    return HttpResponse.json({ from: iso(from).slice(0, 10), to: iso(to).slice(0, 10), days, totals });
+  }),
+
+  // raw events: only the demo_marker events exist here (one per phase change of the demo script)
+  http.get(API.events, ({ request }) => {
+    if (!authorized(request)) return unauthorized();
+    const q = new URL(request.url).searchParams;
+    const from = parseTime(q.get('from'));
+    const to = parseTime(q.get('to'));
+    if (from === null || to === null || from >= to) return bad('from and to are required, from before to');
+    if (to - from > DAY) return bad('at most 24 h');
+    const types = typeParams(q);
+    const limit = Math.min(1000, Math.max(1, Number(q.get('limit') ?? 100) || 100));
+    const events =
+      types.length && !types.includes('demo_marker')
+        ? []
+        : markersIn(from, Math.min(to, Date.now()))
+            .slice(0, limit)
+            .map((m) => ({
+              event_id: `00000000-0000-4000-8000-${String(m.at).padStart(12, '0').slice(-12)}`,
+              type: 'demo_marker',
+              occurred_at: iso(m.at),
+              received_at: iso(m.at + 40),
+              schema_version: 1,
+              value: null,
+              source: 'tools/demo',
+              payload: { scenario: 'noisy', phase: m.phase },
+            }));
+    return HttpResponse.json({
+      from: iso(from),
+      to: iso(to),
+      types,
+      events,
+      next_cursor: null,
+      meta: { tenant: tenantOf(request) },
+    });
+  }),
 
   // --- Explore (query API, docs/api-contract.md) ---
 

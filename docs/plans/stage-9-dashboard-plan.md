@@ -878,9 +878,9 @@ Deferred:
 ### 6.3 Done when
 
 Light:
-- [ ] Tests pass.
-- [ ] Mock mode has a scripted "noisy tenant" timeline that shows the scene.
-- [ ] `docs/demo-script.md` gets the dashboard column (what is on screen per scene) in place of the Grafana fallbacks.
+- [x] Tests pass.
+- [x] Mock mode has a scripted "noisy tenant" timeline that shows the scene.
+- [x] `docs/demo-script.md` gets the dashboard column (what is on screen per scene) in place of the Grafana fallbacks.
 
 Deferred:
 - [ ] D-6.1: the rehearsal. `make demo SCENARIO=full` with the dashboard in video mode, through all five scenes.
@@ -888,7 +888,44 @@ Deferred:
 
 ### 6.4 Implementation notes
 
-*(fill in while building)*
+- **Watched tenants: usage only.** A watched tenant gets its own connection (a ticket is tenant-scoped) with one
+  subscription, its `usage` channel. That is what the noisy-neighbour scene shows; the signed-in tenant keeps the
+  throughput, alerts and data age. So only usage is keyed by tenant (`usageSlice.byTenant`, `''` for the signed-in
+  one); the series keys need no tenant prefix (no other tenant's series ever reaches the store).
+- **Keys stay out of Redux.** Watched keys live in `services/tenantKeys.ts` (memory and sessionStorage, like the main
+  key). Actions and endpoint arguments carry the label. A request names its tenant in an internal header
+  (`x-ep-tenant`, `forTenant()`); the base query swaps it for that tenant's `Authorization` and never sends the header.
+  A watched tenant's 401 does not sign out (only the signed-in key's does); its panel says "Key rejected". Signing out
+  forgets every watched key; a reload restores the watched tenants from the tab's storage.
+- **Middleware:** `tenantWatched` / `tenantUnwatched` add or remove a connection in a map by label. Their frames go
+  into a buffer per tenant and leave in the same `framesFlushed`, each batch tagged with `tenant`, so there is still
+  at most one store update per animation frame.
+- **Markers:** the `demo_marker` events come from `GET /v1/events?type=demo_marker` (raw events, at most 24 h),
+  per tenant (tools/demo writes one to every demo tenant), polled every 15 s. The range moves each minute, so the
+  cache key changes once a minute. They are drawn as violet dashed lines on the Overview (both strips; labels on the
+  main chart) and on each usage chart. A label goes right of its line, else left when there is room, else no label,
+  so close phases never overprint (`markerLayout`). The timeline `make demo` prints is not read: the markers carry
+  the same phase changes.
+- **Usage chart:** SVG stacked bars (120 bars once a second is little work, and each bar is a hover target):
+  accepted, rate limited (429), rejected payload. The three colours pass the dataviz palette validator (light mode).
+  The readouts above the chart are the legend. A run of `null` seconds is one hatched band labelled
+  "usage unavailable", never a bar of 0. Totals for today come from `GET /v1/usage`, polled every 30 s.
+- **Video mode** is a view of its own, `#/video` (no tab): throughput, alerts and up to two tenants' usage on one
+  1920x1080 screen (checked: exactly 1,080 px tall), root type at 18 px, no tabs, sign-out, debug or mock controls.
+  Esc or "Leave video mode" goes back to `#/demo`.
+- **Mock mode:** each key maps to a demo tenant (`mock-noisy` -> demo-noisy; any key with "noisy" in it in the
+  browser). The ticket names the tenant (`rt1.mock.<tenant>`), and the mock gateway scopes usage by it.
+  `src/mocks/demoScript.ts` scripts demo-noisy on a 4-minute loop that starts 45 s before the page loaded:
+  - steady at about 40/s;
+  - at 1:00, about 1,000/s, 50 accepted and the rest 429;
+  - at 3:00, steady again, with 3 s of `null` at 3:20.
+
+  The gateway, `/v1/usage` and the `demo_marker` events all read that one script.
+- **Mock usage is complete seconds only**, like the gateway: the current second was partial, so the readout showed
+  about a third of the real rate. The `drop` test in `connection.spec.ts` waits 2.5 s now (one usage update a second).
+- **A refetch loop:** a component that queries without a key gets a 401, which resets the API cache, so the query
+  starts again. The views never mount without a key, but `useMarkers` also skips without one.
+- Bundle: main chunk 158 KB gzip (153 KB at step 5).
 
 ---
 

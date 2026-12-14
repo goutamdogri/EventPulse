@@ -18,6 +18,10 @@ export interface ChartModel {
   gap: { from: number; to: number; label: string | null } | null;
   /** gateway ms -> the viewer's clock, for the axis labels */
   offsetMs: number;
+  /** demo scenario phase changes (step 6): a vertical line each, labelled where there is room */
+  markers?: readonly { at: number; label: string }[];
+  /** draw the markers' labels (the main chart; the strip above it draws the lines only) */
+  markerLabels?: boolean;
 }
 
 export interface ChartProps {
@@ -36,11 +40,42 @@ export const INK = {
   axis: '#5e7277',
   gapFill: 'rgba(238, 243, 240, 0.85)',
   gapEdge: '#b6c8c1',
+  marker: '#6c4fd8',
   font: '12px "IBM Plex Sans Variable", "IBM Plex Sans", system-ui, sans-serif',
 } as const;
 
 export const lineWidth = (l: ChartLine) => (l.kind === 'total' ? 2.75 : 1.75);
 export const lineDash = (l: ChartLine): number[] => (l.kind === 'other' ? [2, 3] : []);
+
+/**
+ * Where each marker's label goes: right of its line when it fits before the next marker (or the plot's end), else left
+ * of it when it fits after the previous one's label, else no label (line only), so close phases never overprint.
+ * `x` in the units of `toX`.
+ */
+export function markerLayout(
+  markers: readonly { at: number; label: string }[],
+  toX: (t: number) => number,
+  plotRight: number,
+  textWidth: (s: string) => number,
+  plotLeft = 0,
+): { x: number; label: string | null; side: 'right' | 'left' }[] {
+  const xs = markers.map((m) => toX(m.at));
+  let taken = plotLeft; // the right end of the previous label (or line)
+  return markers.map((m, i) => {
+    const x = xs[i]!;
+    const w = textWidth(m.label) + 4;
+    if (w <= (xs[i + 1] ?? plotRight) - x - 10) {
+      taken = x + 5 + w;
+      return { x, label: m.label, side: 'right' as const };
+    }
+    if (w <= x - 10 - taken) {
+      taken = x;
+      return { x, label: m.label, side: 'left' as const };
+    }
+    taken = x;
+    return { x, label: null, side: 'right' as const };
+  });
+}
 
 /** "14:05" on the viewer's clock. */
 export function clockLabel(gatewayMs: number, offsetMs: number): string {

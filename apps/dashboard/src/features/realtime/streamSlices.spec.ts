@@ -252,7 +252,7 @@ describe('alerts and usage slices', () => {
       st,
       framesFlushed(flush({ sub: 'us', channel: 'usage', upserts: [u(3000), u(4000), u(5000)], removes: ['1000'] })),
     );
-    expect(st.rows.map((r) => r.ts)).toEqual([3000, 4000, 5000]);
-    expect(st.rows.at(-1)!.payload_rejected).toBeNull(); // null stays null, never 0
+    expect(st.byTenant['']!.rows.map((r) => r.ts)).toEqual([3000, 4000, 5000]);
+    expect(st.byTenant['']!.rows.at(-1)!.payload_rejected).toBeNull(); // null stays null, never 0
   });
 });
