@@ -1,0 +1,238 @@
+{
+  "name": "ep-c2-out-of-order-late",
+  "title": "EventPulse C2 - Out-of-order and late events",
+  "tags": ["eventpulse", "stage-3", "C2"],
+  "from": "now-30m",
+  "refresh": "5s",
+  "cpu_groups": [
+    { "name": "api", "cpus": "0,6" },
+    { "name": "sinks", "cpus": "1,7" },
+    { "name": "brokers", "cpus": "2,3,8,9" },
+    { "name": "k6", "cpus": "4,10" },
+    { "name": "infra", "cpus": "5,11" }
+  ],
+  "rows": [
+    {
+      "title": "1. The verdict: was every event stored once, whatever the order",
+      "panels": [
+        {
+          "title": "Rows inserted vs attempted (sink)",
+          "unit": "rowsps",
+          "width": 12,
+          "description": "Inserted should equal attempted the whole time: about 1000/s during each pass, and nothing between passes. Each variant sends a new set of event ids, so every attempted row is new. Attempted above inserted would mean duplicates (not expected in C2). The exact row-by-row comparison is in verdict.tsv, not here.",
+          "queries": [
+            { "expr": "sum(rate(ep_sink_rows_inserted_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))", "legend": "inserted" },
+            { "expr": "sum(rate(ep_sink_rows_attempted_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))", "legend": "attempted" }
+          ]
+        },
+        {
+          "title": "API: accepted vs rejected by the skew bounds",
+          "unit": "reqps",
+          "width": 12,
+          "description": "Accepted (idempotency result new) should be about 1000/s in every pass. Rejected (422, by reason future or too_old) must stay 0: the oldest event is 24 h + 200 s old, far inside the 365-day bound, and nothing is in the future. A rejected event would be missing from storage and break the equality check.",
+          "queries": [
+            { "expr": "sum(rate(ep_idem_requests_total{job=\"eventpulse-nodejs\",result=\"new\"}[$__rate_interval]))", "legend": "accepted (new)" },
+            { "expr": "sum by (reason) (rate(ep_event_rejected_total{job=\"eventpulse-nodejs\"}[$__rate_interval]))", "legend": "rejected {{reason}}" }
+          ]
+        },
+        {
+          "title": "k6 events sent by variant and late class",
+          "unit": "reqps",
+          "width": 12,
+          "description": "ordered: the 24h class first, then 1h, then 1m mixed with on_time (sorted by occurred_at). shuffled: all four classes at the same time, in the ratio 90 / 3.3 / 3.3 / 3.3. held: only on_time in pass a, then a gap of about 70 s, then only the three late classes in pass b. Added by this experiment (k6 counter c2_sent).",
+          "queries": [
+            { "expr": "sum by (variant, late_class) (rate(k6_c2_sent_total[$__rate_interval]))", "legend": "{{variant}} {{late_class}}" }
+          ]
+        },
+        {
+          "title": "Sink duplicates and conflicts",
+          "unit": "short",
+          "width": 12,
+          "description": "Both must stay 0. Every event id is sent once, so a duplicate here means a retry or a rebalance re-delivered something. That is not wrong (it is absorbed), but it is not what C2 is about, and it makes the variant harder to read.",
+          "queries": [
+            { "expr": "sum(increase(ep_sink_duplicates_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))", "legend": "duplicates" },
+            { "expr": "sum(increase(ep_sink_conflicting_duplicates_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))", "legend": "conflicting" }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "2. C2 mechanism: how late the events are, and when they arrive",
+      "panels": [
+        {
+          "title": "Lateness at the API (received_at - occurred_at) p50 / p90 / p99",
+          "unit": "s",
+          "width": 12,
+          "description": "From ep_event_lateness_seconds (buckets 1 s .. 30 d, so the quantiles are coarse: a value between two bucket edges is interpolated). Expected: p50 and p90 in the 60-300 s bucket (on-time events are up to about 200 s old when they arrive), p99 near 1 day (the 24h class is 3.3 % of D). In held, pass a has no late events at all, and pass b is ALL late. Splitting by class is done in lateness.tsv.",
+          "queries": [
+            { "expr": "histogram_quantile(0.5, sum by (le) (rate(ep_event_lateness_seconds_bucket{job=\"eventpulse-nodejs\"}[$__rate_interval])))", "legend": "p50" },
+            { "expr": "histogram_quantile(0.9, sum by (le) (rate(ep_event_lateness_seconds_bucket{job=\"eventpulse-nodejs\"}[$__rate_interval])))", "legend": "p90" },
+            { "expr": "histogram_quantile(0.99, sum by (le) (rate(ep_event_lateness_seconds_bucket{job=\"eventpulse-nodejs\"}[$__rate_interval])))", "legend": "p99" }
+          ]
+        },
+        {
+          "title": "Share of accepted events later than 1 min / 1 h / 1 day",
+          "unit": "percentunit",
+          "width": 12,
+          "min": 0,
+          "max": 1,
+          "description": "1 - (rate of the bucket le=X) / (rate of all). In ordered and shuffled: about 0.9+ later than 1 min (the on-time events are already 0-200 s old), about 6.7 % later than 1 h (1h + 24h classes), about 3.3 % later than 1 day. In held pass b everything is later than 1 min. This is the same distribution in every variant except held, because lateness belongs to the events, not to their order.",
+          "queries": [
+            { "expr": "1 - sum(rate(ep_event_lateness_seconds_bucket{job=\"eventpulse-nodejs\",le=\"60\"}[$__rate_interval])) / sum(rate(ep_event_lateness_seconds_count{job=\"eventpulse-nodejs\"}[$__rate_interval]))", "legend": "> 1 min" },
+            { "expr": "1 - sum(rate(ep_event_lateness_seconds_bucket{job=\"eventpulse-nodejs\",le=\"3600\"}[$__rate_interval])) / sum(rate(ep_event_lateness_seconds_count{job=\"eventpulse-nodejs\"}[$__rate_interval]))", "legend": "> 1 h" },
+            { "expr": "1 - sum(rate(ep_event_lateness_seconds_bucket{job=\"eventpulse-nodejs\",le=\"86400\"}[$__rate_interval])) / sum(rate(ep_event_lateness_seconds_count{job=\"eventpulse-nodejs\"}[$__rate_interval]))", "legend": "> 1 day" }
+          ]
+        },
+        {
+          "title": "Lateness as stored (sink) p50 / p99",
+          "unit": "s",
+          "width": 12,
+          "description": "ep_sink_lateness_seconds: the same received_at - occurred_at, read from the stored rows. It should follow the API panel a moment later. If it differed, the sink would be storing a different received_at or occurred_at than the API saw (it must not: both travel in the record).",
+          "queries": [
+            { "expr": "histogram_quantile(0.5, sum by (le) (rate(ep_sink_lateness_seconds_bucket{job=\"eventpulse-consumer-sink\"}[$__rate_interval])))", "legend": "p50" },
+            { "expr": "histogram_quantile(0.99, sum by (le) (rate(ep_sink_lateness_seconds_bucket{job=\"eventpulse-consumer-sink\"}[$__rate_interval])))", "legend": "p99" }
+          ]
+        },
+        {
+          "title": "Pipeline delay (stored_at - received_at) p99",
+          "unit": "s",
+          "width": 12,
+          "description": "ep_event_freshness_seconds: API to committed row. It should not depend on lateness or order at all: the pipeline never looks at occurred_at. A higher value in one variant would mean that variant loaded the machine differently, not that late events are slower.",
+          "queries": [
+            { "expr": "histogram_quantile(0.99, sum by (le) (rate(ep_event_freshness_seconds_bucket{job=\"eventpulse-consumer-sink\"}[$__rate_interval])))", "legend": "p99" },
+            { "expr": "histogram_quantile(0.5, sum by (le) (rate(ep_event_freshness_seconds_bucket{job=\"eventpulse-consumer-sink\"}[$__rate_interval])))", "legend": "p50" }
+          ]
+        },
+        {
+          "title": "Events with the client clock ahead",
+          "unit": "short",
+          "width": 12,
+          "description": "ep_event_ahead_total: accepted events whose occurred_at is after received_at. Expected 0: every event of D lies before the pass started. A non-zero value would mean BASE_MS was taken late, or the k6 host clock and the API clock differ (same machine here, so it should not happen).",
+          "queries": [
+            { "expr": "sum(increase(ep_event_ahead_total{job=\"eventpulse-nodejs\"}[$__rate_interval]))", "legend": "ahead" }
+          ]
+        },
+        {
+          "title": "Consumer lag (all partitions)",
+          "unit": "short",
+          "width": 12,
+          "description": "Should stay near 0 during every pass (the sinks keep up with 1000/s) and be exactly 0 before each verdict query. In held, the 60 s hold starts only after the lag is 0, so the late events really arrive after the on-time ones are stored.",
+          "queries": [
+            { "expr": "sum(ep_consumer_lag{job=\"eventpulse-consumer-sink\"})", "legend": "lag" }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "3. Resource view",
+      "panels": [
+        {
+          "title": "CPU busy per pinned group",
+          "unit": "percentunit",
+          "width": 12,
+          "min": 0,
+          "max": 1,
+          "description": "Busy share of the CPUs of each group (mean over its CPUs). Expected the same in every variant: nothing in the API or the sink depends on occurred_at except one comparison per event.",
+          "queries": [
+            { "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_api\"}[$__rate_interval]))", "legend": "api" },
+            { "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_sinks\"}[$__rate_interval]))", "legend": "sinks" },
+            { "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_brokers\"}[$__rate_interval]))", "legend": "brokers" },
+            { "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_infra\"}[$__rate_interval]))", "legend": "infra (pg, redis, monitoring)" }
+          ]
+        },
+        {
+          "title": "Sink DB write p99 (per chunk)",
+          "unit": "s",
+          "width": 12,
+          "description": "Shuffled rows land all over the (tenant_id, occurred_at) index instead of at its right end. That could make a chunk insert a little slower than in ordered. Only a small difference is plausible at 100,000 rows: the index fits in memory.",
+          "queries": [
+            { "expr": "histogram_quantile(0.99, sum by (le) (rate(ep_consumer_db_write_seconds_bucket{job=\"eventpulse-consumer-sink\"}[$__rate_interval])))", "legend": "p99" }
+          ]
+        },
+        {
+          "title": "Postgres commits per second",
+          "unit": "short",
+          "width": 12,
+          "description": "One commit per chunk; the verdict queries after each variant are read-only. Expected the same shape in every pass.",
+          "queries": [
+            { "expr": "sum(rate(pg_stat_database_xact_commit{job=\"postgres\"}[$__rate_interval]))", "legend": "commits" }
+          ]
+        },
+        {
+          "title": "Event-loop lag p99 (API and sinks)",
+          "unit": "s",
+          "width": 12,
+          "description": "Should stay under about 50 ms. A high value would mean a process, not the order of the events, shaped the timing.",
+          "queries": [
+            { "expr": "max by (job) (nodejs_eventloop_lag_p99_seconds{job=~\"eventpulse-nodejs|eventpulse-consumer-sink\"})", "legend": "{{job}}" }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "4. Validity checks",
+      "panels": [
+        {
+          "title": "k6 latency p50 / p99 by variant",
+          "unit": "s",
+          "width": 8,
+          "description": "Should be the same for every variant: the API does the same work whatever occurred_at is. k6 series are not marked stale after a run, so the last value can linger for a few minutes.",
+          "queries": [
+            { "expr": "histogram_quantile(0.5, sum by (variant) (rate(k6_http_req_duration_seconds[$__rate_interval])))", "legend": "p50 {{variant}}" },
+            { "expr": "histogram_quantile(0.99, sum by (variant) (rate(k6_http_req_duration_seconds[$__rate_interval])))", "legend": "p99 {{variant}}" }
+          ]
+        },
+        {
+          "title": "k6 dropped iterations",
+          "unit": "short",
+          "width": 8,
+          "description": "Must be 0. A dropped iteration is an event of D that was never sent, so the stored data cannot equal D and the variant is discarded.",
+          "queries": [
+            { "expr": "sum by (testid) (increase(k6_dropped_iterations_total[$__rate_interval]))", "legend": "{{testid}}" }
+          ]
+        },
+        {
+          "title": "k6 responses by class",
+          "unit": "reqps",
+          "width": 8,
+          "description": "All 202. resp_other would include a 422 from the skew bounds (an event of D rejected) and timeouts; resp_503 means the API shed load (it should not at 1000/s).",
+          "queries": [
+            { "expr": "sum(rate(k6_resp_202_total[$__rate_interval]))", "legend": "202" },
+            { "expr": "sum(rate(k6_resp_503_total[$__rate_interval]))", "legend": "503" },
+            { "expr": "sum(rate(k6_resp_other_total[$__rate_interval]))", "legend": "other" }
+          ]
+        },
+        {
+          "title": "k6 CPU busy (generator headroom)",
+          "unit": "percentunit",
+          "width": 8,
+          "min": 0,
+          "max": 1,
+          "description": "Keep under 70%. The shuffled order is built once per pass (SharedArray), so start-up can show a short spike; the steady part is what matters.",
+          "thresholds": [[0, "green"], [0.7, "red"]],
+          "queries": [
+            { "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_k6\"}[$__rate_interval]))", "legend": "k6 cpus" }
+          ]
+        },
+        {
+          "title": "Consumer rebalances",
+          "unit": "short",
+          "width": 8,
+          "description": "One burst at the start of each repeat (the 3 sinks join). A rebalance during a pass is unexpected; it would add re-delivered duplicates to that variant.",
+          "queries": [
+            { "expr": "sum(increase(ep_consumer_rebalances_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))", "legend": "rebalances" }
+          ]
+        },
+        {
+          "title": "Records reaching Kafka (API acks)",
+          "unit": "msgps",
+          "width": 8,
+          "description": "About 1000/s during each pass, the same as accepted. Acked below accepted would mean the producer is behind or failing.",
+          "queries": [
+            { "expr": "sum(rate(ep_kafka_messages_acked_total{job=\"eventpulse-nodejs\"}[$__rate_interval]))", "legend": "acked" }
+          ]
+        }
+      ]
+    }
+  ]
+}
