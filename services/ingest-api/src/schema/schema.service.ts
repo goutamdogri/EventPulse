@@ -10,7 +10,7 @@
 // - SERIALIZATION=json keeps the Stage 2 JSON value (no registry at all).
 
 import { Inject, Injectable, Logger, OnApplicationShutdown, OnModuleInit } from '@nestjs/common';
-import { Counter, Histogram, Registry } from '@prometheus-io/client';
+import { Counter, Gauge, Histogram, Registry } from '@prometheus-io/client';
 import {
   CONTENT_TYPE_AVRO,
   EventSerde,
@@ -45,6 +45,17 @@ export class SchemaService implements OnModuleInit, OnApplicationShutdown {
     const registers = [registry];
     this.requests = new Counter({ name: 'ep_schema_registry_requests_total', help: 'Schema Registry requests by operation and result.', labelNames: ['op', 'result'], registers });
     this.latency = new Histogram({ name: 'ep_schema_registry_latency_seconds', help: 'Schema Registry request latency.', labelNames: ['op'], buckets: [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5], registers });
+    // C11: 1 once this process can serialize (the writer schema id is known; always 1 with SERIALIZATION=json),
+    // 0 while a cold API waits for the registry (then /readyz is 503 and POST /v1/events answers 503).
+    const isReady = () => this.ready;
+    new Gauge({
+      name: 'ep_schema_writer_ready',
+      help: '1 when the writer schema id is known and events can be serialized (always 1 for SERIALIZATION=json), else 0.',
+      registers,
+      collect() {
+        this.set(isReady() ? 1 : 0);
+      },
+    });
     if (cfg.schema.serialization !== 'avro') return;
     const client = new RegistryClient({
       url: cfg.schema.registryUrl,

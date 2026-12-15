@@ -104,6 +104,17 @@ describe('consumer metrics (S2-F6)', () => {
     expect(stats.schemaIdsInUse()).toEqual([1, 2]);
   });
 
+  it('C11: the size of the writer-schema cache is exported (0 until a source is set)', async () => {
+    const registry = new Registry();
+    const stats = new SinkStats(registry);
+    expect(await registry.metrics()).toContain('ep_schema_writer_ids_cached 0');
+    let n = 2;
+    stats.setWriterIdsCachedSource(() => n);
+    expect(await registry.metrics()).toContain('ep_schema_writer_ids_cached 2');
+    n = 3;
+    expect(await registry.metrics()).toContain('ep_schema_writer_ids_cached 3');
+  });
+
   it('K8: revokes are counted and the gap runs from the revoke to the next assign', async () => {
     const registry = new Registry();
     const stats = new SinkStats(registry);

@@ -48,6 +48,7 @@ export class SinkPipeline implements OnModuleInit, OnApplicationShutdown {
       new RegistryClient({ url: cfg.schema.registryUrl, timeoutMs: cfg.schema.registryTimeoutMs, observer: { request: (op, ok, s) => stats.observeRegistry(op, ok, s) } }),
       { subject: cfg.schema.subject, schema: reader.parsed },
     );
+    stats.setWriterIdsCachedSource(() => this.serde.knownIds().length); // C11: cold (0) vs warm consumer
     if (!t.enabled) this.log.warn('RETRY_TOPICS_ENABLED=false: Stage 2 in-process retries, TRANSIENT_RECORD blocks the partition');
   }
 

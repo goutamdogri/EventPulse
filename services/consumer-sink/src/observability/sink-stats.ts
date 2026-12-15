@@ -91,6 +91,8 @@ export class SinkStats {
   readonly deserializeFailures: Record<string, number> = {};
   readonly schemaIdsSeen = new Map<number, number>();
   registryUnavailable = 0;
+  /** C11: how many writer schemas the serde has cached (set by the pipeline; 0 until it is wired). */
+  private writerIdsCached: () => number = () => 0;
   reprocessedMessages = 0;
   /** S3-F2: duplicates whose content differs from the stored row (same key, other content). Never overwritten. */
   conflicts = 0;
@@ -205,6 +207,16 @@ export class SinkStats {
   setReaderSchema(file: string) {
     this.m.readerInfo.reset();
     this.m.readerInfo.set({ reader: file }, 1);
+  }
+
+  /** C11: where ep_schema_writer_ids_cached reads from (the serde's cache of writer schemas, by id). */
+  setWriterIdsCachedSource(fn: () => number) {
+    this.writerIdsCached = fn;
+  }
+
+  /** C11: writer schemas this process has cached (0 = a cold consumer: its next record needs the registry). */
+  writerIdsCachedCount(): number {
+    return this.writerIdsCached();
   }
 
   /** Writer schema ids seen in the last 10 minutes (ep_schema_ids_in_use). */
@@ -460,6 +472,16 @@ function createMetrics(registry: Registry, st: SinkStats, live?: () => { pgTotal
       registers,
       collect() {
         this.set(st.schemaIdsInUse().length);
+      },
+    }),
+    // C11: size of the serde's writer-schema cache. 0 = cold (every record needs a registry fetch first), so a
+    // registry outage blocks this consumer; >= 1 = warm for those ids.
+    writerIdsCached: new Gauge({
+      name: 'ep_schema_writer_ids_cached',
+      help: 'Writer schemas (registry ids) cached by this consumer; 0 = cold, the next record needs the registry.',
+      registers,
+      collect() {
+        this.set(st.writerIdsCachedCount());
       },
     }),
     reprocessed: new Counter({ name: 'ep_sink_reprocessed_messages_total', help: 'Messages whose offset was already stored once (processed again after a restart / rebalance / reset).', labelNames: ['partition'], registers }),
