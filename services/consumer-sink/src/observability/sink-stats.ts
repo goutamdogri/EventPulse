@@ -166,6 +166,13 @@ export class SinkStats {
     this.m.retryRateLimited.inc();
   }
 
+  /** C9: one write transaction tried by the main or the retry-tier consumer, and whether it committed. */
+  countWriteAttempt(consumer: 'main' | 'retry', ok: boolean, rows: number) {
+    const labels = { consumer, result: ok ? 'ok' : 'error' };
+    this.m.writeAttempts.inc(labels);
+    this.m.writeAttemptRows.inc(labels, rows);
+  }
+
   /** One record processed on a retry tier: stored | duplicate | next_tier | dlq. lagS = processing time - not_before. */
   countRetryProcessed(tier: number, result: string, lagS?: number) {
     const t = String(tier);
@@ -400,6 +407,9 @@ function createMetrics(registry: Registry, st: SinkStats, live?: () => { pgTotal
     retryPublished: new Counter({ name: 'ep_retry_published_total', help: 'Records published to a retry tier, by tier.', labelNames: ['tier'], registers }),
     retryProcessed: new Counter({ name: 'ep_retry_processed_total', help: 'Records processed on a retry tier, by tier and result (stored | duplicate | next_tier | dlq).', labelNames: ['tier', 'result'], registers }),
     retryLag: new Histogram({ name: 'ep_retry_lag_seconds', help: 'Retry-tier processing time minus not_before (how late a retry ran).', labelNames: ['tier'], buckets: [0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 300, 900], registers }),
+    // C9: database work per write transaction, failed ones included (bisection steps, in-process retries, tier retries).
+    writeAttempts: new Counter({ name: 'ep_sink_write_attempts_total', help: 'Write transactions tried (connect + BEGIN..COMMIT), by consumer (main | retry) and result (ok | error).', labelNames: ['consumer', 'result'], registers }),
+    writeAttemptRows: new Counter({ name: 'ep_sink_write_attempt_rows_total', help: 'Rows sent in write transactions tried, by consumer (main | retry) and result (ok | error).', labelNames: ['consumer', 'result'], registers }),
     retryRateLimited: new Counter({ name: 'ep_retry_rate_limited_total', help: 'Chunks paused because their records for the retry tiers exceeded RETRY_MAX_RATE_PER_S.', registers }),
     retryPausedPartitions: new Gauge({
       name: 'ep_retry_paused_partitions',

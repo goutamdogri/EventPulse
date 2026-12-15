@@ -74,6 +74,20 @@ describe('consumer metrics (S2-F6)', () => {
     expect(metric(text, 'ep_consumer_commit_seconds_count')).toBe(2);
   });
 
+  it('C9: write attempts and their rows are counted by consumer and result', async () => {
+    const registry = new Registry();
+    const stats = new SinkStats(registry);
+    stats.countWriteAttempt('main', true, 50);
+    stats.countWriteAttempt('main', false, 50);
+    stats.countWriteAttempt('main', false, 25);
+    stats.countWriteAttempt('retry', true, 1);
+    const text = await registry.metrics();
+    expect(text).toContain('ep_sink_write_attempts_total{consumer="main",result="ok"} 1');
+    expect(text).toContain('ep_sink_write_attempts_total{consumer="main",result="error"} 2');
+    expect(text).toContain('ep_sink_write_attempt_rows_total{consumer="main",result="error"} 75');
+    expect(text).toContain('ep_sink_write_attempts_total{consumer="retry",result="ok"} 1');
+  });
+
   it('K8: revokes are counted and the gap runs from the revoke to the next assign', async () => {
     const registry = new Registry();
     const stats = new SinkStats(registry);

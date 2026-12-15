@@ -69,6 +69,7 @@ export class SinkConsumer implements OnApplicationBootstrap, BeforeApplicationSh
       track: { group: cfg.consumer.groupId, topic: cfg.consumer.topic },
       faults,
       onConflictCheckError: (e) => this.log.warn(`conflict check failed (rows are stored): ${(e as Error).message}`),
+      onAttempt: (ok, n) => stats.countWriteAttempt('main', ok, n),
     });
     if (cfg.sink.dedup) {
       this.progress = new PartitionProgress(pool, cfg.consumer.groupId, cfg.consumer.topic, (e) =>

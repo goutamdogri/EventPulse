@@ -1,0 +1,408 @@
+{
+  "name": "ep-c9-retry-storm-misclassification",
+  "title": "EventPulse C9 - Retry storm and misclassification",
+  "tags": [
+    "eventpulse",
+    "stage-3",
+    "C9"
+  ],
+  "from": "now-30m",
+  "refresh": "5s",
+  "cpu_groups": [
+    {
+      "name": "api",
+      "cpus": "0,6"
+    },
+    {
+      "name": "sink",
+      "cpus": "1,7"
+    },
+    {
+      "name": "brokers",
+      "cpus": "2,3,8,9"
+    },
+    {
+      "name": "k6",
+      "cpus": "4,10"
+    },
+    {
+      "name": "infra",
+      "cpus": "5,11"
+    }
+  ],
+  "rows": [
+    {
+      "title": "1. The verdict: retry topic volume, dead letters, stored rows",
+      "panels": [
+        {
+          "title": "Records written to the retry tiers, by tier",
+          "description": "Records the sink published to <trial topic>-retry-1/2/3 per second. Expected: 0 in the clean, poison-correct and outage-correct trials (a permanent error and an outage never go to a tier); about 5/s on tier 1 in flaky-correct and poison-mis (1 % of 500 events/s); in poison-mis the same records show up again on tiers 2 and 3. In outage-mis-unlimited this is the retry storm: up to the whole input rate on tier 1 while the outage lasts, then tiers 2 and 3 a few seconds later. In outage-mis-limited it must never pass RETRY_MAX_RATE_PER_S (100/s) summed over the tiers. Surprising: any tier traffic in outage-correct.",
+          "unit": "ops",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {
+              "expr": "sum by (tier) (rate(ep_retry_published_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "tier {{tier}}"
+            }
+          ]
+        },
+        {
+          "title": "Dead letters per second, by class",
+          "description": "Records published to the trial's DLQ topic, by the class the sink gave them. poison-correct: PERMANENT_DB about 5/s from the start. poison-mis: TRANSIENT_RECORD, only after the last tier (about 20 to 40 s later with TIER_DELAYS_MS=2000,10000,30000). flaky-mis: PERMANENT_DB, recoverable events dead-lettered at once. outage-mis-*: TRANSIENT_RECORD, events that ran out of tiers while the database was still 'down'. Surprising: any dead letter in clean, flaky-correct or outage-correct.",
+          "unit": "ops",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {
+              "expr": "sum by (error_class) (rate(ep_dlq_published_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "{{error_class}}"
+            }
+          ]
+        },
+        {
+          "title": "Write transactions per second, by consumer and result (ADDED BY C9)",
+          "description": "Every write transaction the sink tried (pool connect + BEGIN..COMMIT), failed ones included: bisection steps, in-process retries and retry-tier writes. ep_sink_write_attempts_total is added by C9 (services/consumer-sink, BatchWriter onAttempt). The clean trial is the base line. The gap between the error lines of a correct and a mis trial is the database work the wrong class costs. Surprising: retry-consumer errors in flaky-correct (its retry write is not armed and must succeed).",
+          "unit": "ops",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {
+              "expr": "sum by (consumer, result) (rate(ep_sink_write_attempts_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "{{consumer}} {{result}}"
+            }
+          ]
+        },
+        {
+          "title": "Rows stored per second vs events accepted per second",
+          "description": "Rows the sink inserted vs events the API answered 202 to (k6). They follow each other in a healthy trial. During an outage stored drops to 0 and comes back above the input rate (catch-up). In poison/flaky the gap is the 1 % marked events. The replays after a trial show up as a stored bump with no k6 traffic. k6 series are not marked stale after a run, so the last value can linger.",
+          "unit": "ops",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {
+              "expr": "sum(rate(ep_sink_rows_inserted_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "stored"
+            },
+            {
+              "expr": "sum(rate(k6_resp_202_total[$__rate_interval]))",
+              "legend": "accepted (k6)"
+            }
+          ]
+        },
+        {
+          "title": "Main consumer lag (records not yet read)",
+          "description": "Sum over the partitions of the main topic. Healthy: a few hundred at most. outage-correct: grows by about 500/s for the 60 s of the outage (up to about 30,000), then drains. In a poison or flaky trial a lasting rise means the marked events slow the healthy ones down (bisection, in-process retries, or the rate-limit pause). The retry tiers are not in this number.",
+          "unit": "short",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {
+              "expr": "sum(ep_consumer_lag{job=\"eventpulse-consumer-sink\"})",
+              "legend": "lag"
+            }
+          ]
+        },
+        {
+          "title": "Dead letters not replayed (whole dlq_meta)",
+          "description": "ep_dlq_size counts every dlq_meta row with replayed_at IS NULL, of every topic, not only this trial's. run.sh deletes the trial's rows at the end of the trial (KEEP_DATA=0), so each trial shows as a step up and a drop. It must fall to the level before the trial after a replay (flaky and outage parts). Surprising: a step up in a trial that should have no dead letters.",
+          "unit": "short",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {
+              "expr": "max(ep_dlq_size{job=\"eventpulse-consumer-sink\"})",
+              "legend": "unreplayed"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "2. The mechanism: classes, tiers, limiter, pauses",
+      "panels": [
+        {
+          "title": "Retry-tier results, by tier and result",
+          "description": "What the retry-tier consumer did with each record: stored (the retry worked), next_tier, dlq (the last tier failed), duplicate. flaky-correct: tier 1 stored only. poison-mis: tier 1 next_tier, tier 2 next_tier, tier 3 dlq (a permanent error never gets better). outage-mis: next_tier/dlq while the outage lasts, stored after it. Surprising: 'stored' for a poison record.",
+          "unit": "ops",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {
+              "expr": "sum by (tier, result) (rate(ep_retry_processed_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "tier {{tier}} {{result}}"
+            }
+          ]
+        },
+        {
+          "title": "How late a retry ran (p99), by tier",
+          "description": "Processing time minus retry.not_before. Near 0 means the retry consumer keeps up with its schedule. In outage-mis-unlimited it can grow: the retry consumer handles one record at a time, so a burst of thousands of due records queues up. Buckets stop at 900 s.",
+          "unit": "s",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {
+              "expr": "histogram_quantile(0.99, sum by (le, tier) (rate(ep_retry_lag_seconds_bucket{job=\"eventpulse-consumer-sink\"}[$__rate_interval])))",
+              "legend": "tier {{tier}}"
+            }
+          ]
+        },
+        {
+          "title": "Errors by class",
+          "description": "Bad records (permanent classes) and failed write attempts (transient, systemic) per second, by the class the sink decided. The override shows here: poison-mis has TRANSIENT_RECORD where poison-correct has PERMANENT_DB; flaky-mis has PERMANENT_DB where flaky-correct has TRANSIENT_RECORD; outage-mis has TRANSIENT_RECORD where outage-correct has TRANSIENT_SYSTEMIC.",
+          "unit": "ops",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {
+              "expr": "sum by (class) (rate(ep_consumer_errors_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "{{class}}"
+            }
+          ]
+        },
+        {
+          "title": "In-process retries and backoff retries, by class",
+          "description": "ep_consumer_retries_total: whole-chunk retries inside the handler. TRANSIENT_RECORD at depth 0 gets RETRY_INPROCESS_ATTEMPTS (2) retries before bisection; TRANSIENT_SYSTEMIC gets the backoff loop (100 ms doubling to 5 s, for 20 s) before the partition pauses. Expected: TRANSIENT_RECORD only in poison-mis, flaky-correct and outage-mis; TRANSIENT_SYSTEMIC only in outage-correct.",
+          "unit": "ops",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {
+              "expr": "sum by (class) (rate(ep_consumer_retries_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "{{class}}"
+            }
+          ]
+        },
+        {
+          "title": "Chunks that failed and will be read again, by reason",
+          "description": "db_unavailable = the blocking path (outage-correct: about one per partition every 25 s). retry_rate_limited = the limiter refused the chunk's retry records and paused the partition (outage-mis-limited). The second line is the limiter counter itself. Surprising: retry_rate_limited in a poison or flaky trial (1 % of 500/s = 5/s is far below 100/s).",
+          "unit": "ops",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {
+              "expr": "sum by (reason) (rate(ep_consumer_chunk_failures_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "{{reason}}"
+            },
+            {
+              "expr": "sum(rate(ep_retry_rate_limited_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "rate-limited (limiter)"
+            }
+          ]
+        },
+        {
+          "title": "Paused partitions (main and retry tier)",
+          "description": "ep_consumer_paused: main partitions paused because the database is unavailable (outage-correct: up to 6) or by the limiter. ep_retry_paused_partitions: tier partitions waiting for their head record to be due (normal whenever a tier holds records).",
+          "unit": "short",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {
+              "expr": "sum(ep_consumer_paused{job=\"eventpulse-consumer-sink\"})",
+              "legend": "main paused"
+            },
+            {
+              "expr": "sum(ep_retry_paused_partitions{job=\"eventpulse-consumer-sink\"})",
+              "legend": "tier partitions waiting"
+            }
+          ]
+        },
+        {
+          "title": "Rows sent in failed vs committed writes (ADDED BY C9)",
+          "description": "ep_sink_write_attempt_rows_total: rows inside each write transaction, by result. Rows in failed writes are work thrown away: to isolate ONE bad row in a 500-row chunk, the failing halves add up to about 500 + 250 + 125 + ... = 1,000 rows; when EVERY row fails (outage-mis) every level fails, about 500 x (log2 500 + 1) = 5,000 rows in 999 transactions. Added by C9.",
+          "unit": "ops",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {
+              "expr": "sum by (consumer, result) (rate(ep_sink_write_attempt_rows_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "{{consumer}} {{result}}"
+            }
+          ]
+        },
+        {
+          "title": "Freshness of stored rows (p50, p99)",
+          "description": "Commit time minus received_at, for rows actually inserted. Healthy traffic in a poison or flaky trial should look like the clean trial. A rise means the marked events delay the healthy ones in the same chunk. During and after an outage it rises to the outage length. Rows stored by a tier or a replay are included (their freshness is seconds to minutes).",
+          "unit": "s",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {
+              "expr": "histogram_quantile(0.5, sum by (le) (rate(ep_event_freshness_seconds_bucket{job=\"eventpulse-consumer-sink\"}[$__rate_interval])))",
+              "legend": "p50"
+            },
+            {
+              "expr": "histogram_quantile(0.99, sum by (le) (rate(ep_event_freshness_seconds_bucket{job=\"eventpulse-consumer-sink\"}[$__rate_interval])))",
+              "legend": "p99"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "3. Resource view: where the wasted work lands",
+      "panels": [
+        {
+          "title": "CPU busy per pinned group",
+          "description": "1 - idle share of the pinned CPUs. sink = the one consumer-sink (main + retry consumer), api = ingest-api, brokers = the 3 Kafka brokers, infra = Postgres, schema registry, monitoring and the replay tool. A mis trial that costs more than its correct twin should show it on sink and infra (Postgres).",
+          "unit": "percentunit",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_api\"}[$__rate_interval]))",
+              "legend": "api"
+            },
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_sink\"}[$__rate_interval]))",
+              "legend": "sink"
+            },
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_brokers\"}[$__rate_interval]))",
+              "legend": "brokers"
+            },
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_k6\"}[$__rate_interval]))",
+              "legend": "k6"
+            },
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_infra\"}[$__rate_interval]))",
+              "legend": "infra"
+            }
+          ],
+          "min": 0,
+          "max": 1
+        },
+        {
+          "title": "Event-loop lag p99",
+          "description": "nodejs_eventloop_lag_p99_seconds of the ingest-api and the consumer-sink. Above about 0.1 s the sink's own timing (heartbeats, not_before waits) gets less exact.",
+          "unit": "s",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {
+              "expr": "max by (job) (nodejs_eventloop_lag_p99_seconds{job=~\"eventpulse-nodejs|eventpulse-consumer-sink\"})",
+              "legend": "{{job}}"
+            }
+          ]
+        },
+        {
+          "title": "Committed write latency (p99) and pool connect wait (p99)",
+          "description": "ep_consumer_db_write_seconds counts committed writes only; ep_pg_pool_connect_wait_seconds is the time to get a pool connection. If failed writes crowd the pool (PG_POOL_MAX=6), the healthy writes wait here.",
+          "unit": "s",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {
+              "expr": "histogram_quantile(0.99, sum by (le) (rate(ep_consumer_db_write_seconds_bucket{job=\"eventpulse-consumer-sink\"}[$__rate_interval])))",
+              "legend": "write p99"
+            },
+            {
+              "expr": "histogram_quantile(0.99, sum by (le) (rate(ep_pg_pool_connect_wait_seconds_bucket{job=\"eventpulse-consumer-sink\"}[$__rate_interval])))",
+              "legend": "connect wait p99"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "4. Validity checks",
+      "panels": [
+        {
+          "title": "k6 dropped iterations",
+          "description": "Must be 0. A dropped iteration is an event that was never sent, so the audit would count it as missing.",
+          "unit": "short",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {
+              "expr": "sum by (testid) (increase(k6_dropped_iterations_total[$__rate_interval]))",
+              "legend": "{{testid}}"
+            }
+          ]
+        },
+        {
+          "title": "Events the client gave up on (stat)",
+          "description": "resp_503 + resp_other from script.js over the selected range: events that never got a 202. Must be 0: nothing in C9 touches the API.",
+          "unit": "short",
+          "width": 4,
+          "type": "stat",
+          "queries": [
+            {
+              "expr": "sum(increase(k6_resp_503_total[$__range]))",
+              "legend": "503"
+            },
+            {
+              "expr": "sum(increase(k6_resp_other_total[$__range]))",
+              "legend": "other"
+            }
+          ]
+        },
+        {
+          "title": "Events sent per second, by kind",
+          "description": "k6_c9_sent_total{kind}: healthy vs marked. Marked must be RATE / MARK_EVERY = 5/s in poison-correct, poison-mis and both flaky trials, 0 in clean and outage trials.",
+          "unit": "ops",
+          "width": 6,
+          "type": "timeseries",
+          "queries": [
+            {
+              "expr": "sum by (kind) (rate(k6_c9_sent_total[$__rate_interval]))",
+              "legend": "{{kind}}"
+            }
+          ]
+        },
+        {
+          "title": "Process uptime",
+          "description": "Seconds since start of the ingest-api and the consumer-sink. Both restart once per trial (new topics). A restart in the middle of a trial means the process died: the trial does not count.",
+          "unit": "s",
+          "width": 5,
+          "type": "timeseries",
+          "queries": [
+            {
+              "expr": "time() - process_start_time_seconds{job=~\"eventpulse-nodejs|eventpulse-consumer-sink\"}",
+              "legend": "{{job}}"
+            }
+          ]
+        },
+        {
+          "title": "k6 CPU busy",
+          "description": "CPU busy of the k6 cpus. Keep under 70 %, otherwise the generator, not the system, sets the timing.",
+          "unit": "percentunit",
+          "width": 5,
+          "type": "timeseries",
+          "queries": [
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_k6\"}[$__rate_interval]))",
+              "legend": "k6"
+            }
+          ],
+          "min": 0,
+          "max": 1,
+          "thresholds": [
+            [
+              0,
+              "green"
+            ],
+            [
+              0.7,
+              "red"
+            ]
+          ]
+        },
+        {
+          "title": "DLQ duplicates",
+          "description": "Dead letters published again for a source record already in dlq_meta (a crash between the DLQ publish and the offset commit). No process is killed in C9, so this must stay 0.",
+          "unit": "short",
+          "width": 4,
+          "type": "timeseries",
+          "queries": [
+            {
+              "expr": "sum(increase(ep_dlq_duplicates_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "dlq duplicates"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

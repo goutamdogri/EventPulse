@@ -160,7 +160,9 @@ DLQ record: **value = the original bytes, key = the original key**, original hea
 
 Metrics: `ep_retry_published_total{tier}`, `ep_retry_processed_total{tier,result}`, `ep_retry_lag_seconds{tier}`,
 `ep_retry_paused_partitions`, `ep_retry_rate_limited_total`, `ep_retry_routed_total`, `ep_dlq_published_total{error_class}`,
-`ep_dlq_duplicates_total`, `ep_dlq_size`, `ep_dlq_oldest_unreplayed_age_seconds`. Invariant: consumed = inserted + duplicates +
+`ep_dlq_duplicates_total`, `ep_dlq_size`, `ep_dlq_oldest_unreplayed_age_seconds`, and (C9) `ep_sink_write_attempts_total{consumer,result}` /
+`ep_sink_write_attempt_rows_total{consumer,result}`: every write transaction tried by the main or the retry-tier consumer,
+failed ones included (bisection steps and retries), so the database work an error causes is visible. Invariant: consumed = inserted + duplicates +
 dlq + retried. ADR 0006; proof `tests/correctness/test/retry.e2e-spec.ts`.
 
 Tools:

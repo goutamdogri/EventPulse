@@ -36,7 +36,7 @@ export class RetryConsumer implements OnApplicationBootstrap, BeforeApplicationS
     private readonly pipeline: SinkPipeline,
     @Inject(FAULT_INJECTOR) private readonly faults: FaultInjector,
   ) {
-    this.writer = new BatchWriter(pool, { faults, points: { beforeInsert: 'retry:before-insert' } });
+    this.writer = new BatchWriter(pool, { faults, points: { beforeInsert: 'retry:before-insert' }, onAttempt: (ok, n) => stats.countWriteAttempt('retry', ok, n) });
     // Not-due waits are normal and frequent: not logged one by one (ep_retry_paused_partitions, retry.waits).
     this.pauser = new PartitionPauser(() => this.consumer!, stats.paused, this.log, () => this.running, 'retry:', true);
   }

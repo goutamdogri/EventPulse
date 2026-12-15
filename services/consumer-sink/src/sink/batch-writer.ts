@@ -166,6 +166,11 @@ export interface BatchWriterOptions {
   points?: { beforeInsert?: CrashPointName; afterInsert?: CrashPointName };
   /** Called when the conflict check fails after the commit (logged by the caller). */
   onConflictCheckError?: (e: unknown) => void;
+  /**
+   * C9: called once per write transaction tried (connect included), ok = COMMIT returned. A bisection or a retry
+   * that fails again is one more call, so this counts the database work an error causes, not only the rows stored.
+   */
+  onAttempt?: (ok: boolean, rows: number) => void;
 }
 
 export class BatchWriter {
@@ -180,6 +185,18 @@ export class BatchWriter {
   /** One transaction: BEGIN, INSERT, sink_offsets upsert, COMMIT. Resolves only after COMMIT returned. */
   async writeChunk(rows: EventRow[]): Promise<WriteResult> {
     if (rows.length === 0) return { attempted: 0, inserted: 0, durationMs: 0, connectMs: 0, freshnessS: [], latenessS: [], duplicateKeys: [], conflicts: [] };
+    if (!this.opts.onAttempt) return this.writeOnce(rows);
+    try {
+      const r = await this.writeOnce(rows);
+      this.opts.onAttempt(true, rows.length);
+      return r;
+    } catch (e) {
+      this.opts.onAttempt(false, rows.length);
+      throw e;
+    }
+  }
+
+  private async writeOnce(rows: EventRow[]): Promise<WriteResult> {
     const c0 = performance.now();
     const client = await this.pool.connect();
     const t0 = performance.now();

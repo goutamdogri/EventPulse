@@ -192,6 +192,21 @@ describe('BatchWriter.writeChunk (fake pool)', () => {
     expect(f.queries.at(-1)).toBe('ROLLBACK');
   });
 
+  it('C9: onAttempt is called once per transaction tried, ok on COMMIT, not ok on a failure (connect included)', async () => {
+    const calls: [boolean, number][] = [];
+    const onAttempt = (ok: boolean, n: number) => calls.push([ok, n]);
+    const ok = fakePool(async () => returning([row(1), row(2)]));
+    await new BatchWriter(ok.pool, { onAttempt }).writeChunk([row(1), row(2)]);
+    const bad = fakePool(async () => {
+      throw Object.assign(new Error('injected'), { code: '22P05' });
+    });
+    await expect(new BatchWriter(bad.pool, { onAttempt }).writeChunk([row(3)])).rejects.toThrow('injected');
+    const down = { connect: vi.fn(async () => { throw Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }); }) } as any;
+    await expect(new BatchWriter(down, { onAttempt }).writeChunk([row(4), row(5), row(6)])).rejects.toThrow('refused');
+    await new BatchWriter(ok.pool, { onAttempt }).writeChunk([]); // empty chunk: no transaction, no call
+    expect(calls).toEqual([[true, 2], [false, 1], [false, 3]]);
+  });
+
   it('does not touch the pool for an empty chunk', async () => {
     const f = fakePool(async () => ({ rows: [] }));
     expect(await new BatchWriter(f.pool).writeChunk([])).toMatchObject({ attempted: 0, inserted: 0 });
