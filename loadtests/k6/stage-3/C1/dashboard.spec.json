@@ -1,0 +1,321 @@
+{
+  "name": "ep-c1-triple-replay",
+  "title": "EventPulse C1 - Triple replay",
+  "tags": ["eventpulse", "stage-3", "C1"],
+  "from": "now-45m",
+  "refresh": "5s",
+  "cpu_groups": [
+    { "name": "api", "cpus": "0,6" },
+    { "name": "sinks", "cpus": "1,7" },
+    { "name": "brokers", "cpus": "2,3,8,9" },
+    { "name": "k6", "cpus": "4,10" },
+    { "name": "infra", "cpus": "5,11" }
+  ],
+  "rows": [
+    {
+      "title": "1. The verdict: did storage change, and who stopped each copy",
+      "panels": [
+        {
+          "title": "Rows inserted vs rows attempted (sink)",
+          "unit": "rowsps",
+          "width": 12,
+          "description": "Inserted should be about 1000/s only during the first pass of each repeat and 0 in every later step. Attempted rises again during the offset resets (re-read) and the no-idempotency passes. Any inserted rate after the first pass is a duplicate that got into storage: surprising, and the hypothesis is wrong.",
+          "queries": [
+            {
+              "expr": "sum(rate(ep_sink_rows_inserted_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "inserted"
+            },
+            {
+              "expr": "sum(rate(ep_sink_rows_attempted_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "attempted"
+            }
+          ]
+        },
+        {
+          "title": "API idempotency outcome",
+          "unit": "reqps",
+          "width": 12,
+          "description": "new during the first pass, replayed during passes 2 and 3 (about 1000/s each), disabled during the two no-idempotency passes. payload_mismatch or in_progress should stay at 0: the replayed body is byte-for-byte the same and the passes do not overlap.",
+          "queries": [
+            {
+              "expr": "sum by (result) (rate(ep_idem_requests_total{job=\"eventpulse-nodejs\"}[$__rate_interval]))",
+              "legend": "{{result}}"
+            }
+          ]
+        },
+        {
+          "title": "Sink duplicates by cause",
+          "unit": "rowsps",
+          "width": 12,
+          "description": "reprocessed = offset already stored (the two offset resets). redelivered = new offset, key already stored (the no-idempotency passes). Expected: 0 during the API replay passes, because nothing reaches Kafka. unknown should stay at 0 (it means the progress table could not be read).",
+          "queries": [
+            {
+              "expr": "sum by (cause) (rate(ep_sink_duplicates_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "{{cause}}"
+            }
+          ]
+        },
+        {
+          "title": "Records reaching Kafka (API acks)",
+          "unit": "msgps",
+          "width": 12,
+          "description": "Acked by Kafka: about 1000/s in the first pass and the two no-idempotency passes, 0 during the API replays (the API answers from Redis and produces nothing). A non-zero rate during an api-replay pass means a copy got past the API.",
+          "queries": [
+            {
+              "expr": "sum(rate(ep_kafka_messages_acked_total{job=\"eventpulse-nodejs\"}[$__rate_interval]))",
+              "legend": "acked"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "2. C1 mechanism: the cost of dedup at each layer",
+      "panels": [
+        {
+          "title": "k6 latency p50 / p99 by step",
+          "unit": "s",
+          "width": 12,
+          "description": "Prediction: api-replay p50 is 3 to 5 times lower than first (one Redis Lua call instead of two calls plus an acks=all produce). api-replay-noidem should look like first. k6 series are not marked stale after a run, so the last value can linger for a few minutes.",
+          "queries": [
+            {
+              "expr": "histogram_quantile(0.5, sum by (step) (rate(k6_http_req_duration_seconds[$__rate_interval])))",
+              "legend": "p50 {{step}}"
+            },
+            {
+              "expr": "histogram_quantile(0.99, sum by (step) (rate(k6_http_req_duration_seconds[$__rate_interval])))",
+              "legend": "p99 {{step}}"
+            }
+          ]
+        },
+        {
+          "title": "Redis idempotency op latency p99",
+          "unit": "s",
+          "width": 12,
+          "description": "One Lua script per op. Expected well under 1 ms at 1000 req/s. The top bucket is 0.25 s, so anything above it is clamped. No series during the no-idempotency passes.",
+          "queries": [
+            {
+              "expr": "histogram_quantile(0.99, sum by (op, le) (rate(ep_idem_redis_latency_seconds_bucket{job=\"eventpulse-nodejs\"}[$__rate_interval])))",
+              "legend": "{{op}}"
+            }
+          ]
+        },
+        {
+          "title": "Sink DB write p99 (per chunk)",
+          "unit": "s",
+          "width": 12,
+          "description": "Prediction: within about 30% of the first pass during resets and no-idempotency passes: ON CONFLICT DO NOTHING still does the unique-index probe, it only skips the heap write. A much higher value during duplicates would be surprising.",
+          "queries": [
+            {
+              "expr": "histogram_quantile(0.99, sum by (le) (rate(ep_consumer_db_write_seconds_bucket{job=\"eventpulse-consumer-sink\"}[$__rate_interval])))",
+              "legend": "p99"
+            }
+          ]
+        },
+        {
+          "title": "Reprocessed messages (offset already stored)",
+          "unit": "msgps",
+          "width": 12,
+          "description": "Only during the two offset resets: the sinks re-read the whole topic. The area under each burst should be N_EVENTS (100000). The height is the speed at which the sink can read and reject duplicates.",
+          "queries": [
+            {
+              "expr": "sum(rate(ep_sink_reprocessed_messages_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "reprocessed"
+            }
+          ]
+        },
+        {
+          "title": "Consumer lag (all partitions)",
+          "unit": "short",
+          "width": 12,
+          "description": "Jumps to about 100000 right after each offset reset and falls to 0; the width of that triangle is the drain time. During the k6 passes it should stay near 0 (the sink keeps up with 1000/s).",
+          "queries": [
+            {
+              "expr": "sum(ep_consumer_lag{job=\"eventpulse-consumer-sink\"})",
+              "legend": "lag"
+            }
+          ]
+        },
+        {
+          "title": "Conflicting duplicates",
+          "unit": "short",
+          "width": 12,
+          "type": "stat",
+          "description": "Duplicate keys whose content hash differs from the stored row. Must stay 0: every pass sends the same body. Anything above 0 means the payload or occurred_at changed between passes (a bug in the test, not in the sink).",
+          "thresholds": [
+            [0, "green"],
+            [1, "red"]
+          ],
+          "queries": [
+            {
+              "expr": "sum(increase(ep_sink_conflicting_duplicates_total{job=\"eventpulse-consumer-sink\"}[$__range]))",
+              "legend": "conflicts"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "3. Resource view",
+      "panels": [
+        {
+          "title": "CPU busy per pinned group",
+          "unit": "percentunit",
+          "width": 12,
+          "min": 0,
+          "max": 1,
+          "description": "Busy share of the CPUs of each group (mean over its CPUs). Expected: api lower during api-replay than during first (no produce), sinks busy during resets even with no new data.",
+          "queries": [
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_api\"}[$__rate_interval]))",
+              "legend": "api"
+            },
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_sinks\"}[$__rate_interval]))",
+              "legend": "sinks"
+            },
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_brokers\"}[$__rate_interval]))",
+              "legend": "brokers"
+            },
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_infra\"}[$__rate_interval]))",
+              "legend": "infra (pg, redis, monitoring)"
+            }
+          ]
+        },
+        {
+          "title": "Redis memory used",
+          "unit": "bytes",
+          "width": 12,
+          "description": "Grows during each first pass (one key per event, 1 h TTL) and stays flat during replays. The growth per repeat divided by 100000 is the memory cost of one dedup key.",
+          "queries": [
+            {
+              "expr": "redis_memory_used_bytes{job=\"redis\"}",
+              "legend": "used"
+            }
+          ]
+        },
+        {
+          "title": "Postgres commits per second",
+          "unit": "short",
+          "width": 12,
+          "description": "One commit per chunk. During resets the sink still commits (the duplicates are rejected inside a transaction), so commits do not drop to 0.",
+          "queries": [
+            {
+              "expr": "sum(rate(pg_stat_database_xact_commit{job=\"postgres\"}[$__rate_interval]))",
+              "legend": "commits"
+            }
+          ]
+        },
+        {
+          "title": "Event-loop lag p99 (API and sinks)",
+          "unit": "s",
+          "width": 12,
+          "description": "Should stay under about 50 ms. A high value during a step means the process itself was the limit, not Redis or Postgres.",
+          "queries": [
+            {
+              "expr": "max by (job) (nodejs_eventloop_lag_p99_seconds{job=~\"eventpulse-nodejs|eventpulse-consumer-sink\"})",
+              "legend": "{{job}}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "4. Validity checks",
+      "panels": [
+        {
+          "title": "k6 sent vs target",
+          "unit": "reqps",
+          "width": 8,
+          "description": "c1_sent should be 1000/s for 100 s in every k6 pass. A pass that sends fewer than 100000 events is invalid (some events were not replayed). Added by this experiment (k6 counter c1_sent).",
+          "queries": [
+            {
+              "expr": "sum by (step) (rate(k6_c1_sent_total[$__rate_interval]))",
+              "legend": "sent {{step}}"
+            },
+            {
+              "expr": "sum by (step) (rate(k6_c1_replayed_total[$__rate_interval]))",
+              "legend": "replayed header {{step}}"
+            }
+          ]
+        },
+        {
+          "title": "k6 dropped iterations",
+          "unit": "short",
+          "width": 8,
+          "description": "Must be 0. Any dropped iteration means an event index was never sent, so the replay is incomplete and the step is discarded.",
+          "queries": [
+            {
+              "expr": "sum by (testid) (increase(k6_dropped_iterations_total[$__rate_interval]))",
+              "legend": "{{testid}}"
+            }
+          ]
+        },
+        {
+          "title": "k6 responses by class",
+          "unit": "reqps",
+          "width": 8,
+          "description": "All 202. resp_503 means the API shed load (it should not at 1000/s); resp_other includes 4xx (for example a rejected event_id) and timeouts.",
+          "queries": [
+            {
+              "expr": "sum(rate(k6_resp_202_total[$__rate_interval]))",
+              "legend": "202"
+            },
+            {
+              "expr": "sum(rate(k6_resp_503_total[$__rate_interval]))",
+              "legend": "503"
+            },
+            {
+              "expr": "sum(rate(k6_resp_other_total[$__rate_interval]))",
+              "legend": "other"
+            }
+          ]
+        },
+        {
+          "title": "k6 CPU busy (generator headroom)",
+          "unit": "percentunit",
+          "width": 8,
+          "min": 0,
+          "max": 1,
+          "description": "Keep under 70%. Above that the generator, not the API, may be shaping the latency numbers.",
+          "thresholds": [
+            [0, "green"],
+            [0.7, "red"]
+          ],
+          "queries": [
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_k6\"}[$__rate_interval]))",
+              "legend": "k6 cpus"
+            }
+          ]
+        },
+        {
+          "title": "Redis idempotency errors",
+          "unit": "short",
+          "width": 8,
+          "description": "Must stay 0. A Redis error with the default fail-open policy lets a request through without dedup, which would show up as an unexpected acked record during an api-replay pass.",
+          "queries": [
+            {
+              "expr": "sum(increase(ep_idem_redis_errors_total{job=\"eventpulse-nodejs\"}[$__rate_interval]))",
+              "legend": "errors"
+            }
+          ]
+        },
+        {
+          "title": "Consumer rebalances",
+          "unit": "short",
+          "width": 8,
+          "description": "One burst at the start of each repeat and after each offset reset (the sinks rejoin). A rebalance during a k6 pass is unexpected and would add reprocessed duplicates that are not caused by the reset.",
+          "queries": [
+            {
+              "expr": "sum(increase(ep_consumer_rebalances_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "rebalances"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
