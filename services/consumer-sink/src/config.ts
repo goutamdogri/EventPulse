@@ -20,6 +20,9 @@ export const CONFIG = Symbol('CONFIG');
 export const ASSIGNORS = ['roundRobin', 'range', 'cooperativeSticky'] as const;
 export const SINK_ROLES = ['main', 'retry', 'both'] as const;
 export type SinkRole = (typeof SINK_ROLES)[number];
+/** C12: how a chunk that failed for a row-level reason is split to find the bad rows. */
+export const ISOLATIONS = ['bisect', 'per-row'] as const;
+export type Isolation = (typeof ISOLATIONS)[number];
 
 /** S3-F5: retry tiers. */
 export interface RetryTiersConfig {
@@ -73,6 +76,8 @@ export interface AppConfig {
     /** K5 (debug-only): false = plain INSERT into dedupTable, so a reprocessed row is stored twice. */
     dedup: boolean;
     dedupTable: string;
+    /** C12: bisect (default: halves until the bad rows are alone) | per-row (one transaction per row of the chunk). */
+    isolation: Isolation;
   };
   /** How often the group lag is polled for /metrics and /debug/stats (S2-F6). 0 = off. */
   lagPollMs: number;
@@ -192,6 +197,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       delaySkipChunks: envInt(env, 'SINK_PROCESSING_DELAY_SKIP_CHUNKS', 0, 0),
       dedup,
       dedupTable: env.SINK_NODEDUP_TABLE || 'events_nodedup',
+      isolation: envEnum(env, 'SINK_ISOLATION', ISOLATIONS, 'bisect'),
     },
     faults,
     retry,

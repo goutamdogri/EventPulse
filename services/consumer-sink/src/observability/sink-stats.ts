@@ -175,6 +175,18 @@ export class SinkStats {
     this.m.writeAttemptRows.inc(labels, rows);
   }
 
+  /**
+   * C12: one isolation finished (a chunk failed for a row-level reason and was split until every row's fate was
+   * known). writes = write transactions it took, the failed whole-chunk write included; good/bad = rows written /
+   * rows that failed alone (dead letter or retry tier).
+   */
+  observeIsolation(strategy: string, seconds: number, writes: number, good: number, bad: number) {
+    this.m.isolationSeconds.observe({ strategy }, seconds);
+    this.m.isolationWrites.observe({ strategy }, writes);
+    this.m.isolationRows.inc({ strategy, result: 'good' }, good);
+    this.m.isolationRows.inc({ strategy, result: 'bad' }, bad);
+  }
+
   /** One record processed on a retry tier: stored | duplicate | next_tier | dlq. lagS = processing time - not_before. */
   countRetryProcessed(tier: number, result: string, lagS?: number) {
     const t = String(tier);
@@ -429,6 +441,9 @@ function createMetrics(registry: Registry, st: SinkStats, live?: () => { pgTotal
     // C9: database work per write transaction, failed ones included (bisection steps, in-process retries, tier retries).
     writeAttempts: new Counter({ name: 'ep_sink_write_attempts_total', help: 'Write transactions tried (connect + BEGIN..COMMIT), by consumer (main | retry) and result (ok | error).', labelNames: ['consumer', 'result'], registers }),
     writeAttemptRows: new Counter({ name: 'ep_sink_write_attempt_rows_total', help: 'Rows sent in write transactions tried, by consumer (main | retry) and result (ok | error).', labelNames: ['consumer', 'result'], registers }),
+    isolationSeconds: new Histogram({ name: 'ep_sink_isolation_seconds', help: 'C12: time to isolate the bad rows of one failed chunk (first failed write -> every row written or set aside), by strategy (bisect | per-row).', labelNames: ['strategy'], buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30], registers }),
+    isolationWrites: new Histogram({ name: 'ep_sink_isolation_writes', help: 'C12: write transactions one isolation took (the failed whole-chunk write included), by strategy.', labelNames: ['strategy'], buckets: [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048], registers }),
+    isolationRows: new Counter({ name: 'ep_sink_isolation_rows_total', help: 'C12: rows of isolated chunks, by strategy and result (good = written, bad = failed alone: dead letter or retry tier).', labelNames: ['strategy', 'result'], registers }),
     retryRateLimited: new Counter({ name: 'ep_retry_rate_limited_total', help: 'Chunks paused because their records for the retry tiers exceeded RETRY_MAX_RATE_PER_S.', registers }),
     retryPausedPartitions: new Gauge({
       name: 'ep_retry_paused_partitions',

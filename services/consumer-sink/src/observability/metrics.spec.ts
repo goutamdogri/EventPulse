@@ -88,6 +88,19 @@ describe('consumer metrics (S2-F6)', () => {
     expect(text).toContain('ep_sink_write_attempts_total{consumer="retry",result="ok"} 1');
   });
 
+  it('C12: isolations are timed and counted by strategy', async () => {
+    const registry = new Registry();
+    const stats = new SinkStats(registry);
+    stats.observeIsolation('bisect', 0.02, 19, 499, 1);
+    stats.observeIsolation('per-row', 0.8, 501, 499, 1);
+    const text = await registry.metrics();
+    expect(text).toContain('ep_sink_isolation_seconds_count{strategy="bisect"} 1');
+    expect(text).toContain('ep_sink_isolation_writes_sum{strategy="per-row"} 501');
+    expect(text).toContain('ep_sink_isolation_writes_bucket{le="32",strategy="bisect"} 1');
+    expect(text).toContain('ep_sink_isolation_rows_total{strategy="bisect",result="good"} 499');
+    expect(text).toContain('ep_sink_isolation_rows_total{strategy="per-row",result="bad"} 1');
+  });
+
   it('C10: decoded records are counted by writer schema id, and the reader schema is exported', async () => {
     const registry = new Registry();
     const stats = new SinkStats(registry);

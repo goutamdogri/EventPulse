@@ -1,0 +1,264 @@
+{
+  "name": "ep-c12-poison-inside-a-batch",
+  "title": "EventPulse C12 - Poison inside a batch",
+  "tags": ["eventpulse", "stage-3", "C12"],
+  "from": "now-30m",
+  "refresh": "5s",
+  "cpu_groups": [
+    {"name": "api", "cpus": "0,6"},
+    {"name": "sink", "cpus": "1,7"},
+    {"name": "brokers", "cpus": "2,3,8,9"},
+    {"name": "k6", "cpus": "4,10"},
+    {"name": "infra", "cpus": "5,11"}
+  ],
+  "rows": [
+    {
+      "title": "1. The verdict: rows stored vs rows wasted, while the backlog drains",
+      "panels": [
+        {
+          "title": "Rows stored per second",
+          "description": "Rows the sink inserted per second during the drain phase (the produce phase shows 0: the sink is not running then). Expected: the clean trial is the tallest and shortest spike; bisect-500 close to it; per-row-500 a long low plateau (one transaction per row of every failed chunk); naive about 0 for the whole hold (stuck on the first poisoned chunk). Surprising: per-row as fast as bisect at 1 in 500, or naive storing rows after its first chunk.",
+          "unit": "rowsps",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {"expr": "sum(rate(ep_sink_rows_inserted_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))", "legend": "stored"}
+          ]
+        },
+        {
+          "title": "Write transactions, ok vs failed",
+          "description": "Every write transaction the main consumer tried (connect + BEGIN..COMMIT), split by result. A failed one is a whole chunk or a part of it that held a poisoned row. Expected: clean 0 failed; bisect about 10 failed and 9 ok per isolation at 1 in 500; per-row about 1 failed + 500 ok per isolation; naive only failed ones, at the rate the client re-reads the batch (Stage 2 measured about 28/s for a parse error). Surprising: failed transactions in clean.",
+          "unit": "ops",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {"expr": "sum by (result) (rate(ep_sink_write_attempts_total{job=\"eventpulse-consumer-sink\",consumer=\"main\"}[$__rate_interval]))", "legend": "{{result}}"}
+          ]
+        },
+        {
+          "title": "Rows inside failed transactions vs rows stored",
+          "description": "Rows sent in transactions that rolled back (work thrown away) next to rows stored. In naive this is the whole chunk (500 rows) every retry, with nothing stored: the hypothesis's 'good messages reprocessed repeatedly'. Bisect at 1 in 500 throws away about 2 x 500 rows per poisoned chunk (500 + 250 + 125 + ... + 1); per-row about 500 + 1. Surprising: wasted rows growing in bisect or per-row after the drain ended.",
+          "unit": "rowsps",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {"expr": "sum(rate(ep_sink_write_attempt_rows_total{job=\"eventpulse-consumer-sink\",consumer=\"main\",result=\"error\"}[$__rate_interval]))", "legend": "rows in failed tx"},
+            {"expr": "sum(rate(ep_sink_rows_inserted_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))", "legend": "rows stored"}
+          ]
+        },
+        {
+          "title": "Consumer lag (backlog left)",
+          "description": "ep_consumer_lag of the trial's group: the backlog (25,000) at the start of the drain falling to 0. The slope is the drain speed. Naive stays flat at the full backlog. Surprising: lag not reaching 0 in bisect or per-row (the trial then ends as DRAIN_TIMEOUT).",
+          "unit": "short",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {"expr": "sum(ep_consumer_lag{job=\"eventpulse-consumer-sink\"})", "legend": "lag"}
+          ]
+        },
+        {
+          "title": "Dead letters per second",
+          "description": "Bad rows sent to the trial's DLQ topic (class PERMANENT_DB). Total per trial must equal the marked rows: 50 at 1 in 500, 500 at 1 in 50, 2,500 at 1 in 10. 0 in clean and naive (DLQ off). Surprising: more dead letters than marked rows (a healthy row dead-lettered with its neighbour).",
+          "unit": "ops",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {"expr": "sum by (error_class) (rate(ep_dlq_published_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))", "legend": "{{error_class}}"}
+          ]
+        },
+        {
+          "title": "Chunks that failed and were read again",
+          "description": "Chunk attempts that threw, so the batch is read again. reason=poison_blocked is the naive loop (one per retry of the same chunk). Expected 0 in clean, bisect and per-row (isolation resolves the chunk in one attempt). Surprising: any poison_blocked outside naive.",
+          "unit": "ops",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {"expr": "sum by (reason) (rate(ep_consumer_chunk_failures_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))", "legend": "{{reason}}"}
+          ]
+        }
+      ]
+    },
+    {
+      "title": "2. The mechanism: what one isolation costs, bisect vs per-row",
+      "panels": [
+        {
+          "title": "Time to isolate one chunk, p50 / p99 by strategy",
+          "description": "ADDED BY C12: ep_sink_isolation_seconds, from the first failed write of a chunk to every row written or set aside. Prediction at 1 in 500: bisect tens of ms (19 transactions), per-row about 1 s (501 transactions of about 2 ms each). At 1 in 10 bisect climbs towards per-row. Buckets end at 30 s. Surprising: bisect slower than per-row at 1 in 500.",
+          "unit": "s",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {"expr": "histogram_quantile(0.5, sum by (le, strategy) (rate(ep_sink_isolation_seconds_bucket{job=\"eventpulse-consumer-sink\"}[$__rate_interval])))", "legend": "p50 {{strategy}}"},
+            {"expr": "histogram_quantile(0.99, sum by (le, strategy) (rate(ep_sink_isolation_seconds_bucket{job=\"eventpulse-consumer-sink\"}[$__rate_interval])))", "legend": "p99 {{strategy}}"}
+          ]
+        },
+        {
+          "title": "Write transactions per isolation (mean)",
+          "description": "ADDED BY C12: ep_sink_isolation_writes sum / count. Prediction: bisect 19 at 1 in 500, about 131 at 1 in 50, about 427 at 1 in 10 (2 per failing node at each of 9 levels); per-row always 501 (1 + chunk size). The gap closing as the poison density grows is the batch-efficiency vs isolation trade-off. Surprising: bisect above 501.",
+          "unit": "short",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {"expr": "sum by (strategy) (rate(ep_sink_isolation_writes_sum{job=\"eventpulse-consumer-sink\"}[$__rate_interval])) / sum by (strategy) (rate(ep_sink_isolation_writes_count{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))", "legend": "{{strategy}}"}
+          ]
+        },
+        {
+          "title": "Isolations per second",
+          "description": "ADDED BY C12: ep_sink_isolation_seconds_count. One per poisoned chunk: about 50 per trial at every density (every chunk of 500 holds a marked row). Its rate is the drain speed in chunks/s. Surprising: more isolations than chunks (50).",
+          "unit": "ops",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {"expr": "sum by (strategy) (rate(ep_sink_isolation_seconds_count{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))", "legend": "{{strategy}}"}
+          ]
+        },
+        {
+          "title": "Rows of isolated chunks: good vs bad",
+          "description": "ADDED BY C12: ep_sink_isolation_rows_total. good = rows the isolation still wrote, bad = rows that failed alone (to the DLQ). The good share is what isolation saves compared with dead-lettering the whole chunk: 499 of 500 at 1 in 500, 450 at 1 in 10. Surprising: bad above the marked rows.",
+          "unit": "rowsps",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {"expr": "sum by (strategy, result) (rate(ep_sink_isolation_rows_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))", "legend": "{{strategy}} {{result}}"}
+          ]
+        },
+        {
+          "title": "One write transaction, p50 / p99",
+          "description": "ep_consumer_db_write_seconds: a full 500-row transaction (clean) is about 10-30 ms, a one-row transaction about 1-3 ms (fixed cost: pool, BEGIN, INSERT, sink_offsets upsert, COMMIT with fsync). Per-row pays the fixed cost 500 times; that fixed cost is what makes it slow. Failed transactions are not in this histogram.",
+          "unit": "s",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {"expr": "histogram_quantile(0.5, sum by (le) (rate(ep_consumer_db_write_seconds_bucket{job=\"eventpulse-consumer-sink\"}[$__rate_interval])))", "legend": "p50"},
+            {"expr": "histogram_quantile(0.99, sum by (le) (rate(ep_consumer_db_write_seconds_bucket{job=\"eventpulse-consumer-sink\"}[$__rate_interval])))", "legend": "p99"}
+          ]
+        },
+        {
+          "title": "Whole chunk processing, p50 / p99",
+          "description": "ep_consumer_batch_processing_seconds: parse + write (with the isolation) + DLQ + offset commit of one chunk. clean: tens of ms; bisect-500 a few times that; per-row-500 about 1 s. If a chunk takes much longer than about 10 s the heartbeats become the next risk. Only completed chunks are counted, so naive shows nothing.",
+          "unit": "s",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {"expr": "histogram_quantile(0.5, sum by (le) (rate(ep_consumer_batch_processing_seconds_bucket{job=\"eventpulse-consumer-sink\"}[$__rate_interval])))", "legend": "p50"},
+            {"expr": "histogram_quantile(0.99, sum by (le) (rate(ep_consumer_batch_processing_seconds_bucket{job=\"eventpulse-consumer-sink\"}[$__rate_interval])))", "legend": "p99"}
+          ]
+        },
+        {
+          "title": "Chunk size (p50)",
+          "description": "ep_consumer_batch_size_messages{kind=\"chunk\"}: must be 500 during a drain (the backlog is full), or the poison-per-chunk numbers in the predictions do not hold. The bucket under 500 is 200, so a p50 of 500 means 'between 200 and 500' by interpolation: check the trials.tsv numbers too. Surprising: a p50 far under 500.",
+          "unit": "short",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {"expr": "histogram_quantile(0.5, sum by (le) (rate(ep_consumer_batch_size_messages_bucket{job=\"eventpulse-consumer-sink\",kind=\"chunk\"}[$__rate_interval])))", "legend": "chunk p50"}
+          ]
+        },
+        {
+          "title": "Pool wait p99",
+          "description": "ep_pg_pool_connect_wait_seconds: time to get a Postgres connection. One partition = one write at a time, so it should stay near 0 even in per-row; a rise means something else holds the pool (the DLQ meta writes).",
+          "unit": "s",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {"expr": "histogram_quantile(0.99, sum by (le) (rate(ep_pg_pool_connect_wait_seconds_bucket{job=\"eventpulse-consumer-sink\"}[$__rate_interval])))", "legend": "pool wait p99"}
+          ]
+        }
+      ]
+    },
+    {
+      "title": "3. Where the cost lands",
+      "panels": [
+        {
+          "title": "CPU busy per pinned group",
+          "description": "1 - idle share of the pinned CPUs. During the drain: sink = the consumer-sink, infra = Postgres (+ monitoring, schema registry), brokers = Kafka. Per-row should load infra (Postgres commits) more per stored row than bisect; naive keeps sink and infra busy while storing nothing. The api group is busy only in the produce phase.",
+          "unit": "percentunit",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_api\"}[$__rate_interval]))", "legend": "api"},
+            {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_sink\"}[$__rate_interval]))", "legend": "sink"},
+            {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_brokers\"}[$__rate_interval]))", "legend": "brokers"},
+            {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_infra\"}[$__rate_interval]))", "legend": "infra"}
+          ]
+        },
+        {
+          "title": "Event-loop lag p99",
+          "description": "nodejs_eventloop_lag_p99_seconds of the ingest-api (produce phase) and the consumer-sink (drain phase). Above about 0.1 s the sink's timing gets less exact. Surprising: a high value in naive (a hot retry loop that never yields).",
+          "unit": "s",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {"expr": "max by (job) (nodejs_eventloop_lag_p99_seconds{job=~\"eventpulse-nodejs|eventpulse-consumer-sink\"})", "legend": "{{job}}"}
+          ]
+        },
+        {
+          "title": "Messages handed to the sink per second",
+          "description": "ep_consumer_messages_consumed_total counts messages of completed chunks, so it shows real progress (it does not grow in naive, whose chunk never completes). Next to 'rows stored' it shows the dead letters: consumed = stored + duplicates + dead letters.",
+          "unit": "ops",
+          "width": 8,
+          "type": "timeseries",
+          "queries": [
+            {"expr": "sum(rate(ep_consumer_messages_consumed_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))", "legend": "consumed"}
+          ]
+        }
+      ]
+    },
+    {
+      "title": "4. Is the trial valid?",
+      "panels": [
+        {
+          "title": "k6 dropped iterations",
+          "description": "Must be 0 in every trial: a dropped iteration is an event that was never sent, so the backlog is short and the audit shows it as missing.",
+          "unit": "short",
+          "width": 6,
+          "type": "timeseries",
+          "queries": [
+            {"expr": "sum by (testid) (increase(k6_dropped_iterations_total[$__rate_interval]))", "legend": "{{testid}}"}
+          ]
+        },
+        {
+          "title": "Events the client gave up on (stat)",
+          "description": "Final 503 or other outcome over the selected range. Must be 0: nothing in C12 touches the API. k6 series are not marked stale after a run, so zoom to the trial.",
+          "unit": "short",
+          "width": 4,
+          "type": "stat",
+          "queries": [
+            {"expr": "sum(increase(k6_resp_503_total[$__range]))", "legend": "503"},
+            {"expr": "sum(increase(k6_resp_other_total[$__range]))", "legend": "other"}
+          ]
+        },
+        {
+          "title": "Events sent per second, by kind",
+          "description": "ADDED BY C12 in script.js: k6_c12_sent_total. healthy about 500/s, marked 1, 10 or 50 per second for 1 in 500 / 50 / 10, 0 in clean. Only during the produce phase.",
+          "unit": "ops",
+          "width": 5,
+          "type": "timeseries",
+          "queries": [
+            {"expr": "sum by (kind) (rate(k6_c12_sent_total[$__rate_interval]))", "legend": "{{kind}}"}
+          ]
+        },
+        {
+          "title": "Process uptime",
+          "description": "time() - process_start_time_seconds. A new sink per trial, so the sink's uptime starts from 0 at each drain. A reset inside a drain means the sink crashed: the trial is invalid.",
+          "unit": "s",
+          "width": 5,
+          "type": "timeseries",
+          "queries": [
+            {"expr": "time() - process_start_time_seconds{job=~\"eventpulse-nodejs|eventpulse-consumer-sink\"}", "legend": "{{job}}"}
+          ]
+        },
+        {
+          "title": "k6 CPU busy",
+          "description": "Generator headroom during the produce phase: keep under 70 %.",
+          "unit": "percentunit",
+          "width": 4,
+          "type": "timeseries",
+          "queries": [
+            {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_k6\"}[$__rate_interval]))", "legend": "k6"}
+          ]
+        }
+      ]
+    }
+  ]
+}

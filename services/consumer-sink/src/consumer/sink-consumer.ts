@@ -81,6 +81,7 @@ export class SinkConsumer implements OnApplicationBootstrap, BeforeApplicationSh
     if (!cfg.retry.dlqEnabled) {
       this.log.warn('SINK_DLQ_ENABLED=false: a poison record will block its partition (S2-F3 behavior)');
     }
+    if (cfg.sink.isolation !== 'bisect') this.log.warn(`SINK_ISOLATION=${cfg.sink.isolation}: a failed chunk is isolated one row per transaction (C12)`);
     if (!cfg.sink.dedup) {
       this.log.warn(`DEBUG: SINK_DEDUP=false, plain INSERT into ${cfg.sink.dedupTable} (no ON CONFLICT): reprocessed rows are stored twice`);
     }
@@ -161,6 +162,7 @@ export class SinkConsumer implements OnApplicationBootstrap, BeforeApplicationSh
               schema: { serde: this.pipeline.serde, acceptJson: this.cfg.schema.acceptJson },
               classifier: this.pipeline.classifier,
               sourceTopic: this.cfg.consumer.topic,
+              isolation: this.cfg.sink.isolation,
               ...(this.pipeline.tiersEnabled
                 ? {
                     tiers: { policy: this.pipeline.policy, inProcessAttempts: this.cfg.retryTiers.inProcessAttempts },

@@ -17,7 +17,8 @@
 //         TRANSIENT_RECORD (deadlock, serialization failure, statement timeout) for the whole chunk
 //                                     -> the chunk is retried in-process RETRY_INPROCESS_ATTEMPTS times first
 //                                        (usually enough), then isolated like below
-//         row-level class             -> isolate by bisection; good rows are written; a row failing ON ITS OWN:
+//         row-level class             -> isolate by bisection (C12: or one row per transaction, SINK_ISOLATION=per-row);
+//                                        good rows are written; a row failing ON ITS OWN:
 //                                          PERMANENT_DB                -> dead letter (retrying bad data never helps)
 //                                          TRANSIENT_RECORD / UNKNOWN  -> retry tier 1 (S3-F5, not_before header)
 //                                        crash point: consumer:after-db-commit
@@ -136,6 +137,8 @@ export interface HandlerDeps {
   dlqMeta?: DlqRecorder;
   /** Topic of the records (the origin written into retry and DLQ headers). */
   sourceTopic?: string;
+  /** C12 (SINK_ISOLATION): how a failed chunk is split. Absent = bisect. */
+  isolation?: 'bisect' | 'per-row';
 }
 
 interface RetryCandidate {
@@ -411,6 +414,8 @@ async function writeIsolating(
   depth = 0,
 ): Promise<WriteOutcome> {
   const classify = (e: unknown) => classifierOf(deps).classify(e);
+  const tFirst = depth === 0 ? performance.now() : 0;
+  let writes = 1; // C12: write transactions of this chunk so far (the first one below)
   let error: unknown;
   try {
     return fromWrite(await deps.writer.writeChunk(rows));
@@ -425,6 +430,7 @@ async function writeIsolating(
     for (let attempt = 1; attempt <= deps.tiers.inProcessAttempts; attempt++) {
       deps.stats.countRetry(cls);
       await (deps.sleep ?? defaultSleep)(backoffMs(attempt, deps.retry.baseMs, deps.retry.maxMs, deps.rand));
+      writes++;
       try {
         return fromWrite(await deps.writer.writeChunk(rows));
       } catch (e) {
@@ -436,13 +442,18 @@ async function writeIsolating(
     }
   }
   // Not counted in errors_by_class here: a bad row is counted once, when its fate is decided.
-  if (depth === 0) deps.stats.isolations++;
-  if (rows.length > 1) {
-    const mid = rows.length >> 1;
-    const a = await writeIsolating(rows.slice(0, mid), rawByOffset, deps, depth + 1);
-    const b = await writeIsolating(rows.slice(mid), rawByOffset, deps, depth + 1);
-    return add(a, b);
+  if (depth === 0 && rows.length > 1) {
+    // C12: one isolation, timed and counted (write transactions it took, rows it saved, rows it set aside).
+    deps.stats.isolations++;
+    const strategy = deps.isolation ?? 'bisect';
+    const counted: HandlerDeps = { ...deps, writer: { writeChunk: (r) => { writes++; return deps.writer.writeChunk(r); } } };
+    const out = await split(rows, rawByOffset, counted, depth, strategy);
+    const bad = out.dead.length + out.retry.length;
+    deps.stats.observeIsolation(strategy, (performance.now() - tFirst) / 1000, writes, rows.length - bad, bad);
+    return out;
   }
+  if (depth === 0) deps.stats.isolations++;
+  if (rows.length > 1) return split(rows, rawByOffset, deps, depth, 'bisect');
   const row = rows[0];
   if (!deps.tiers) return retryOneRow(row, error, cls, rawByOffset, deps);
   deps.stats.countError(cls);
@@ -451,6 +462,28 @@ async function writeIsolating(
     return { ...NOTHING, dead: [{ raw, errorClass: cls, errorCode: errorCode(error), errorMessage: String((error as Error)?.message ?? error), attempts: 0, tenantId: row.tenant_id, eventId: row.event_id }] };
   }
   return { ...NOTHING, retry: [{ raw, row, errorClass: cls, error }] };
+}
+
+/**
+ * bisect: two halves, each written whole and split again only if it fails (about 2 x bad rows x log2(rows / bad rows)
+ * transactions). per-row (C12, only at depth 0): one transaction per row, always rows.length transactions.
+ */
+async function split(
+  rows: EventRow[],
+  rawByOffset: Map<string, RawMessage>,
+  deps: HandlerDeps,
+  depth: number,
+  strategy: 'bisect' | 'per-row',
+): Promise<WriteOutcome> {
+  if (strategy === 'per-row') {
+    let out = NOTHING;
+    for (const r of rows) out = add(out, await writeIsolating([r], rawByOffset, deps, depth + 1));
+    return out;
+  }
+  const mid = rows.length >> 1;
+  const a = await writeIsolating(rows.slice(0, mid), rawByOffset, deps, depth + 1);
+  const b = await writeIsolating(rows.slice(mid), rawByOffset, deps, depth + 1);
+  return add(a, b);
 }
 
 async function retryOneRow(

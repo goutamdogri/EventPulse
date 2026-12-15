@@ -564,6 +564,41 @@ describe('S3-F5 retry tiers (main consumer)', () => {
     expect(t.stats.inserted).toBe(5);
   });
 
+  it('C12: one bad row in 8, bisect: 7 write transactions (8, 4+4, 2+2, 1+1), the 7 good rows stored, 1 dead letter', async () => {
+    const ms = msgs(8);
+    const t = tiered({ write: failing(new Set([idOf(ms[5])]), '22P05') });
+    const seen = vi.spyOn(t.stats, 'observeIsolation');
+    await handleBatch(t.ctx(ms), t.deps);
+    expect(t.deps.writer.writeChunk).toHaveBeenCalledTimes(7);
+    expect(t.dead.map((d) => d.eventId)).toEqual([idOf(ms[5])]);
+    expect(t.stats.inserted).toBe(7);
+    expect(seen).toHaveBeenCalledWith('bisect', expect.any(Number), 7, 7, 1);
+  });
+
+  it('C12: the same chunk with SINK_ISOLATION=per-row: 1 + 8 write transactions, same result', async () => {
+    const ms = msgs(8);
+    const t = tiered({ write: failing(new Set([idOf(ms[5])]), '22P05') });
+    const seen = vi.spyOn(t.stats, 'observeIsolation');
+    await handleBatch(t.ctx(ms), { ...t.deps, isolation: 'per-row' });
+    expect(t.deps.writer.writeChunk).toHaveBeenCalledTimes(9);
+    expect(t.dead.map((d) => d.eventId)).toEqual([idOf(ms[5])]);
+    expect(t.stats.inserted).toBe(7);
+    expect(t.stats.isolations).toBe(1);
+    expect(seen).toHaveBeenCalledWith('per-row', expect.any(Number), 9, 7, 1);
+  });
+
+  it('C12: every row bad: bisect needs 2n - 1 transactions, per-row n + 1', async () => {
+    const ms = msgs(8);
+    const all = new Set(ms.map(idOf));
+    const b = tiered({ write: failing(all, '22P05') });
+    await handleBatch(b.ctx(ms), b.deps);
+    expect(b.deps.writer.writeChunk).toHaveBeenCalledTimes(15);
+    const p = tiered({ write: failing(all, '22P05') });
+    await handleBatch(p.ctx(ms), { ...p.deps, isolation: 'per-row' });
+    expect(p.deps.writer.writeChunk).toHaveBeenCalledTimes(9);
+    expect(p.dead).toHaveLength(8);
+  });
+
   it('UNKNOWN errors also go to the retry tiers', async () => {
     const ms = msgs(2);
     const t = tiered({ write: async (rows) => { if (rows.some((r) => r.event_id === idOf(ms[0]))) throw new TypeError('weird'); return { attempted: rows.length, inserted: rows.length, durationMs: 1 }; } });

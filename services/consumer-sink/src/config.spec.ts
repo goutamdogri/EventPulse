@@ -36,6 +36,12 @@ describe('loadConfig', () => {
     expect(loadConfig({ ...base, SINK_DEDUP: 'false', DEBUG_FAULTS: 'true' }).sink.dedup).toBe(false);
   });
 
+  it('C12: SINK_ISOLATION is bisect by default, per-row on request, anything else refused', () => {
+    expect(loadConfig(base).sink.isolation).toBe('bisect');
+    expect(loadConfig({ ...base, SINK_ISOLATION: 'per-row' }).sink.isolation).toBe('per-row');
+    expect(() => loadConfig({ ...base, SINK_ISOLATION: 'halves' })).toThrow();
+  });
+
   it('topic and processing delay overrides', () => {
     expect(loadConfig(base).consumer.topic).toBe('events.raw');
     const c = loadConfig({ ...base, CONSUMER_TOPIC: 't1', SINK_PROCESSING_DELAY_MS: '200' });

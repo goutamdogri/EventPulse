@@ -165,7 +165,10 @@ Metrics: `ep_retry_published_total{tier}`, `ep_retry_processed_total{tier,result
 `ep_retry_paused_partitions`, `ep_retry_rate_limited_total`, `ep_retry_routed_total`, `ep_dlq_published_total{error_class}`,
 `ep_dlq_duplicates_total`, `ep_dlq_size`, `ep_dlq_oldest_unreplayed_age_seconds`, and (C9) `ep_sink_write_attempts_total{consumer,result}` /
 `ep_sink_write_attempt_rows_total{consumer,result}`: every write transaction tried by the main or the retry-tier consumer,
-failed ones included (bisection steps and retries), so the database work an error causes is visible. Invariant: consumed = inserted + duplicates +
+failed ones included (bisection steps and retries), so the database work an error causes is visible. (C12) `SINK_ISOLATION=bisect|per-row`
+(default bisect) picks how a chunk that failed for a row-level reason is split: halves until the bad rows are alone, or one
+transaction per row; `ep_sink_isolation_seconds{strategy}` and `ep_sink_isolation_writes{strategy}` (histograms, one
+observation per isolation) and `ep_sink_isolation_rows_total{strategy,result}` (good | bad) show what that cost. Invariant: consumed = inserted + duplicates +
 dlq + retried. ADR 0006; proof `tests/correctness/test/retry.e2e-spec.ts`.
 
 Tools:
