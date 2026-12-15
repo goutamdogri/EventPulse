@@ -102,6 +102,28 @@ export class MetricsService {
         loop.reset();
       },
     });
+
+    // C5: the two live facts behind IDEM_FAILURE_POLICY, read at scrape time (before only on /debug/stats).
+    // Together with ep_idem_requests_total{result} they show when the API stopped asking Redis and when it came back.
+    const idemRedis = this.redis;
+    new Gauge({
+      name: 'ep_idem_redis_connected',
+      help: 'Idempotency Redis client is ready (1) or not (0: disconnected, connecting or reconnecting).',
+      registers,
+      collect() {
+        this.set(idemRedis.status === 'ready' ? 1 : 0);
+      },
+    });
+    const breaker = this.idemBreaker;
+    const IDEM_BREAKER_VALUE = { closed: 0, open: 1, 'half-open': 2 } as const;
+    new Gauge({
+      name: 'ep_idem_breaker_state',
+      help: 'Idempotency (Redis) circuit breaker: 0 closed, 1 open, 2 half-open, -1 disabled (IDEM_BREAKER_FAILURES=0).',
+      registers,
+      collect() {
+        this.set(breaker.enabled ? IDEM_BREAKER_VALUE[breaker.state()] : -1);
+      },
+    });
   }
 
   /** 503s by reason (overloaded | kafka_unavailable | shutting_down): ep_http_503_total + /debug/stats. */

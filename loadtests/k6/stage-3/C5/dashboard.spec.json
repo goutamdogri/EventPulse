@@ -1,0 +1,420 @@
+{
+  "name": "ep-c5-redis-loss",
+  "title": "EventPulse C5 - Redis loss and failure policy",
+  "tags": [
+    "eventpulse",
+    "stage-3",
+    "C5"
+  ],
+  "from": "now-60m",
+  "refresh": "5s",
+  "cpu_groups": [
+    {
+      "name": "api",
+      "cpus": "0,6"
+    },
+    {
+      "name": "sinks",
+      "cpus": "1,7"
+    },
+    {
+      "name": "brokers",
+      "cpus": "2,3,8,9"
+    },
+    {
+      "name": "k6",
+      "cpus": "4,10"
+    },
+    {
+      "name": "infra",
+      "cpus": "5,11"
+    }
+  ],
+  "rows": [
+    {
+      "title": "1. The verdict: did ingest stay available, and did duplicates reach Kafka but not storage",
+      "panels": [
+        {
+          "title": "API idempotency outcome",
+          "unit": "reqps",
+          "width": 12,
+          "description": "Before the fault: about 800/s new and 200/s replayed (the retries). During kill and timeout: fail_open (policy open) or fail_closed (policy closed) at about 1000/s, new and replayed near 0. During flush: replayed drops to 0 and new jumps to 1000/s for RETRY_LAG_S (10 s): retries of flushed keys look new. During slow: no change at all (20 ms is below the 50 ms timeout). Surprising: fail_open or fail_closed during slow or flush; in_progress above 0 (a retry arrives 10 s later, the key cannot still be inflight).",
+          "queries": [
+            {
+              "expr": "sum by (result) (rate(ep_idem_requests_total{job=\"eventpulse-nodejs\"}[$__rate_interval]))",
+              "legend": "{{result}}"
+            }
+          ]
+        },
+        {
+          "title": "Ingest availability (k6 responses by class)",
+          "unit": "reqps",
+          "width": 12,
+          "description": "What the clients saw. Policy open: 202 at 1000/s through every fault. Policy closed: 503 at about 1000/s for the whole kill and timeout window (plus the seconds the API needs to use Redis again), 202 otherwise. other must stay 0 (a timeout or 500 would be a bug, not the policy). k6 series are not marked stale after a run, the last value can linger.",
+          "queries": [
+            {
+              "expr": "sum by (policy) (rate(k6_resp_202_total[$__rate_interval]))",
+              "legend": "202 {{policy}}"
+            },
+            {
+              "expr": "sum by (policy) (rate(k6_resp_503_total[$__rate_interval]))",
+              "legend": "503 {{policy}}"
+            },
+            {
+              "expr": "sum(rate(k6_resp_other_total[$__rate_interval]))",
+              "legend": "other"
+            }
+          ]
+        },
+        {
+          "title": "Records reaching Kafka vs rows stored",
+          "unit": "short",
+          "width": 8,
+          "description": "API acks per second (records produced) next to rows inserted per second by the 3 sinks. Before the fault both are about 800/s. Any gap where acks run above inserted is a duplicate copy: produced to Kafka, refused by the sink. Expected gaps: kill/open and timeout/open (about 200/s for ~40 s), flush (200/s for 10 s, both policies). Closed: no gap, acks drop instead.",
+          "queries": [
+            {
+              "expr": "sum(rate(ep_kafka_messages_acked_total{job=\"eventpulse-nodejs\"}[$__rate_interval]))",
+              "legend": "acked (produced)"
+            },
+            {
+              "expr": "sum(rate(ep_sink_rows_inserted_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "rows inserted"
+            }
+          ]
+        },
+        {
+          "title": "Sink duplicates (copies stopped by the primary key)",
+          "unit": "short",
+          "width": 8,
+          "description": "Duplicates per second found by the sink, by cause. This is the cost of every lost or unreachable key: each is a record that went through Kafka and a database round trip for nothing. Expected about 200/s while the retries of lost keys arrive, 0 otherwise. Totals per cell are in cells.tsv (dups). Surprising: duplicates in a closed cell during kill or timeout, or in a slow cell.",
+          "queries": [
+            {
+              "expr": "sum by (cause) (rate(ep_sink_duplicates_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "{{cause}}"
+            }
+          ]
+        },
+        {
+          "title": "k6 latency p50 / p99 by window",
+          "unit": "s",
+          "width": 8,
+          "description": "Client latency split by the window tag of script.js (before / during / after the fault; for flush, during = the 10 s after it). slow: during should be about +40 ms for new events (2 Redis round trips: acquire + complete) and +20 ms for retries (acquire only). timeout: only the first ~5 requests and one probe every 2 s pay the 50 ms timeout, then the breaker answers at once, so p99 barely moves. kill: fast failures (no offline queue). Surprising: p99 during kill or timeout far above 50 ms.",
+          "queries": [
+            {
+              "expr": "histogram_quantile(0.5, sum by (window) (rate(k6_http_req_duration_seconds[$__rate_interval])))",
+              "legend": "p50 {{window}}"
+            },
+            {
+              "expr": "histogram_quantile(0.99, sum by (window) (rate(k6_http_req_duration_seconds[$__rate_interval])))",
+              "legend": "p99 {{window}}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "2. The mechanism: what the API knew about Redis, and what each fault did to the keys",
+      "panels": [
+        {
+          "title": "Redis client connected and breaker state (ADDED BY C5)",
+          "unit": "short",
+          "width": 8,
+          "min": -1,
+          "max": 2,
+          "description": "ep_idem_redis_connected (1 = ioredis ready) and ep_idem_breaker_state (0 closed, 1 open, 2 half-open), both added by C5 in metrics.service.ts. kill: connected drops to 0, breaker open/half-open until Redis is back and a probe succeeds. timeout: connected stays 1 (the TCP connection is fine, only slow) while the breaker flips open / half-open every 2 s. flush and slow: neither moves. The time from fault end to connected=1 and breaker=0 is recover_s in cells.tsv.",
+          "queries": [
+            {
+              "expr": "max(ep_idem_redis_connected{job=\"eventpulse-nodejs\"})",
+              "legend": "redis connected"
+            },
+            {
+              "expr": "max(ep_idem_breaker_state{job=\"eventpulse-nodejs\"})",
+              "legend": "breaker state"
+            }
+          ]
+        },
+        {
+          "title": "Redis op latency p99 by op and outcome",
+          "unit": "s",
+          "width": 8,
+          "description": "One Lua script per op (acquire, complete, release), ok=true/false. slow: ok=true rises by about 20 ms. timeout: ok=false sits at the 50 ms command timeout (REDIS_COMMAND_TIMEOUT_MS), but only a handful of calls (first 5, then one probe per 2 s cooldown). kill: ok=false near 0 (no offline queue: the call fails at once). Top bucket is 0.25 s.",
+          "queries": [
+            {
+              "expr": "histogram_quantile(0.99, sum by (op, ok, le) (rate(ep_idem_redis_latency_seconds_bucket{job=\"eventpulse-nodejs\"}[$__rate_interval])))",
+              "legend": "{{op}} ok={{ok}}"
+            }
+          ]
+        },
+        {
+          "title": "Redis errors and 503 by reason",
+          "unit": "short",
+          "width": 8,
+          "description": "ep_idem_redis_errors_total by op (calls that really reached ioredis and failed) and ep_http_503_total by reason. With the breaker open, requests are not errors (no call is made), they go straight to the policy: so errors stay small while fail_open / 503 are about 1000/s. 503 idempotency_unavailable only in closed cells. Any 503 with reason kafka_unavailable or overloaded makes the cell invalid.",
+          "queries": [
+            {
+              "expr": "sum by (op) (rate(ep_idem_redis_errors_total{job=\"eventpulse-nodejs\"}[$__rate_interval]))",
+              "legend": "redis error {{op}}"
+            },
+            {
+              "expr": "sum by (reason) (rate(ep_http_503_total{job=\"eventpulse-nodejs\"}[$__rate_interval]))",
+              "legend": "503 {{reason}}"
+            }
+          ]
+        },
+        {
+          "title": "Redis keys and Redis up",
+          "unit": "short",
+          "width": 8,
+          "description": "redis_db_keys of db0 and redis_up from redis-exporter. flush: keys drop to 0 at once and refill at 800/s. kill: redis_up 0 for ~30 s, keys come back at 0 (no persistence). timeout/slow: keys keep growing only while the API can still write (slow yes, timeout no). Keys of earlier cells stay for IDEM_TTL_S=600 s.",
+          "queries": [
+            {
+              "expr": "sum(redis_db_keys{job=\"redis\",db=\"db0\"})",
+              "legend": "keys db0"
+            },
+            {
+              "expr": "max(redis_up{job=\"redis\"})",
+              "legend": "redis_up"
+            }
+          ]
+        },
+        {
+          "title": "Retries: answered from Redis vs produced again",
+          "unit": "reqps",
+          "width": 8,
+          "description": "k6_c5_retry_ok_total is every retry that got a 202; k6_c5_replayed_total only those with the Idempotent-Replayed header (answered from Redis, nothing produced). The gap is the client-side count of duplicates sent to Kafka. Retry 503s (closed) are the third line.",
+          "queries": [
+            {
+              "expr": "sum(rate(k6_c5_retry_ok_total[$__rate_interval]))",
+              "legend": "retry 202"
+            },
+            {
+              "expr": "sum(rate(k6_c5_replayed_total[$__rate_interval]))",
+              "legend": "retry replayed (from Redis)"
+            },
+            {
+              "expr": "sum(rate(k6_c5_retry_refused_total[$__rate_interval]))",
+              "legend": "retry 503"
+            }
+          ]
+        },
+        {
+          "title": "Keys that could not be marked done",
+          "unit": "short",
+          "width": 8,
+          "description": "ep_idem_complete_failures_total by reason. lost_ownership: the inflight key was gone at complete time (flush hits the few requests in flight at that instant, about rate x latency = a handful). error: Redis failed right after the Kafka ack (kill instant, first timeouts). Each one is a produced event whose key is missing: its retry is a duplicate.",
+          "queries": [
+            {
+              "expr": "sum by (reason) (increase(ep_idem_complete_failures_total{job=\"eventpulse-nodejs\"}[$__rate_interval]))",
+              "legend": "{{reason}}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "3. Resource view: where the cost of a duplicate lands",
+      "panels": [
+        {
+          "title": "CPU busy per pinned group",
+          "unit": "percentunit",
+          "width": 12,
+          "min": 0,
+          "max": 1,
+          "description": "Mean busy share of each group's CPUs. Policy open during kill/timeout: the API does less work (no Redis calls) but brokers and sinks do more (duplicates). Policy closed: everything drops (503s are cheap). infra includes Redis and toxiproxy.",
+          "queries": [
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_api\"}[$__rate_interval]))",
+              "legend": "api"
+            },
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_sinks\"}[$__rate_interval]))",
+              "legend": "sinks"
+            },
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_brokers\"}[$__rate_interval]))",
+              "legend": "brokers"
+            },
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_infra\"}[$__rate_interval]))",
+              "legend": "infra (pg, redis, toxiproxy, monitoring)"
+            }
+          ]
+        },
+        {
+          "title": "API requests in flight",
+          "unit": "short",
+          "width": 6,
+          "description": "Little's law: in flight = rate x latency. slow adds about 40 ms to most requests, so about +40 in flight at 1000/s. A climb with no plateau would mean the API cannot keep up.",
+          "queries": [
+            {
+              "expr": "max(http_requests_in_flight{job=\"eventpulse-nodejs\"})",
+              "legend": "in flight"
+            }
+          ]
+        },
+        {
+          "title": "Event-loop lag p99",
+          "unit": "s",
+          "width": 6,
+          "description": "API and sinks. Above ~50 ms the latency panels are measuring the event loop, not Redis.",
+          "queries": [
+            {
+              "expr": "max by (job) (nodejs_eventloop_lag_p99_seconds{job=~\"eventpulse-nodejs|eventpulse-consumer-sink\"})",
+              "legend": "{{job}}"
+            }
+          ]
+        },
+        {
+          "title": "Redis memory used",
+          "unit": "bytes",
+          "width": 12,
+          "description": "redis_memory_used_bytes. Drops at flush and kill. Must stay well under maxmemory 1 GB (noeviction: a full Redis would make writes fail, a fault of its own).",
+          "queries": [
+            {
+              "expr": "max(redis_memory_used_bytes{job=\"redis\"})",
+              "legend": "used"
+            }
+          ]
+        },
+        {
+          "title": "Sink DB write p99",
+          "unit": "s",
+          "width": 12,
+          "description": "Chunk write time. A chunk full of duplicates still costs a round trip; compare kill/open with kill/closed.",
+          "queries": [
+            {
+              "expr": "histogram_quantile(0.99, sum by (le) (rate(ep_consumer_db_write_seconds_bucket{job=\"eventpulse-consumer-sink\"}[$__rate_interval])))",
+              "legend": "p99"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "4. Validity checks: is this cell trustworthy",
+      "panels": [
+        {
+          "title": "k6 sent per second (new vs retry)",
+          "unit": "reqps",
+          "width": 8,
+          "description": "About 800/s new and 200/s retry for the whole pass (retries start after RETRY_LAG_S). A dip means k6 could not keep the rate.",
+          "queries": [
+            {
+              "expr": "sum(rate(k6_c5_new_sent_total[$__rate_interval]))",
+              "legend": "new"
+            },
+            {
+              "expr": "sum(rate(k6_c5_retry_sent_total[$__rate_interval]))",
+              "legend": "retry"
+            }
+          ]
+        },
+        {
+          "title": "k6 dropped iterations",
+          "unit": "short",
+          "width": 8,
+          "description": "Must be 0. A dropped iteration is a missing event or retry: the cell is invalid.",
+          "queries": [
+            {
+              "expr": "sum by (testid) (increase(k6_dropped_iterations_total[$__rate_interval]))",
+              "legend": "{{testid}}"
+            }
+          ]
+        },
+        {
+          "title": "k6 CPU busy",
+          "unit": "percentunit",
+          "width": 8,
+          "min": 0,
+          "max": 1,
+          "description": "Generator headroom: keep under 70 %.",
+          "thresholds": [
+            [
+              0,
+              "green"
+            ],
+            [
+              0.7,
+              "red"
+            ]
+          ],
+          "queries": [
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_k6\"}[$__rate_interval]))",
+              "legend": "k6"
+            }
+          ]
+        },
+        {
+          "title": "503 not caused by Redis",
+          "unit": "short",
+          "width": 8,
+          "type": "stat",
+          "description": "503s with any reason other than idempotency_unavailable over the range. Must be 0: Kafka or the batcher would be in the picture.",
+          "thresholds": [
+            [
+              0,
+              "green"
+            ],
+            [
+              1,
+              "red"
+            ]
+          ],
+          "queries": [
+            {
+              "expr": "sum(increase(ep_http_503_total{job=\"eventpulse-nodejs\",reason!=\"idempotency_unavailable\"}[$__range]))",
+              "legend": "other 503"
+            }
+          ]
+        },
+        {
+          "title": "Redis evictions",
+          "unit": "short",
+          "width": 8,
+          "type": "stat",
+          "description": "Must be 0 (noeviction). An evicted key looks like a flushed one.",
+          "thresholds": [
+            [
+              0,
+              "green"
+            ],
+            [
+              1,
+              "red"
+            ]
+          ],
+          "queries": [
+            {
+              "expr": "sum(increase(redis_evicted_keys_total{job=\"redis\"}[$__range]))",
+              "legend": "evicted"
+            }
+          ]
+        },
+        {
+          "title": "Conflicting duplicates",
+          "unit": "short",
+          "width": 8,
+          "type": "stat",
+          "description": "Must be 0: a retry is byte-for-byte its original, so the content hash always matches.",
+          "thresholds": [
+            [
+              0,
+              "green"
+            ],
+            [
+              1,
+              "red"
+            ]
+          ],
+          "queries": [
+            {
+              "expr": "sum(increase(ep_sink_conflicting_duplicates_total{job=\"eventpulse-consumer-sink\"}[$__range]))",
+              "legend": "conflicts"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
