@@ -88,6 +88,22 @@ describe('consumer metrics (S2-F6)', () => {
     expect(text).toContain('ep_sink_write_attempts_total{consumer="retry",result="ok"} 1');
   });
 
+  it('C10: decoded records are counted by writer schema id, and the reader schema is exported', async () => {
+    const registry = new Registry();
+    const stats = new SinkStats(registry);
+    stats.noteSchemaId(1);
+    stats.noteSchemaId(1);
+    stats.noteSchemaId(2);
+    stats.setReaderSchema('events/v1.avsc');
+    stats.setReaderSchema('events/v2.avsc'); // only the last reader is exported
+    const text = await registry.metrics();
+    expect(text).toContain('ep_schema_records_decoded_total{writer_id="1"} 2');
+    expect(text).toContain('ep_schema_records_decoded_total{writer_id="2"} 1');
+    expect(text).toContain('ep_schema_reader_info{reader="events/v2.avsc"} 1');
+    expect(text).not.toContain('reader="events/v1.avsc"');
+    expect(stats.schemaIdsInUse()).toEqual([1, 2]);
+  });
+
   it('K8: revokes are counted and the gap runs from the revoke to the next assign', async () => {
     const registry = new Registry();
     const stats = new SinkStats(registry);

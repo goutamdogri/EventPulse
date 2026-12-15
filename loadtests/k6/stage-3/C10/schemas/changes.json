@@ -1,0 +1,298 @@
+{
+  "$comment": "C10 change matrix. Every candidate is base.avsc with ONE change (the transitive row: base -> transitive-v2 -> candidate). predicted: registry verdict per level (true = accepted). old_on_new / new_on_old: predicted decode result (ok | fail) of the base reader on candidate data and of the candidate reader on base data. records: what the candidate writer writes (overrides of sample), each record written `copies` times.",
+  "base": "base.avsc",
+  "sample": {
+    "event_id": "6f1e2d3c-0000-4000-8000-000000000001",
+    "tenant_id": "c10-tenant",
+    "type": "c10.event",
+    "occurred_at": 1765800000000,
+    "received_at": 1765800000500,
+    "schema_version": 1,
+    "payload_json": "{\"n\":1}",
+    "source": "sdk-js",
+    "channel": "WEB"
+  },
+  "levels": [
+    "BACKWARD",
+    "BACKWARD_TRANSITIVE",
+    "FORWARD",
+    "FULL",
+    "FULL_TRANSITIVE"
+  ],
+  "changes": [
+    {
+      "id": "add-optional-field",
+      "row": "Add optional field with default",
+      "file": "changes/add-optional-field.avsc",
+      "predicted": {
+        "BACKWARD": true,
+        "BACKWARD_TRANSITIVE": true,
+        "FORWARD": true,
+        "FULL": true,
+        "FULL_TRANSITIVE": true
+      },
+      "old_on_new": "ok",
+      "new_on_old": "ok",
+      "records": [
+        {
+          "region": "eu"
+        }
+      ]
+    },
+    {
+      "id": "add-field-no-default",
+      "row": "Add field without default",
+      "file": "changes/add-field-no-default.avsc",
+      "predicted": {
+        "BACKWARD": false,
+        "BACKWARD_TRANSITIVE": false,
+        "FORWARD": true,
+        "FULL": false,
+        "FULL_TRANSITIVE": false
+      },
+      "old_on_new": "ok",
+      "new_on_old": "fail",
+      "records": [
+        {
+          "region": "eu"
+        }
+      ]
+    },
+    {
+      "id": "remove-optional-field",
+      "row": "Remove optional field (had default)",
+      "file": "changes/remove-optional-field.avsc",
+      "predicted": {
+        "BACKWARD": true,
+        "BACKWARD_TRANSITIVE": true,
+        "FORWARD": true,
+        "FULL": true,
+        "FULL_TRANSITIVE": true
+      },
+      "old_on_new": "ok",
+      "new_on_old": "ok",
+      "records": [
+        {}
+      ]
+    },
+    {
+      "id": "remove-required-field",
+      "row": "Remove required field",
+      "file": "changes/remove-required-field.avsc",
+      "predicted": {
+        "BACKWARD": true,
+        "BACKWARD_TRANSITIVE": true,
+        "FORWARD": false,
+        "FULL": false,
+        "FULL_TRANSITIVE": false
+      },
+      "old_on_new": "fail",
+      "new_on_old": "ok",
+      "records": [
+        {}
+      ]
+    },
+    {
+      "id": "rename-no-alias",
+      "row": "Rename field, no alias",
+      "file": "changes/rename-no-alias.avsc",
+      "predicted": {
+        "BACKWARD": false,
+        "BACKWARD_TRANSITIVE": false,
+        "FORWARD": false,
+        "FULL": false,
+        "FULL_TRANSITIVE": false
+      },
+      "old_on_new": "fail",
+      "new_on_old": "fail",
+      "records": [
+        {
+          "event_type": "c10.event"
+        }
+      ]
+    },
+    {
+      "id": "rename-with-alias",
+      "row": "Rename field, with alias",
+      "file": "changes/rename-with-alias.avsc",
+      "predicted": {
+        "BACKWARD": true,
+        "BACKWARD_TRANSITIVE": true,
+        "FORWARD": false,
+        "FULL": false,
+        "FULL_TRANSITIVE": false
+      },
+      "old_on_new": "fail",
+      "new_on_old": "ok",
+      "records": [
+        {
+          "event_type": "c10.event"
+        }
+      ]
+    },
+    {
+      "id": "int-to-long",
+      "row": "int -> long",
+      "file": "changes/int-to-long.avsc",
+      "predicted": {
+        "BACKWARD": true,
+        "BACKWARD_TRANSITIVE": true,
+        "FORWARD": false,
+        "FULL": false,
+        "FULL_TRANSITIVE": false
+      },
+      "old_on_new": "fail",
+      "new_on_old": "ok",
+      "records": [
+        {
+          "schema_version": 3
+        }
+      ]
+    },
+    {
+      "id": "long-to-int",
+      "row": "long -> int",
+      "file": "changes/long-to-int.avsc",
+      "predicted": {
+        "BACKWARD": false,
+        "BACKWARD_TRANSITIVE": false,
+        "FORWARD": true,
+        "FULL": false,
+        "FULL_TRANSITIVE": false
+      },
+      "old_on_new": "ok",
+      "new_on_old": "fail",
+      "records": [
+        {
+          "received_at": 12345
+        }
+      ]
+    },
+    {
+      "id": "string-to-int",
+      "row": "string -> int",
+      "file": "changes/string-to-int.avsc",
+      "predicted": {
+        "BACKWARD": false,
+        "BACKWARD_TRANSITIVE": false,
+        "FORWARD": false,
+        "FULL": false,
+        "FULL_TRANSITIVE": false
+      },
+      "old_on_new": "fail",
+      "new_on_old": "fail",
+      "records": [
+        {
+          "tenant_id": 7
+        }
+      ]
+    },
+    {
+      "id": "add-enum-symbol",
+      "row": "Add enum symbol (no enum default)",
+      "file": "changes/add-enum-symbol.avsc",
+      "predicted": {
+        "BACKWARD": true,
+        "BACKWARD_TRANSITIVE": true,
+        "FORWARD": false,
+        "FULL": false,
+        "FULL_TRANSITIVE": false
+      },
+      "old_on_new": "fail",
+      "new_on_old": "ok",
+      "records": [
+        {
+          "channel": "WEB"
+        },
+        {
+          "channel": "API"
+        }
+      ]
+    },
+    {
+      "id": "add-union-branch",
+      "row": "Add union branch",
+      "file": "changes/add-union-branch.avsc",
+      "predicted": {
+        "BACKWARD": true,
+        "BACKWARD_TRANSITIVE": true,
+        "FORWARD": false,
+        "FULL": false,
+        "FULL_TRANSITIVE": false
+      },
+      "old_on_new": "fail",
+      "new_on_old": "ok",
+      "records": [
+        {
+          "source": "sdk-js"
+        },
+        {
+          "source": 42
+        }
+      ]
+    },
+    {
+      "id": "required-to-optional",
+      "row": "Required -> optional",
+      "file": "changes/required-to-optional.avsc",
+      "predicted": {
+        "BACKWARD": true,
+        "BACKWARD_TRANSITIVE": true,
+        "FORWARD": false,
+        "FULL": false,
+        "FULL_TRANSITIVE": false
+      },
+      "old_on_new": "fail",
+      "new_on_old": "ok",
+      "records": [
+        {
+          "type": "c10.event"
+        },
+        {
+          "type": null
+        }
+      ]
+    },
+    {
+      "id": "rename-optional-no-alias",
+      "row": "Rename OPTIONAL field, no alias (extra)",
+      "file": "changes/rename-optional-no-alias.avsc",
+      "predicted": {
+        "BACKWARD": true,
+        "BACKWARD_TRANSITIVE": true,
+        "FORWARD": true,
+        "FULL": true,
+        "FULL_TRANSITIVE": true
+      },
+      "old_on_new": "ok",
+      "new_on_old": "ok",
+      "records": [
+        {
+          "origin": "sdk-js"
+        }
+      ]
+    },
+    {
+      "id": "transitive",
+      "row": "Default removed after it was added (section 8.1, extra)",
+      "file": "changes/transitive.avsc",
+      "predicted": {
+        "BACKWARD": true,
+        "BACKWARD_TRANSITIVE": false,
+        "FORWARD": true,
+        "FULL": true,
+        "FULL_TRANSITIVE": false
+      },
+      "old_on_new": "ok",
+      "new_on_old": "fail",
+      "records": [
+        {
+          "region": "eu"
+        }
+      ],
+      "history": [
+        "changes/transitive-v2.avsc"
+      ]
+    }
+  ]
+}

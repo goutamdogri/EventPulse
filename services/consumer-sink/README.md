@@ -45,6 +45,8 @@ Every series is also a field of `/debug/stats`. Dashboard: `infra/observability/
 | `ep_consumer_batch_size_messages{kind=batch\|chunk}`, `ep_consumer_batch_processing_seconds`, `ep_consumer_db_write_seconds`, `ep_consumer_commit_seconds` | sizes and timings |
 | `ep_consumer_commit_errors_total`, `ep_consumer_rebalances_total`, `ep_consumer_assigned_partitions`, `ep_consumer_paused` | group health |
 | `ep_pg_pool_total` / `_idle` / `_waiting`, `ep_pg_pool_connect_wait_seconds` | Postgres pool |
+| `ep_schema_deserialize_failures_total{reason}`, `ep_schema_ids_in_use` | S3-F7: Avro records that could not be decoded; writer schema ids seen in the last 10 min |
+| `ep_schema_records_decoded_total{writer_id}`, `ep_schema_reader_info{reader}` | C10: records decoded per writer schema id (registry id); the reader schema file (under `SCHEMAS_DIR`) this process reads with, value 1 |
 
 `/debug/stats` also has `local_lag` (per partition, from the last batch, this member only) and reads only cached values: no Kafka call happens inside the HTTP handler.
 

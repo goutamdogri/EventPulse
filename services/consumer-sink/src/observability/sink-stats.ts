@@ -198,6 +198,13 @@ export class SinkStats {
 
   noteSchemaId(id: number) {
     this.schemaIdsSeen.set(id, Date.now());
+    this.m.recordsDecoded.inc({ writer_id: String(id) }); // C10: which writer versions this reader actually decoded
+  }
+
+  /** C10: the reader schema file this process decodes with (ep_schema_reader_info{reader}=1). */
+  setReaderSchema(file: string) {
+    this.m.readerInfo.reset();
+    this.m.readerInfo.set({ reader: file }, 1);
   }
 
   /** Writer schema ids seen in the last 10 minutes (ep_schema_ids_in_use). */
@@ -443,6 +450,10 @@ function createMetrics(registry: Registry, st: SinkStats, live?: () => { pgTotal
       labelNames: ['reason'],
       registers,
     }),
+    // C10: records decoded per writer schema id (low cardinality: one series per registered version in use).
+    recordsDecoded: new Counter({ name: 'ep_schema_records_decoded_total', help: 'Avro records decoded with this reader, by writer schema id (registry id).', labelNames: ['writer_id'], registers }),
+    // C10: which reader schema (file under SCHEMAS_DIR) this process uses; value is always 1.
+    readerInfo: new Gauge({ name: 'ep_schema_reader_info', help: 'Reader schema of this process (file relative to SCHEMAS_DIR); value 1.', labelNames: ['reader'], registers }),
     schemaIdsInUse: new Gauge({
       name: 'ep_schema_ids_in_use',
       help: 'Distinct writer schema ids seen in the last 10 minutes.',

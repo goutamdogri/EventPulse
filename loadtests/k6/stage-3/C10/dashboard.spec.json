@@ -1,0 +1,103 @@
+{
+  "name": "ep-c10-schema-compatibility",
+  "title": "EventPulse C10 - Schema compatibility",
+  "tags": ["eventpulse", "stage-3", "C10"],
+  "from": "now-30m",
+  "refresh": "5s",
+  "cpu_groups": [
+    {"name": "api", "cpus": "0,6"},
+    {"name": "sink_a", "cpus": "1"},
+    {"name": "sink_b", "cpus": "7"},
+    {"name": "k6", "cpus": "4,10"},
+    {"name": "tools", "cpus": "5,11"}
+  ],
+  "rows": [
+    {"title": "1. The verdict: what each reader decoded, failed and dead-lettered (live part)", "panels": [
+      {"title": "Records decoded, by sink and writer schema id",
+       "description": "ADDED BY C10: ep_schema_records_decoded_total{writer_id}. Sink a = instance :8001, sink b = :8002. new-data: both sinks decode only the v2 id (about 200/s each, the API's rate); old-data: both decode only the v1 id. rename-reader: sink a decodes the v2 id, sink b NOTHING (its reader cannot resolve v2). Compare the ids with registered_ids in live.tsv. Surprising: two writer ids inside one trial (the API writes one version), or sink b decoding anything in rename-reader.",
+       "unit": "ops", "width": 12,
+       "queries": [{"expr": "sum by (instance, writer_id) (rate(ep_schema_records_decoded_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))", "legend": "{{instance}} writer id {{writer_id}}"}]},
+      {"title": "Deserialization failures, by sink and reason",
+       "description": "ep_schema_deserialize_failures_total{reason}. Expected 0 for both sinks in new-data and old-data (FULL-compatible v1/v2: an old reader skips `source`, a new reader fills it with null). rename-reader: sink b fails EVERY record as incompatible_schema (about 200/s), because avsc refuses to build a resolver for the whole writer version, not per record. Surprising: avro_decode (a record-level failure) anywhere, or any failure on sink a.",
+       "unit": "ops", "width": 12,
+       "queries": [{"expr": "sum by (instance, reason) (rate(ep_schema_deserialize_failures_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))", "legend": "{{instance}} {{reason}}"}]},
+      {"title": "Dead letters published, by sink and class",
+       "description": "ep_dlq_published_total{error_class}. Only sink b in rename-reader should show PERMANENT_SCHEMA at the input rate; it lands in its own DLQ topic (<topic>-dlq-b). This is the cost of a reader nobody checked: every event of the trial is parked and needs a replay after the reader is fixed. Surprising: any other class, or dead letters in new-data / old-data.",
+       "unit": "ops", "width": 12,
+       "queries": [{"expr": "sum by (instance, error_class) (rate(ep_dlq_published_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))", "legend": "{{instance}} {{error_class}}"}]},
+      {"title": "Rows inserted vs absorbed as duplicates, by sink; events accepted",
+       "description": "Both sinks write the same keys into Postgres, so per sink inserted + duplicates must equal the events accepted (k6 resp_202): whichever sink is first inserts a row, the other counts a duplicate. In rename-reader sink b has neither. Surprising: a sink whose inserted + duplicates stays below the accepted rate in a compatible variant (it would mean it dropped records silently).",
+       "unit": "ops", "width": 12,
+       "queries": [
+         {"expr": "sum by (instance) (rate(ep_sink_rows_inserted_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))", "legend": "{{instance}} inserted"},
+         {"expr": "sum by (instance) (rate(ep_sink_duplicates_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))", "legend": "{{instance}} duplicates"},
+         {"expr": "sum(rate(k6_resp_202_total[$__rate_interval]))", "legend": "accepted by the API (k6)"}]}
+    ]},
+    {"title": "2. The mechanism: which schemas meet, and the registry calls behind them", "panels": [
+      {"title": "Reader schema of each sink",
+       "description": "ADDED BY C10: ep_schema_reader_info{reader} = 1, the file under the sink's SCHEMAS_DIR it reads with (the last file of its subjects.json). Read the legend: new-data / old-data: :8001 events/v1.avsc, :8002 events/v2.avsc; rename-reader: :8001 events/v2.avsc, :8002 live/v2-rename-type.avsc. A series disappears when its sink stops (about 5 min staleness).",
+       "unit": "none", "width": 8, "type": "stat",
+       "queries": [{"expr": "max by (instance, reader) (ep_schema_reader_info{job=\"eventpulse-consumer-sink\"})", "legend": "{{instance}} {{reader}}"}]},
+      {"title": "Writer schema ids seen in the last 10 min, by sink",
+       "description": "ep_schema_ids_in_use: distinct writer ids this sink has decoded in the last 10 minutes. 1 in every trial (one API, one writer version). The rename-reader sink b stays at 0 (nothing decoded). Surprising: 2 (a second writer in the topic).",
+       "unit": "none", "width": 8,
+       "queries": [{"expr": "max by (instance) (ep_schema_ids_in_use{job=\"eventpulse-consumer-sink\"})", "legend": "{{instance}}"}]},
+      {"title": "Schema registry requests, by service, operation and result",
+       "description": "ep_schema_registry_requests_total{op,result}. Expected: the API does one lookup at startup (its writer id) and never calls the registry again; each sink does one get_by_id per new writer id (then it is cached). So this is spikes at trial start, then flat. A registry call per record would show as a steady rate: surprising. The registry and ci parts call the registry from c10.mjs / the CI tool, which have no metrics.",
+       "unit": "ops", "width": 8,
+       "queries": [{"expr": "sum by (job, op, result) (rate(ep_schema_registry_requests_total[$__rate_interval]))", "legend": "{{job}} {{op}} {{result}}"}]},
+      {"title": "Errors by class, by sink",
+       "description": "ep_consumer_errors_total{class}: bad records (permanent classes). rename-reader sink b: PERMANENT_SCHEMA at the input rate (the same records as the dead letters). Everything else: 0.",
+       "unit": "ops", "width": 8,
+       "queries": [{"expr": "sum by (instance, class) (rate(ep_consumer_errors_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))", "legend": "{{instance}} {{class}}"}]},
+      {"title": "Consumer lag, by sink",
+       "description": "ep_consumer_lag summed over partitions (the same value on every member of a group; each sink is alone in its group). Should stay near 0: 200 events/s is far below what one sink handles. A failing reader does not build lag here, because dead-lettering is as fast as storing. Surprising: lag that grows only on sink b (failures slower than writes).",
+       "unit": "short", "width": 8,
+       "queries": [{"expr": "sum by (instance) (ep_consumer_lag{job=\"eventpulse-consumer-sink\"})", "legend": "{{instance}}"}]},
+      {"title": "Registry latency p99, by service and operation",
+       "description": "histogram_quantile(0.99) of ep_schema_registry_latency_seconds. A few ms on localhost. Only startup calls exist in C10, so the line is short-lived; a high value delays the first records of a trial, not the steady state.",
+       "unit": "s", "width": 8,
+       "queries": [{"expr": "histogram_quantile(0.99, sum by (le, job, op) (rate(ep_schema_registry_latency_seconds_bucket[$__rate_interval])))", "legend": "{{job}} {{op}}"}]}
+    ]},
+    {"title": "3. Resource view: where the cost lands", "panels": [
+      {"title": "CPU busy per pinned group",
+       "description": "1 - idle share of the pinned CPUs (node_exporter). api 0,6; sink a 1; sink b 7; k6 4,10; tools 5,11 (c10.mjs and the CI tool; only busy in the registry / ci / decode parts). Expected low everywhere at 200 events/s. Surprising: sink b busier than sink a in rename-reader (failing a record should cost less than writing it, unless the DLQ publish is expensive).",
+       "unit": "percentunit", "width": 12, "min": 0, "max": 1,
+       "queries": [
+         {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_api\"}[$__rate_interval]))", "legend": "api"},
+         {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_sink_a\"}[$__rate_interval]))", "legend": "sink a"},
+         {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_sink_b\"}[$__rate_interval]))", "legend": "sink b"},
+         {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_tools\"}[$__rate_interval]))", "legend": "tools"}]},
+      {"title": "Event-loop lag p99, by process",
+       "description": "nodejs_eventloop_lag_p99_seconds of the API and both sinks. Should stay in the low ms. A jump at trial start is the schema fetch and resolver build; it must not last.",
+       "unit": "s", "width": 12,
+       "queries": [{"expr": "max by (job, instance) (nodejs_eventloop_lag_p99_seconds{job=~\"eventpulse-nodejs|eventpulse-consumer-sink\"})", "legend": "{{job}} {{instance}}"}]}
+    ]},
+    {"title": "4. Validity checks: is this trial trustworthy", "panels": [
+      {"title": "k6 dropped iterations",
+       "description": "Must be 0. A dropped iteration is an event never sent, so the per-sink counts would not add up to N_EVENTS.",
+       "unit": "short", "width": 6,
+       "thresholds": [[0, "green"], [1, "red"]],
+       "queries": [{"expr": "sum by (testid) (increase(k6_dropped_iterations_total[$__rate_interval]))", "legend": "{{testid}}"}]},
+      {"title": "Events the client gave up on",
+       "description": "503 and other final outcomes (k6). Must be 0: nothing in C10 touches the API path. A non-zero value usually means the API was not ready (writer schema not found under the trial subject).",
+       "unit": "short", "width": 6, "type": "stat",
+       "thresholds": [[0, "green"], [1, "red"]],
+       "queries": [
+         {"expr": "sum(increase(k6_resp_503_total[$__range]))", "legend": "503"},
+         {"expr": "sum(increase(k6_resp_other_total[$__range]))", "legend": "other"}]},
+      {"title": "Events sent and retried attempts (k6)",
+       "description": "ADDED BY C10 in script.js: k6_c10_sent_total (about 200/s while a trial sends) and k6_c10_attempts_total (attempts that did not end the event; must stay 0). k6 series are not marked stale after a run, so the last value lingers for a few minutes.",
+       "unit": "ops", "width": 6,
+       "queries": [
+         {"expr": "sum by (testid) (rate(k6_c10_sent_total[$__rate_interval]))", "legend": "sent {{testid}}"},
+         {"expr": "sum by (testid) (rate(k6_c10_attempts_total[$__rate_interval]))", "legend": "retried {{testid}}"}]},
+      {"title": "Process uptime and k6 CPU",
+       "description": "Uptime of the API and both sinks (they restart at every live trial, so it resets each trial; a reset INSIDE a trial is a crash). k6 CPU (4,10) must stay under 70 %.",
+       "unit": "s", "width": 6,
+       "queries": [
+         {"expr": "time() - max by (job, instance) (process_start_time_seconds{job=~\"eventpulse-nodejs|eventpulse-consumer-sink\"})", "legend": "uptime {{instance}}"},
+         {"expr": "100 * (1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_k6\"}[$__rate_interval])))", "legend": "k6 CPU %"}]}
+    ]}
+  ]
+}

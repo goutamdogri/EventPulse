@@ -43,6 +43,7 @@ export class SinkPipeline implements OnModuleInit, OnApplicationShutdown {
     this.retryOut = new RetryPublisher(cfg.kafka);
     const reader = latestSchema(cfg.schema.subject);
     this.readerFile = reader.file;
+    stats.setReaderSchema(reader.file);
     this.serde = new EventSerde(
       new RegistryClient({ url: cfg.schema.registryUrl, timeoutMs: cfg.schema.registryTimeoutMs, observer: { request: (op, ok, s) => stats.observeRegistry(op, ok, s) } }),
       { subject: cfg.schema.subject, schema: reader.parsed },
