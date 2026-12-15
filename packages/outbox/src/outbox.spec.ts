@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { ENQUEUE_SQL, OUTBOX_CHANNEL, OutsideTransactionError, enqueue } from './enqueue.js';
 import { VersionedView, applyIfNewer } from './apply.js';
 import { ConfigChangedSerde, fromConfigRecord, toConfigRecord } from './config-events.js';
-import { CLAIM_SQL, LOCK_SQL, toMessages } from './relay.js';
+import { CLAIM_SQL, DEFAULT_RELAY_OPTIONS, LOCK_SQL, MARK_SQL, PollingRelay, toMessages } from './relay.js';
+import type { RelayMessage } from './relay.js';
 
 /** A fake pg client: answers txid_current_if_assigned() with `xid`, records every query. */
 function fakeTx(xid: string | null) {
@@ -105,6 +106,41 @@ describe('relay', () => {
     expect([...m.keys()]).toEqual(['a', 'b']);
     expect(m.get('a')!.map((x) => x.headers.outbox_id)).toEqual(['9', '10']);
     expect(m.get('a')![0]).toMatchObject({ key: 'k', headers: { event_id: 'e9', outbox_id: '9' } });
+  });
+
+  it('cycle: rows claimed but locked by another relay are reported to claimLost (C8); the rest is published and observed', async () => {
+    // Claim returns 3 ids, but another relay (multi mode) already holds 2 of them: LOCK returns only row 7.
+    const client = {
+      async query(text: string) {
+        if (text === LOCK_SQL) return { rows: [{ ...row('7', 'cfg', 't1'), attempts: 2 }] };
+        if (text === MARK_SQL) return { rows: [{ published_at: new Date() }] };
+        return { rows: [] };
+      },
+      release() {},
+    };
+    const pool = {
+      async query(text: string) {
+        return text === CLAIM_SQL ? { rows: [{ id: 7 }, { id: 8 }, { id: 9 }] } : { rows: [] };
+      },
+      async connect() {
+        return client;
+      },
+    };
+    const sent: { topic: string; messages: RelayMessage[] }[] = [];
+    const lost: number[] = [];
+    const published: number[] = [];
+    const relay = new PollingRelay(
+      pool as never,
+      { send: async (topic, messages) => void sent.push({ topic, messages }) },
+      { ...DEFAULT_RELAY_OPTIONS, mode: 'multi' },
+      { startBatch() {}, hit() {}, maybeFail() {} },
+      { claimLost: (n) => void lost.push(n), published: (rows) => void published.push(rows.length) },
+    );
+    expect(await relay.cycle()).toBe(3);
+    expect(lost).toEqual([2]);
+    expect(published).toEqual([1]);
+    expect(sent.map((s) => s.messages.map((m) => m.headers.outbox_id))).toEqual([['7']]);
+    expect(relay.stats).toMatchObject({ published: 1, republished: 1 }); // attempts 2, sent once: the upper bound overcounts
   });
 
   it('claim and lock skip rows locked by another relay, oldest first, bounded', () => {

@@ -92,6 +92,12 @@ export interface RelayObserver {
   cycleFailed?(err: unknown, consecutive: number): void;
   leadership?(isLeader: boolean): void;
   retention?(deleted: number): void;
+  /**
+   * Rows this relay claimed (attempts + 1 committed) but could not lock: another relay (RELAY_MODE=multi) had them
+   * locked or had already published them. The other relay then publishes them once, with attempts > 1, so they show
+   * up in ep_outbox_republished_total without being duplicates (C8).
+   */
+  claimLost?(rows: number): void;
 }
 
 export interface RelayFaults {
@@ -236,6 +242,7 @@ export class PollingRelay {
     try {
       await c.query('BEGIN');
       const rows: OutboxRow[] = (await c.query(LOCK_SQL, [claimed])).rows.map((r) => ({ ...r, id: String(r.id) }));
+      if (rows.length < claimed.length) this.observer.claimLost?.(claimed.length - rows.length);
       if (rows.length === 0) {
         await c.query('COMMIT'); // another relay (multi mode) took them
         return claimed.length;

@@ -57,6 +57,8 @@ Endpoints: `/healthz`, `/readyz` (Postgres and the producer; a standby is ready)
 | `ep_outbox_relay_is_leader` | 1 on the active relay |
 | `ep_outbox_relay_cycle_failures_total` | Rolled-back cycles |
 | `ep_outbox_retention_deleted_total` | Rows removed by retention |
+| `ep_outbox_relay_batch_rows` | Rows per published batch: what a crash between publish and mark sends again (added for C8) |
+| `ep_outbox_relay_claim_lost_total` | Rows claimed but locked or published by another relay first (`RELAY_MODE=multi`): attempts > 1 without a second send (added for C8) |
 
 ## Tests
 

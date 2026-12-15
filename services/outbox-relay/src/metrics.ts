@@ -11,6 +11,8 @@ export class RelayMetrics implements RelayObserver {
   private readonly isLeader: Gauge;
   private readonly cycleFailures: Counter;
   private readonly retentionDeleted: Counter;
+  private readonly batchRows: Histogram;
+  private readonly claimLostTotal: Counter;
 
   constructor() {
     collectDefaultMetrics({ register: this.registry });
@@ -33,9 +35,23 @@ export class RelayMetrics implements RelayObserver {
     this.isLeader = new Gauge({ name: 'ep_outbox_relay_is_leader', help: '1 if this relay is the active one (holds the advisory lock, or RELAY_MODE=multi).', registers });
     this.cycleFailures = new Counter({ name: 'ep_outbox_relay_cycle_failures_total', help: 'Relay cycles that failed (Kafka or Postgres error) and were rolled back.', registers });
     this.retentionDeleted = new Counter({ name: 'ep_outbox_retention_deleted_total', help: 'Published rows deleted by retention.', registers });
+    // C8: how many rows one published batch held. A crash between publish and mark sends exactly that batch again.
+    this.batchRows = new Histogram({
+      name: 'ep_outbox_relay_batch_rows',
+      help: 'Rows in one published batch (the rows a crash between publish and mark would send again).',
+      buckets: [1, 2, 5, 10, 20, 50, 100, 200, 500],
+      registers,
+    });
+    // C8: rows claimed (attempts + 1) but locked or published by another relay first (RELAY_MODE=multi only).
+    this.claimLostTotal = new Counter({
+      name: 'ep_outbox_relay_claim_lost_total',
+      help: 'Rows this relay claimed but another relay locked or published first (RELAY_MODE=multi). They get attempts > 1 without a second send.',
+      registers,
+    });
   }
 
   published(rows: PublishedRow[], publishedAt: Date) {
+    if (rows.length > 0) this.batchRows.observe(rows.length);
     for (const r of rows) {
       this.publishedTotal.labels(r.topic).inc();
       if (r.attempts > 1) this.republishedTotal.labels(r.topic).inc();
@@ -50,5 +66,8 @@ export class RelayMetrics implements RelayObserver {
   }
   retention(deleted: number) {
     this.retentionDeleted.inc(deleted);
+  }
+  claimLost(rows: number) {
+    this.claimLostTotal.inc(rows);
   }
 }
