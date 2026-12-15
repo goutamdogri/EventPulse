@@ -1,0 +1,374 @@
+{
+  "name": "ep-c6-key-reuse",
+  "title": "EventPulse C6 - Key reuse with different payload",
+  "tags": [
+    "eventpulse",
+    "stage-3",
+    "C6"
+  ],
+  "from": "now-30m",
+  "refresh": "5s",
+  "cpu_groups": [
+    {
+      "name": "api",
+      "cpus": "0,6"
+    },
+    {
+      "name": "sinks",
+      "cpus": "1,7"
+    },
+    {
+      "name": "brokers",
+      "cpus": "2,3,8,9"
+    },
+    {
+      "name": "k6",
+      "cpus": "4,10"
+    },
+    {
+      "name": "infra",
+      "cpus": "5,11"
+    }
+  ],
+  "rows": [
+    {
+      "title": "1. The verdict: what did the second request get, and what reached Kafka and storage",
+      "panels": [
+        {
+          "title": "Second request (B): outcome per pair",
+          "unit": "reqps",
+          "width": 12,
+          "description": "One sample per pair, tagged by what B got (added by C6 in script.js). IDEM on: replayed for the equal cases, rejected (422) for the different cases, a_won or b_won for race. IDEM off: everything is accepted_again (race: both_accepted). At 170 pairs/s with 17 cases, each case is 10 pairs/s. Surprising: in_progress (409) or other in a sequential case, accepted_again with IDEM on. k6 series are not marked stale after a run, the last value can linger.",
+          "queries": [
+            {
+              "expr": "sum by (idem, outcome) (rate(k6_c6_pairs_total[$__rate_interval]))",
+              "legend": "{{idem}} {{outcome}}"
+            }
+          ]
+        },
+        {
+          "title": "API idempotency outcome",
+          "unit": "reqps",
+          "width": 12,
+          "description": "ep_idem_requests_total by result. IDEM on: new is one per pair (A, or the race winner), replayed and payload_mismatch share the B requests. IDEM off: everything is disabled. fail_open / fail_closed must stay 0: they would mean Redis failed, and then the pass says nothing about canonical hashing.",
+          "queries": [
+            {
+              "expr": "sum by (result) (rate(ep_idem_requests_total{job=\"eventpulse-nodejs\"}[$__rate_interval]))",
+              "legend": "{{result}}"
+            }
+          ]
+        },
+        {
+          "title": "Records into Kafka vs pairs sent",
+          "unit": "reqps",
+          "width": 8,
+          "description": "Records Kafka acknowledged to the API against pairs sent. One record per pair means the API stopped every B; two per pair means every B was produced (IDEM off). The per-case split is in cases.tsv (from a key dump of the topic), not here.",
+          "queries": [
+            {
+              "expr": "sum(rate(ep_kafka_messages_acked_total{job=\"eventpulse-nodejs\"}[$__rate_interval]))",
+              "legend": "Kafka acked"
+            },
+            {
+              "expr": "sum by (idem) (rate(k6_c6_pairs_total[$__rate_interval]))",
+              "legend": "pairs {{idem}}"
+            }
+          ]
+        },
+        {
+          "title": "Sink: duplicates and conflicting duplicates",
+          "unit": "ops",
+          "width": 8,
+          "description": "ep_sink_duplicates_total (copies whose key was already stored) and ep_sink_conflicting_duplicates_total (of those, copies with a different content_hash: same key, different event). With IDEM on both should stay at 0: nothing reaches the sink twice. With IDEM off, the duplicates show every B with the same event_id, and the conflicts only the ones the sink's canonical hash calls different. Surprising: a conflict for a case the API replayed (the two hashes would disagree).",
+          "queries": [
+            {
+              "expr": "sum by (cause) (rate(ep_sink_duplicates_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "duplicates {{cause}}"
+            },
+            {
+              "expr": "sum(rate(ep_sink_conflicting_duplicates_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "conflicting"
+            }
+          ]
+        },
+        {
+          "title": "IDEM on: equal pairs not replayed",
+          "type": "stat",
+          "unit": "short",
+          "width": 4,
+          "thresholds": [
+            [
+              0,
+              "green"
+            ],
+            [
+              1,
+              "red"
+            ]
+          ],
+          "description": "Pairs of the equal group (same event under the contract) whose B was NOT answered as a replay while IDEM was on, over the selected time range. Zoom to one pass. Above 0 = the canonical form misses a difference the contract says does not matter.",
+          "queries": [
+            {
+              "expr": "sum(increase(k6_c6_pairs_total{idem=\"on\",group=\"equal\",outcome!=\"replayed\"}[$__range])) or vector(0)",
+              "legend": ""
+            }
+          ]
+        },
+        {
+          "title": "IDEM on: different pairs not rejected",
+          "type": "stat",
+          "unit": "short",
+          "width": 4,
+          "thresholds": [
+            [
+              0,
+              "green"
+            ],
+            [
+              1,
+              "red"
+            ]
+          ],
+          "description": "Pairs of the different group whose B was neither rejected (422) nor the loser of a race, while IDEM was on, over the selected time range. Above 0 = two different events were treated as one (or both produced). bignum is in this group: it is the case to look at first.",
+          "queries": [
+            {
+              "expr": "sum(increase(k6_c6_pairs_total{idem=\"on\",group=\"different\",outcome!~\"rejected|a_won|b_won\"}[$__range])) or vector(0)",
+              "legend": ""
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "2. C6 mechanism: how each case was judged",
+      "panels": [
+        {
+          "title": "Outcome per case, IDEM on (zoom to one pass)",
+          "type": "stat",
+          "unit": "short",
+          "width": 24,
+          "height": 10,
+          "description": "Pairs per case and outcome over the selected range, with IDEM on. Read it next to the case list in the README: each case should have exactly one outcome tile (race: a_won and b_won). A case with two outcomes was judged differently from pair to pair.",
+          "queries": [
+            {
+              "expr": "sum by (case, outcome) (increase(k6_c6_pairs_total{idem=\"on\"}[$__range]))",
+              "legend": "{{case}} {{outcome}}"
+            }
+          ]
+        },
+        {
+          "title": "Outcome per case, IDEM off (zoom to one pass)",
+          "type": "stat",
+          "unit": "short",
+          "width": 24,
+          "height": 10,
+          "description": "The same with IDEM off: the API checks nothing, so every case should be accepted_again (race: both_accepted). What happened to these copies is in the sink panels and in cases.tsv.",
+          "queries": [
+            {
+              "expr": "sum by (case, outcome) (increase(k6_c6_pairs_total{idem=\"off\"}[$__range]))",
+              "legend": "{{case}} {{outcome}}"
+            }
+          ]
+        },
+        {
+          "title": "HTTP status of POST /v1/events",
+          "unit": "reqps",
+          "width": 8,
+          "description": "What the API answered, by status. 202 and 422 only (plus 409 if a race ever finds the key inflight with the same hash, which cannot happen here because A and B differ). A 400 would mean a B body that the DTO validation refused: a bug in the case, not a result.",
+          "queries": [
+            {
+              "expr": "sum by (status) (rate(http_requests_total{job=\"eventpulse-nodejs\",route=\"/v1/events\"}[$__rate_interval]))",
+              "legend": "{{status}}"
+            }
+          ]
+        },
+        {
+          "title": "k6 latency p50 / p99 by step and group",
+          "unit": "s",
+          "width": 8,
+          "description": "step a = the first request (always produces), step b = the second (replay or 422 with IDEM on: one Redis call, no Kafka; with IDEM off it produces). A replay or a 422 should be much faster than a produce, because it never waits for the Kafka ack.",
+          "queries": [
+            {
+              "expr": "histogram_quantile(0.99, sum by (idem, step, group) (rate(k6_http_req_duration_seconds[$__rate_interval])))",
+              "legend": "p99 {{idem}} {{step}} {{group}}"
+            },
+            {
+              "expr": "histogram_quantile(0.5, sum by (idem, step, group) (rate(k6_http_req_duration_seconds[$__rate_interval])))",
+              "legend": "p50 {{idem}} {{step}} {{group}}"
+            }
+          ]
+        },
+        {
+          "title": "Redis op latency p99",
+          "unit": "s",
+          "width": 8,
+          "description": "ep_idem_redis_latency_seconds by op (acquire, complete, ...). Only with IDEM on. Should be well under a millisecond: C6 does not touch Redis, so a slow Redis here is noise to note, not a result.",
+          "queries": [
+            {
+              "expr": "histogram_quantile(0.99, sum by (op, le) (rate(ep_idem_redis_latency_seconds_bucket{job=\"eventpulse-nodejs\"}[$__rate_interval])))",
+              "legend": "{{op}}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "3. Resources: where the cost lands",
+      "panels": [
+        {
+          "title": "CPU busy per pinned group",
+          "unit": "percentunit",
+          "width": 12,
+          "min": 0,
+          "max": 1,
+          "description": "1 - idle share of the CPUs of each pinned group (the cpu_* variables). The load is light (about 340 requests/s), so every group should stay low; a busy group would point at something unrelated to C6.",
+          "queries": [
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_api\"}[$__rate_interval]))",
+              "legend": "api"
+            },
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_sinks\"}[$__rate_interval]))",
+              "legend": "sinks"
+            },
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_brokers\"}[$__rate_interval]))",
+              "legend": "brokers"
+            },
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_k6\"}[$__rate_interval]))",
+              "legend": "k6"
+            },
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_infra\"}[$__rate_interval]))",
+              "legend": "infra"
+            }
+          ]
+        },
+        {
+          "title": "Event-loop lag p99",
+          "unit": "s",
+          "width": 6,
+          "description": "prom-client default nodejs_eventloop_lag_p99_seconds of the API and the sinks. Should stay in the low milliseconds.",
+          "queries": [
+            {
+              "expr": "max by (job) (nodejs_eventloop_lag_p99_seconds{job=~\"eventpulse-nodejs|eventpulse-consumer-sink\"})",
+              "legend": "{{job}}"
+            }
+          ]
+        },
+        {
+          "title": "Sink DB write p99",
+          "unit": "s",
+          "width": 6,
+          "description": "Time of one chunk write in the sink. With IDEM off, chunks hold duplicates and the conflict check runs one extra SELECT per chunk that has duplicates, so it may be a little higher than with IDEM on.",
+          "queries": [
+            {
+              "expr": "histogram_quantile(0.99, sum by (le) (rate(ep_consumer_db_write_seconds_bucket{job=\"eventpulse-consumer-sink\"}[$__rate_interval])))",
+              "legend": "p99"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "4. Validity checks: is this pass trustworthy",
+      "panels": [
+        {
+          "title": "k6 dropped iterations",
+          "unit": "short",
+          "width": 6,
+          "description": "Pairs k6 could not start on time. Must be 0: a dropped pair is a case that was sent fewer times than planned.",
+          "queries": [
+            {
+              "expr": "sum by (testid) (increase(k6_dropped_iterations_total[$__rate_interval]))",
+              "legend": "{{testid}}"
+            }
+          ]
+        },
+        {
+          "title": "k6 CPU busy",
+          "unit": "percentunit",
+          "width": 6,
+          "min": 0,
+          "max": 1,
+          "description": "CPU of the k6 cores (cpu_k6). Keep under 70 %; above that the generator itself adds latency.",
+          "queries": [
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_k6\"}[$__rate_interval]))",
+              "legend": "k6"
+            }
+          ]
+        },
+        {
+          "title": "Pairs where A failed",
+          "type": "stat",
+          "unit": "short",
+          "width": 4,
+          "thresholds": [
+            [
+              0,
+              "green"
+            ],
+            [
+              1,
+              "red"
+            ]
+          ],
+          "description": "Pairs whose first request did not get a plain 202 (a_failed) or ended as other. Must be 0: such a pair says nothing about B.",
+          "queries": [
+            {
+              "expr": "sum(increase(k6_c6_pairs_total{outcome=~\"a_failed|other\"}[$__range])) or vector(0)",
+              "legend": ""
+            }
+          ]
+        },
+        {
+          "title": "Redis failures (fail_open + fail_closed)",
+          "type": "stat",
+          "unit": "short",
+          "width": 4,
+          "thresholds": [
+            [
+              0,
+              "green"
+            ],
+            [
+              1,
+              "red"
+            ]
+          ],
+          "description": "Requests where the API could not use Redis. Must be 0 in an IDEM on pass (with policy closed they would be 503s).",
+          "queries": [
+            {
+              "expr": "sum(increase(ep_idem_requests_total{job=\"eventpulse-nodejs\",result=~\"fail_open|fail_closed\"}[$__range])) or vector(0)",
+              "legend": ""
+            }
+          ]
+        },
+        {
+          "title": "k6 responses other than 202 / 422",
+          "type": "stat",
+          "unit": "short",
+          "width": 4,
+          "thresholds": [
+            [
+              0,
+              "green"
+            ],
+            [
+              1,
+              "red"
+            ]
+          ],
+          "description": "Every response that was neither 202 nor 422 (409, 400, 5xx, timeouts). Expected 0.",
+          "queries": [
+            {
+              "expr": "sum(increase(k6_resp_other_total[$__range])) or vector(0)",
+              "legend": ""
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
