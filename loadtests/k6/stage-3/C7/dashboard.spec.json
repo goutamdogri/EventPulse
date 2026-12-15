@@ -1,0 +1,399 @@
+{
+  "name": "ep-c7-concurrent-identical",
+  "title": "EventPulse C7 - Concurrent identical requests",
+  "tags": [
+    "eventpulse",
+    "stage-3",
+    "C7"
+  ],
+  "from": "now-30m",
+  "refresh": "5s",
+  "cpu_groups": [
+    {
+      "name": "api",
+      "cpus": "0,6"
+    },
+    {
+      "name": "sinks",
+      "cpus": "1,7"
+    },
+    {
+      "name": "brokers",
+      "cpus": "2,3,8,9"
+    },
+    {
+      "name": "k6",
+      "cpus": "4,10"
+    },
+    {
+      "name": "infra",
+      "cpus": "5,11"
+    }
+  ],
+  "rows": [
+    {
+      "title": "1. The verdict: one winner per burst?",
+      "panels": [
+        {
+          "title": "IDEM on: bursts without exactly one winner",
+          "description": "Bursts (50 identical requests, one key) in which the number of requests that produced (202 without Idempotent-Replayed, first send plus the retry) was not exactly 1. Counted by k6 (c7_groups, added by C7 in script.js). The hypothesis says 0: Redis runs the SET NX script one at a time, so only one request can take the key. Anything above 0 is the finding. Counts over the selected range: zoom to the IDEM on passes (runs.tsv). k6 series are not marked stale after a run, the last value can linger for minutes.",
+          "unit": "short",
+          "width": 6,
+          "queries": [
+            {
+              "expr": "sum(increase(k6_c7_groups_total{phase=\"measured\",idem=\"on\",new!=\"1\"}[$__range]))",
+              "legend": "bursts"
+            }
+          ],
+          "type": "stat",
+          "thresholds": [
+            [
+              0,
+              "green"
+            ],
+            [
+              1,
+              "red"
+            ]
+          ]
+        },
+        {
+          "title": "First send of a burst: what each request got",
+          "description": "One sample per request of the first send, by variant and outcome (c7_requests, added by C7). IDEM on: 1 new per burst (6/s at 6 bursts/s), the other 49 split between in_progress (409, the winner is still producing) and replayed (202 from Redis, the winner already finished). IDEM off: everything is new (300/s). Surprising: conn_error or other at all, more than 6/s new with IDEM on. k6 series are not marked stale after a run, the last value can linger for minutes.",
+          "unit": "reqps",
+          "width": 10,
+          "queries": [
+            {
+              "expr": "sum by (idem, outcome) (rate(k6_c7_requests_total{phase=\"measured\",attempt=\"first\"}[$__rate_interval]))",
+              "legend": "{{idem}} {{outcome}}"
+            }
+          ]
+        },
+        {
+          "title": "The 409s, sent again after Retry-After",
+          "description": "What the losers that got 409 got when they came back 1 s later (Retry-After). Expected: all replayed (the winner finished in milliseconds). Surprising: in_progress again (the winner took more than 1 s) or new (the key was released, a second produce). k6 series are not marked stale after a run, the last value can linger for minutes.",
+          "unit": "reqps",
+          "width": 8,
+          "queries": [
+            {
+              "expr": "sum by (idem, outcome) (rate(k6_c7_requests_total{phase=\"measured\",attempt=\"retry\"}[$__rate_interval]))",
+              "legend": "{{idem}} {{outcome}}"
+            }
+          ]
+        },
+        {
+          "title": "API idempotency outcome",
+          "description": "ep_idem_requests_total by result, as the API counts them. IDEM on: new = bursts/s, in_progress + replayed = the rest. IDEM off: disabled. fail_* must stay 0 (Redis trouble would show here, and with IDEM_FAILURE_POLICY=closed it would be a 503, not an extra produce).",
+          "unit": "reqps",
+          "width": 8,
+          "queries": [
+            {
+              "expr": "sum by (result) (rate(ep_idem_requests_total{job=\"eventpulse-nodejs\"}[$__rate_interval]))",
+              "legend": "{{result}}"
+            }
+          ]
+        },
+        {
+          "title": "Records into Kafka vs bursts sent",
+          "description": "Records Kafka acknowledged to the API, next to bursts per second. IDEM on: the two lines match (one record per burst). IDEM off: records = 50 x bursts. In a crash trial the recover phase adds one record per stuck key once its inflight TTL ran out.",
+          "unit": "reqps",
+          "width": 8,
+          "queries": [
+            {
+              "expr": "sum(rate(ep_kafka_messages_acked_total{job=\"eventpulse-nodejs\"}[$__rate_interval]))",
+              "legend": "records acked"
+            },
+            {
+              "expr": "sum by (idem) (rate(k6_c7_groups_total[$__rate_interval]))",
+              "legend": "bursts {{idem}}"
+            }
+          ]
+        },
+        {
+          "title": "Sink: copies stopped by the primary key",
+          "description": "ep_sink_duplicates_total: records the sink found already stored. IDEM on bursts: 0. IDEM off: 49 per burst (about 294/s). Crash trials: one per key whose event reached Kafka before the kill and again after the recovery.",
+          "unit": "reqps",
+          "width": 8,
+          "queries": [
+            {
+              "expr": "sum by (cause) (rate(ep_sink_duplicates_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "dups {{cause}}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "2. The mechanism: inflight keys, the crash and the recovery",
+      "panels": [
+        {
+          "title": "Age of the inflight key a 409 found",
+          "description": "ep_idem_inflight_age_seconds (added by C7): when a request gets 409, how long ago the key's inflight value was written. In a burst this is the winner's produce time: a few ms (batch wait 5 ms + Kafka acks=all). After a crash it is the time since the dead request took the key: it climbs to IDEM_INFLIGHT_TTL_S (10 or 30 s) and then stops, because the key expires. The top bucket is 60 s.",
+          "unit": "s",
+          "width": 8,
+          "queries": [
+            {
+              "expr": "histogram_quantile(0.5, sum by (le) (rate(ep_idem_inflight_age_seconds_bucket{job=\"eventpulse-nodejs\"}[$__rate_interval])))",
+              "legend": "p50"
+            },
+            {
+              "expr": "histogram_quantile(0.99, sum by (le) (rate(ep_idem_inflight_age_seconds_bucket{job=\"eventpulse-nodejs\"}[$__rate_interval])))",
+              "legend": "p99"
+            },
+            {
+              "expr": "histogram_quantile(1, sum by (le) (rate(ep_idem_inflight_age_seconds_bucket{job=\"eventpulse-nodejs\"}[$__rate_interval])))",
+              "legend": "max (bucket bound)"
+            }
+          ]
+        },
+        {
+          "title": "HTTP status of POST /v1/events",
+          "description": "202 / 409 / anything else, as the API answered. A 5xx is unexpected in every phase. In a crash trial the API process is gone for a few seconds: no samples, not zeros.",
+          "unit": "reqps",
+          "width": 8,
+          "queries": [
+            {
+              "expr": "sum by (status) (rate(http_requests_total{job=\"eventpulse-nodejs\",route=\"/v1/events\"}[$__rate_interval]))",
+              "legend": "{{status}}"
+            }
+          ]
+        },
+        {
+          "title": "Crash and recover: what the requests got",
+          "description": "Crash trials only (phase crash / recover, tag ttl). crash: the 20 bursts while the API dies: in_progress = losers answered before the kill, conn_error = requests in flight at the kill (all the winners among them). recover: polls every 250 ms after the restart: in_progress until the stuck key's inflight TTL runs out, then one new per key; after = one more request per key, expected replayed. k6 series are not marked stale after a run, the last value can linger for minutes.",
+          "unit": "reqps",
+          "width": 8,
+          "queries": [
+            {
+              "expr": "sum by (ttl, attempt, outcome) (rate(k6_c7_requests_total{phase=~\"crash|recover\"}[$__rate_interval]))",
+              "legend": "ttl {{ttl}} {{attempt}} {{outcome}}"
+            }
+          ]
+        },
+        {
+          "title": "Kill to first 202 of a stuck key",
+          "description": "c7_recover_ms (added by C7): time from the API's death to the first 202 of a crash key, by ttl and by whether the key gave 409 first (waited=yes: it was stuck inflight). Expected for waited=yes: about the TTL (10 000 or 30 000 ms) minus the few ms between taking the key and the kill, plus up to one poll interval. waited=no: the key was never taken, so it recovers as soon as the API is back (a few seconds). The exact per-trial numbers are in crash.tsv. k6 series are not marked stale after a run, the last value can linger for minutes.",
+          "unit": "ms",
+          "width": 8,
+          "queries": [
+            {
+              "expr": "histogram_quantile(0.5, sum by (ttl, waited) (rate(k6_c7_recover_ms[$__rate_interval])))",
+              "legend": "p50 ttl {{ttl}} waited {{waited}}"
+            },
+            {
+              "expr": "histogram_quantile(1, sum by (ttl, waited) (rate(k6_c7_recover_ms[$__rate_interval])))",
+              "legend": "max ttl {{ttl}} waited {{waited}}"
+            }
+          ]
+        },
+        {
+          "title": "k6 latency p50 / p99 by attempt",
+          "description": "How long a request took, by variant and attempt (first send, retry). With IDEM on the first send mixes one produce (the winner, slowest) with 49 Redis answers. IDEM off: 50 produces per burst, all waiting for Kafka. Surprising: retry slower than first. k6 series are not marked stale after a run, the last value can linger for minutes.",
+          "unit": "s",
+          "width": 8,
+          "queries": [
+            {
+              "expr": "histogram_quantile(0.5, sum by (idem, attempt) (rate(k6_http_req_duration_seconds{phase=\"measured\"}[$__rate_interval])))",
+              "legend": "p50 {{idem}} {{attempt}}"
+            },
+            {
+              "expr": "histogram_quantile(0.99, sum by (idem, attempt) (rate(k6_http_req_duration_seconds{phase=\"measured\"}[$__rate_interval])))",
+              "legend": "p99 {{idem}} {{attempt}}"
+            }
+          ]
+        },
+        {
+          "title": "Redis op latency p99",
+          "description": "ep_idem_redis_latency_seconds by op (acquire = the SET NX script). 50 acquires arrive at once per burst; Redis runs them one after another. Expect well under 5 ms. Surprising: acquire p99 near the winner's produce time (then the queue in Redis, not the winner, decides 409 vs replay).",
+          "unit": "s",
+          "width": 8,
+          "queries": [
+            {
+              "expr": "histogram_quantile(0.99, sum by (op, le) (rate(ep_idem_redis_latency_seconds_bucket{job=\"eventpulse-nodejs\"}[$__rate_interval])))",
+              "legend": "{{op}}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "3. Resource view",
+      "panels": [
+        {
+          "title": "CPU busy per pinned group",
+          "description": "1 - idle per CPU group (pinning from run.sh). The API group carries 50 requests at once per burst; with IDEM off it also encodes 50 events per burst. Keep every group under about 70 %, or the 409 / replay split measures CPU queueing, not the idempotency logic.",
+          "unit": "percentunit",
+          "width": 8,
+          "queries": [
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_api\"}[$__rate_interval]))",
+              "legend": "api"
+            },
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_sinks\"}[$__rate_interval]))",
+              "legend": "sinks"
+            },
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_brokers\"}[$__rate_interval]))",
+              "legend": "brokers"
+            },
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_k6\"}[$__rate_interval]))",
+              "legend": "k6"
+            },
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_infra\"}[$__rate_interval]))",
+              "legend": "infra"
+            }
+          ],
+          "min": 0,
+          "max": 1
+        },
+        {
+          "title": "Event-loop lag p99",
+          "description": "nodejs_eventloop_lag_p99_seconds of the API and the sinks. A burst of 50 is handled on one event loop: a lag of several ms means the later requests of a burst reach Redis after the winner finished (more replays, fewer 409s).",
+          "unit": "s",
+          "width": 8,
+          "queries": [
+            {
+              "expr": "max by (job) (nodejs_eventloop_lag_p99_seconds{job=~\"eventpulse-nodejs|eventpulse-consumer-sink\"})",
+              "legend": "{{job}}"
+            }
+          ]
+        },
+        {
+          "title": "Sink DB write p99",
+          "description": "ep_consumer_db_write_seconds of the sinks. IDEM off sends 50 copies of every event: chunks full of duplicates that ON CONFLICT throws away. Surprising: a big difference between the variants at this low rate.",
+          "unit": "s",
+          "width": 8,
+          "queries": [
+            {
+              "expr": "histogram_quantile(0.99, sum by (le) (rate(ep_consumer_db_write_seconds_bucket{job=\"eventpulse-consumer-sink\"}[$__rate_interval])))",
+              "legend": "p99"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "4. Validity checks",
+      "panels": [
+        {
+          "title": "k6 dropped iterations",
+          "description": "Bursts k6 could not start on time. Must be 0 in a measured pass, otherwise fewer bursts were sent than planned and the pass is discarded.",
+          "unit": "short",
+          "width": 6,
+          "queries": [
+            {
+              "expr": "sum by (testid) (increase(k6_dropped_iterations_total[$__rate_interval]))",
+              "legend": "{{testid}}"
+            }
+          ],
+          "thresholds": [
+            [
+              0,
+              "green"
+            ],
+            [
+              1,
+              "red"
+            ]
+          ]
+        },
+        {
+          "title": "k6 CPU busy",
+          "description": "node CPU on the k6 cpus. Keep under 70 %: 50 requests at once on 50 connections per burst; a saturated generator spreads the burst out in time.",
+          "unit": "percentunit",
+          "width": 6,
+          "queries": [
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_k6\"}[$__rate_interval]))",
+              "legend": "k6"
+            }
+          ],
+          "min": 0,
+          "max": 1,
+          "thresholds": [
+            [
+              0,
+              "green"
+            ],
+            [
+              0.7,
+              "red"
+            ]
+          ]
+        },
+        {
+          "title": "Bursts: conn_error or other (stat)",
+          "description": "Requests of measured passes that got no HTTP answer or something other than 202 / 409. Must be 0: the API never dies in part 1. Over the selected range.",
+          "unit": "short",
+          "width": 4,
+          "queries": [
+            {
+              "expr": "sum(increase(k6_c7_requests_total{phase=\"measured\",outcome=~\"conn_error|other\"}[$__range]))",
+              "legend": "requests"
+            }
+          ],
+          "type": "stat",
+          "thresholds": [
+            [
+              0,
+              "green"
+            ],
+            [
+              1,
+              "red"
+            ]
+          ]
+        },
+        {
+          "title": "Redis failures (stat)",
+          "description": "ep_idem_requests_total fail_open + fail_closed over the selected range. Must be 0; a Redis failure here would make a burst look like it had no winner.",
+          "unit": "short",
+          "width": 4,
+          "queries": [
+            {
+              "expr": "sum(increase(ep_idem_requests_total{job=\"eventpulse-nodejs\",result=~\"fail_open|fail_closed\"}[$__range]))",
+              "legend": "failures"
+            }
+          ],
+          "type": "stat",
+          "thresholds": [
+            [
+              0,
+              "green"
+            ],
+            [
+              1,
+              "red"
+            ]
+          ]
+        },
+        {
+          "title": "Keys marked done late or never (stat)",
+          "description": "ep_idem_complete_failures_total over the selected range: a produced event whose inflight could not be turned into done (lost_ownership = the inflight had already expired). Expected 0 in every phase: the crash kills the process before it can even try, so the crash does not show here. Above 0 = a produce took longer than the inflight TTL.",
+          "unit": "short",
+          "width": 4,
+          "queries": [
+            {
+              "expr": "sum(increase(ep_idem_complete_failures_total{job=\"eventpulse-nodejs\"}[$__range]))",
+              "legend": "complete failures"
+            }
+          ],
+          "type": "stat",
+          "thresholds": [
+            [
+              0,
+              "green"
+            ],
+            [
+              1,
+              "red"
+            ]
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -122,6 +122,22 @@ describe('in-progress lifetime and ownership', () => {
     expect((await s.idem.begin('t', 'k', H1)).kind).toBe('new');
   });
 
+  it('reports the age of the inflight a 409 request found (C7)', async () => {
+    let t = 1_000_000;
+    const ages: number[] = [];
+    const idem = new Idempotency(
+      new MemoryStore(() => t),
+      { enabled: true, ttlS: 3600, inflightTtlS: 30, policy: 'open', now: () => t },
+      undefined,
+      { inflightAge: (s) => ages.push(s) },
+    );
+    await idem.begin('t', 'k', H1);
+    t += 2_500;
+    expect((await idem.begin('t', 'k', H1)).kind).toBe('in_progress');
+    expect((await idem.begin('t', 'k', H2)).kind).toBe('mismatch'); // a mismatch is not a 409: not observed
+    expect(ages).toEqual([2.5]);
+  });
+
   it('release deletes our inflight, so the retry is new', async () => {
     const s = setup();
     const b = (await s.idem.begin('t', 'k', H1)) as Extract<Begin, { kind: 'new' }>;

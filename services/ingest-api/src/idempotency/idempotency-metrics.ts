@@ -8,6 +8,7 @@ export class IdempotencyMetrics implements IdempotencyObserver {
   private readonly completeFailures: Counter<string>;
   private readonly redisLatency: Histogram<string>;
   private readonly redisErrors: Counter<string>;
+  private readonly inflightAgeHist: Histogram<string>;
   readonly byResult: Partial<Record<IdempotencyResult, number>> = {};
   readonly completeFailuresByReason: Record<string, number> = {};
   readonly redisErrorsByOp: Partial<Record<StoreOp, number>> = {};
@@ -40,6 +41,14 @@ export class IdempotencyMetrics implements IdempotencyObserver {
       labelNames: ['op'],
       registers,
     });
+    // C7: how old the inflight key was when a request got 409. Milliseconds while the first request is producing;
+    // up to IDEM_INFLIGHT_TTL_S when that request died (crash) and its key is stuck until the short TTL frees it.
+    this.inflightAgeHist = new Histogram({
+      name: 'ep_idem_inflight_age_seconds',
+      help: 'Age of the inflight key found by a request that then got 409 (now - the inflight start time).',
+      buckets: [0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 30, 60],
+      registers,
+    });
     // Every catalogue series exists from startup (value 0), so dashboards and the audit never miss a label.
     const results: IdempotencyResult[] = ['new', 'replayed', 'in_progress', 'payload_mismatch', 'fail_open', 'fail_closed', 'disabled'];
     for (const r of results) this.requests.inc({ result: r }, 0);
@@ -53,6 +62,10 @@ export class IdempotencyMetrics implements IdempotencyObserver {
 
   latency(op: StoreOp, seconds: number, ok: boolean) {
     this.redisLatency.observe({ op, ok: String(ok) }, seconds);
+  }
+
+  inflightAge(seconds: number) {
+    this.inflightAgeHist.observe(seconds);
   }
 
   completeFailed(reason: 'error' | 'lost_ownership') {

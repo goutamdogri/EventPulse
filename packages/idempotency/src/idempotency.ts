@@ -51,6 +51,8 @@ export interface IdempotencyObserver {
   latency?(op: StoreOp, seconds: number, ok: boolean): void;
   completeFailed?(reason: 'error' | 'lost_ownership'): void;
   storeError?(op: StoreOp, err: unknown): void;
+  /** A request found its key inflight (then 409): how long ago that inflight was acquired, in seconds (C7). */
+  inflightAge?(seconds: number): void;
 }
 
 export interface Ticket {
@@ -160,7 +162,10 @@ export class Idempotency {
 
     const v = decodeValue(current)!;
     if (v.hash !== h) return this.done({ kind: 'mismatch' }, 'payload_mismatch');
-    if (v.state === 'inflight') return this.done({ kind: 'in_progress' }, 'in_progress');
+    if (v.state === 'inflight') {
+      this.obs.inflightAge?.(Math.max(0, this.now() - v.startedMs) / 1000);
+      return this.done({ kind: 'in_progress' }, 'in_progress');
+    }
     return this.done({ kind: 'replay', eventId: v.eventId }, 'replayed');
   }
 

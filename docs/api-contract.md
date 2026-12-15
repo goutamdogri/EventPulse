@@ -66,7 +66,7 @@ The same `(tenant, Idempotency-Key or event_id)` accepted repeatedly produces **
 - **Redis flushed or restarted:** the window starts again from empty. Correctness of stored data never depends on Redis.
 - `/readyz` does not include Redis (with the default policy the API works without it).
 
-Metrics: `ep_idem_requests_total{result}` (`new`, `replayed`, `in_progress`, `payload_mismatch`, `fail_open`, `fail_closed`, `disabled`), `ep_idem_complete_failures_total`, `ep_idem_redis_latency_seconds`, `ep_idem_redis_errors_total`; `/debug/stats` section `idempotency`.
+Metrics: `ep_idem_requests_total{result}` (`new`, `replayed`, `in_progress`, `payload_mismatch`, `fail_open`, `fail_closed`, `disabled`), `ep_idem_complete_failures_total`, `ep_idem_inflight_age_seconds` (age of the inflight key a 409 found), `ep_idem_redis_latency_seconds`, `ep_idem_redis_errors_total`; `/debug/stats` section `idempotency`.
 
 ## Time fields (S3-F8)
 
