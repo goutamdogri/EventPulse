@@ -1,0 +1,421 @@
+{
+  "name": "ep-c3-crash-matrix",
+  "title": "EventPulse C3 - Crash at every step",
+  "tags": [
+    "eventpulse",
+    "stage-3",
+    "C3"
+  ],
+  "from": "now-1h",
+  "refresh": "5s",
+  "cpu_groups": [
+    {
+      "name": "api",
+      "cpus": "0,6"
+    },
+    {
+      "name": "sinks",
+      "cpus": "1,7"
+    },
+    {
+      "name": "brokers",
+      "cpus": "2,3,8,9"
+    },
+    {
+      "name": "k6",
+      "cpus": "4,10"
+    },
+    {
+      "name": "infra",
+      "cpus": "5,11"
+    }
+  ],
+  "rows": [
+    {
+      "title": "1. The verdict: duplicates processed, never stored; nothing lost",
+      "panels": [
+        {
+          "title": "Sink duplicates by cause",
+          "description": "The heart of the verdict. reprocessed = a row whose Kafka offset was already stored once: the consumer processed the same record again after a crash or rebalance (expected at consumer:after-db-commit, about one chunk). redelivered = a NEW Kafka record of an event that is already stored: the API produced it twice (expected only in api cells, a handful). Both are absorbed by ON CONFLICT DO NOTHING, so they never become rows. A spike in a cell whose crash point should not cause it is the surprise to look for.",
+          "unit": "short",
+          "width": 12,
+          "queries": [
+            {
+              "expr": "sum by (cause) (increase(ep_sink_duplicates_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "{{cause}}"
+            }
+          ]
+        },
+        {
+          "title": "Rows inserted vs attempted (sink)",
+          "description": "Inserted should follow the offered 500 rows/s with a dip while a crashed sink's partitions have no owner, then a catch-up bump. Attempted above inserted = duplicates (see the panel on the left). Inserted must never exceed one per event: the exact count per cell is in crash.tsv (rows, stored_twice, missing).",
+          "unit": "rowsps",
+          "width": 12,
+          "queries": [
+            {
+              "expr": "sum(rate(ep_sink_rows_inserted_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "inserted"
+            },
+            {
+              "expr": "sum(rate(ep_sink_rows_attempted_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "attempted"
+            }
+          ]
+        },
+        {
+          "title": "Client: events accepted and events given up",
+          "description": "accepted = final 202s (one per event, retries hidden). gave up = events the client stopped retrying after RETRY_MAX_S (120 s): must stay 0, otherwise the event is missing by the client's choice, not by the pipeline. A dip in accepted during an api cell is the restart; it comes back as a burst when the retries succeed.",
+          "unit": "reqps",
+          "width": 12,
+          "queries": [
+            {
+              "expr": "sum(rate(k6_resp_202_total[$__rate_interval]))",
+              "legend": "accepted (202)"
+            },
+            {
+              "expr": "sum(increase(k6_c3_gave_up_total[$__rate_interval]))",
+              "legend": "gave up"
+            }
+          ]
+        },
+        {
+          "title": "Outbox: published vs republished",
+          "description": "published = outbox rows acked by Kafka and marked. republished = rows published while attempts > 1, i.e. maybe a second time. Expected: republished > 0 only right after a relay crash (relay:after-publish-before-mark), about one relay batch. The exact count of copies on the topic per cell is in crash.tsv (cfg_dups, cfg_lost).",
+          "unit": "short",
+          "width": 12,
+          "queries": [
+            {
+              "expr": "sum(increase(ep_outbox_published_total{job=\"eventpulse-outbox-relay\"}[$__rate_interval]))",
+              "legend": "published"
+            },
+            {
+              "expr": "sum(increase(ep_outbox_republished_total{job=\"eventpulse-outbox-relay\"}[$__rate_interval]))",
+              "legend": "republished"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "2. C3 mechanism: which process died, what was in flight, how it recovered",
+      "panels": [
+        {
+          "title": "Process uptime (restarts show as a drop to 0)",
+          "description": "time() - process_start_time_seconds per process. Every crash and restart shows as the line falling to about 0. Exactly one process should restart per cell, the one named by the cell's crash point (plus the API at the start of every api cell, which run.sh restarts armed). A restart of anything else is not part of the plan and makes the cell suspicious.",
+          "unit": "s",
+          "width": 12,
+          "queries": [
+            {
+              "expr": "time() - process_start_time_seconds{job=~\"eventpulse-nodejs|eventpulse-consumer-sink|eventpulse-outbox-relay\"}",
+              "legend": "{{job}} {{instance}}"
+            }
+          ]
+        },
+        {
+          "title": "Client: failed attempts by kind",
+          "description": "Attempts that did not end the event. network = connection refused or reset (the API is dead or restarting: lasts about the restart time). 409 = the key is still in progress: a request that was in flight when the API died left its key in Redis, and it answers 409 until IDEM_INFLIGHT_TTL_S (30 s) frees it, so 409s can last about 30 s after an api crash. 503 = a dependency not ready right after a start.",
+          "unit": "short",
+          "width": 12,
+          "queries": [
+            {
+              "expr": "sum by (kind) (increase(k6_c3_attempts_total[$__rate_interval]))",
+              "legend": "{{kind}}"
+            }
+          ]
+        },
+        {
+          "title": "API idempotency results",
+          "description": "new = a first attempt that went on to produce. replayed = the key was done, the stored answer was returned (expected after api:after-complete-before-response: the client never got its 202). in_progress = 409. The API's counters restart from 0 with the process; rate() handles that.",
+          "unit": "reqps",
+          "width": 8,
+          "queries": [
+            {
+              "expr": "sum by (result) (rate(ep_idem_requests_total{job=\"eventpulse-nodejs\"}[$__rate_interval]))",
+              "legend": "{{result}}"
+            }
+          ]
+        },
+        {
+          "title": "Client recovery time p50 / p99 / max (events that needed a retry)",
+          "description": "Time from an event's first attempt to its 202, only for events that needed more than one attempt (k6 trend c3_recover_ms, added by this experiment's script). In api cells: about the restart time for most, about the inflight TTL (30 s) for keys stranded in progress. In consumer and relay cells it should be empty: the client never notices those crashes.",
+          "unit": "ms",
+          "width": 8,
+          "queries": [
+            {
+              "expr": "histogram_quantile(0.5, sum(rate(k6_c3_recover_ms[$__rate_interval])))",
+              "legend": "p50"
+            },
+            {
+              "expr": "histogram_quantile(0.99, sum(rate(k6_c3_recover_ms[$__rate_interval])))",
+              "legend": "p99"
+            },
+            {
+              "expr": "histogram_quantile(1, sum(rate(k6_c3_recover_ms[$__rate_interval])))",
+              "legend": "max"
+            }
+          ]
+        },
+        {
+          "title": "Replayed 202s",
+          "description": "202s that carried Idempotent-Replayed: true: the API had accepted the event before it died and the retry got the stored result, without producing again. Expected in api:after-complete-before-response cells (the requests between complete and response).",
+          "unit": "short",
+          "width": 8,
+          "queries": [
+            {
+              "expr": "sum(increase(k6_c3_replayed_total[$__rate_interval]))",
+              "legend": "replayed"
+            }
+          ]
+        },
+        {
+          "title": "Consumer lag (all partitions, per sink)",
+          "description": "Lag reported by each sink for its partitions. After a consumer crash, the dead sink's 2 partitions have no owner until the group notices (session timeout 6 s) and rebalances, so their lag grows by about 83 events/s each, then drops quickly. A crashed sink's last value can linger until its series goes stale.",
+          "unit": "short",
+          "width": 8,
+          "queries": [
+            {
+              "expr": "sum by (instance) (ep_consumer_lag{job=\"eventpulse-consumer-sink\"})",
+              "legend": "{{instance}}"
+            }
+          ]
+        },
+        {
+          "title": "Messages processed again, by partition",
+          "description": "ep_sink_reprocessed_messages_total: messages whose offset the sink had already stored once (sink_offsets). This is the duplicate processing the hypothesis predicts for consumer:after-db-commit, and it shows which partitions were in flight at the crash.",
+          "unit": "short",
+          "width": 8,
+          "queries": [
+            {
+              "expr": "sum by (partition) (increase(ep_sink_reprocessed_messages_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "p{{partition}}"
+            }
+          ]
+        },
+        {
+          "title": "Rebalances and revoked partitions",
+          "description": "Each consumer crash should cause rebalances: one when the dead member is removed (after the session timeout) and one when the restarted sink joins. Rebalances in a cell where no consumer crashed would mean the group was disturbed by something else.",
+          "unit": "short",
+          "width": 8,
+          "queries": [
+            {
+              "expr": "sum(increase(ep_consumer_rebalances_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "rebalances"
+            },
+            {
+              "expr": "sum(increase(ep_consumer_partitions_revoked_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "partitions revoked"
+            }
+          ]
+        },
+        {
+          "title": "Outbox backlog: unpublished rows and oldest age",
+          "description": "Rows committed by the admin-api but not yet published. Normally about 0 (LISTEN wakes the relay at once). After a relay crash it grows at 20 rows/s until the restarted relay takes the advisory lock, then drops to 0 in one or two batches. The gauge comes from the relay itself, so it is missing while the relay is dead.",
+          "unit": "short",
+          "width": 8,
+          "queries": [
+            {
+              "expr": "max(ep_outbox_unpublished{job=\"eventpulse-outbox-relay\"})",
+              "legend": "unpublished"
+            },
+            {
+              "expr": "max(ep_outbox_oldest_unpublished_age_seconds{job=\"eventpulse-outbox-relay\"})",
+              "legend": "oldest age (s)"
+            }
+          ]
+        },
+        {
+          "title": "Records into Kafka vs events accepted",
+          "description": "API acks (records written to Kafka) against the client's final 202s. Over a whole cell, acks above accepted = duplicates produced by the API (the exact number per cell is dup_produced in crash.tsv, from the topic's end offsets). The API counter restarts with the process.",
+          "unit": "reqps",
+          "width": 8,
+          "queries": [
+            {
+              "expr": "sum(rate(ep_kafka_messages_acked_total{job=\"eventpulse-nodejs\"}[$__rate_interval]))",
+              "legend": "acked by Kafka"
+            },
+            {
+              "expr": "sum(rate(k6_resp_202_total[$__rate_interval]))",
+              "legend": "accepted (202)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "3. Resource view",
+      "panels": [
+        {
+          "title": "CPU busy per pinned group",
+          "unit": "percentunit",
+          "width": 12,
+          "min": 0,
+          "max": 1,
+          "description": "Busy share of each pinned CPU group. The crash itself costs little; the restart (node start, Kafka and Postgres connections) and the catch-up after it show as short bumps on the group of the crashed process. infra also holds admin-api and outbox-relay in C3. Keep k6 under about 70 %.",
+          "queries": [
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_api\"}[$__rate_interval]))",
+              "legend": "api"
+            },
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_sinks\"}[$__rate_interval]))",
+              "legend": "sinks"
+            },
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_brokers\"}[$__rate_interval]))",
+              "legend": "brokers"
+            },
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_infra\"}[$__rate_interval]))",
+              "legend": "infra (pg, redis, monitoring)"
+            },
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_k6\"}[$__rate_interval]))",
+              "legend": "k6"
+            }
+          ]
+        },
+        {
+          "title": "Sink DB write p99 (per chunk)",
+          "unit": "s",
+          "width": 12,
+          "description": "Shuffled rows land all over the (tenant_id, occurred_at) index instead of at its right end. That could make a chunk insert a little slower than in ordered. Only a small difference is plausible at 100,000 rows: the index fits in memory.",
+          "queries": [
+            {
+              "expr": "histogram_quantile(0.99, sum by (le) (rate(ep_consumer_db_write_seconds_bucket{job=\"eventpulse-consumer-sink\"}[$__rate_interval])))",
+              "legend": "p99"
+            }
+          ]
+        },
+        {
+          "title": "Postgres commits per second",
+          "unit": "short",
+          "width": 12,
+          "description": "One commit per chunk; the verdict queries after each variant are read-only. Expected the same shape in every pass.",
+          "queries": [
+            {
+              "expr": "sum(rate(pg_stat_database_xact_commit{job=\"postgres\"}[$__rate_interval]))",
+              "legend": "commits"
+            }
+          ]
+        },
+        {
+          "title": "Event-loop lag p99 (API and sinks)",
+          "unit": "s",
+          "width": 12,
+          "description": "Should stay under about 50 ms. A high value would mean a process, not the order of the events, shaped the timing.",
+          "queries": [
+            {
+              "expr": "max by (job) (nodejs_eventloop_lag_p99_seconds{job=~\"eventpulse-nodejs|eventpulse-consumer-sink\"})",
+              "legend": "{{job}}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "4. Validity checks",
+      "panels": [
+        {
+          "title": "k6 attempt latency p50 / p99 by point",
+          "unit": "s",
+          "width": 8,
+          "description": "Latency of single HTTP attempts (events and config PUTs), split by the cell's crash point. Failed attempts during a restart are fast (connection refused), so p99 can even drop in api cells. A p99 rising in a consumer or relay cell would mean the crash reached the API somehow, which it should not.",
+          "queries": [
+            {
+              "expr": "histogram_quantile(0.5, sum by (point) (rate(k6_http_req_duration_seconds[$__rate_interval])))",
+              "legend": "p50 {{point}}"
+            },
+            {
+              "expr": "histogram_quantile(0.99, sum by (point) (rate(k6_http_req_duration_seconds[$__rate_interval])))",
+              "legend": "p99 {{point}}"
+            }
+          ]
+        },
+        {
+          "title": "k6 dropped iterations",
+          "unit": "short",
+          "width": 8,
+          "description": "Must be 0. A dropped iteration is an event of D that was never sent, so the stored data cannot equal D and the variant is discarded.",
+          "queries": [
+            {
+              "expr": "sum by (testid) (increase(k6_dropped_iterations_total[$__rate_interval]))",
+              "legend": "{{testid}}"
+            }
+          ]
+        },
+        {
+          "title": "k6 VUs in use",
+          "description": "Active VUs. While the API restarts, every new event waits and retries, so VUs climb to about RATE x downtime (500 x 2 s = 1000). maxVUs is 2500: reaching it makes k6 drop arrivals (dropped iterations > 0 = the cell is invalid).",
+          "unit": "short",
+          "width": 8,
+          "queries": [
+            {
+              "expr": "max(k6_vus)",
+              "legend": "vus"
+            },
+            {
+              "expr": "max(k6_vus_max)",
+              "legend": "vus max"
+            }
+          ]
+        },
+        {
+          "title": "k6 CPU busy (generator headroom)",
+          "unit": "percentunit",
+          "width": 8,
+          "min": 0,
+          "max": 1,
+          "description": "Keep under 70%. The shuffled order is built once per pass (SharedArray), so start-up can show a short spike; the steady part is what matters.",
+          "thresholds": [
+            [
+              0,
+              "green"
+            ],
+            [
+              0.7,
+              "red"
+            ]
+          ],
+          "queries": [
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_k6\"}[$__rate_interval]))",
+              "legend": "k6 cpus"
+            }
+          ]
+        },
+        {
+          "title": "Config PUTs by status",
+          "description": "admin-api answers for the config lane, by HTTP status. Must be 200 the whole time (about 20/s): the admin-api is never crashed in C3, and a failed PUT would mean an outbox row that was never created, which the config audit cannot see.",
+          "unit": "reqps",
+          "width": 8,
+          "queries": [
+            {
+              "expr": "sum by (status) (rate(k6_c3_config_put_total[$__rate_interval]))",
+              "legend": "{{status}}"
+            }
+          ]
+        },
+        {
+          "title": "k6 final outcomes (resp_*)",
+          "unit": "reqps",
+          "width": 8,
+          "description": "Final outcome per event after its retries: resp_202 about 500/s, resp_503 and resp_other must stay 0 (they count only events the client gave up on, or a 4xx that retrying cannot fix).",
+          "queries": [
+            {
+              "expr": "sum(rate(k6_resp_202_total[$__rate_interval]))",
+              "legend": "202"
+            },
+            {
+              "expr": "sum(rate(k6_resp_503_total[$__rate_interval]))",
+              "legend": "503"
+            },
+            {
+              "expr": "sum(rate(k6_resp_other_total[$__rate_interval]))",
+              "legend": "other"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
