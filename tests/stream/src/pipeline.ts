@@ -83,7 +83,7 @@ export interface Pipeline {
 
 export const RANGE = { from: '2026-11-27T22:00:00Z', to: '2026-11-28T05:00:00Z' };
 
-export async function pipeline(opts: { tag: string; partitions?: number; processorEnv?: Record<string, string> }): Promise<Pipeline> {
+export async function pipeline(opts: { tag: string; partitions?: number; processorEnv?: Record<string, string>; sinkEnv?: Record<string, string> }): Promise<Pipeline> {
   const id = randomUUID().slice(0, 8);
   const tenant = `${opts.tag}_${id}`;
   const topics = { src: await createTopic(opts.partitions ?? 3), late: await createTopic(1), agg: await createTopic(3), dlq: await createTopic(1) };
@@ -98,6 +98,7 @@ export async function pipeline(opts: { tag: string; partitions?: number; process
     DLQ_TOPIC: topics.dlq,
     CH_FLUSH_INTERVAL_MS: '300',
     DEDUP_POLL_MS: '0',
+    ...opts.sinkEnv, // W9: CLICKHOUSE_URL through Toxiproxy, production batch settings, a scraped METRICS_PORT
   });
   const procEnv = (env: Record<string, string> = {}) => ({
     CONSUMER_TOPIC: topics.src,

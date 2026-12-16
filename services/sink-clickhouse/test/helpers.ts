@@ -27,7 +27,9 @@ export interface ChSinkProcess {
 
 /** Starts `node dist/main.js` (pretest:e2e builds it). */
 export function spawnChSink(env: Record<string, string>): ChSinkProcess {
-  const port = nextPort++;
+  // A fixed METRICS_PORT (W6, W9: one Prometheus scrapes) wins over the next free test port, so that `port` (used by
+  // waitChSinkReady, stats and metrics) is the port the sink really listens on.
+  const port = env.METRICS_PORT ? Number(env.METRICS_PORT) : nextPort++;
   const log: string[] = [];
   const proc = spawn(process.execPath, ['dist/main.js'], {
     cwd: resolve(import.meta.dirname, '..'),

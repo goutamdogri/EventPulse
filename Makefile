@@ -229,6 +229,18 @@ w8-chart: ## W8: charts of a result: make w8-chart NAME=w8-20261216-1800 -> resu
 w8-drop: ## W8: DESTRUCTIVE: drop the ClickHouse database eventpulse_w8 (asks first; results stay)
 	@read -r -p "Drop the ClickHouse database eventpulse_w8? Type yes: " a && [ "$$a" = yes ] || { echo aborted; exit 1; }
 	@$(CH_EXEC) 'clickhouse-client --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" -q "DROP DATABASE IF EXISTS eventpulse_w8"'
+# --- Experiment W9: ClickHouse slow or down (loadtests/k6/stage-4/W9/README.md) ---
+.PHONY: w9-dry w9-run w9-chart
+w9-dry: ## W9: print the plan and the time estimate (changes nothing)
+	DRY_RUN=1 loadtests/k6/stage-4/W9/run.sh
+w9-run: ## W9: pipeline with ClickHouse faults (none slow bw cut ackloss cpu kill) x 3; kills/restarts ep-clickhouse. Env: see run.sh
+	loadtests/k6/stage-4/W9/run.sh
+w9-chart: ## W9: charts of a result: make w9-chart NAME=w9-20261216-1900 -> results/NAME/charts/
+	@test -n "$(NAME)" || { echo 'usage: make w9-chart NAME=<results name>'; exit 64; }
+	@D=loadtests/k6/stage-4/W9/results/$(NAME); \
+	python3 loadtests/k6/analyze.py chart $$D/summary.tsv --x fault --series '' --facet '' --y max_lag --y first_insert_s --y drain_s --y sink_drain_after_stream_s; \
+	python3 loadtests/k6/analyze.py chart $$D/summary.tsv --x fault --series '' --facet '' --y produce_rate_fault --y send_p99_ms_fault --y proc_rate_fault --y sink_rate_fault; \
+	python3 loadtests/k6/analyze.py chart $$D/summary.tsv --x fault --series '' --facet '' --y retries --y token_hits --y dup_rows --y missing_offsets
 
 path-a-backfill: ## One-off: copy events_raw rows older than the Path A views into their targets (refuses a 2nd run)
 	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null
