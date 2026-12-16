@@ -1,0 +1,60 @@
+{
+  "name": "ep-r7-stale-config",
+  "title": "EventPulse R7 - Stale configuration and lost invalidation",
+  "tags": ["eventpulse", "stage-5", "R7"],
+  "from": "now-1h", "refresh": "5s",
+  "cpu_groups": [{"name": "node1", "cpus": "0,6"}, {"name": "node2", "cpus": "4,10"}, {"name": "k6", "cpus": "1-3,7-9"}],
+  "rows": [
+    {"title": "1. The verdict: how long the old limit stays in force", "panels": [
+      {"title": "Responses / s by class and variant", "unit": "reqps", "width": 12,
+       "description": "202 and 429 per second (k6), both nodes. Each run is 60 s; the limit drops from 1000/s to 100/s at 15 s (runs.tsv has the windows, summary.tsv the exact staleness). The 202 line should fall to 100/s and 429 rise to 400/s once both nodes use the new limit. Prediction: on within about 0.3 s, delayed about 20 s later (when the relay resumes), lost-ttl30 9-21 s, lost-ttl10 1-9 s. Surprising: lost variants changing before the TTL could expire, or on taking more than 1 s.",
+       "queries": [{"expr": "sum by (variant) (rate(k6_resp_202_total{testid=~\"r7-.*\"}[$__rate_interval]))", "legend": "202 {{variant}}"},
+                   {"expr": "sum by (variant) (rate(k6_resp_429_total{testid=~\"r7-.*\"}[$__rate_interval]))", "legend": "429 {{variant}}"}]},
+      {"title": "202 / s per node (where each node switches)", "unit": "reqps", "width": 12,
+       "description": "k6_http_reqs_total with status 202 by the node tag. Each node has its own L1 and its own invalidation consumer, so each switches on its own: in the lost variants the two may switch at different times.",
+       "queries": [{"expr": "sum by (node) (rate(k6_http_reqs_total{testid=~\"r7-.*\",status=\"202\"}[$__rate_interval]))", "legend": "202 :{{node}}"}]}
+    ]},
+    {"title": "2. R7 - the invalidation path", "panels": [
+      {"title": "Invalidation lag p99 (admin commit -> applied on the node)", "unit": "s", "width": 8,
+       "description": "ep_cache_invalidation_lag_seconds: config.changed changed_at to the moment the node dropped the entry (relay + Kafka + consumer). on: tens to hundreds of ms. delayed: about the freeze (20 s). lost: no samples (the consumer is off).",
+       "queries": [{"expr": "histogram_quantile(0.99, sum by (le) (rate(ep_cache_invalidation_lag_seconds_bucket{job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}[$__rate_interval])))", "legend": "p99"}]},
+      {"title": "Invalidation events / s by outcome", "unit": "ops", "width": 8,
+       "description": "ep_cache_invalidation_events_total by kind and outcome: one per node per config.changed (limits). 0 in the lost variants.",
+       "queries": [{"expr": "sum by (kind, outcome) (rate(ep_cache_invalidation_events_total{job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}[$__rate_interval]))", "legend": "{{kind}} {{outcome}}"}]},
+      {"title": "Config-cache loads and invalidations", "unit": "ops", "width": 8,
+       "description": "ep_cache_origin_loads_total{cache=\"cfg\"} (a reload from Postgres: after an invalidation, or at TTL expiry) and ep_cache_invalidations_total by source. In the lost variants the only loads after the cold start are the TTL expiries: the moment they happen is the moment the new limit arrives.",
+       "queries": [{"expr": "sum by (instance) (rate(ep_cache_origin_loads_total{cache=\"cfg\",job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}[$__rate_interval]))", "legend": "loads {{instance}}"},
+                   {"expr": "sum by (source) (rate(ep_cache_invalidations_total{cache=\"cfg\",job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}[$__rate_interval]))", "legend": "invalidations {{source}}"}]},
+      {"title": "Invalidation consumer caught up", "unit": "short", "width": 8,
+       "description": "ep_cache_invalidation_caught_up (1 = at the end of config.changed). While the relay is frozen the consumer is still caught up: nothing new was produced, so the node cannot know a message is late. That is why the gap flush (CFG_INVAL_MAX_GAP_MS) does not help in the delayed variant.",
+       "queries": [{"expr": "ep_cache_invalidation_caught_up{job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}", "legend": "{{instance}}"}]},
+      {"title": "Outbox backlog (relay frozen = growing)", "unit": "short", "width": 8,
+       "description": "ep_outbox_unpublished from the relay: the config.changed row waits here while the relay is frozen. It may not be scraped while the process is stopped (its /metrics cannot answer either).",
+       "queries": [{"expr": "max(ep_outbox_unpublished{job=\"eventpulse-outbox-relay\"})", "legend": "unpublished"}]},
+      {"title": "Gap flushes", "unit": "short", "width": 8,
+       "description": "ep_cache_invalidation_flushes_total by reason: each node flushes L1 once at start (ready); a gap flush would mean the consumer lost the end of the topic for more than 30 s. Expected: only ready.",
+       "queries": [{"expr": "sum by (reason) (increase(ep_cache_invalidation_flushes_total{job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}[$__rate_interval]))", "legend": "{{reason}}"}]}
+    ]},
+    {"title": "3. Resources", "panels": [
+      {"title": "Node CPU", "unit": "percentunit", "width": 12,
+       "description": "process_cpu_seconds_total per node: 202s cost more than 429s (Kafka), so CPU drops when a node switches to the new limit.",
+       "queries": [{"expr": "rate(process_cpu_seconds_total{job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}[$__rate_interval])", "legend": "{{instance}}"}]},
+      {"title": "Host CPU busy: node1, node2, k6", "unit": "percentunit", "width": 12, "max": 1,
+       "description": "Busy share of $cpu_node1, $cpu_node2, $cpu_k6.",
+       "queries": [{"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_node1\"}[$__rate_interval]))", "legend": "node1 cpus"},
+                   {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_node2\"}[$__rate_interval]))", "legend": "node2 cpus"},
+                   {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_k6\"}[$__rate_interval]))", "legend": "k6 cpus"}]}
+    ]},
+    {"title": "4. Validity checks", "panels": [
+      {"title": "k6 dropped iterations", "unit": "short", "width": 8,
+       "description": "Must be 0.",
+       "queries": [{"expr": "sum by (testid) (rate(k6_dropped_iterations_total{testid=~\"r7-.*\"}[$__rate_interval]))", "legend": "{{testid}}"}]},
+      {"title": "Other responses (not 202 / 429)", "unit": "ops", "width": 8,
+       "description": "k6_resp_other_total: 401 / 5xx would spoil the run.",
+       "queries": [{"expr": "sum by (testid) (rate(k6_resp_other_total{testid=~\"r7-.*\"}[$__rate_interval]))", "legend": "{{testid}}"}]},
+      {"title": "429s before the change", "unit": "ops", "width": 8,
+       "description": "There should be no 429 in the first 15 s of a run (500/s under a 1000/s limit). The summary's first429 columns are relative to the change; a negative value means the run started with the wrong limit.",
+       "queries": [{"expr": "sum by (testid) (rate(k6_resp_429_total{testid=~\"r7-.*\"}[$__rate_interval]))", "legend": "{{testid}}"}]}
+    ]}
+  ]
+}

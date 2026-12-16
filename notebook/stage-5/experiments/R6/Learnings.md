@@ -19,7 +19,7 @@ EventPulse's tenant-config cache (`cfg`) has four defenses, switchable for this 
 4. **Cross-node lease**: when several nodes miss, one takes a short lease and loads. The others poll L2 for its
    result instead of loading too.
 
-See also: R7 (stale config and lost invalidation, the other half of caching, not set up yet), the cache's code in
+See also: [R7 Learnings](../R7/Learnings.md) (stale config and lost invalidation, the other half of caching), the cache's code in
 `packages/cache/src/cache-aside.ts`, and [Explanation.md](Explanation.md) for the hypothesis and predictions.
 
 ## Concepts
