@@ -1,0 +1,196 @@
+{
+ "name": "ep-w7-ordering-key",
+ "title": "EventPulse W7 - Bad ordering key",
+ "tags": [
+  "eventpulse",
+  "stage-4",
+  "W7"
+ ],
+ "from": "now-3h",
+ "refresh": "10s",
+ "rows": [
+  {
+   "title": "1. The verdict - how much does each query read? (zoom to merged_epoch .. end_epoch of one line of runs.tsv)",
+   "panels": [
+    {
+     "title": "Rows read / s",
+     "unit": "short",
+     "width": 12,
+     "description": "ClickHouseProfileEvents_SelectedRows: rows read by queries, server-wide. During one variant's query window the four queries run one after the other (q1 .. q4, 12 runs each), so the steps show which query reads most. Expected with the current key: q2 (all tenants, one hour) reads the whole newest day, about 24x what it needs; the proj and timekey variants cut it to about one hour. The exact numbers per query are in summary.tsv (read_rows).",
+     "queries": [
+      {
+       "expr": "rate(ClickHouseProfileEvents_SelectedRows{job=\"clickhouse\"}[$__rate_interval])",
+       "legend": "rows/s"
+      }
+     ]
+    },
+    {
+     "title": "Marks selected / s",
+     "unit": "short",
+     "width": 12,
+     "description": "ClickHouseProfileEvents_SelectedMarks: granules (8,192 rows) chosen by the primary index, skipping indexes and partition pruning. Fewer marks = the index did its job. Per query in summary.tsv (selected_marks) and in explain/<variant>_<query>.txt (Granules: selected/total per index).",
+     "queries": [
+      {
+       "expr": "rate(ClickHouseProfileEvents_SelectedMarks{job=\"clickhouse\"}[$__rate_interval])",
+       "legend": "marks/s"
+      },
+      {
+       "expr": "rate(ClickHouseProfileEvents_SelectedParts{job=\"clickhouse\"}[$__rate_interval])",
+       "legend": "parts/s"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "2. W7 - query cost and the index work",
+   "panels": [
+    {
+     "title": "Average SELECT time",
+     "unit": "s",
+     "width": 8,
+     "description": "rate(SelectQueryTimeMicroseconds) / rate(SelectQuery) / 1e6, server-wide (includes run.sh's small system-table queries). Follows rows read. p50 / p95 per query: summary.tsv.",
+     "queries": [
+      {
+       "expr": "rate(ClickHouseProfileEvents_SelectQueryTimeMicroseconds{job=\"clickhouse\"}[$__rate_interval]) / rate(ClickHouseProfileEvents_SelectQuery{job=\"clickhouse\"}[$__rate_interval]) / 1e6",
+       "legend": "avg select"
+      }
+     ]
+    },
+    {
+     "title": "Bytes read / s (uncompressed and compressed)",
+     "unit": "bytes",
+     "width": 8,
+     "description": "ClickHouseProfileEvents_SelectedBytes (uncompressed bytes of the columns read) and ReadCompressedBytes (from disk or the page cache).",
+     "queries": [
+      {
+       "expr": "rate(ClickHouseProfileEvents_SelectedBytes{job=\"clickhouse\"}[$__rate_interval])",
+       "legend": "selected (uncompressed)"
+      },
+      {
+       "expr": "rate(ClickHouseProfileEvents_ReadCompressedBytes{job=\"clickhouse\"}[$__rate_interval])",
+       "legend": "compressed read"
+      }
+     ]
+    },
+    {
+     "title": "Selects / s",
+     "unit": "short",
+     "width": 8,
+     "description": "ClickHouseProfileEvents_SelectQuery. Shows when the query windows run.",
+     "queries": [
+      {
+       "expr": "rate(ClickHouseProfileEvents_SelectQuery{job=\"clickhouse\"}[$__rate_interval])",
+       "legend": "selects/s"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "3. Load, merges and resources (loaded_epoch .. merged_epoch: the projection variant writes the rows twice)",
+   "panels": [
+    {
+     "title": "Rows inserted and merged / s",
+     "unit": "short",
+     "width": 8,
+     "description": "ClickHouseProfileEvents_InsertedRows and MergedRows. The proj variant inserts and merges its projection too, so its load and merges take longer. Per table in tables.tsv (insert_ms, merges, merge_ms).",
+     "queries": [
+      {
+       "expr": "rate(ClickHouseProfileEvents_InsertedRows{job=\"clickhouse\"}[$__rate_interval])",
+       "legend": "inserted rows/s"
+      },
+      {
+       "expr": "rate(ClickHouseProfileEvents_MergedRows{job=\"clickhouse\"}[$__rate_interval])",
+       "legend": "merged rows/s"
+      }
+     ]
+    },
+    {
+     "title": "Merges running",
+     "unit": "short",
+     "width": 8,
+     "description": "ClickHouseMetrics_Merge: run.sh waits until this is 0 for the table before the queries.",
+     "queries": [
+      {
+       "expr": "ClickHouseMetrics_Merge{job=\"clickhouse\"}",
+       "legend": "merges"
+      }
+     ]
+    },
+    {
+     "title": "ClickHouse memory",
+     "unit": "bytes",
+     "width": 8,
+     "description": "ClickHouseMetrics_MemoryTracking and the cgroup memory: peaks during the load and the merges.",
+     "queries": [
+      {
+       "expr": "ClickHouseMetrics_MemoryTracking{job=\"clickhouse\"}",
+       "legend": "tracked"
+      },
+      {
+       "expr": "ClickHouseAsyncMetrics_CGroupMemoryUsed{job=\"clickhouse\"}",
+       "legend": "cgroup"
+      }
+     ]
+    },
+    {
+     "title": "Host CPU by mode",
+     "unit": "percentunit",
+     "width": 12,
+     "description": "Share of all CPUs. Queries should run on an otherwise quiet host; iowait during queries means the data was not in the page cache.",
+     "queries": [
+      {
+       "expr": "sum by (mode) (rate(node_cpu_seconds_total{job=\"node\",mode!=\"idle\"}[$__rate_interval])) / scalar(count(count by (cpu) (node_cpu_seconds_total{job=\"node\"})))",
+       "legend": "{{mode}}"
+      }
+     ],
+     "stack": true,
+     "fill": 30,
+     "max": 1
+    },
+    {
+     "title": "Disk read bytes / s",
+     "unit": "bytes",
+     "width": 12,
+     "description": "rate(node_disk_read_bytes_total): reads that missed the page cache. Expected near 0 in the warm query windows.",
+     "queries": [
+      {
+       "expr": "sum(rate(node_disk_read_bytes_total{job=\"node\"}[$__rate_interval]))",
+       "legend": "disk read"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "4. Validity checks",
+   "panels": [
+    {
+     "title": "Failed queries / s",
+     "unit": "short",
+     "width": 12,
+     "description": "ClickHouseProfileEvents_FailedQuery: must be 0 (a failed query is not counted in summary.tsv, which only reads QueryFinish).",
+     "queries": [
+      {
+       "expr": "rate(ClickHouseProfileEvents_FailedQuery{job=\"clickhouse\"}[$__rate_interval])",
+       "legend": "failed/s"
+      }
+     ]
+    },
+    {
+     "title": "Queries / s (other load)",
+     "unit": "short",
+     "width": 12,
+     "description": "ClickHouseProfileEvents_Query: all queries. Outside run.sh's windows it should be near 0: another workload during the queries would distort the times.",
+     "queries": [
+      {
+       "expr": "rate(ClickHouseProfileEvents_Query{job=\"clickhouse\"}[$__rate_interval])",
+       "legend": "queries/s"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
