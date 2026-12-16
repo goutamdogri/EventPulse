@@ -1,0 +1,70 @@
+{
+  "name": "ep-r4-redis-latency",
+  "title": "EventPulse R4 - Redis latency and timeout budgets",
+  "tags": ["eventpulse", "stage-5", "R4"],
+  "from": "now-1h", "refresh": "5s",
+  "cpu_groups": [{"name": "server", "cpus": "0,6"}, {"name": "k6", "cpus": "1-3,7-9"}],
+  "rows": [
+    {"title": "1. The verdict: what a slow Redis does to ingest", "panels": [
+      {"title": "Ingest p50 / p99 by variant and level (k6)", "unit": "s", "width": 12,
+       "description": "Whole request time seen by k6. Each cell is 40 s with one Redis delay (runs.tsv). Prediction for none: p50 grows by about 3 x the delay (limiter + idempotency begin + complete = 3 sequential round trips). For tight: +2 x delay at 5 and 20 ms (the limiter already falls back at 5 ms), then back near the 0 ms value at 100 / 500 ms because both breakers open. Surprising: tight slower at 100 ms than at 20 ms for the whole cell (a breaker did not open), or none growing by 1 x the delay (fewer round trips than I think).",
+       "queries": [{"expr": "histogram_quantile(0.5, sum by (variant, level) (rate(k6_http_req_duration_seconds{testid=~\"r4-.*\"}[$__rate_interval])))", "legend": "p50 {{variant}} {{level}}"},
+                   {"expr": "histogram_quantile(0.99, sum by (variant, level) (rate(k6_http_req_duration_seconds{testid=~\"r4-.*\"}[$__rate_interval])))", "legend": "p99 {{variant}} {{level}}"}]},
+      {"title": "Responses / s by class", "unit": "reqps", "width": 12,
+       "description": "202 (accepted), 503 (shed: the node guard at 4096 in flight), other (k6 timeouts at 10 s, errors). Prediction: 200/s of 202 everywhere except none + blackhole, where 202s stop, timeouts start after 10 s, and 503s appear once the node holds 4096 hung requests (about 20 s at 200/s). Surprising: any non-202 in tight.",
+       "queries": [{"expr": "sum by (variant, level) (rate(k6_resp_202_total{testid=~\"r4-.*\"}[$__rate_interval]))", "legend": "202 {{variant}} {{level}}"},
+                   {"expr": "sum by (variant, level) (rate(k6_resp_503_total{testid=~\"r4-.*\"}[$__rate_interval]))", "legend": "503 {{variant}} {{level}}"},
+                   {"expr": "sum by (variant, level) (rate(k6_resp_other_total{testid=~\"r4-.*\"}[$__rate_interval]))", "legend": "other {{variant}} {{level}}"}]}
+    ]},
+    {"title": "2. R4 - where the time goes (Little's Law, budgets, breakers)", "panels": [
+      {"title": "In flight: node gauge vs Little's Law", "unit": "short", "width": 8,
+       "description": "ep_ingest_inflight (POST /v1/events in progress on :8001) against rate x mean response time from k6 (Little's Law: N = lambda x W). The two should agree while nothing times out. none + 500 ms: about 200 x 1.5 s = 300. none + blackhole: the gauge climbs about 200 per second until 4096 (the node guard), while k6's side stops at 2000 (its 10 s timeout): the server keeps working on requests the client gave up on. Surprising: the gauge far below Little's number (the gauge is not counting what I think).",
+       "queries": [{"expr": "max(ep_ingest_inflight{job=\"eventpulse-nodejs\",instance=~\".*:8001\"})", "legend": "node in flight"},
+                   {"expr": "sum(rate(k6_http_reqs_total{testid=~\"r4-.*\"}[$__rate_interval])) * histogram_avg(sum(rate(k6_http_req_duration_seconds{testid=~\"r4-.*\"}[$__rate_interval])))", "legend": "Little: rate x mean W"}]},
+      {"title": "Redis round trip as each client sees it (p99)", "unit": "s", "width": 8,
+       "description": "Limiter: ep_ratelimit_redis_rtt_seconds (successful calls only, top bucket 50 ms). Idempotency: ep_idem_redis_latency_seconds by op. They should sit at about the toxic's delay. In tight the limiter line disappears from 5 ms on (every call times out at 5 ms: no successes to measure).",
+       "queries": [{"expr": "histogram_quantile(0.99, sum by (le) (rate(ep_ratelimit_redis_rtt_seconds_bucket{job=\"eventpulse-nodejs\",instance=~\".*:8001\"}[$__rate_interval])))", "legend": "limiter"},
+                   {"expr": "histogram_quantile(0.99, sum by (le, op) (rate(ep_idem_redis_latency_seconds_bucket{job=\"eventpulse-nodejs\",instance=~\".*:8001\"}[$__rate_interval])))", "legend": "idem {{op}}"}]},
+      {"title": "Limit check p99 (the limiter's share of a request)", "unit": "s", "width": 8,
+       "description": "ep_ingest_limit_check_duration_seconds p99 by outcome. tight caps it near the 5 ms budget (then near 0 while the breaker is open); none lets it grow with the delay. Surprising: tight above 10 ms (the budget is not applied).",
+       "queries": [{"expr": "histogram_quantile(0.99, sum by (le, outcome) (rate(ep_ingest_limit_check_duration_seconds_bucket{job=\"eventpulse-nodejs\",instance=~\".*:8001\"}[$__rate_interval])))", "legend": "{{outcome}}"}]},
+      {"title": "Limiter breaker and fallbacks", "unit": "short", "width": 8,
+       "description": "ep_ratelimit_breaker_state (0/1/2) and fallbacks/s by reason. tight: timeouts then breaker_open from 5 ms on, one probe per second. none: nothing (no budget to exceed, breaker off).",
+       "queries": [{"expr": "max(ep_ratelimit_breaker_state{job=\"eventpulse-nodejs\",instance=~\".*:8001\"})", "legend": "breaker"},
+                   {"expr": "sum by (reason) (rate(ep_ratelimit_fallback_total{job=\"eventpulse-nodejs\",instance=~\".*:8001\"}[$__rate_interval]))", "legend": "{{reason}}"}]},
+      {"title": "Idempotency outcomes / s", "unit": "ops", "width": 8,
+       "description": "ep_idem_requests_total by result. tight at 100 ms and above: fail_open (accepted without a dedup check, the price of staying fast). none: always new (it waits instead).",
+       "queries": [{"expr": "sum by (result) (rate(ep_idem_requests_total{job=\"eventpulse-nodejs\",instance=~\".*:8001\"}[$__rate_interval]))", "legend": "{{result}}"}]},
+      {"title": "Redis client errors / s", "unit": "ops", "width": 8,
+       "description": "ep_redis_errors_total by client and kind (timeout, conn, ...). Timeouts are the budget working; anything else means the proxy or Redis misbehaved.",
+       "queries": [{"expr": "sum by (client, kind) (rate(ep_redis_errors_total{job=\"eventpulse-nodejs\",instance=~\".*:8001\"}[$__rate_interval]))", "legend": "{{client}} {{kind}}"}]}
+    ]},
+    {"title": "3. Resources", "panels": [
+      {"title": "API CPU", "unit": "percentunit", "width": 8,
+       "description": "process_cpu_seconds_total of :8001. Waiting on Redis costs no CPU: none + 500 ms should cost about the same as 0 ms. Thousands of hung requests (blackhole) cost memory, not CPU. Surprising: CPU growing with the delay.",
+       "queries": [{"expr": "rate(process_cpu_seconds_total{job=\"eventpulse-nodejs\",instance=~\".*:8001\"}[$__rate_interval])", "legend": "api"}]},
+      {"title": "API heap / resident memory", "unit": "bytes", "width": 8,
+       "description": "process_resident_memory_bytes and nodejs_heap_size_used_bytes. Every request in flight holds its socket, body and promises: none + blackhole should grow with the in-flight count.",
+       "queries": [{"expr": "process_resident_memory_bytes{job=\"eventpulse-nodejs\",instance=~\".*:8001\"}", "legend": "rss"},
+                   {"expr": "nodejs_heap_size_used_bytes{job=\"eventpulse-nodejs\",instance=~\".*:8001\"}", "legend": "heap used"}]},
+      {"title": "Host CPU busy: server cpus vs k6 cpus", "unit": "percentunit", "width": 8, "max": 1,
+       "description": "Busy share of $cpu_server and $cpu_k6. k6 holding 2000+ waiting VUs costs memory, little CPU; keep k6 under 70 %.",
+       "queries": [{"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_server\"}[$__rate_interval]))", "legend": "server cpus"},
+                   {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_k6\"}[$__rate_interval]))", "legend": "k6 cpus"}]}
+    ]},
+    {"title": "4. Validity checks", "panels": [
+      {"title": "k6 dropped iterations (0 except none + blackhole)", "unit": "short", "width": 6,
+       "description": "Iterations k6 could not start (all 3000 VUs busy). Expected only in none + blackhole; anywhere else the offered rate was not 200/s: discard the cell.",
+       "queries": [{"expr": "sum by (testid) (rate(k6_dropped_iterations_total{testid=~\"r4-.*\"}[$__rate_interval]))", "legend": "{{testid}}"}]},
+      {"title": "k6 VUs in use", "unit": "short", "width": 6,
+       "description": "k6_vus: requests the client is waiting on (its own Little's Law). Should match the node gauge until k6 starts timing out.",
+       "queries": [{"expr": "max by (testid) (k6_vus{testid=~\"r4-.*\"})", "legend": "{{testid}}"}]},
+      {"title": "Node load shedding (503)", "unit": "ops", "width": 6,
+       "description": "ep_ingest_node_shed_total: requests refused because 4096 were already in flight. Expected only in none + blackhole.",
+       "queries": [{"expr": "sum(rate(ep_ingest_node_shed_total{job=\"eventpulse-nodejs\",instance=~\".*:8001\"}[$__rate_interval]))", "legend": "shed"}]},
+      {"title": "Event-loop lag p99", "unit": "s", "width": 6,
+       "description": "Waiting on Redis does not block the event loop, so this should stay low in every cell. If it grows, the latency includes the node's own saturation and the cell is not only about Redis.",
+       "queries": [{"expr": "nodejs_eventloop_lag_p99_seconds{job=\"eventpulse-nodejs\",instance=~\".*:8001\"}", "legend": "p99"}]}
+    ]}
+  ]
+}
