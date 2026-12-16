@@ -14,6 +14,7 @@ export class LimiterMetrics {
   readonly breakerState: Gauge<string>;
   readonly redisRtt: Histogram<string>;
   readonly failovers: Counter<string>;
+  readonly clockSkew: Gauge<string>;
 
   constructor(registry: Registry) {
     const registers = [registry];
@@ -55,6 +56,8 @@ export class LimiterMetrics {
       buckets: [0.0001, 0.00025, 0.0005, 0.001, 0.002, 0.003, 0.005, 0.01, 0.025, 0.05],
       registers,
     });
+    // R12: which clock the scripts use; the value is the skew added to the node's clock (0 with redis: not used).
+    this.clockSkew = new Gauge({ name: 'ep_ratelimit_clock_skew_ms', help: 'Limiter time source (clock = redis: Redis TIME in the script, production; app: this node\'s clock, LIMITER_CLOCK=app, experiments only) and the LIMITER_CLOCK_SKEW_MS added to it.', labelNames: ['clock'], registers });
     this.failovers = new Counter({ name: 'ep_ratelimit_failovers_total', help: 'Sentinel failovers followed by the limiter Redis client (buckets may come back fuller: at most one burst).', labelNames: ['limiter'], registers });
   }
 }

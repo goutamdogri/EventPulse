@@ -23,8 +23,8 @@ import type { ApiKeyCacheConfig } from '@eventpulse/tenant-auth';
 import { tenantConfigCacheConfigFromEnv } from '@eventpulse/tenant-config';
 import type { TenantConfigCacheConfig } from '@eventpulse/tenant-config';
 import type { AuthSource } from '@eventpulse/tenant-auth';
-import { leaseConfigFromEnv, limiterConfigFromEnv, resilientConfigFromEnv } from '@eventpulse/ratelimit';
-import type { Algorithm, LeaseEnvConfig, ResilientConfig } from '@eventpulse/ratelimit';
+import { leaseConfigFromEnv, limiterClockFromEnv, limiterConfigFromEnv, resilientConfigFromEnv } from '@eventpulse/ratelimit';
+import type { Algorithm, LeaseEnvConfig, LimiterClockConfig, ResilientConfig } from '@eventpulse/ratelimit';
 import { parseBytes } from './limits/body-limit.js';
 
 export const CONFIG = Symbol('CONFIG');
@@ -33,10 +33,13 @@ function rateLimitConfig(env: NodeJS.ProcessEnv): AppConfig['rateLimit'] {
   const { algorithm } = limiterConfigFromEnv(env);
   const lease = leaseConfigFromEnv(env);
   if (lease.mode === 'lease' && algorithm !== 'token') throw new Error(`LIMITER_MODE=lease needs LIMITER_ALGORITHM=token, got ${algorithm}`);
+  const clock = limiterClockFromEnv(env);
+  if (lease.mode === 'lease' && clock.clock === 'app') throw new Error('LIMITER_CLOCK=app needs LIMITER_MODE=direct');
   return {
     enabled: envBool(env, 'RATE_LIMIT_ENABLED', true),
     algorithm,
     lease,
+    clock,
     // S5-F3 (step 5)
     tenantLabelMax: envInt(env, 'TENANT_LABEL_MAX', 500, 1),
     denyLogSample: envInt(env, 'DENY_LOG_SAMPLE', 1_000, 0),
@@ -147,6 +150,8 @@ export interface AppConfig {
     enabled: boolean;
     algorithm: Algorithm;
     lease: LeaseEnvConfig;
+    /** R12: LIMITER_CLOCK (redis | app, experiments only) and LIMITER_CLOCK_SKEW_MS. */
+    clock: LimiterClockConfig;
     /** TENANT_LABEL_MAX: distinct tenant label values per metric; the rest are __other__. */
     tenantLabelMax: number;
     /** DENY_LOG_SAMPLE: log 1 denial in N (0 = never), and at most one line per tenant per second. */

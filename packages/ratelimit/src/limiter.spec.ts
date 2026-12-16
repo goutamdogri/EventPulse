@@ -1,6 +1,6 @@
 import { Registry } from '@prometheus-io/client';
 import { defineScenarios } from '../test/scenarios.js';
-import { ExpiringMap, LimiterMetrics, LimitSpecError, MemoryLimiter, createLimiter, limiterConfigFromEnv, limiterKey, tokenParams, windowParams } from './index.js';
+import { ExpiringMap, LimiterMetrics, LimitSpecError, MemoryLimiter, appClockOf, createLimiter, limiterClockFromEnv, limiterConfigFromEnv, limiterKey, tokenParams, windowParams } from './index.js';
 import type { Algorithm, Clock } from './index.js';
 
 /** In-memory backend: one limiter per algorithm, its clock set per call. */
@@ -47,6 +47,18 @@ describe('factory, env, metrics', () => {
     expect(limiterConfigFromEnv({ LIMITER_ALGORITHM: 'sliding-log' })).toEqual({ algorithm: 'sliding-log' });
     expect(() => limiterConfigFromEnv({ LIMITER_ALGORITHM: 'leaky' })).toThrow(/LIMITER_ALGORITHM/);
     for (const a of ['token', 'fixed', 'sliding', 'sliding-log'] as const) expect(createLimiter(a, { backend: 'memory' }).algorithm).toBe(a);
+  });
+
+  it('LIMITER_CLOCK (R12): redis by default; app = this node\'s clock + LIMITER_CLOCK_SKEW_MS, refused in production', () => {
+    expect(limiterClockFromEnv({})).toEqual({ clock: 'redis', skewMs: 0 });
+    expect(appClockOf(limiterClockFromEnv({ LIMITER_CLOCK_SKEW_MS: '500' }))).toBeUndefined(); // skew ignored with redis
+    const c = limiterClockFromEnv({ LIMITER_CLOCK: 'app', LIMITER_CLOCK_SKEW_MS: '-1500' });
+    expect(c).toEqual({ clock: 'app', skewMs: -1500 });
+    const now = Date.now();
+    expect(Math.abs(appClockOf(c)!.now() - (now - 1500))).toBeLessThan(1000);
+    expect(() => limiterClockFromEnv({ LIMITER_CLOCK: 'ntp' })).toThrow(/LIMITER_CLOCK/);
+    expect(() => limiterClockFromEnv({ LIMITER_CLOCK: 'app', LIMITER_CLOCK_SKEW_MS: '1.5' })).toThrow(/SKEW/);
+    expect(() => limiterClockFromEnv({ LIMITER_CLOCK: 'app', NODE_ENV: 'production' })).toThrow(/production/);
   });
 
   it('counts decisions by algorithm and outcome', async () => {

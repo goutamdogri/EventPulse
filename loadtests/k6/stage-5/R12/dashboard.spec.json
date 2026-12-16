@@ -1,0 +1,50 @@
+{
+  "name": "ep-r12-clock-skew",
+  "title": "EventPulse R12 - Clock skew",
+  "tags": ["eventpulse", "stage-5", "R12"],
+  "from": "now-45m", "refresh": "5s",
+  "cpu_groups": [{"name": "node_a", "cpus": "0,6"}, {"name": "node_b", "cpus": "4,10"}, {"name": "k6", "cpus": "1,2,3,7,8,9"}],
+  "rows": [
+    {"title": "1. The verdict: requests admitted per node", "panels": [
+      {"title": "Admitted per node (req/s)", "unit": "reqps", "width": 12,
+       "description": "ep_ratelimit_decisions_total{decision=\"allowed\"} per instance: :8001 = node A (true clock), :8002 = node B (skewed). Each node is offered 500/s; the tenant's limit is 200/s together. Prediction: redis-* and app-0 split it about 100 / 100; app-200 and app-1000 give almost everything to B (token: A about 4/s; fixed at 200 ms: A about 50, B about 150; sliding log: A about 3-7).",
+       "queries": [{"expr": "sum by (instance) (rate(ep_ratelimit_decisions_total{job=\"eventpulse-nodejs\",instance=~\".*:(8001|8002)\",decision=\"allowed\"}[$__rate_interval]))", "legend": "{{instance}}"}]},
+      {"title": "Admitted in total vs the limit (req/s)", "unit": "reqps", "width": 12,
+       "description": "Both nodes together. Prediction: about 200/s (the limit) in EVERY variant at these skews: skew below the window redistributes the budget between nodes, it does not create more. summary.tsv has the exact count vs the ideal (acc_err_pct).",
+       "queries": [{"expr": "sum(rate(ep_ratelimit_decisions_total{job=\"eventpulse-nodejs\",instance=~\".*:(8001|8002)\",decision=\"allowed\"}[$__rate_interval]))", "legend": "admitted"},
+                   {"expr": "sum(rate(ep_ratelimit_decisions_total{job=\"eventpulse-nodejs\",instance=~\".*:(8001|8002)\",decision=\"denied\"}[$__rate_interval]))", "legend": "denied"}]}
+    ]},
+    {"title": "2. R12 - which clock the limiter used", "panels": [
+      {"title": "Limiter clock and skew per node (ms)", "unit": "ms", "width": 8,
+       "description": "ep_ratelimit_clock_skew_ms{clock}: clock=redis (Redis TIME inside the script; the value is 0, the skew setting is not used) or clock=app (the node's own time + this many ms). Shows which variant each run was.",
+       "queries": [{"expr": "max by (instance, clock) (ep_ratelimit_clock_skew_ms{job=\"eventpulse-nodejs\",instance=~\".*:(8001|8002)\"})", "legend": "{{instance}} {{clock}}"}]},
+      {"title": "Decisions by algorithm and outcome (req/s)", "unit": "reqps", "width": 8,
+       "description": "ep_ratelimit_decisions_total by algorithm and decision, both nodes: which algorithm a run used and the allowed / denied mix.",
+       "queries": [{"expr": "sum by (algorithm, decision) (rate(ep_ratelimit_decisions_total{job=\"eventpulse-nodejs\",instance=~\".*:(8001|8002)\"}[$__rate_interval]))", "legend": "{{algorithm}} {{decision}}"}]},
+      {"title": "Limiter fallbacks", "unit": "short", "width": 8,
+       "description": "ep_ratelimit_fallback_total: decisions made without Redis. Must stay 0, else the split is the local fallback's, not the shared bucket's.",
+       "queries": [{"expr": "sum by (reason) (increase(ep_ratelimit_fallback_total{job=\"eventpulse-nodejs\",instance=~\".*:(8001|8002)\"}[$__rate_interval]))", "legend": "{{reason}}"}]}
+    ]},
+    {"title": "3. Resources", "panels": [
+      {"title": "Script round trip p99", "unit": "s", "width": 8,
+       "description": "ep_ratelimit_script_duration_seconds p99 per algorithm: the test variant of the script (app clock) skips TIME, otherwise the same work.",
+       "queries": [{"expr": "histogram_quantile(0.99, sum by (le, algorithm) (rate(ep_ratelimit_script_duration_seconds_bucket{job=\"eventpulse-nodejs\",instance=~\".*:(8001|8002)\"}[$__rate_interval])))", "legend": "{{algorithm}}"}]},
+      {"title": "Node CPU (cores)", "unit": "short", "width": 8,
+       "description": "process_cpu_seconds_total of each node.",
+       "queries": [{"expr": "rate(process_cpu_seconds_total{job=\"eventpulse-nodejs\",instance=~\".*:(8001|8002)\"}[$__rate_interval])", "legend": "{{instance}}"}]},
+      {"title": "Pinned cpus busy", "unit": "percentunit", "width": 8, "max": 1,
+       "description": "Busy share of the node cpus ($cpu_node_a, $cpu_node_b) and of k6's ($cpu_k6).",
+       "queries": [{"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_node_a\"}[$__rate_interval]))", "legend": "node A"},
+                   {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_node_b\"}[$__rate_interval]))", "legend": "node B"},
+                   {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_k6\"}[$__rate_interval]))", "legend": "k6"}]}
+    ]},
+    {"title": "4. Validity checks", "panels": [
+      {"title": "Responses by status (req/s)", "unit": "reqps", "width": 12,
+       "description": "http_requests_total by status: only 202 and 429 expected; anything else means errors, not limiting.",
+       "queries": [{"expr": "sum by (status) (rate(http_requests_total{job=\"eventpulse-nodejs\",instance=~\".*:(8001|8002)\"}[$__rate_interval]))", "legend": "{{status}}"}]},
+      {"title": "Limiter Redis breaker", "unit": "short", "width": 12,
+       "description": "ep_ratelimit_breaker_state: must stay 0 (closed).",
+       "queries": [{"expr": "max by (instance) (ep_ratelimit_breaker_state{job=\"eventpulse-nodejs\",instance=~\".*:(8001|8002)\"})", "legend": "{{instance}}"}]}
+    ]}
+  ]
+}

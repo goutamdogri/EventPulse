@@ -9,7 +9,7 @@ import type { OnApplicationShutdown } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { Gauge, Registry } from '@prometheus-io/client';
 import { RedisMetrics, closeRedis, createRedis } from '@eventpulse/redis';
-import { LeaseLimiter, LimiterMetrics, RedisLeaseSource, ResilientLimiter, UsageRecorder, createLimiter } from '@eventpulse/ratelimit';
+import { LeaseLimiter, LimiterMetrics, RedisLeaseSource, ResilientLimiter, UsageRecorder, appClockOf, createLimiter } from '@eventpulse/ratelimit';
 import type { RateLimiter } from '@eventpulse/ratelimit';
 import type { TenantCaches } from '@eventpulse/config-invalidator';
 import { CONFIG } from '../config.js';
@@ -51,7 +51,8 @@ export function createRateLimiter(cfg: AppConfig, redis: Redis, metrics: Limiter
   const inner: RateLimiter =
     r.lease.mode === 'lease'
       ? new LeaseLimiter({ source: new RedisLeaseSource(redis), size: r.lease.size, ttlMs: r.lease.ttlMs, metrics })
-      : createLimiter(r.algorithm, { backend: 'redis', redis, metrics });
+      : createLimiter(r.algorithm, { backend: 'redis', redis, metrics, testClock: appClockOf(r.clock) });
+  metrics.clockSkew.labels(r.clock.clock).set(r.clock.clock === 'app' ? r.clock.skewMs : 0);
   return new ResilientLimiter(inner, { ...r.failure, name: 'ingest', metrics });
 }
 
