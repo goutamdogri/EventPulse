@@ -17,6 +17,8 @@
   "include": [
     "vitest.config.e2e.ts",
     "src",
-    "test"
+    "test",
+    "vitest.config.r9.ts",
+    "experiments"
   ]
 }

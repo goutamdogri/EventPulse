@@ -1,0 +1,60 @@
+{
+  "name": "ep-r9-rule-engine-duplicates",
+  "title": "EventPulse R9 - Rule engine duplicates and flapping",
+  "tags": ["eventpulse", "stage-5", "R9"],
+  "from": "now-30m", "refresh": "5s",
+  "cpu_groups": [{"name": "all", "cpus": "0-11"}],
+  "rows": [
+    {"title": "1. The verdict: transitions and actions the engine wrote", "panels": [
+      {"title": "Transitions written by type (increase per 5 s)", "unit": "short", "width": 12,
+       "description": "ep_rule_transitions_total of the R9 engine (:8061) by type. Each engine process lives for one scenario (flap, replay, or one crash point), so read it per burst; summary.tsv has the exact counts per rule. Prediction: flap writes the state machine's transitions (seed 1: 95, seed 2: 125, seed 3: 106 over the four rules); replay writes NONE; after a crash the two engines together write exactly the uninterrupted run's transitions. Surprising: any burst during a replay.",
+       "queries": [{"expr": "sum by (type) (increase(ep_rule_transitions_total{job=\"eventpulse-rule-engine\",instance=~\".*:8061\"}[$__rate_interval]))", "legend": "{{type}}"}]},
+      {"title": "Actions written by status", "unit": "short", "width": 12,
+       "description": "ep_rule_actions_total by status: pending = enqueued through the outbox (one per FIRING / RESOLVED). The action rate limit is off for R9, so suppressed and storm should stay 0. Prediction per seed: bare 27-37, hyst 13-23, for2 7-11, full 3.",
+       "queries": [{"expr": "sum by (status) (increase(ep_rule_actions_total{job=\"eventpulse-rule-engine\",instance=~\".*:8061\"}[$__rate_interval]))", "legend": "{{status}}"}]}
+    ]},
+    {"title": "2. R9 - why there are no duplicates", "panels": [
+      {"title": "Windows suppressed by reason", "unit": "short", "width": 8,
+       "description": "ep_rule_suppressed_total: duplicate = a window at or before the last one applied (a replayed or re-read window: the state machine ignores it); cooldown = a FIRING held back. Replay: about 4 rules x 60 windows = 240 duplicates. Cooldown: only the full rule.",
+       "queries": [{"expr": "sum by (reason) (increase(ep_rule_suppressed_total{job=\"eventpulse-rule-engine\",instance=~\".*:8061\"}[$__rate_interval]))", "legend": "{{reason}}"}]},
+      {"title": "Evaluations by outcome", "unit": "short", "width": 8,
+       "description": "ep_rule_evaluations_total: windows stepped through a state machine (ok | conflict | error). conflict = another writer got there first (the transaction's guard); expected 0 with one engine at a time.",
+       "queries": [{"expr": "sum by (outcome) (increase(ep_rule_evaluations_total{job=\"eventpulse-rule-engine\",instance=~\".*:8061\"}[$__rate_interval]))", "legend": "{{outcome}}"}]},
+      {"title": "aggregates.out records by outcome", "unit": "short", "width": 8,
+       "description": "ep_rule_records_total: added / replaced / stale / late ... Each window has 2 finals of the tenant plus 3 probes.",
+       "queries": [{"expr": "sum by (outcome) (increase(ep_rule_records_total{job=\"eventpulse-rule-engine\",instance=~\".*:8061\"}[$__rate_interval]))", "legend": "{{outcome}}"}]},
+      {"title": "Evaluation watermark (event time)", "unit": "dateTimeAsIso", "width": 8,
+       "description": "ep_rule_eval_watermark_ms: how far in event time the engine has closed windows. Each scenario runs it from 2026-12-04 09:00 to 10:00 (60 windows) in a few seconds of wall time.",
+       "queries": [{"expr": "max(ep_rule_eval_watermark_ms{job=\"eventpulse-rule-engine\",instance=~\".*:8061\"})", "legend": "watermark"}]},
+      {"title": "Leader and rules loaded", "unit": "short", "width": 8,
+       "description": "ep_rule_engine_is_leader (1 while the engine holds the lock) and ep_rule_rules_loaded (4). A crash shows as the series ending and a new process starting.",
+       "queries": [{"expr": "max(ep_rule_engine_is_leader{job=\"eventpulse-rule-engine\",instance=~\".*:8061\"})", "legend": "leader"},
+                   {"expr": "max(ep_rule_rules_loaded{job=\"eventpulse-rule-engine\",instance=~\".*:8061\"})", "legend": "rules"}]},
+      {"title": "Evaluation lag p99 (watermark basis)", "unit": "s", "width": 8,
+       "description": "ep_rule_evaluation_lag_seconds{basis=\"watermark\"}: from the moment the watermark closed a window to its evaluation, the engine alone.",
+       "queries": [{"expr": "histogram_quantile(0.99, sum by (le) (rate(ep_rule_evaluation_lag_seconds_bucket{job=\"eventpulse-rule-engine\",instance=~\".*:8061\",basis=\"watermark\"}[$__rate_interval])))", "legend": "p99"}]}
+    ]},
+    {"title": "3. Resources", "panels": [
+      {"title": "Engine CPU", "unit": "percentunit", "width": 12,
+       "description": "process_cpu_seconds_total of the R9 engine.",
+       "queries": [{"expr": "rate(process_cpu_seconds_total{job=\"eventpulse-rule-engine\",instance=~\".*:8061\"}[$__rate_interval])", "legend": "cpu"}]},
+      {"title": "Host CPU busy", "unit": "percentunit", "width": 12, "max": 1,
+       "description": "Busy share of all cpus ($cpu_all): the experiment is about correctness, not speed; only a sanity check.",
+       "queries": [{"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_all\"}[$__rate_interval]))", "legend": "host"}]}
+    ]},
+    {"title": "4. Validity checks", "panels": [
+      {"title": "Gap-skipped windows", "unit": "short", "width": 6,
+       "description": "ep_rule_gap_skipped_windows_total: must be 0 (60 windows is far below RULE_MAX_GAP_WINDOWS).",
+       "queries": [{"expr": "sum(increase(ep_rule_gap_skipped_windows_total{job=\"eventpulse-rule-engine\",instance=~\".*:8061\"}[$__rate_interval]))", "legend": "skipped"}]},
+      {"title": "Late updates", "unit": "short", "width": 6,
+       "description": "ep_rule_late_updates_total: records for an already evaluated window. 0 on a first read; on a replay the windows are suppressed as duplicates instead.",
+       "queries": [{"expr": "sum(increase(ep_rule_late_updates_total{job=\"eventpulse-rule-engine\",instance=~\".*:8061\"}[$__rate_interval]))", "legend": "late"}]},
+      {"title": "Actions suppressed (rate limit)", "unit": "short", "width": 6,
+       "description": "ep_rule_actions_suppressed_total: must be 0 (ACTION_RATE_LIMIT_ENABLED=false for R9), else action counts are lower than the state machine's.",
+       "queries": [{"expr": "sum(increase(ep_rule_actions_suppressed_total{job=\"eventpulse-rule-engine\",instance=~\".*:8061\"}[$__rate_interval]))", "legend": "suppressed"}]},
+      {"title": "Redis mirror errors", "unit": "short", "width": 6,
+       "description": "ep_rule_redis_mirror_errors_total: the mirror is not authoritative, but errors would mean Redis trouble during the run.",
+       "queries": [{"expr": "sum(increase(ep_rule_redis_mirror_errors_total{job=\"eventpulse-rule-engine\",instance=~\".*:8061\"}[$__rate_interval]))", "legend": "errors"}]}
+    ]}
+  ]
+}
