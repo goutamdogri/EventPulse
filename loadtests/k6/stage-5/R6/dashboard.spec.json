@@ -1,0 +1,69 @@
+{
+  "name": "ep-r6-cache-stampede",
+  "title": "EventPulse R6 - Cache stampede and mass expiry",
+  "tags": ["eventpulse", "stage-5", "R6"],
+  "from": "now-1h", "refresh": "5s",
+  "cpu_groups": [{"name": "node1", "cpus": "0,6"}, {"name": "node2", "cpus": "4,10"}, {"name": "k6", "cpus": "1-3,7-9"}],
+  "rows": [
+    {"title": "1. The verdict: what each expiry sends to Postgres", "panels": [
+      {"title": "Config-cache origin loads / s (both nodes)", "unit": "ops", "width": 12,
+       "description": "ep_cache_origin_loads_total{cache=\"cfg\"} on :8001 + :8002: every load is one Postgres query. TTL 10 s, so spikes every 10 s (runs in runs.tsv, 60 s each). Part H prediction per spike: naive about 20 (2 nodes x 500 req/s x 20 ms), sf 2 (one per node), sf-jitter 2, full 0-2 and no miss at all (refresh-ahead). Part M: about 200 per wave in every variant, but in a 0.5 s spike for naive / sf and spread over 4 s for sf-jitter / full. Surprising: naive in part H above 32 per spike (the origin limit of 16 per node did not cap it) or sf above 2.",
+       "queries": [{"expr": "sum(rate(ep_cache_origin_loads_total{cache=\"cfg\",job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}[$__rate_interval]))", "legend": "loads/s"}]},
+      {"title": "Request latency p99 / max by variant (k6)", "unit": "s", "width": 12,
+       "description": "Requests that arrive while a key is being loaded wait for the load (about 20 ms + queueing). Only a few of them per wave, so p99 may hide it: the summary also has p99.9 and r6_slow (> 15 ms). Prediction: full has no slow wave in part H.",
+       "queries": [{"expr": "histogram_quantile(0.99, sum by (variant, part) (rate(k6_http_req_duration_seconds{testid=~\"r6-.*\"}[$__rate_interval])))", "legend": "p99 {{part}} {{variant}}"},
+                   {"expr": "sum by (variant, part) (rate(k6_r6_slow_total{testid=~\"r6-.*\"}[$__rate_interval]))", "legend": "slow/s {{part}} {{variant}}"}]}
+    ]},
+    {"title": "2. R6 - which defense did the work", "panels": [
+      {"title": "Lookups by level and result", "unit": "ops", "width": 8,
+       "description": "ep_cache_requests_total{cache=\"cfg\"} by level (l1 | l2) and result (hit | miss | stale | negative). Misses at both levels at each expiry = the requests that reach the origin step.",
+       "queries": [{"expr": "sum by (level, result) (rate(ep_cache_requests_total{cache=\"cfg\",job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}[$__rate_interval]))", "legend": "{{level}} {{result}}"}]},
+      {"title": "Coalesced (single-flight) / s", "unit": "ops", "width": 8,
+       "description": "ep_cache_coalesced_total: requests that joined a load already in flight on their node instead of starting one. 0 in naive; in sf part H it should equal what naive sends to Postgres minus one per node.",
+       "queries": [{"expr": "sum(rate(ep_cache_coalesced_total{cache=\"cfg\",job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}[$__rate_interval]))", "legend": "coalesced"}]},
+      {"title": "Refresh-ahead and cross-node lease", "unit": "ops", "width": 8,
+       "description": "ep_cache_refresh_ahead_total by outcome (XFetch: a background load just before expiry) and ep_cache_lease_waits_total by outcome (a node waited for the other node's load in L2). Only full should show any.",
+       "queries": [{"expr": "sum by (outcome) (rate(ep_cache_refresh_ahead_total{cache=\"cfg\",job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}[$__rate_interval]))", "legend": "refresh {{outcome}}"},
+                   {"expr": "sum by (outcome) (rate(ep_cache_lease_waits_total{cache=\"cfg\",job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}[$__rate_interval]))", "legend": "lease {{outcome}}"}]},
+      {"title": "Origin loads in flight and queued", "unit": "short", "width": 8,
+       "description": "ep_cache_origin_inflight (at most 16 per node = CACHE_ORIGIN_CONCURRENCY) and ep_cache_origin_queue_depth (waiting for a slot). Sampled once a second, so short spikes can be missed. Part M naive / sf: the wave of 200 loads should fill the slots.",
+       "queries": [{"expr": "sum by (instance) (ep_cache_origin_inflight{cache=\"cfg\",job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"})", "legend": "in flight {{instance}}"},
+                   {"expr": "sum by (instance) (ep_cache_origin_queue_depth{cache=\"cfg\",job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"})", "legend": "queued {{instance}}"}]},
+      {"title": "Origin load duration p50 / p99 (includes the pool wait)", "unit": "s", "width": 8,
+       "description": "ep_cache_origin_load_duration_seconds. One query is about 20 ms (the Toxiproxy delay). The node's cache pool has 4 connections (CACHE_PG_POOL_MAX), so with more than 4 loads at once the extra time is waiting for a connection: p99 well above 20 ms = pool waits.",
+       "queries": [{"expr": "histogram_quantile(0.5, sum by (le) (rate(ep_cache_origin_load_duration_seconds_bucket{cache=\"cfg\",job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}[$__rate_interval])))", "legend": "p50"},
+                   {"expr": "histogram_quantile(0.99, sum by (le) (rate(ep_cache_origin_load_duration_seconds_bucket{cache=\"cfg\",job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}[$__rate_interval])))", "legend": "p99"}]},
+      {"title": "Postgres transactions / s (whole database)", "unit": "ops", "width": 8,
+       "description": "pg_stat_database_xact_commit of eventpulse from postgres-exporter: the database's own view. Includes every other service (outbox relay, admin-api), so read the spikes on top of the baseline.",
+       "queries": [{"expr": "sum(rate(pg_stat_database_xact_commit{job=\"postgres\",datname=\"eventpulse\"}[$__rate_interval]))", "legend": "commits/s"}]}
+    ]},
+    {"title": "3. Resources", "panels": [
+      {"title": "Node CPU", "unit": "percentunit", "width": 8,
+       "description": "process_cpu_seconds_total per node. A stampede costs the node little CPU (it waits); the cost is in Postgres.",
+       "queries": [{"expr": "rate(process_cpu_seconds_total{job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}[$__rate_interval])", "legend": "{{instance}}"}]},
+      {"title": "Postgres backends", "unit": "short", "width": 8,
+       "description": "pg_stat_database_numbackends of eventpulse: connections open. The two nodes' cache pools add at most 4 each.",
+       "queries": [{"expr": "sum(pg_stat_database_numbackends{job=\"postgres\",datname=\"eventpulse\"})", "legend": "backends"}]},
+      {"title": "Host CPU busy: node1, node2, k6", "unit": "percentunit", "width": 8, "max": 1,
+       "description": "Busy share of $cpu_node1, $cpu_node2, $cpu_k6.",
+       "queries": [{"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_node1\"}[$__rate_interval]))", "legend": "node1 cpus"},
+                   {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_node2\"}[$__rate_interval]))", "legend": "node2 cpus"},
+                   {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_k6\"}[$__rate_interval]))", "legend": "k6 cpus"}]}
+    ]},
+    {"title": "4. Validity checks", "panels": [
+      {"title": "k6 dropped iterations", "unit": "short", "width": 6,
+       "description": "Must be 0.",
+       "queries": [{"expr": "sum by (testid) (rate(k6_dropped_iterations_total{testid=~\"r6-.*\"}[$__rate_interval]))", "legend": "{{testid}}"}]},
+      {"title": "Non-202 responses", "unit": "ops", "width": 6,
+       "description": "k6_resp_503_total and k6_resp_other_total. 503 = the cache gave up (origin overloaded or failed, nothing stale to serve); 401 / 429 would mean the seeding or limits are wrong.",
+       "queries": [{"expr": "sum by (testid) (rate(k6_resp_503_total{testid=~\"r6-.*\"}[$__rate_interval]))", "legend": "503 {{testid}}"},
+                   {"expr": "sum by (testid) (rate(k6_resp_other_total{testid=~\"r6-.*\"}[$__rate_interval]))", "legend": "other {{testid}}"}]},
+      {"title": "Stale served", "unit": "ops", "width": 6,
+       "description": "ep_cache_stale_served_total: expired entries served because a load failed. Must be 0: Postgres is slow, not failing.",
+       "queries": [{"expr": "sum(rate(ep_cache_stale_served_total{cache=\"cfg\",job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}[$__rate_interval]))", "legend": "stale"}]},
+      {"title": "Event-loop lag p99", "unit": "s", "width": 6,
+       "description": "Should stay low: slow requests must come from cache loads, not a saturated node.",
+       "queries": [{"expr": "nodejs_eventloop_lag_p99_seconds{job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}", "legend": "{{instance}}"}]}
+    ]}
+  ]
+}
