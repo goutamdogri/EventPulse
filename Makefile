@@ -267,6 +267,17 @@ w11-chart: ## W11: charts of a result: make w11-chart NAME=w11-20261216-2100 -> 
 	@D=loadtests/k6/stage-4/W11/results/$(NAME); \
 	python3 loadtests/k6/analyze.py chart $$D/naive.tsv --x case --series '' --facet '' --y wrong_1h --y wrong_utc_day; \
 	python3 loadtests/k6/analyze.py chart $$D/localday.tsv --x case --series '' --facet '' --where run=1 --y true_events --y utc_hours_in_day --y misattributed --y labels_two_utc_hours
+# --- Experiment W12: backfill and reprocessing (loadtests/k6/stage-4/W12/README.md) ---
+.PHONY: w12-dry w12-run w12-chart
+w12-dry: ## W12: print the plan (changes nothing)
+	DRY_RUN=1 loadtests/k6/stage-4/W12/run.sh
+w12-run: ## W12: a day replayed by processor backfill and by a raw replay, idempotent vs additive designs, live traffic alongside, x 3. Env: see run.sh
+	loadtests/k6/stage-4/W12/run.sh
+w12-chart: ## W12: charts of a result: make w12-chart NAME=w12-20261216-2200 -> results/NAME/charts/
+	@test -n "$(NAME)" || { echo 'usage: make w12-chart NAME=<results name>'; exit 64; }
+	@D=loadtests/k6/stage-4/W12/results/$(NAME); \
+	python3 loadtests/k6/analyze.py chart $$D/summary.tsv --x rep --series '' --facet '' --y ref_day --y b_day_after_backfill --y add_day_after_backfill --y a_day_after_replay --y raw_rows_day; \
+	python3 loadtests/k6/analyze.py chart $$D/summary.tsv --x rep --series '' --facet '' --y backfill_s --y raw_replay_s --y live_fresh_s_base --y live_fresh_s_backfill --y live_proc_lag_max_backfill
 
 path-a-backfill: ## One-off: copy events_raw rows older than the Path A views into their targets (refuses a 2nd run)
 	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null
