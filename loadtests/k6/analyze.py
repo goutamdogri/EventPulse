@@ -16,6 +16,9 @@ tab-separated file (summary.tsv) and prints the whole file as a compact table:
               (added for S1; for experiments where pgbench, not k6, drives Postgres). Columns:
               testid phase [--var] tps tps_report txns failed aborted conn_ms p50_ms p95_ms p99_ms max_ms
               p99_over_p50 samples [--extra] verdict
+    jsonrow   one flat JSON object (a driver's result: S2) -> ONE ROW of a summary.tsv, columns in the JSON's
+              key order, plus --extra columns before "verdict". Same header check as row.
+    table --all   print every column (for jsonrow summaries, whose columns differ per experiment)
 
 Every row has the same fixed columns, so experiments can be compared:
 
@@ -359,6 +362,35 @@ def cmd_pgbench(a):
         fh.write("\t".join(values) + "\n")
 
 
+def cmd_jsonrow(a):
+    with open(a.json) as fh:
+        obj = json.loads(fh.read().strip().splitlines()[-1])  # the last line holds the object
+    if not isinstance(obj, dict):
+        sys.exit(f"{a.json}: not a JSON object")
+    verdict = obj.pop("verdict", None)
+    items = [(k, "" if v is None else v) for k, v in obj.items()]
+    items += [tuple(kv.split("=", 1)) for kv in (a.extra or [])]
+    if verdict is not None:
+        items.append(("verdict", verdict))
+    cols = [k for k, _ in items]
+    values = [str(v) for _, v in items]
+    if not a.out:
+        print("\t".join(values))
+        return
+    header = "\t".join(cols)
+    if os.path.exists(a.out) and os.path.getsize(a.out) > 0:
+        with open(a.out) as fh:
+            if fh.readline().rstrip("\n") != header:
+                sys.exit(f"{a.out}: existing header differs from this row's columns (one summary per case).")
+        mode = "a"
+    else:
+        mode = "w"
+    with open(a.out, mode) as fh:
+        if mode == "w":
+            fh.write(header + "\n")
+        fh.write("\t".join(values) + "\n")
+
+
 def read_rows(path):
     out = []
     with open(path) as f:
@@ -413,6 +445,8 @@ def cmd_table(a):
             + hdr[hdr.index("samples") + 1 : hdr.index("verdict")]
             + ["verdict"]
         )
+    if getattr(a, "all", False):
+        show = hdr
     show = [c for c in show if c in hdr]
     widths = {c: max([len(c)] + [len(r[c]) for r in rows]) for c in show}
     print("  ".join(c.ljust(widths[c]) for c in show))
@@ -576,6 +610,7 @@ def main():
 
     t = sub.add_parser("table")
     t.add_argument("tsv")
+    t.add_argument("--all", action="store_true", help="print every column")
     t.set_defaults(fn=cmd_table)
 
     s = sub.add_parser("suggest")
@@ -606,6 +641,12 @@ def main():
     g.add_argument("--err-limit-pct", type=float, default=0.0)
     g.add_argument("--out", default=None)
     g.set_defaults(fn=cmd_pgbench)
+
+    j = sub.add_parser("jsonrow", help="one flat JSON object -> one summary row (S2)")
+    j.add_argument("--json", required=True, help="file whose last line is a JSON object")
+    j.add_argument("--extra", action="append", help="NAME=VALUE before verdict (repeatable)")
+    j.add_argument("--out", default=None)
+    j.set_defaults(fn=cmd_jsonrow)
 
     args = ap.parse_args()
     if args.cmd == "chart":

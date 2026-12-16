@@ -1,0 +1,70 @@
+{
+  "name": "ep-s2-transaction-pooling-pitfalls",
+  "title": "EventPulse S2 - Transaction pooling pitfalls",
+  "tags": ["eventpulse", "stage-6", "S2"],
+  "from": "now-1h", "refresh": "5s",
+  "cpu_groups": [{"name": "postgres", "cpus": "1,7,2,8"}, {"name": "pgbouncer", "cpus": "0,6"}, {"name": "driver", "cpus": "3,9,4,10"}],
+  "rows": [
+    {"title": "1. The verdict: what went wrong, per run", "panels": [
+      {"title": "Broken outcomes per second, per run", "unit": "short", "width": 12,
+       "description": "ep_s2_ops_total (ADDED BY S2: driver.mjs writes it to the node_exporter textfile) without the healthy outcomes. wrong_result = a named prepared statement ran ANOTHER client's text; err_26000 / err_42P05 = prepared statement missing / already exists; reader_foreign / setter_foreign = a client saw another client's SET; setter_lost = a client's own SET was gone; cancel_leaked = cancelled by a statement_timeout someone else set; overlap = a second leader while one already held the lock; unlock_false = pg_advisory_unlock on a connection that does not own the lock. Expected: lines only in the transaction-mode runs (except tx-mp200, tx-xact-lock), nothing in session and direct runs.",
+       "queries": [{"expr": "sum by (testid, outcome) (rate(ep_s2_ops_total{job=\"node\",outcome!~\"ok|setter_ok|reader_ok|acquired|not_acquired|unlock_ok|stuck_began|stuck_committed|cancel_self|reconnect|skipped\"}[$__rate_interval]))", "legend": "{{testid}} {{outcome}}"}]},
+      {"title": "Healthy operations per second, per run", "unit": "short", "width": 12,
+       "description": "The healthy outcomes of the same counter (ok, setter_ok, reader_ok, acquired, not_acquired, unlock_ok). Mostly a sanity check that the driver did work in every run. tx-xact-lock holds a server connection for the whole 50 ms of 'work', so with a pool of 2 its acquisitions per second are lower than the session-lock runs.",
+       "queries": [{"expr": "sum by (testid, outcome) (rate(ep_s2_ops_total{job=\"node\",outcome=~\"ok|setter_ok|reader_ok|acquired|not_acquired|unlock_ok\"}[$__rate_interval]))", "legend": "{{testid}} {{outcome}}"}]},
+      {"title": "idle_tx: well-behaved clients p99 latency", "unit": "ms", "width": 12,
+       "description": "ep_s2_normal_p99_ms (ADDED BY S2): p99 of the last second of the 400 queries/s of the normal clients, measured from the PLANNED start (queueing included). Stuck clients are idle inside a transaction from 10 s to 50 s of the run. Expected: flat for stuck0 and stuck2; with stuck5 (= the pool size) it climbs to the query_wait_timeout (15 s) when the timeout is off, and to about 10 s when idle_transaction_timeout = 10 s kills the stuck clients.",
+       "queries": [{"expr": "max by (testid) (ep_s2_normal_p99_ms{job=\"node\"})", "legend": "{{testid}}"}]},
+      {"title": "idle_tx: well-behaved queries answered per second", "unit": "short", "width": 12,
+       "description": "ep_s2_normal_ok_per_s (ADDED BY S2): should be 400/s. A drop to 0 is pool starvation: nobody gets a server connection.",
+       "queries": [{"expr": "max by (testid) (ep_s2_normal_ok_per_s{job=\"node\"})", "legend": "{{testid}}"}]}
+    ]},
+    {"title": "2. S2 - the session state that does not follow the client", "panels": [
+      {"title": "advisory: leaders at once and advisory locks held", "unit": "short", "width": 8,
+       "description": "ep_s2_leaders = workers that believe they hold the leader lock right now (must never be > 1); ep_s2_advisory_locks = advisory locks granted in pg_locks (driver's direct observer connection, ADDED BY S2). With session locks in transaction mode the lock stays on a server connection after the 'unlock' went elsewhere, so the count does not go back to 0.",
+       "queries": [{"expr": "max by (testid) (ep_s2_leaders{job=\"node\"})", "legend": "leaders {{testid}}"},
+                   {"expr": "max by (testid) (ep_s2_advisory_locks{job=\"node\"})", "legend": "locks {{testid}}"}]},
+      {"title": "prepared: Parse messages, client vs server", "unit": "short", "width": 8,
+       "description": "pgbouncer_stats_totals_client_parses_total vs server_parses_total (job pgbouncer-s1). With max_prepared_statements > 0 PgBouncer prepares each statement once per server connection it lands on (server parses > 0, a few) while clients parse once per connection. With 0 PgBouncer passes Parse through untracked.",
+       "queries": [{"expr": "sum by (database) (rate(pgbouncer_stats_totals_client_parses_total{job=\"pgbouncer-s1\"}[$__rate_interval]))", "legend": "client parses {{database}}"},
+                   {"expr": "sum by (database) (rate(pgbouncer_stats_totals_server_parses_total{job=\"pgbouncer-s1\"}[$__rate_interval]))", "legend": "server parses {{database}}"}]},
+      {"title": "Backends idle in transaction", "unit": "short", "width": 8,
+       "description": "Postgres backends in state 'idle in transaction' (ep_pg_activity_backends, S1's exporter, and ep_s2_idle_in_tx from the driver's observer). Each one pins a PgBouncer server connection in transaction mode. Expected: 2 or 5 during the stuck window; with idle_transaction_timeout = 10 s back to 0 about 10 s after they start.",
+       "queries": [{"expr": "sum(ep_pg_activity_backends{job=\"node\",db=\"s1\",state=~\"idle in transaction.*\"})", "legend": "postgres (activity exporter)"},
+                   {"expr": "max by (testid) (ep_s2_idle_in_tx{job=\"node\"})", "legend": "driver observer {{testid}}"}]},
+      {"title": "PgBouncer: clients waiting vs server connections", "unit": "short", "width": 12,
+       "description": "pgbouncer_pools_* per database (s1 = transaction pool, s1_session = session pool). Pool starvation = server active at the pool size and clients waiting > 0 while nobody's query runs.",
+       "queries": [{"expr": "sum by (database) (pgbouncer_pools_client_waiting_connections{job=\"pgbouncer-s1\",database=~\"s1|s1_session\"})", "legend": "waiting {{database}}"},
+                   {"expr": "sum by (database) (pgbouncer_pools_server_active_connections{job=\"pgbouncer-s1\",database=~\"s1|s1_session\"})", "legend": "server active {{database}}"},
+                   {"expr": "sum by (database) (pgbouncer_pools_server_idle_connections{job=\"pgbouncer-s1\",database=~\"s1|s1_session\"})", "legend": "server idle {{database}}"}]},
+      {"title": "PgBouncer: longest client wait", "unit": "s", "width": 12,
+       "description": "pgbouncer_pools_client_maxwait_seconds: the oldest waiting client's wait. At query_wait_timeout (15 s in S2) PgBouncer fails the client.",
+       "queries": [{"expr": "max by (database) (pgbouncer_pools_client_maxwait_seconds{job=\"pgbouncer-s1\",database=~\"s1|s1_session\"})", "legend": "{{database}}"}]}
+    ]},
+    {"title": "3. Resources", "panels": [
+      {"title": "Postgres client backends by state", "unit": "short", "width": 8,
+       "description": "ep_pg_activity_backends (S1's exporter). Transaction mode: at most the pool size (2 or 5); session mode: one per client; direct: one per client plus the observers.",
+       "queries": [{"expr": "sum by (state) (ep_pg_activity_backends{job=\"node\",db=\"s1\"})", "legend": "{{state}}"}]},
+      {"title": "Active backends by wait type", "unit": "short", "width": 8, "stack": true, "fill": 40,
+       "description": "ep_pg_activity_active_waits by wait_type. Advisory locks taken with pg_try_* never wait, so no Lock waits are expected; Timeout:PgSleep is the pg_sleep of the set and advisory xact cases.",
+       "queries": [{"expr": "sum by (wait_type) (ep_pg_activity_active_waits{job=\"node\",db=\"s1\"})", "legend": "{{wait_type}}"}]},
+      {"title": "CPU busy per pinned group", "unit": "percentunit", "width": 8, "max": 1,
+       "description": "Busy share of Postgres' cpus ($cpu_postgres), PgBouncer's ($cpu_pgbouncer) and the driver's ($cpu_driver). S2 is about correctness, not capacity: all should stay low; a busy driver cpu group would delay the idle_tx schedule (see 'skipped').",
+       "queries": [{"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_postgres\"}[$__rate_interval]))", "legend": "postgres cpus"},
+                   {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_pgbouncer\"}[$__rate_interval]))", "legend": "pgbouncer cpus"},
+                   {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_driver\"}[$__rate_interval]))", "legend": "driver cpus"}]}
+    ]},
+    {"title": "4. Validity checks", "panels": [
+      {"title": "Driver reconnects and skipped slots", "unit": "short", "width": 8,
+       "description": "ep_s2_ops_total{outcome=reconnect|skipped}. Reconnects are expected only where PgBouncer closes a client (query_wait_timeout, idle_transaction_timeout). Skipped = idle_tx schedule slots missed because the previous query was still waiting: expected in starved runs only.",
+       "queries": [{"expr": "sum by (testid, outcome) (increase(ep_s2_ops_total{job=\"node\",outcome=~\"reconnect|skipped\"}[$__rate_interval]))", "legend": "{{testid}} {{outcome}}"}]},
+      {"title": "PgBouncer exporter up", "unit": "short", "width": 8, "max": 1.2,
+       "description": "up{job=pgbouncer-s1}: 1 during the runs. It drops briefly at every PgBouncer restart (one per run); a gap inside a run means the PgBouncer columns of that run are missing.",
+       "queries": [{"expr": "up{job=\"pgbouncer-s1\"}", "legend": "pgbouncer-s1"}]},
+      {"title": "Postgres connections vs max_connections", "unit": "short", "width": 8,
+       "description": "All client backends of s1 vs max_connections (1100): far below in S2.",
+       "queries": [{"expr": "sum(ep_pg_activity_backends{job=\"node\",db=\"s1\"})", "legend": "client backends"},
+                   {"expr": "max(ep_pg_activity_max_connections{job=\"node\",db=\"s1\"})", "legend": "max_connections"}]}
+    ]}
+  ]
+}

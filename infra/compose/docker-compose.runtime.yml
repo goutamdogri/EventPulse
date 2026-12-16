@@ -624,7 +624,7 @@ services:
       retries: 30
     restart: "no"
 
-  # S1: PgBouncer in front of pg-s1 only. POOL_SIZE is the server connections per (database, user); run.sh recreates
+  # S1 (also used by S2): PgBouncer in front of pg-s1 only. POOL_SIZE is the server connections per (database, user); run.sh recreates
   # the container with another value for the pool-size sweep. Pinned to 0,6 (the Node server's cpus; S1 runs no
   # Node server), so PgBouncer's single thread does not steal CPU from pg-s1 or from pgbench.
   pgbouncer-s1:
@@ -637,6 +637,12 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in infra/compose/.env}
       POOL_SIZE: ${S1_POOL_SIZE:-20}
       MAX_CLIENT_CONN: ${S1_MAX_CLIENT_CONN:-2000}
+      # S2 (transaction pooling pitfalls) knobs; the defaults are S1's config (see pgbouncer/s1/pgbouncer-s1.ini)
+      SESSION_POOL_SIZE: ${S1_SESSION_POOL_SIZE:-5}
+      MAX_PREPARED_STATEMENTS: ${S1_MAX_PREPARED_STATEMENTS:-200}
+      SERVER_RESET_QUERY_ALWAYS: ${S1_SERVER_RESET_QUERY_ALWAYS:-0}
+      IDLE_TRANSACTION_TIMEOUT: ${S1_IDLE_TRANSACTION_TIMEOUT:-30}
+      QUERY_WAIT_TIMEOUT: ${S1_QUERY_WAIT_TIMEOUT:-120}
     entrypoint: ["/bin/sh", "/etc/pgbouncer-s1/entrypoint.sh"]
     cpus: 1
     mem_limit: 256m
