@@ -1,0 +1,69 @@
+{
+  "name": "ep-r8-cache-penetration",
+  "title": "EventPulse R8 - Cache penetration",
+  "tags": ["eventpulse", "stage-5", "R8"],
+  "from": "now-1h", "refresh": "5s",
+  "cpu_groups": [{"name": "server", "cpus": "0,6"}, {"name": "k6", "cpus": "1-3,7-9"}],
+  "rows": [
+    {"title": "1. The verdict: what bad keys send to Postgres", "panels": [
+      {"title": "API-key lookups in Postgres / s", "unit": "ops", "width": 8,
+       "description": "ep_cache_origin_loads_total{cache=\"key\"} on :8001: one SELECT on api_keys per load. 60 s cells, bad keys at 1500/s (runs.tsv). Prediction: random about 1500/s with AND without negative caching (a new key is never in any cache); repeat about 10/s with negative caching (50 keys / 5 s) and about 1500/s without. Surprising: random:neg clearly below random:noneg.",
+       "queries": [{"expr": "sum(rate(ep_cache_origin_loads_total{cache=\"key\",job=\"eventpulse-nodejs\",instance=~\".*:8001\"}[$__rate_interval]))", "legend": "key loads/s"}]},
+      {"title": "Postgres transactions / s (whole database)", "unit": "ops", "width": 8,
+       "description": "pg_stat_database_xact_commit of eventpulse: the database's own count, every service included. Should move with panel 1.1 on top of the baseline.",
+       "queries": [{"expr": "sum(rate(pg_stat_database_xact_commit{job=\"postgres\",datname=\"eventpulse\"}[$__rate_interval]))", "legend": "commits/s"}]},
+      {"title": "Legitimate tenant latency p50 / p99 (k6)", "unit": "s", "width": 8,
+       "description": "The cost for the innocent tenant at 200 req/s on the same node. random cells: the node does a Redis GET, a lease, a Postgres query and two writes for every bad request, so the legit p99 should rise by 1-3 ms; repeat:neg should be close to no flood at all.",
+       "queries": [{"expr": "histogram_quantile(0.5, sum by (pattern, variant) (rate(k6_http_req_duration_seconds{testid=~\"r8-.*\",scenario=\"legit\"}[$__rate_interval])))", "legend": "p50 {{pattern}}:{{variant}}"},
+                   {"expr": "histogram_quantile(0.99, sum by (pattern, variant) (rate(k6_http_req_duration_seconds{testid=~\"r8-.*\",scenario=\"legit\"}[$__rate_interval])))", "legend": "p99 {{pattern}}:{{variant}}"}]}
+    ]},
+    {"title": "2. R8 - where the bad keys go in the cache", "panels": [
+      {"title": "Key-cache lookups by level and result", "unit": "ops", "width": 8,
+       "description": "ep_cache_requests_total{cache=\"key\"} by level and result. Negative hits (result=negative) are the requests negative caching saved: about 1500/s for repeat:neg, about 0 for random.",
+       "queries": [{"expr": "sum by (level, result) (rate(ep_cache_requests_total{cache=\"key\",job=\"eventpulse-nodejs\",instance=~\".*:8001\"}[$__rate_interval]))", "legend": "{{level}} {{result}}"}]},
+      {"title": "L1 entries (key cache)", "unit": "short", "width": 8,
+       "description": "ep_cache_l1_entries{cache=\"key\"}. L1 is an LRU that removes entries only when it is full (CACHE_L1_MAX_ENTRIES = 10 000), not when they expire. Random keys: it fills to 10 000 in about 7 s in BOTH variants and stays full, so every other key is pushed out after 10 000 newer ones. Repeat: about 51.",
+       "queries": [{"expr": "max(ep_cache_l1_entries{cache=\"key\",job=\"eventpulse-nodejs\",instance=~\".*:8001\"})", "legend": "L1 entries"}]},
+      {"title": "redis-cache keys and memory (L2)", "unit": "short", "width": 8,
+       "description": "redis_db_keys and redis_memory_used_bytes (MB) of redis-cache. Redis does expire keys: random:neg holds about 1500 x 5 s = 7500 negative entries at any time, random:noneg about 0. That is the memory negative caching spends on keys nobody will ask for again.",
+       "queries": [{"expr": "max(redis_db_keys{job=\"redis\",instance=\"redis://redis-cache:6390\",db=\"db0\"})", "legend": "keys"},
+                   {"expr": "max(redis_memory_used_bytes{job=\"redis\",instance=\"redis://redis-cache:6390\"}) / 1e6", "legend": "memory MB"}]},
+      {"title": "redis-cache commands / s", "unit": "ops", "width": 8,
+       "description": "redis_commands_processed_total of redis-cache: the L2 work per bad request (GET, the cross-node lease, the populate). random cells pay all of it; repeat:neg answers from L1.",
+       "queries": [{"expr": "rate(redis_commands_processed_total{job=\"redis\",instance=\"redis://redis-cache:6390\"}[$__rate_interval])", "legend": "commands/s"}]},
+      {"title": "Origin loads in flight / queued", "unit": "short", "width": 8,
+       "description": "ep_cache_origin_inflight (cap 16) and ep_cache_origin_queue_depth for the key cache. If loads queue for more than 1 s the request gets 503 instead of 401 (the key store is overloaded).",
+       "queries": [{"expr": "max(ep_cache_origin_inflight{cache=\"key\",job=\"eventpulse-nodejs\",instance=~\".*:8001\"})", "legend": "in flight"},
+                   {"expr": "max(ep_cache_origin_queue_depth{cache=\"key\",job=\"eventpulse-nodejs\",instance=~\".*:8001\"})", "legend": "queued"}]},
+      {"title": "Key lookup duration p99 (Postgres)", "unit": "s", "width": 8,
+       "description": "ep_cache_origin_load_duration_seconds{cache=\"key\"}: one indexed lookup through PgBouncer, about 1 ms; more = waiting for one of the 4 pool connections.",
+       "queries": [{"expr": "histogram_quantile(0.99, sum by (le) (rate(ep_cache_origin_load_duration_seconds_bucket{cache=\"key\",job=\"eventpulse-nodejs\",instance=~\".*:8001\"}[$__rate_interval])))", "legend": "p99"}]}
+    ]},
+    {"title": "3. Resources", "panels": [
+      {"title": "API CPU", "unit": "percentunit", "width": 8,
+       "description": "process_cpu_seconds_total of :8001. A rejected request still costs a cache round and a query: random cells should cost far more CPU than repeat:neg.",
+       "queries": [{"expr": "rate(process_cpu_seconds_total{job=\"eventpulse-nodejs\",instance=~\".*:8001\"}[$__rate_interval])", "legend": "cpu"}]},
+      {"title": "API heap used", "unit": "bytes", "width": 8,
+       "description": "nodejs_heap_size_used_bytes: 10 000 L1 entries are a few MB; should be flat once L1 is full.",
+       "queries": [{"expr": "nodejs_heap_size_used_bytes{job=\"eventpulse-nodejs\",instance=~\".*:8001\"}", "legend": "heap"}]},
+      {"title": "Host CPU busy: server cpus vs k6 cpus", "unit": "percentunit", "width": 8, "max": 1,
+       "description": "Busy share of $cpu_server and $cpu_k6.",
+       "queries": [{"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_server\"}[$__rate_interval]))", "legend": "server cpus"},
+                   {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_k6\"}[$__rate_interval]))", "legend": "k6 cpus"}]}
+    ]},
+    {"title": "4. Validity checks", "panels": [
+      {"title": "k6 dropped iterations", "unit": "short", "width": 6,
+       "description": "Must be 0.",
+       "queries": [{"expr": "sum by (testid) (rate(k6_dropped_iterations_total{testid=~\"r8-.*\"}[$__rate_interval]))", "legend": "{{testid}}"}]},
+      {"title": "Bad keys answered 503 (not 401)", "unit": "ops", "width": 6,
+       "description": "k6_resp_503_total: the key store gave up (origin overloaded). Expected 0 at 1500/s.",
+       "queries": [{"expr": "sum by (testid) (rate(k6_resp_503_total{testid=~\"r8-.*\"}[$__rate_interval]))", "legend": "{{testid}}"}]},
+      {"title": "Legitimate requests not 202", "unit": "ops", "width": 6,
+       "description": "k6_r8_legit_not202_total: must be 0 (the real tenant must keep working).",
+       "queries": [{"expr": "sum by (testid) (rate(k6_r8_legit_not202_total{testid=~\"r8-.*\"}[$__rate_interval]))", "legend": "{{testid}}"}]},
+      {"title": "Event-loop lag p99", "unit": "s", "width": 6,
+       "description": "Above about 20 ms the node itself is saturated and latency is no longer about the cache.",
+       "queries": [{"expr": "nodejs_eventloop_lag_p99_seconds{job=\"eventpulse-nodejs\",instance=~\".*:8001\"}", "legend": "p99"}]}
+    ]}
+  ]
+}
