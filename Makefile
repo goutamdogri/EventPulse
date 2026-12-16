@@ -174,6 +174,21 @@ w4-chart: ## W4: charts of a result: make w4-chart NAME=w4-20261216-1300 -> resu
 	@S=loadtests/k6/stage-4/W4/results/$(NAME)/summary.tsv; \
 	python3 loadtests/k6/analyze.py chart $$S --where phase=idle --x variant --series '' --facet '' --y stuck_s --y max_spread_s --y max_open_1m --y max_state_entries --y max_dedup_entries --y max_rss_mb --y max_finals_per_s --y late_after_idle --y rb_cnt_1m; \
 	python3 loadtests/k6/analyze.py chart $$S --where phase=skew --x rate --series variant --facet '' --y top_share --y top_busy_share --y top_max_lag --y other_max_lag --y drain_s --y max_spread_s --y cpu_pct
+# --- Experiment W5: cardinality explosion (loadtests/k6/stage-4/W5/README.md) ---
+.PHONY: w5-dry w5-run w5-chart w5-drop
+w5-dry: ## W5: print the plan and the time estimate (changes nothing)
+	DRY_RUN=1 loadtests/k6/stage-4/W5/run.sh
+w5-run: ## W5: processor at 100 .. 1M types (with / without the key bound) x 3, then ClickHouse LowCardinality / String / hour key at 20 .. 10M types x 3. Env: see run.sh
+	loadtests/k6/stage-4/W5/run.sh
+w5-chart: ## W5: charts of a result: make w5-chart NAME=w5-20261216-1300 -> results/NAME/charts/
+	@test -n "$(NAME)" || { echo 'usage: make w5-chart NAME=<results name>'; exit 64; }
+	@D=loadtests/k6/stage-4/W5/results/$(NAME); \
+	if [ -f $$D/summary.tsv ]; then python3 loadtests/k6/analyze.py chart $$D/summary.tsv --x level --series '' --facet '' --y max_state_entries --y max_state_mb_est --y max_rss_mb --y max_heap_mb --y max_ckpt_mb --y ckpt_avg_ms --y emits_per_event --y max_lag --y side_state_limit --y rb_pct_1m --y rb_pct_5m --y cpu_pct; fi; \
+	if [ -f $$D/ch_summary.tsv ]; then python3 loadtests/k6/analyze.py chart $$D/ch_summary.tsv --x card --series variant --facet query --log --y p50_ms --y read_rows --y memory_bytes; fi; \
+	if [ -f $$D/ch_tables.tsv ]; then python3 loadtests/k6/analyze.py chart $$D/ch_tables.tsv --x card --series variant --facet '' --log --y bytes_on_disk --y type_bytes --y insert_ms --y insert_mem_bytes --y merges --y merge_ms --y merge_peak_mem_bytes; fi
+w5-drop: ## W5: DESTRUCTIVE: drop the ClickHouse database eventpulse_w5 (asks first; results stay)
+	@read -r -p "Drop the ClickHouse database eventpulse_w5? Type yes: " a && [ "$$a" = yes ] || { echo aborted; exit 1; }
+	@$(CH_EXEC) 'clickhouse-client --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" -q "DROP DATABASE IF EXISTS eventpulse_w5"'
 
 path-a-backfill: ## One-off: copy events_raw rows older than the Path A views into their targets (refuses a 2nd run)
 	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null
