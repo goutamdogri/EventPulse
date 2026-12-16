@@ -1,0 +1,61 @@
+{
+  "name": "ep-r14-client-after-429",
+  "title": "EventPulse R14 - Client behavior after 429",
+  "tags": ["eventpulse", "stage-5", "R14"],
+  "from": "now-30m", "refresh": "5s",
+  "cpu_groups": [{"name": "node", "cpus": "0,6"}, {"name": "k6", "cpus": "1,2,3,7,8,9"}],
+  "rows": [
+    {"title": "1. The verdict: offered load vs demand, and how fast it settles", "panels": [
+      {"title": "Requests offered by the limited tenant, by client", "unit": "reqps", "width": 12,
+       "description": "Every request of the limited tenant (202 + 429 + other), per client behavior. Demand is 150 -> 600 -> 150 events/s; anything above it is retries. Prediction: immediate (no cap) climbs far above 600/s and stays high up to 30 s after the spike; the capped clients settle near 2000/s during the spike; the honor clients keep retrying for a few seconds after it.",
+       "queries": [{"expr": "sum by (client) (rate(k6_resp_202_total{testid=~\"r14-.*\"}[$__rate_interval]) + rate(k6_resp_429_total{testid=~\"r14-.*\"}[$__rate_interval]) + rate(k6_resp_other_total{testid=~\"r14-.*\"}[$__rate_interval]))", "legend": "{{client}}"},
+                   {"expr": "sum by (client) (rate(k6_r14_events_total{testid=~\"r14-.*\"}[$__rate_interval]))", "legend": "demand (events) {{client}}"}]},
+      {"title": "429s per second, by client", "unit": "reqps", "width": 12,
+       "description": "k6_resp_429_total: how long the 429s last after the spike ends (time to settle; settle_s in summary.tsv is exact).",
+       "queries": [{"expr": "sum by (client) (rate(k6_resp_429_total{testid=~\"r14-.*\"}[$__rate_interval]))", "legend": "{{client}}"}]}
+    ]},
+    {"title": "2. R14 - what the client got, and what the neighbor felt", "panels": [
+      {"title": "Events delivered and given up, by client", "unit": "short", "width": 8,
+       "description": "k6_r14_delivered_total and k6_r14_gave_up_total (per second). Delivered is capped by the limit (200/s) whatever the client does.",
+       "queries": [{"expr": "sum by (client) (rate(k6_r14_delivered_total{testid=~\"r14-.*\"}[$__rate_interval]))", "legend": "delivered {{client}}"},
+                   {"expr": "sum by (client) (rate(k6_r14_gave_up_total{testid=~\"r14-.*\"}[$__rate_interval]))", "legend": "gave up {{client}}"}]},
+      {"title": "Neighbor tenant latency p50 / p99", "unit": "s", "width": 8,
+       "description": "k6_http_req_duration_seconds of the neighbor scenario (50/s, never limited): the cost of the limited tenant's retries for everyone else on the node.",
+       "queries": [{"expr": "histogram_quantile(0.5, sum by (client) (rate(k6_http_req_duration_seconds{testid=~\"r14-.*\",scenario=\"neighbor\"}[$__rate_interval])))", "legend": "p50 {{client}}"},
+                   {"expr": "histogram_quantile(0.99, sum by (client) (rate(k6_http_req_duration_seconds{testid=~\"r14-.*\",scenario=\"neighbor\"}[$__rate_interval])))", "legend": "p99 {{client}}"}]},
+      {"title": "Limiter decisions at the node", "unit": "reqps", "width": 8,
+       "description": "ep_ratelimit_decisions_total by decision: allowed stays near 200/s + 50/s (neighbor); denied is the retry storm the server has to answer.",
+       "queries": [{"expr": "sum by (decision) (rate(ep_ratelimit_decisions_total{job=\"eventpulse-nodejs\",instance=~\".*:8001\"}[$__rate_interval]))", "legend": "{{decision}}"}]}
+    ]},
+    {"title": "3. Resources", "panels": [
+      {"title": "Ingest node CPU", "unit": "short", "width": 6,
+       "description": "process_cpu_seconds_total of :8001 (cores; pinned to 2 cpus).",
+       "queries": [{"expr": "rate(process_cpu_seconds_total{job=\"eventpulse-nodejs\",instance=~\".*:8001\"}[$__rate_interval])", "legend": "node"}]},
+      {"title": "Redis CPU and commands", "unit": "short", "width": 6,
+       "description": "Every 429 is one limiter script call in Redis.",
+       "queries": [{"expr": "sum(rate(redis_cpu_user_seconds_total{job=\"redis\",instance=\"redis-exporter:9121\"}[$__rate_interval]))", "legend": "redis cpu"},
+                   {"expr": "sum(rate(redis_commands_total{job=\"redis\",instance=\"redis-exporter:9121\"}[$__rate_interval])) / 1000", "legend": "k commands/s"}]},
+      {"title": "Event loop lag p99", "unit": "s", "width": 6,
+       "description": "nodejs_eventloop_lag_p99_seconds of :8001.",
+       "queries": [{"expr": "nodejs_eventloop_lag_p99_seconds{job=\"eventpulse-nodejs\",instance=~\".*:8001\"}", "legend": "lag p99"}]},
+      {"title": "CPU busy: node cpus vs k6 cpus", "unit": "percentunit", "width": 6, "max": 1,
+       "description": "Busy share of the node's cpus ($cpu_node) and of k6's ($cpu_k6). If k6 saturates, the immediate client's offered load is capped by the load generator, not by the client logic.",
+       "queries": [{"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_node\"}[$__rate_interval]))", "legend": "node cpus"},
+                   {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_k6\"}[$__rate_interval]))", "legend": "k6 cpus"}]}
+    ]},
+    {"title": "4. Validity checks", "panels": [
+      {"title": "Responses other than 202 / 429", "unit": "reqps", "width": 6,
+       "description": "k6_resp_other_total: should stay 0 (5xx or timeouts would mean the node, not the limiter, is the bottleneck).",
+       "queries": [{"expr": "sum by (client) (rate(k6_resp_other_total{testid=~\"r14-.*\"}[$__rate_interval]))", "legend": "{{client}}"}]},
+      {"title": "k6 dropped iterations", "unit": "short", "width": 6,
+       "description": "k6_dropped_iterations_total: > 0 means k6 ran out of VUs (MAX_VUS) and did not send the whole demand.",
+       "queries": [{"expr": "sum by (testid) (increase(k6_dropped_iterations_total{testid=~\"r14-.*\"}[$__rate_interval]))", "legend": "{{testid}}"}]},
+      {"title": "Limiter fallbacks", "unit": "short", "width": 6,
+       "description": "ep_ratelimit_fallback_total: must stay 0 (the limiter answered from Redis throughout).",
+       "queries": [{"expr": "sum by (reason) (increase(ep_ratelimit_fallback_total{job=\"eventpulse-nodejs\",instance=~\".*:8001\"}[$__rate_interval]))", "legend": "{{reason}}"}]},
+      {"title": "HTTP responses by status at the node", "unit": "reqps", "width": 6,
+       "description": "http_requests_total by status: matches the k6 counts.",
+       "queries": [{"expr": "sum by (status) (rate(http_requests_total{job=\"eventpulse-nodejs\",instance=~\".*:8001\"}[$__rate_interval]))", "legend": "{{status}}"}]}
+    ]}
+  ]
+}
