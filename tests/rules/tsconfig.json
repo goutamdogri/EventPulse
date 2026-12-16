@@ -20,6 +20,7 @@
     "test",
     "vitest.config.r9.ts",
     "vitest.config.r10.ts",
+    "vitest.config.r11.ts",
     "experiments"
   ]
 }

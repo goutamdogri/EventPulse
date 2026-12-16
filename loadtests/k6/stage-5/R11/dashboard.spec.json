@@ -1,0 +1,68 @@
+{
+  "name": "ep-r11-alert-storm",
+  "title": "EventPulse R11 - Alert storm",
+  "tags": ["eventpulse", "stage-5", "R11"],
+  "from": "now-45m", "refresh": "5s",
+  "cpu_groups": [{"name": "all", "cpus": "0-11"}],
+  "rows": [
+    {"title": "1. The verdict: what reaches the notifier, and how fast the quiet tenant still gets its alert", "panels": [
+      {"title": "Actions written by status (per 5 s)", "unit": "short", "width": 8,
+       "description": "ep_rule_actions_total of the R11 engine (:8061) by status: pending (enqueued through the outbox), suppressed (over the tenant's action rate: recorded, not sent), storm (one summary per tenant per event minute). Prediction, limit: about 60 pending at w1 and about 20 at w2 per storm, the rest suppressed, 2 summaries. nolimit: N pending at w1 and N at w2.",
+       "queries": [{"expr": "sum by (status) (increase(ep_rule_actions_total{job=\"eventpulse-rule-engine\",instance=~\".*:8061\"}[$__rate_interval]))", "legend": "{{status}}"}]},
+      {"title": "Delivery latency p50 / p99 (all tenants, created_at to 2xx)", "unit": "s", "width": 8,
+       "description": "ep_notifier_delivery_latency_seconds of the R11 notifier (:8070). It mixes the storm and the quiet tenant; the quiet tenant's own latency is in summary.tsv (quiet_fire_e2e_ms, quiet_fire_notify_ms). nolimit at 5000 rules: the storm's own actions wait tens of seconds behind its tenant cap of 4.",
+       "queries": [{"expr": "histogram_quantile(0.5, sum by (le) (rate(ep_notifier_delivery_latency_seconds_bucket{job=\"eventpulse-notifier\"}[$__rate_interval])))", "legend": "p50"},
+                   {"expr": "histogram_quantile(0.99, sum by (le) (rate(ep_notifier_delivery_latency_seconds_bucket{job=\"eventpulse-notifier\"}[$__rate_interval])))", "legend": "p99"}]},
+      {"title": "Notifier actions by result (per s)", "unit": "reqps", "width": 8,
+       "description": "ep_notifier_actions_total: delivered vs deferred. nolimit: the storm tenant's actions are mostly deferred (tenant cap 4) and come back on tier 1 again and again; that churn is the notifier's 'queue'.",
+       "queries": [{"expr": "sum by (result) (rate(ep_notifier_actions_total{job=\"eventpulse-notifier\"}[$__rate_interval]))", "legend": "{{result}}"}]}
+    ]},
+    {"title": "2. R11 - where the storm piles up", "panels": [
+      {"title": "Transitions written (per 5 s)", "unit": "short", "width": 8,
+       "description": "ep_rule_transitions_total by type: 2N at w1 (PENDING + FIRING per rule), N at w2 (RESOLVED). The same with and without the limit: the limit acts on actions, not on alert state.",
+       "queries": [{"expr": "sum by (type) (increase(ep_rule_transitions_total{job=\"eventpulse-rule-engine\",instance=~\".*:8061\"}[$__rate_interval]))", "legend": "{{type}}"}]},
+      {"title": "Actions suppressed by the rate limit (per 5 s)", "unit": "short", "width": 8,
+       "description": "ep_rule_actions_suppressed_total{reason=\"rate\"} by tenant. Only the storm tenant, only in limit cells; the quiet tenant never.",
+       "queries": [{"expr": "sum by (tenant) (increase(ep_rule_actions_suppressed_total{job=\"eventpulse-rule-engine\",instance=~\".*:8061\"}[$__rate_interval]))", "legend": "{{tenant}}"}]},
+      {"title": "Notifier deferrals by reason (per s)", "unit": "reqps", "width": 8,
+       "description": "ep_notifier_deferred_total: tenant_cap = the storm tenant over its action_concurrency of 4 (the notifier's own bound on a storm), endpoint_cap = over the endpoint's 8.",
+       "queries": [{"expr": "sum by (reason) (rate(ep_notifier_deferred_total{job=\"eventpulse-notifier\"}[$__rate_interval]))", "legend": "{{reason}}"}]},
+      {"title": "Held retry records (notifier queue in memory)", "unit": "short", "width": 8,
+       "description": "ep_notifier_held_records: tier records waiting for their not_before (deferred actions). The notifier queue depth that is not Kafka lag; summary.tsv has the max per cell and the consumer lag on the actions topic.",
+       "queries": [{"expr": "max(ep_notifier_held_records{job=\"eventpulse-notifier\"})", "legend": "held"}]},
+      {"title": "Workers busy", "unit": "short", "width": 8,
+       "description": "ep_notifier_workers_busy (of 32). With the tenant cap of 4 the storm tenant alone can use at most 4.",
+       "queries": [{"expr": "max(ep_notifier_workers_busy{job=\"eventpulse-notifier\"})", "legend": "busy"}]},
+      {"title": "Evaluation lag p99 (watermark basis)", "unit": "s", "width": 8,
+       "description": "ep_rule_evaluation_lag_seconds{basis=\"watermark\"}: from the window closing to its evaluation. A storm tick writes thousands of rows in one transaction; this shows if the engine itself slows down (it delays the quiet tenant's alert too, as they share the tick).",
+       "queries": [{"expr": "histogram_quantile(0.99, sum by (le) (rate(ep_rule_evaluation_lag_seconds_bucket{job=\"eventpulse-rule-engine\",instance=~\".*:8061\",basis=\"watermark\"}[$__rate_interval])))", "legend": "p99"}]}
+    ]},
+    {"title": "3. Resources: Postgres and processes", "panels": [
+      {"title": "Postgres rows inserted (test database, per s)", "unit": "short", "width": 8,
+       "description": "pg_stat_database_tup_inserted of eventpulse_test: transitions, alerts, actions, outbox rows, action_log. nolimit at 5000 rules: about 10000 transitions + 5000 actions + 5000 outbox rows per window, plus the notifier's action_log.",
+       "queries": [{"expr": "sum(rate(pg_stat_database_tup_inserted{job=\"postgres\",datname=\"eventpulse_test\"}[$__rate_interval]))", "legend": "inserted"},
+                   {"expr": "sum(rate(pg_stat_database_tup_updated{job=\"postgres\",datname=\"eventpulse_test\"}[$__rate_interval]))", "legend": "updated"}]},
+      {"title": "Postgres commits (test database, per s)", "unit": "short", "width": 8,
+       "description": "pg_stat_database_xact_commit of eventpulse_test: the relay's cycles and the notifier's per-delivery writes dominate.",
+       "queries": [{"expr": "sum(rate(pg_stat_database_xact_commit{job=\"postgres\",datname=\"eventpulse_test\"}[$__rate_interval]))", "legend": "commits"}]},
+      {"title": "Engine and notifier CPU", "unit": "short", "width": 8,
+       "description": "process_cpu_seconds_total (cores) of the engine and the notifier.",
+       "queries": [{"expr": "rate(process_cpu_seconds_total{job=\"eventpulse-rule-engine\",instance=~\".*:8061\"}[$__rate_interval])", "legend": "engine"},
+                   {"expr": "rate(process_cpu_seconds_total{job=\"eventpulse-notifier\"}[$__rate_interval])", "legend": "notifier"}]}
+    ]},
+    {"title": "4. Validity checks", "panels": [
+      {"title": "Rules loaded", "unit": "short", "width": 6,
+       "description": "ep_rule_rules_loaded: N + 1 for the cell (RULE_TENANTS = storm tenant + quiet).",
+       "queries": [{"expr": "max(ep_rule_rules_loaded{job=\"eventpulse-rule-engine\",instance=~\".*:8061\"})", "legend": "rules"}]},
+      {"title": "Evaluation conflicts / errors", "unit": "short", "width": 6,
+       "description": "ep_rule_evaluations_total{outcome!=\"ok\"}: must stay 0.",
+       "queries": [{"expr": "sum by (outcome) (increase(ep_rule_evaluations_total{job=\"eventpulse-rule-engine\",instance=~\".*:8061\",outcome!=\"ok\"}[$__rate_interval]))", "legend": "{{outcome}}"}]},
+      {"title": "Notifier DLQ", "unit": "short", "width": 6,
+       "description": "ep_notifier_dlq_total: must stay 0 (the receiver answers ok; an expired or failing action would distort the drain time).",
+       "queries": [{"expr": "sum(increase(ep_notifier_dlq_total{job=\"eventpulse-notifier\"}[$__rate_interval]))", "legend": "dlq"}]},
+      {"title": "Host CPU busy", "unit": "percentunit", "width": 6, "max": 1,
+       "description": "Busy share of all cpus ($cpu_all). Above about 0.8, latency includes CPU queueing, not only the storm's backlog.",
+       "queries": [{"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_all\"}[$__rate_interval]))", "legend": "host"}]}
+    ]}
+  ]
+}
