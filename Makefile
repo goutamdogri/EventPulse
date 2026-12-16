@@ -189,6 +189,17 @@ w5-chart: ## W5: charts of a result: make w5-chart NAME=w5-20261216-1300 -> resu
 w5-drop: ## W5: DESTRUCTIVE: drop the ClickHouse database eventpulse_w5 (asks first; results stay)
 	@read -r -p "Drop the ClickHouse database eventpulse_w5? Type yes: " a && [ "$$a" = yes ] || { echo aborted; exit 1; }
 	@$(CH_EXEC) 'clickhouse-client --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" -q "DROP DATABASE IF EXISTS eventpulse_w5"'
+# --- Experiment W6: tiny inserts and too many parts (loadtests/k6/stage-4/W6/README.md) ---
+.PHONY: w6-dry w6-run w6-chart
+w6-dry: ## W6: print the plan and the time estimate (changes nothing)
+	DRY_RUN=1 loadtests/k6/stage-4/W6/run.sh
+w6-run: ## W6: the sink at 1 .. 100k rows per insert, 100 ms .. 30 s flush, async insert, plus a concurrent 1-row insert burst, x 3 (test database). Env: see run.sh
+	loadtests/k6/stage-4/W6/run.sh
+w6-chart: ## W6: charts of a result: make w6-chart NAME=w6-20261216-1600 -> results/NAME/charts/
+	@test -n "$(NAME)" || { echo 'usage: make w6-chart NAME=<results name>'; exit 64; }
+	@S=loadtests/k6/stage-4/W6/results/$(NAME)/summary.tsv; \
+	python3 loadtests/k6/analyze.py chart $$S --where phase=sink --x cell --series '' --facet '' --log --y stored_pct --y inserts_per_s --y rows_per_insert --y insert_p99_ms --y fresh_p99_s --y max_active_parts --y parts_created --y merges --y query_p50_ms --y end_lag; \
+	python3 loadtests/k6/analyze.py chart $$S --where phase=burst --x cell --series '' --facet '' --log --y inserts_per_s --y insert_p99_ms --y max_active_parts --y max_parts_partition --y parts_created --y delayed_inserts --y too_many_parts --y errors --y query_p50_ms
 
 path-a-backfill: ## One-off: copy events_raw rows older than the Path A views into their targets (refuses a 2nd run)
 	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null
