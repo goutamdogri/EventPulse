@@ -104,7 +104,7 @@ Final aggregates **are** deterministic for every event whose disorder is within 
 
 ### Metrics
 
-`ep_processor_watermark_ms{scope="global"|"partition"}`, `ep_processor_watermark_lag_seconds` (wall clock − global watermark), `ep_processor_partition_idle{partition}`, `ep_processor_open_windows{window}`, `ep_processor_fired_windows_total{window}`, `ep_processor_evicted_windows_total{window}`, `ep_processor_late_events_total{bucket,outcome}` (buckets `<5s`, `<1m`, `<5m`, `<1h`, `>=1h`, matching the W3 injections), `ep_processor_side_output_total{reason}`, `ep_processor_watermark_partial`. `/debug/stats` shows the global and per-partition watermarks, idle and caught-up flags, and per-partition fired / evicted / open counts.
+`ep_processor_watermark_ms{scope="global"|"partition"}`, `ep_processor_watermark_lag_seconds` (wall clock − global watermark), `ep_processor_partition_idle{partition}`, `ep_processor_open_windows{window}`, `ep_processor_fired_windows_total{window}`, `ep_processor_evicted_windows_total{window}`, `ep_processor_late_events_total{bucket,outcome}` (buckets `<5s`, `<1m`, `<5m`, `<1h`, `>=1h`, matching the W3 injections), `ep_processor_side_output_total{reason}`, `ep_processor_late_windows_total{window,outcome}` (per window spec: accepted or rejected, added for W3), `ep_processor_watermark_partial`. `/debug/stats` shows the global and per-partition watermarks, idle and caught-up flags, and per-partition fired / evicted / open counts.
 
 ## Emission
 

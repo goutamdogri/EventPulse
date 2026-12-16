@@ -1,0 +1,67 @@
+{
+  "name": "ep-w3-late-events",
+  "title": "EventPulse W3 - Late events",
+  "tags": ["eventpulse", "stage-4", "W3"],
+  "from": "now-1h", "refresh": "5s",
+  "rows": [
+    {"title": "1. The verdict - what the processor decided for the late events (zoom to one run of runs.tsv)", "panels": [
+      {"title": "Late events / s by outcome", "unit": "short", "width": 8,
+       "description": "Events with at least one window the watermark had already passed (ep_processor_late_events_total). accepted = every such window still kept (within ALLOWED_LATENESS_MS = 2 min); side_output = at least one window was beyond it. Expected: nothing in the control (0) and 5 s runs; only accepted in the 1 min runs; only side_output in the 5 min and 1 h runs, all between late_from_epoch and late_to_epoch of runs.tsv (about 8.6 events/s). Surprising: late events outside that window (the on-time stream itself is late: the producer fell behind).",
+       "queries": [{"expr": "sum by (outcome) (rate(ep_processor_late_events_total{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"}[$__rate_interval]))", "legend": "{{outcome}}"}]},
+      {"title": "Late decisions / s per window spec (W3)", "unit": "short", "width": 8,
+       "description": "ep_processor_late_windows_total (added for W3): for each window spec, late events accepted into a fired window of that spec, or rejected by it. One event can be rejected by 1m and accepted by 5m_s1m or by an open 1h window. Expected 5 min runs: 1m rejected, 5m_s1m both rejected and accepted, 1h nothing (its window is still open). 1 h runs: every spec rejected. Surprising: 1h accepted in a 1 h run (its window should be long evicted).",
+       "queries": [{"expr": "sum by (window, outcome) (rate(ep_processor_late_windows_total{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"}[$__rate_interval]))", "legend": "{{window}} {{outcome}}"}]},
+      {"title": "Side output records / s by reason", "unit": "short", "width": 8,
+       "description": "Records produced to the late topic (ep_processor_side_output_total). One per event beyond the lateness, whatever the number of windows that rejected it. reason must be beyond_lateness here (late_after_idle needs an idle partition, state_limit a full state). Surprising: side output in a 1 min run.",
+       "queries": [{"expr": "sum by (reason) (rate(ep_processor_side_output_total{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"}[$__rate_interval]))", "legend": "{{reason}}"}]}
+    ]},
+    {"title": "2. W3 - finality: corrections re-emitted vs corrections refused", "panels": [
+      {"title": "Aggregate records / s by kind", "unit": "short", "width": 8,
+       "description": "Records acknowledged by the aggregate topic (ep_processor_emits_total). early follows the 1 s tick, final is one per fired window. late_update = a fired window changed by an accepted late event: the correction Path B publishes. Expected: late_update only during the injection window of the 1 min and 5 min runs. Surprising: late_update in the 1 h runs.",
+       "queries": [{"expr": "sum by (kind) (rate(ep_processor_emits_total{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"}[$__rate_interval]))", "legend": "{{kind}}"}]},
+      {"title": "Re-emissions / s per window spec", "unit": "short", "width": 8,
+       "description": "late_update records per window spec (ep_processor_reemits_total). Their total over a run is the cost of the corrections in records. Expected 1 min runs: 1m and 5m_s1m about equal; 5 min runs: only 5m_s1m (its later windows are fired but kept, its earlier ones rejected).",
+       "queries": [{"expr": "sum by (window) (rate(ep_processor_reemits_total{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"}[$__rate_interval]))", "legend": "{{window}}"}]},
+      {"title": "Late events by lateness bucket (per run)", "unit": "short", "width": 8,
+       "description": "ep_processor_late_events_total by bucket over the last 2 min. lateness = watermark - occurred_at, and the watermark is the max event time - 10 s, so a 1 min delay shows as about 50 s (<1m), 5 min as 290 s (<5m), 1 h as 3590 s (<1h). Surprising: a bucket that does not match the run's delay.",
+       "queries": [{"expr": "sum by (bucket, outcome) (increase(ep_processor_late_events_total{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"}[2m]))", "legend": "{{bucket}} {{outcome}}"}]},
+      {"title": "Global watermark (event time)", "unit": "dateTimeAsIso", "width": 8,
+       "description": "ep_processor_watermark_ms{scope=global}: the event time the processor believes is complete. It runs 60x faster than the wall clock here (2 h of events in 2 min), from 2026-11-28 00:00 to 02:00 in each run. A flat stretch means no events arrived. Surprising: a step back (the watermark is monotonic).",
+       "queries": [{"expr": "max(ep_processor_watermark_ms{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\",scope=\"global\"})", "legend": "watermark"}]},
+      {"title": "Open windows per spec", "unit": "short", "width": 8,
+       "description": "Windows not fired yet (ep_processor_open_windows). Steady during a run: a few per type for 1m and 5m_s1m, one or two per type for 1h. A late event 1 h behind must not reopen anything (its windows are evicted, not recreated). Surprising: a jump in 1m open windows during a 1 h run.",
+       "queries": [{"expr": "sum by (window) (ep_processor_open_windows{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"})", "legend": "{{window}}"}]},
+      {"title": "Windows fired and evicted / s (1m)", "unit": "short", "width": 8,
+       "description": "1m windows fired (watermark >= end) and evicted (watermark >= end + 2 min) per second. Both about 4/s (4 types, 1 event-minute per wall second), evicted 2 s of wall clock behind fired. A window between the two is where an accepted late event lands.",
+       "queries": [{"expr": "sum(rate(ep_processor_fired_windows_total{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\",window=\"1m\"}[$__rate_interval]))", "legend": "fired"},
+                   {"expr": "sum(rate(ep_processor_evicted_windows_total{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\",window=\"1m\"}[$__rate_interval]))", "legend": "evicted"}]}
+    ]},
+    {"title": "3. Resources", "panels": [
+      {"title": "Processor CPU", "unit": "percentunit", "width": 8,
+       "description": "CPU of the processor process (1 = one full core). The late events are under 1 % of the input, so the CPU should not change when they arrive. Not CPU-pinned.",
+       "queries": [{"expr": "rate(process_cpu_seconds_total{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"}[$__rate_interval])", "legend": "process CPU"}]},
+      {"title": "Window state entries per spec", "unit": "short", "width": 8,
+       "description": "Entries in the window state (open + fired but kept). Accepted late events update existing entries; rejected ones must not create any. Surprising: growth during a 5 min or 1 h run.",
+       "queries": [{"expr": "sum by (window) (ep_processor_state_entries{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"})", "legend": "{{window}}"}]},
+      {"title": "Host CPU by mode", "unit": "percentunit", "width": 8, "stack": true, "fill": 30, "max": 1,
+       "description": "Share of all CPUs. Kafka, ClickHouse, Postgres, two sinks, the producer and the processor share the host. Keep user+system under ~70 %, or the producer may fall behind and turn on-time events late.",
+       "queries": [{"expr": "sum by (mode) (rate(node_cpu_seconds_total{job=\"node\",mode!=\"idle\"}[$__rate_interval])) / scalar(count(count by (cpu) (node_cpu_seconds_total{job=\"node\"})))", "legend": "{{mode}}"}]}
+    ]},
+    {"title": "4. Validity checks", "panels": [
+      {"title": "Consumer lag (keep near 0)", "unit": "short", "width": 6,
+       "description": "Records of the source partition not merged yet. It must stay near 0: if the processor falls behind, the watermark lags the producer and the producer's idea of 'X behind the stream' is no longer what the processor sees.",
+       "queries": [{"expr": "sum(ep_processor_consumer_lag{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"})", "legend": "lag"}]},
+      {"title": "State limit rejections and dead letters (must be 0)", "unit": "short", "width": 6,
+       "description": "Events refused because the state was full, and records dead-lettered. Either one changes the counts for a reason that is not lateness: the comparison of the paths would mix two effects.",
+       "queries": [{"expr": "sum(increase(ep_processor_state_limit_rejections_total{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"}[1m]))", "legend": "state limit"},
+                   {"expr": "sum(increase(ep_processor_dlq_total{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"}[1m]))", "legend": "dead letters"}]},
+      {"title": "Duplicates skipped (must be 0)", "unit": "short", "width": 6, "type": "stat",
+       "thresholds": [[0, "green"], [1, "red"]],
+       "description": "Events skipped by the dedup index in the selected range. W3 sends no duplicate, so any value means a re-delivery happened and the counts are not only about lateness.",
+       "queries": [{"expr": "sum(increase(ep_processor_duplicates_total{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"}[$__range]))", "legend": "duplicates"}]},
+      {"title": "Emit errors (should be 0)", "unit": "short", "width": 6,
+       "description": "Failed flushes to the output topics (retried on the next tick). They delay corrections but do not lose them; many errors mean Kafka struggled during the run.",
+       "queries": [{"expr": "sum(increase(ep_processor_emit_errors_total{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"}[1m]))", "legend": "emit errors"}]}
+    ]}
+  ]
+}

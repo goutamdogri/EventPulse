@@ -153,6 +153,16 @@ w2-chart: ## W2: charts of a result: make w2-chart NAME=w2-20261216-1300 -> resu
 	@S=loadtests/k6/stage-4/W2/results/$(NAME)/summary.tsv; \
 	python3 loadtests/k6/analyze.py chart $$S --where phase=sweep --x interval_ms --series '' --facet '' --y replayed --y recovery_ms --y crash_to_caught_up_ms --y dup_emissions --y ckpt_bytes_per_s --y ckpt_busy_pct --y cpu_pct; \
 	python3 loadtests/k6/analyze.py chart $$S --where phase=point --x scenario --series '' --facet '' --y replayed --y recovery_ms --y dup_emissions
+# --- Experiment W3: late events (loadtests/k6/stage-4/W3/README.md) ---
+.PHONY: w3-dry w3-run w3-chart
+w3-dry: ## W3: print the plan and the time estimate (changes nothing)
+	DRY_RUN=1 loadtests/k6/stage-4/W3/run.sh
+w3-run: ## W3: one run per late-event delay (0 5s 1m 5m 1h) x 3, Path A vs Path B vs reference (test databases). Env: see run.sh
+	loadtests/k6/stage-4/W3/run.sh
+w3-chart: ## W3: charts of a result: make w3-chart NAME=w3-20261216-1300 -> results/NAME/charts/
+	@test -n "$(NAME)" || { echo 'usage: make w3-chart NAME=<results name>'; exit 64; }
+	@S=loadtests/k6/stage-4/W3/results/$(NAME)/summary.tsv; \
+	python3 loadtests/k6/analyze.py chart $$S --x delay --series '' --facet '' --y late_accepted --y late_side_output --y late_update --y side_output --y ab_cnt_1m --y ab_cnt_1h --y ab_cnt_5m --y agg_records
 
 path-a-backfill: ## One-off: copy events_raw rows older than the Path A views into their targets (refuses a 2nd run)
 	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null

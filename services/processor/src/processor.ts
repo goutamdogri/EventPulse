@@ -383,6 +383,8 @@ export class Processor {
       }
       merged++;
       for (const w of res.stateLimitWindows) m.stateLimitRejections.labels(w).inc();
+      for (const w of res.lateAcceptedWindows) m.lateWindows.labels(w, 'accepted').inc();
+      for (const w of res.beyondWindows) m.lateWindows.labels(w, 'rejected').inc();
       if (res.lateAcceptedWindows.length > 0 || res.beyondWindows.length > 0) m.lateEvents.labels(latenessBucket(res.latenessMs), res.beyondWindows.length > 0 ? 'side_output' : 'accepted').inc();
       const rec = buildLateRecord({ event: r.event, row: r.row, watermark: wm, beyondWindows: res.beyondWindows, stateLimitWindows: res.stateLimitWindows, partitionWasIdle: wasIdle, possibleDuplicate: res.beyondDedupHorizon, processorId: this.cfg.processorId, srcTopic: this.topic, emittedAt: now });
       if (rec && this.inRange(rec.occurred_at)) late.push(rec);

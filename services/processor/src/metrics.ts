@@ -33,6 +33,7 @@ export class ProcessorMetrics {
   readonly checkpointDuration: Histogram;
   readonly checkpointSize: Gauge;
   readonly checkpointBytes: Counter;
+  readonly lateWindows: Counter;
   readonly checkpointInterval: Histogram;
   readonly checkpoints: Counter;
   readonly recoveryDuration: Histogram;
@@ -80,6 +81,14 @@ export class ProcessorMetrics {
     this.openWindows = new Gauge({ name: 'ep_processor_open_windows', help: 'Windows not fired yet (the watermark has not passed their end), per window spec.', labelNames: ['window'], registers });
     this.fired = new Counter({ name: 'ep_processor_fired_windows_total', help: 'Windows fired (watermark >= end), per window spec.', labelNames: ['window'], registers });
     this.evicted = new Counter({ name: 'ep_processor_evicted_windows_total', help: 'Windows evicted (watermark >= end + ALLOWED_LATENESS_MS), per window spec.', labelNames: ['window'], registers });
+    // W3: late_events_total counts an event once; an event can be accepted by its 1h window and rejected by its 1m
+    // window, so the decision per window spec needs its own counter.
+    this.lateWindows = new Counter({
+      name: 'ep_processor_late_windows_total',
+      help: 'Late events per window spec and decision: accepted (at least one of its windows of that spec was fired but still kept) or rejected (at least one was beyond the allowed lateness). One event can count in several specs.',
+      labelNames: ['window', 'outcome'],
+      registers,
+    });
     this.lateEvents = new Counter({
       name: 'ep_processor_late_events_total',
       help: 'Events with at least one window whose end the watermark had passed, by lateness (watermark - occurred_at) bucket and outcome: accepted (within the allowed lateness) or side_output.',
