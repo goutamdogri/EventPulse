@@ -1,0 +1,69 @@
+{
+  "name": "ep-r5-token-leasing",
+  "title": "EventPulse R5 - Hot tenant key and token leasing",
+  "tags": ["eventpulse", "stage-5", "R5"],
+  "from": "now-1h", "refresh": "5s",
+  "cpu_groups": [{"name": "node1", "cpus": "0,6"}, {"name": "node2", "cpus": "4,10"}, {"name": "k6", "cpus": "1-3,7-9"}],
+  "rows": [
+    {"title": "1. The verdict: Redis load vs accuracy", "panels": [
+      {"title": "Limiter calls to Redis / s (both nodes)", "unit": "ops", "width": 8,
+       "description": "ep_ratelimit_redis_calls_total summed over :8001 and :8002. Runs are 40 s each (runs.tsv). Prediction: direct = every request, about 2400/s (denials included); lease10 about 100/s, lease100 about 10/s, lease500 about 2/s: limit / LEASE_SIZE, because denials are decided locally while the bucket is known empty. Surprising: a lease variant above 2 x limit / LEASE_SIZE (nodes leasing small partial blocks).",
+       "queries": [{"expr": "sum(rate(ep_ratelimit_redis_calls_total{job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}[$__rate_interval]))", "legend": "limiter calls"}]},
+      {"title": "Admitted / s (k6 202) by variant", "unit": "reqps", "width": 8,
+       "description": "202s per second, both nodes. Should sit at the tenant limit (1000/s) after the first second (burst 1000). Lease variants: the same average, but admission comes in clumps (a node gets a block, spends it in L / 1200 s, then waits). In part C it must stay at 1000/s after the kill: the survivor takes the whole tenant.",
+       "queries": [{"expr": "sum by (variant, phase) (rate(k6_resp_202_total{testid=~\"r5-.*\"}[$__rate_interval]))", "legend": "{{phase}} {{variant}}"}]},
+      {"title": "All Redis commands / s (ep-redis)", "unit": "ops", "width": 8,
+       "description": "redis_commands_processed_total of ep-redis, every client. Idempotency adds about 2 commands per admitted request whatever the limiter does, so the total only falls from about 4400/s (direct) to about 2000/s (any lease): a 2x cut, not 100x. Surprising: the total falling by more than the limiter's share.",
+       "queries": [{"expr": "rate(redis_commands_processed_total{job=\"redis\",instance=\"redis-exporter:9121\"}[$__rate_interval])", "legend": "ep-redis commands"}]}
+    ]},
+    {"title": "2. R5 - how the lease limiter decides", "panels": [
+      {"title": "Decisions by source", "unit": "ops", "width": 8,
+       "description": "ep_ratelimit_decisions_total by decision and source: redis (the direct token bucket), lease (the lease limiter, whether or not this request called Redis), local / failopen (fallbacks: must be 0). Shows that the variant really ran in the mode I think; the Redis-call panel shows how many lease decisions needed Redis.",
+       "queries": [{"expr": "sum by (decision, source) (rate(ep_ratelimit_decisions_total{job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}[$__rate_interval]))", "legend": "{{decision}} {{source}}"}]},
+      {"title": "Lease calls by outcome", "unit": "ops", "width": 8,
+       "description": "ep_ratelimit_lease_requests_total by outcome: full (got the whole block), partial, empty, error. At saturation I expect mostly full: a node waits until a whole block has refilled before it asks again.",
+       "queries": [{"expr": "sum by (outcome) (rate(ep_ratelimit_lease_requests_total{job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}[$__rate_interval]))", "legend": "{{outcome}}"}]},
+      {"title": "Tokens leased and expired / s", "unit": "short", "width": 8,
+       "description": "ep_ratelimit_lease_granted_tokens_total should equal the limit (1000/s): every admitted request spent one leased token. Expired (unused after LEASE_TTL_MS = 1 s, never returned) should be about 0 at this load: a node spends 500 tokens in about 0.4 s.",
+       "queries": [{"expr": "sum(rate(ep_ratelimit_lease_granted_tokens_total{job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}[$__rate_interval]))", "legend": "leased"},
+                   {"expr": "sum(rate(ep_ratelimit_lease_expired_tokens_total{job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}[$__rate_interval]))", "legend": "expired"}]},
+      {"title": "Leased tokens per node", "unit": "short", "width": 8,
+       "description": "The same counter by instance: how the tenant's tokens are split between the nodes. In part C the :8002 line stops at the kill and :8001 takes all 1000/s.",
+       "queries": [{"expr": "sum by (instance) (rate(ep_ratelimit_lease_granted_tokens_total{job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}[$__rate_interval]))", "legend": "{{instance}}"}]},
+      {"title": "Limiter script p99 (Redis side of a call)", "unit": "s", "width": 8,
+       "description": "ep_ratelimit_script_duration_seconds p99. Fewer calls should not make a call slower; a lease call does the same work as a token-bucket call.",
+       "queries": [{"expr": "histogram_quantile(0.99, sum by (le) (rate(ep_ratelimit_script_duration_seconds_bucket{job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}[$__rate_interval])))", "legend": "p99"}]},
+      {"title": "Request latency p50 / p99 by variant (k6)", "unit": "s", "width": 8,
+       "description": "Whole request time. Lease removes one Redis round trip from most requests (about 0.3 ms): visible on 429s, hidden behind Kafka on 202s.",
+       "queries": [{"expr": "histogram_quantile(0.5, sum by (variant, phase) (rate(k6_http_req_duration_seconds{testid=~\"r5-.*\"}[$__rate_interval])))", "legend": "p50 {{phase}} {{variant}}"},
+                   {"expr": "histogram_quantile(0.99, sum by (variant, phase) (rate(k6_http_req_duration_seconds{testid=~\"r5-.*\"}[$__rate_interval])))", "legend": "p99 {{phase}} {{variant}}"}]}
+    ]},
+    {"title": "3. Resources", "panels": [
+      {"title": "Redis CPU", "unit": "percentunit", "width": 8,
+       "description": "redis_cpu_user_seconds_total + sys of ep-redis. The real saving of leasing: should fall with the command rate.",
+       "queries": [{"expr": "rate(redis_cpu_user_seconds_total{job=\"redis\",instance=\"redis-exporter:9121\"}[$__rate_interval]) + rate(redis_cpu_sys_seconds_total{job=\"redis\",instance=\"redis-exporter:9121\"}[$__rate_interval])", "legend": "ep-redis"}]},
+      {"title": "Node CPU", "unit": "percentunit", "width": 8,
+       "description": "process_cpu_seconds_total per ingest node. Lease saves each node one script call per request.",
+       "queries": [{"expr": "rate(process_cpu_seconds_total{job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}[$__rate_interval])", "legend": "{{instance}}"}]},
+      {"title": "Host CPU busy: node1, node2, k6", "unit": "percentunit", "width": 8, "max": 1,
+       "description": "Busy share of $cpu_node1, $cpu_node2, $cpu_k6. k6 at 2400 req/s should stay under 70 %.",
+       "queries": [{"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_node1\"}[$__rate_interval]))", "legend": "node1 cpus"},
+                   {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_node2\"}[$__rate_interval]))", "legend": "node2 cpus"},
+                   {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_k6\"}[$__rate_interval]))", "legend": "k6 cpus"}]}
+    ]},
+    {"title": "4. Validity checks", "panels": [
+      {"title": "k6 dropped iterations", "unit": "short", "width": 6,
+       "description": "Must be 0: the offered rate was really 2400/s.",
+       "queries": [{"expr": "sum by (testid) (rate(k6_dropped_iterations_total{testid=~\"r5-.*\"}[$__rate_interval]))", "legend": "{{testid}}"}]},
+      {"title": "Re-sent to the other node / s", "unit": "ops", "width": 6,
+       "description": "k6_r5_rerouted_total: requests that could not connect and were sent to the survivor. 0 in part B; about 1200/s after the kill in part C.",
+       "queries": [{"expr": "sum by (testid) (rate(k6_r5_rerouted_total{testid=~\"r5-.*\"}[$__rate_interval]))", "legend": "{{testid}}"}]},
+      {"title": "Other responses (not 202 / 429)", "unit": "ops", "width": 6,
+       "description": "k6_resp_other_total. Anything here (5xx, errors after a re-send) makes the admitted count wrong.",
+       "queries": [{"expr": "sum by (testid) (rate(k6_resp_other_total{testid=~\"r5-.*\"}[$__rate_interval]))", "legend": "{{testid}}"}]},
+      {"title": "Limiter fallbacks", "unit": "ops", "width": 6,
+       "description": "ep_ratelimit_fallback_total: must be 0 (Redis is healthy). A fallback decides locally with 1/2 of the limit and spoils the accuracy column.",
+       "queries": [{"expr": "sum by (reason) (rate(ep_ratelimit_fallback_total{job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}[$__rate_interval]))", "legend": "{{reason}}"}]}
+    ]}
+  ]
+}
