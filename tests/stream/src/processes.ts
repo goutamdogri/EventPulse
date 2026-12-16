@@ -30,7 +30,8 @@ export function spawnProcessor(env: Record<string, string>): ProcessorProcess {
   // Never the REAL side output topic: every test passes its own throw-away LATE_TOPIC.
   if (!env.LATE_TOPIC || env.LATE_TOPIC === 'events.late') throw new Error('spawnProcessor: pass a throw-away LATE_TOPIC');
   if (!env.AGG_TOPIC || env.AGG_TOPIC === 'aggregates.out') throw new Error('spawnProcessor: pass a throw-away AGG_TOPIC');
-  const port = nextPort++;
+  // A fixed METRICS_PORT (W2: one Prometheus scrapes) wins over the next free test port.
+  const port = env.METRICS_PORT ? Number(env.METRICS_PORT) : nextPort++;
   const log: string[] = [];
   const proc = spawn(process.execPath, ['dist/main.js'], {
     cwd: resolve(import.meta.dirname, '../../../services/processor'),

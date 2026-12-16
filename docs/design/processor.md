@@ -145,6 +145,7 @@ version = 2 × contributions + (fired ? 1 : 0)        (contributions = accepted 
 - Built records wait in the engine's **pending** store until the producer acknowledges them. Early and late-update records keep one slot per window (a newer one replaces an unsent older one). Finals have their own slot and are never replaced, so every window emits exactly one final.
 - Pending records are **not window state**: a window evicted before its record is acknowledged keeps the record until the ack. A window evicted with an unbuilt late change gets that record built first. Step 7 checkpoints the pending records.
 - **The outbox rule:** once a batch is merged, `eachBatch` must never throw, or the client would deliver the batch again and merge it twice. Everything a batch produces (dead letters, side-output records, aggregate records) waits in the lane's outbox. A failed publish is counted (`ep_processor_emit_errors_total`) and retried on the next tick. A partition whose outbox holds more than `MAX_PENDING_EMITS` records is **paused** until it drains (`ep_processor_backpressure_pauses_total`). The batch's offsets are resolved by hand right after the merge, because a pause during the batch makes the client re-deliver an unresolved batch (the emission e2e test caught exactly that: 600 events, 1098 merged).
+- `POST /debug/faults?faults=<point>@1` (with `DEBUG_FAULTS=true`) arms a crash point at runtime: the next hit of that point kills the process. W2 uses it to crash at a chosen moment of a stream. `GET /debug/faults` shows what is armed and the hit counts.
 - `POST /debug/flush?watermark=inf` (with `DEBUG_FLUSH=true`) fires everything and publishes all pending records: the end of input for tests and backfills.
 
 ### What a dashboard sees
@@ -293,6 +294,8 @@ sequenceDiagram
   - `ep_processor_restore_total{outcome}` (`restored`, `fresh`, `reset`, `refused`, `fenced`)
   - `ep_processor_recovery_duration_seconds`: from assignment until the lane reaches the log end seen at the restore
   - `ep_processor_replayed_events_total`: records between the checkpoint offset and that log end
+  - `ep_processor_restore_duration_seconds`: the restore alone (load, decode, claim, rebuild the engine), without the catch-up (added for W2)
+  - `ep_processor_checkpoint_bytes_total`: blob bytes written by successful checkpoints, the write cost as a rate (added for W2)
   - A recovery longer than `RECOVERY_SLO_MS` is logged as a breach.
 
 ### Why emission order does not matter

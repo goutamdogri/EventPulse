@@ -94,7 +94,7 @@ interface Lane {
   fenced: boolean;
   restoredFrom?: { checkpointId: number; offset: string; owner: string; at: string; outcome: string };
   /** Restore -> caught up to the log end seen at the restore (recovery time, replayed records). */
-  recovery?: { startedAt: number; from: bigint; target: bigint; doneMs?: number };
+  recovery?: { startedAt: number; from: bigint; target: bigint; restoreMs?: number; doneMs?: number };
 }
 
 export interface ProcessorDeps {
@@ -296,7 +296,7 @@ export class Processor {
           lastError: l.lastCheckpointError,
           fenced: l.fenced,
           restoredFrom: l.restoredFrom,
-          recovery: l.recovery ? { from: String(l.recovery.from), target: String(l.recovery.target), doneMs: l.recovery.doneMs ?? null } : null,
+          recovery: l.recovery ? { from: String(l.recovery.from), target: String(l.recovery.target), restoreMs: l.recovery.restoreMs ?? null, doneMs: l.recovery.doneMs ?? null } : null,
         },
       };
     }
@@ -715,6 +715,7 @@ export class Processor {
     m.checkpoints.labels('ok').inc();
     m.checkpointDuration.observe((performance.now() - t0) / 1000);
     m.checkpointSize.labels(String(lane.partition)).set(state.length);
+    m.checkpointBytes.inc(state.length);
     if (lane.lastCheckpointAt > 0) m.checkpointInterval.observe((now - lane.lastCheckpointAt) / 1000);
     lane.checkpointId = next;
     lane.lastCheckpointAt = now;
@@ -860,7 +861,9 @@ export class Processor {
     if (o && BigInt(row.offset) < BigInt(o.low)) {
       console.error(`[processor] p${p}: WARNING: checkpoint offset ${row.offset} is below the log start ${o.low} (retention deleted records never processed): those events are missing from the aggregates`);
     }
-    lane.recovery = { startedAt, from: BigInt(row.offset), target: o ? BigInt(o.high) : BigInt(row.offset) };
+    const restoreMs = this.now() - startedAt;
+    m.restoreDuration.observe(restoreMs / 1000);
+    lane.recovery = { startedAt, from: BigInt(row.offset), target: o ? BigInt(o.high) : BigInt(row.offset), restoreMs };
     m.restores.labels('restored').inc();
     return { lane, offset: row.offset };
   }

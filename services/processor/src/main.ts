@@ -6,6 +6,9 @@
 //   GET /debug/stats   per-partition state size, events, position, dead letters
 //   GET /debug/state   ?tenant=&type=&window=  read-only snapshot of the window state (only with DEBUG_STATE=true:
 //                      it can be large, and it exposes every tenant's numbers)
+//   GET|POST /debug/faults  ?faults=<point>[@N][,...]  show / re-arm the crash points at runtime (DEBUG_FAULTS=true; W2
+//                      arms a crash at a chosen moment: hit counters restart from 0, so @1 = the next hit). POST with no
+//                      faults disarms
 //   POST /debug/flush  ?watermark=inf|<ms>  advance every window to the watermark, emit and publish (DEBUG_FLUSH=true;
 //                      end of input in tests and backfills)
 //
@@ -95,6 +98,20 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     json(res, 200, r);
     processor.checkBackfillDone(wm); // a backfill over an idle stream ends with a flush to its exit watermark
     return;
+  }
+  if (url.pathname === '/debug/faults') {
+    if (!cfg.faults.enabled) return json(res, 404, { message: 'fault injection is disabled (DEBUG_FAULTS is not true)' });
+    if (req.method === 'POST') {
+      const spec = url.searchParams.get('faults') ?? '';
+      try {
+        if (spec) faults.arm({ faults: spec });
+        else faults.disarm();
+      } catch (e) {
+        return json(res, 400, { message: (e as Error).message });
+      }
+      console.warn(spec ? `DEBUG FAULTS ARMED at runtime: ${spec}` : 'DEBUG FAULTS disarmed at runtime');
+    } else if (req.method !== 'GET') return json(res, 405, { message: 'GET or POST /debug/faults?faults=<point>[@N][,...]' });
+    return json(res, 200, faults.describe());
   }
   if (req.method !== 'GET') return json(res, 405, { message: 'method not allowed' });
   if (url.pathname === '/healthz') return json(res, 200, { status: 'ok' });

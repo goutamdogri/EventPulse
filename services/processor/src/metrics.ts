@@ -32,11 +32,13 @@ export class ProcessorMetrics {
   readonly dedupEntries: Gauge;
   readonly checkpointDuration: Histogram;
   readonly checkpointSize: Gauge;
+  readonly checkpointBytes: Counter;
   readonly checkpointInterval: Histogram;
   readonly checkpoints: Counter;
   readonly recoveryDuration: Histogram;
   readonly replayedEvents: Counter;
   readonly restores: Counter;
+  readonly restoreDuration: Histogram;
   readonly restoring: Gauge;
   readonly duplicates: Counter;
   readonly earlyCoalesced: Counter;
@@ -106,6 +108,10 @@ export class ProcessorMetrics {
     this.checkpoints = new Counter({ name: 'ep_processor_checkpoints_total', help: 'Checkpoint attempts by outcome: ok, fenced (another instance wrote since: the partition is dropped), error.', labelNames: ['outcome'], registers });
     this.recoveryDuration = new Histogram({ name: 'ep_processor_recovery_duration_seconds', help: 'Assignment -> restored and caught up to the log end seen at the restore.', buckets: [0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120, 300], registers });
     this.replayedEvents = new Counter({ name: 'ep_processor_replayed_events_total', help: 'Records between the restored checkpoint offset and the log end at the restore (re-read after a crash or rebalance).', registers });
+    // W2: the write cost of checkpoints as a rate (the size gauge only shows the last blob), and the restore part of a
+    // recovery (load + decode + claim) apart from the catch-up.
+    this.checkpointBytes = new Counter({ name: 'ep_processor_checkpoint_bytes_total', help: 'Bytes of checkpoint blobs (gzip) written by successful checkpoints, all partitions.', registers });
+    this.restoreDuration = new Histogram({ name: 'ep_processor_restore_duration_seconds', help: 'Assignment -> checkpoint loaded, decoded, claimed and the engine rebuilt (the restore alone, without the catch-up), per restored partition.', buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10], registers });
     this.restores = new Counter({ name: 'ep_processor_restore_total', help: 'Partition assignments by outcome: restored, fresh (no checkpoint), reset (ON_CONFIG_CHANGE=reset), refused, corrupt, fenced.', labelNames: ['outcome'], registers });
     this.restoring = new Gauge({ name: 'ep_processor_restoring_partitions', help: 'Partitions being restored (not ready).', registers });
     this.watermarkPartial = new Gauge({
