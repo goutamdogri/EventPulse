@@ -278,6 +278,17 @@ w12-chart: ## W12: charts of a result: make w12-chart NAME=w12-20261216-2200 -> 
 	@D=loadtests/k6/stage-4/W12/results/$(NAME); \
 	python3 loadtests/k6/analyze.py chart $$D/summary.tsv --x rep --series '' --facet '' --y ref_day --y b_day_after_backfill --y add_day_after_backfill --y a_day_after_replay --y raw_rows_day; \
 	python3 loadtests/k6/analyze.py chart $$D/summary.tsv --x rep --series '' --facet '' --y backfill_s --y raw_replay_s --y live_fresh_s_base --y live_fresh_s_backfill --y live_proc_lag_max_backfill
+# --- Experiment W13: custom vs Kafka Streams (loadtests/k6/stage-4/W13/README.md) ---
+.PHONY: w13-dry w13-run w13-chart
+w13-dry: ## W13: print the plan (changes nothing)
+	DRY_RUN=1 loadtests/k6/stage-4/W13/run.sh
+w13-run: ## W13: the 1m tumbling aggregate in the custom processor vs Kafka Streams (alos, eos): throughput, crash, restore, LOC, x 3. Env: see run.sh
+	loadtests/k6/stage-4/W13/run.sh
+w13-chart: ## W13: charts of a result: make w13-chart NAME=w13-20261216-2200 -> results/NAME/charts/
+	@test -n "$(NAME)" || { echo 'usage: make w13-chart NAME=<results name>'; exit 64; }
+	@D=loadtests/k6/stage-4/W13/results/$(NAME); \
+	python3 loadtests/k6/analyze.py chart $$D/summary.tsv --x engine --series '' --facet '' --y eps --y e2e_s --y cpu_ms_per_1k --y rss_mb_peak; \
+	python3 loadtests/k6/analyze.py chart $$D/summary.tsv --x engine --series '' --facet '' --y restart_ready_s --y crash_drain_s --y restore_ready_s --y dup_records_b --y dropped_a
 
 path-a-backfill: ## One-off: copy events_raw rows older than the Path A views into their targets (refuses a 2nd run)
 	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null
