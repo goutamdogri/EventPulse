@@ -243,7 +243,9 @@ export class Processor {
         this.collectAll(wm, false);
         await this.flushLane(lane); // this partition's output before its next batch (errors are kept, not thrown)
         for (const other of this.lanes.values()) if (other !== lane && this.outboxSize(other) > 0) void this.flushLane(other);
-        this.d.metrics.batchDuration.observe((performance.now() - t0) / 1000);
+        const spent = (performance.now() - t0) / 1000;
+        this.d.metrics.batchDuration.observe(spent);
+        this.d.metrics.partitionBusy.labels(String(lane.partition)).inc(spent);
         this.updateGauges();
       },
     });

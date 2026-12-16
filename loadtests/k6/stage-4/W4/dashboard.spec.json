@@ -1,0 +1,69 @@
+{
+  "name": "ep-w4-idle-skew",
+  "title": "EventPulse W4 - Idle and skewed partitions",
+  "tags": ["eventpulse", "stage-4", "W4"],
+  "from": "now-1h", "refresh": "5s",
+  "rows": [
+    {"title": "1. The verdict - does the watermark keep moving? (zoom to one run of runs.tsv)", "panels": [
+      {"title": "Watermark per partition and global (event time)", "unit": "dateTimeAsIso", "width": 12,
+       "description": "ep_processor_watermark_ms: each partition's watermark (its max event time - 10 s) and the global one (the minimum over active partitions). Idle runs: from idle_epoch partition 2 stops; with detection off the global line goes flat until resume_epoch; with on30 it is flat for about 30 s, with on5 for about 5 s, then it follows partitions 0 and 1. Skew runs: a lagging hot partition shows as the lowest line and drags the global one. Surprising: the global line above any active partition (it is their minimum), or a step back.",
+       "queries": [{"expr": "max by (partition) (ep_processor_watermark_ms{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\",scope=\"partition\"})", "legend": "p{{partition}}"},
+                   {"expr": "max(ep_processor_watermark_ms{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\",scope=\"global\"})", "legend": "global"}]},
+      {"title": "Watermark spread: fastest partition - global (event-time seconds)", "unit": "s", "width": 6,
+       "description": "How far the global watermark lags the fastest partition, in event time. Near 10 s or less when every partition moves together. Event time runs 60x the wall clock, so a frozen watermark adds 60 s of spread per wall second: 4,200 s after 70 s of silence with detection off. Surprising: a large spread in a uniform skew run.",
+       "queries": [{"expr": "(max(ep_processor_watermark_ms{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\",scope=\"partition\"}) - max(ep_processor_watermark_ms{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\",scope=\"global\"})) / 1000", "legend": "spread"}]},
+      {"title": "Partition idle flag", "unit": "short", "width": 6, "min": 0, "max": 1,
+       "description": "ep_processor_partition_idle: 1 = left out of the watermark minimum (silent for IDLE_TIMEOUT_MS and caught up). Expected: partition 2 becomes 1 about 30 s (on30) or 5 s (on5) after idle_epoch, never with detection off, and goes back to 0 at resume_epoch. Surprising: a partition flagged idle while it still has traffic.",
+       "queries": [{"expr": "max by (partition) (ep_processor_partition_idle{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"})", "legend": "p{{partition}}"}]}
+    ]},
+    {"title": "2. W4 - what a frozen watermark costs, and who does the work under skew", "panels": [
+      {"title": "Open windows per spec", "unit": "short", "width": 8,
+       "description": "Windows not fired yet (ep_processor_open_windows). With a moving watermark it is flat: a couple per key and spec (25 types x 1 tenant). With a frozen one every new event-minute opens new windows that never close: +25 1m windows per wall second (25 types, 1 event-minute per second). Surprising: growth with detection on after the idle timeout.",
+       "queries": [{"expr": "sum by (window) (ep_processor_open_windows{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"})", "legend": "{{window}}"}]},
+      {"title": "Window state entries and dedup ids", "unit": "short", "width": 8,
+       "description": "Entries kept in the window state (open + fired-but-kept), and the dedup index (event ids kept until the watermark passes their horizon of 1 h 2 min). Both are freed by the watermark, so both grow without bound while it is frozen. The dedup index is the bigger one: one id per event.",
+       "queries": [{"expr": "sum(ep_processor_state_entries{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"})", "legend": "state entries"},
+                   {"expr": "sum(ep_processor_dedup_entries{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"})", "legend": "dedup ids"}]},
+      {"title": "Finals emitted / s", "unit": "short", "width": 8,
+       "description": "Final records per second (ep_processor_emits_total{kind=final}). Steady about 50/s while the watermark moves (25 types x 1m + 5m_s1m windows ending each event-minute); zero while it is frozen; then a burst when it jumps (every window of the frozen period fires at once). Surprising: no burst after the freeze.",
+       "queries": [{"expr": "sum(rate(ep_processor_emits_total{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\",kind=\"final\"}[$__rate_interval]))", "legend": "finals/s"}]},
+      {"title": "Events merged / s per partition", "unit": "short", "width": 8,
+       "description": "ep_processor_events_total by partition. Idle runs: three equal lines, partition 2 at 0 between idle_epoch and resume_epoch, then a spike (its backlog). Skew hot80: one partition with about 85 % (the hot tenant's partition plus a third of the rest). Surprising: a uniform run with one partition far above the others (tenant hashing is not even with 20 tenants; read share_p* in summary.tsv).",
+       "queries": [{"expr": "sum by (partition) (rate(ep_processor_events_total{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"}[$__rate_interval]))", "legend": "p{{partition}}"}]},
+      {"title": "Busy time per partition (seconds per second, W4)", "unit": "percentunit", "width": 8,
+       "description": "ep_processor_partition_busy_seconds_total (added for W4): wall time inside each partition's batch handler per second. Their sum close to 1 means the processor's single event loop is saturated, and then the partitions compete: the hot one takes most of the time. Surprising: busy share very different from the event share (some partition's events are more expensive).",
+       "queries": [{"expr": "sum by (partition) (rate(ep_processor_partition_busy_seconds_total{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"}[$__rate_interval]))", "legend": "p{{partition}}"}]},
+      {"title": "Consumer lag per partition", "unit": "short", "width": 8,
+       "description": "Records behind the log end, per partition (LAG_POLL_MS=1000). At 2,000/s all should stay near 0. At 8,000/s, if the processor cannot keep up, the lag grows, and under hot80 it grows on the hot partition. The global watermark follows the most-lagging partition. Idle runs: partition 2's backlog shows as a short spike at resume_epoch.",
+       "queries": [{"expr": "sum by (partition) (ep_processor_consumer_lag{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"})", "legend": "p{{partition}}"}]}
+    ]},
+    {"title": "3. Resources", "panels": [
+      {"title": "Processor memory (RSS, heap used)", "unit": "bytes", "width": 8,
+       "description": "Resident memory and V8 heap. With detection off the heap should climb during the freeze (state + dedup ids that cannot be evicted) and fall after the jump (after a GC). Surprising: no difference between off and on5.",
+       "queries": [{"expr": "process_resident_memory_bytes{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"}", "legend": "RSS"},
+                   {"expr": "nodejs_heap_size_used_bytes{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"}", "legend": "heap used"}]},
+      {"title": "Processor CPU", "unit": "percentunit", "width": 8,
+       "description": "CPU of the processor process (1 = one full core). A Node process does its JavaScript on one thread, so close to 1 means saturated; the 8,000/s skew runs are meant to find out whether it gets there.",
+       "queries": [{"expr": "rate(process_cpu_seconds_total{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"}[$__rate_interval])", "legend": "process CPU"}]},
+      {"title": "Host CPU by mode", "unit": "percentunit", "width": 8, "stack": true, "fill": 30, "max": 1,
+       "description": "Share of all CPUs. Kafka, ClickHouse, Postgres, the sink, the producer and the processor share the host. Keep user+system under ~70 %, or the lag at 8,000/s may come from the host, not the processor.",
+       "queries": [{"expr": "sum by (mode) (rate(node_cpu_seconds_total{job=\"node\",mode!=\"idle\"}[$__rate_interval])) / scalar(count(count by (cpu) (node_cpu_seconds_total{job=\"node\"})))", "legend": "{{mode}}"}]}
+    ]},
+    {"title": "4. Validity checks", "panels": [
+      {"title": "Side output by reason", "unit": "short", "width": 6,
+       "description": "Records sent to the side output per reason, increase over 1 min. late_after_idle is expected only in the idle runs with detection on, right after resume_epoch (partition 2's backlog arrives after the watermark moved on). Anything at other times means the on-time stream itself was late (producer or processor behind).",
+       "queries": [{"expr": "sum by (reason) (increase(ep_processor_side_output_total{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"}[1m]))", "legend": "{{reason}}"}]},
+      {"title": "State limit rejections and dead letters (must be 0)", "unit": "short", "width": 6,
+       "description": "Events refused because the state was full (PROCESSOR_MAX_KEYS_PER_PARTITION = 1,000,000) and records dead-lettered. A frozen watermark grows the state; if it ever hit the limit, the run would be measuring the limit, not the freeze.",
+       "queries": [{"expr": "sum(increase(ep_processor_state_limit_rejections_total{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"}[1m]))", "legend": "state limit"},
+                   {"expr": "sum(increase(ep_processor_dlq_total{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"}[1m]))", "legend": "dead letters"}]},
+      {"title": "Event loop lag p99", "unit": "s", "width": 6,
+       "description": "How late the processor's event loop runs. Under saturation (8,000/s) it rises; above ~1 s the timers (watermark tick, idle detection, lag polling) slip, which delays idle detection too.",
+       "queries": [{"expr": "nodejs_eventloop_lag_p99_seconds{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"}", "legend": "p99"}]},
+      {"title": "Emit errors and backpressure pauses (should be 0)", "unit": "short", "width": 6,
+       "description": "Failed flushes and partitions paused because their outbox was full. The burst of finals after a frozen watermark jumps may trigger pauses; a few are expected then, but continuous pauses mean Kafka could not keep up.",
+       "queries": [{"expr": "sum(increase(ep_processor_emit_errors_total{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"}[1m]))", "legend": "emit errors"},
+                   {"expr": "sum(increase(ep_processor_backpressure_pauses_total{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"}[1m]))", "legend": "pauses"}]}
+    ]}
+  ]
+}

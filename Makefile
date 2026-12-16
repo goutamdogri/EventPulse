@@ -163,6 +163,17 @@ w3-chart: ## W3: charts of a result: make w3-chart NAME=w3-20261216-1300 -> resu
 	@test -n "$(NAME)" || { echo 'usage: make w3-chart NAME=<results name>'; exit 64; }
 	@S=loadtests/k6/stage-4/W3/results/$(NAME)/summary.tsv; \
 	python3 loadtests/k6/analyze.py chart $$S --x delay --series '' --facet '' --y late_accepted --y late_side_output --y late_update --y side_output --y ab_cnt_1m --y ab_cnt_1h --y ab_cnt_5m --y agg_records
+# --- Experiment W4: idle and skewed partitions (loadtests/k6/stage-4/W4/README.md) ---
+.PHONY: w4-dry w4-run w4-chart
+w4-dry: ## W4: print the plan and the time estimate (changes nothing)
+	DRY_RUN=1 loadtests/k6/stage-4/W4/run.sh
+w4-run: ## W4: idle partition (detection off / 30 s / 5 s) + skewed tenant (uniform / 80 %) x 2 rates, x 3 (test databases). Env: see run.sh
+	loadtests/k6/stage-4/W4/run.sh
+w4-chart: ## W4: charts of a result: make w4-chart NAME=w4-20261216-1300 -> results/NAME/charts/
+	@test -n "$(NAME)" || { echo 'usage: make w4-chart NAME=<results name>'; exit 64; }
+	@S=loadtests/k6/stage-4/W4/results/$(NAME)/summary.tsv; \
+	python3 loadtests/k6/analyze.py chart $$S --where phase=idle --x variant --series '' --facet '' --y stuck_s --y max_spread_s --y max_open_1m --y max_state_entries --y max_dedup_entries --y max_rss_mb --y max_finals_per_s --y late_after_idle --y rb_cnt_1m; \
+	python3 loadtests/k6/analyze.py chart $$S --where phase=skew --x rate --series variant --facet '' --y top_share --y top_busy_share --y top_max_lag --y other_max_lag --y drain_s --y max_spread_s --y cpu_pct
 
 path-a-backfill: ## One-off: copy events_raw rows older than the Path A views into their targets (refuses a 2nd run)
 	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null

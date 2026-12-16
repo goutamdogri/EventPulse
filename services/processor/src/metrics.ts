@@ -34,6 +34,7 @@ export class ProcessorMetrics {
   readonly checkpointSize: Gauge;
   readonly checkpointBytes: Counter;
   readonly lateWindows: Counter;
+  readonly partitionBusy: Counter;
   readonly checkpointInterval: Histogram;
   readonly checkpoints: Counter;
   readonly recoveryDuration: Histogram;
@@ -59,6 +60,8 @@ export class ProcessorMetrics {
       buckets: [0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5],
       registers,
     });
+    // W4: the batch histogram has no partition label, so a hot partition's share of the processing time needs its own counter.
+    this.partitionBusy = new Counter({ name: 'ep_processor_partition_busy_seconds_total', help: 'Wall time spent handling fetched batches (decode, merge, fire, flush of that partition), per source partition.', labelNames: ['partition'], registers });
     this.decodeErrors = new Counter({ name: 'ep_processor_decode_errors_total', help: 'Records that could not be decoded or validated (dead-lettered), by reason.', labelNames: ['reason'], registers });
     this.stateLimitRejections = new Counter({
       name: 'ep_processor_state_limit_rejections_total',
