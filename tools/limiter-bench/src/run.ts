@@ -29,6 +29,8 @@ export interface BenchOptions {
   leaseSize: number;
   leaseTtlMs: number;
   runId: string;
+  /** R1: shift the pattern this many ms past the wall-clock second, so bursts straddle the windows' edges (default 0 = aligned). */
+  offsetMs?: number;
 }
 
 export interface AlgorithmResult {
@@ -61,7 +63,9 @@ export async function runKind(kind: Kind, arrivals: readonly Arrival[], redis: R
   const { pick, leases } = limitersFor(kind, redis, o);
   await pick(0).consume(`${o.runId}-${kind}-warmup`, spec); // loads the script: NOSCRIPT is not part of the numbers
   // Start on a wall-clock second, so `boundary` bursts land on the scripts' window edges (Redis TIME ~ this clock).
-  const start = Math.ceil(Date.now() / 1_000) * 1_000 + 1_000;
+  // offsetMs (R1) moves the start off the edge: with 500 a 1 s burst of `bursty` covers the end of one window and the
+  // start of the next, the case where a fixed window admits up to 2 x its limit.
+  const start = Math.ceil(Date.now() / 1_000) * 1_000 + 1_000 + (o.offsetMs ?? 0);
   await sleep(start - Date.now());
   const before = await snapshot(redis);
   const sent: Sent[] = new Array(arrivals.length);

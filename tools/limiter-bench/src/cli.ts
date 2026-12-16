@@ -3,6 +3,7 @@
 //   node tools/limiter-bench/src/cli.ts --algorithms fixed,sliding,token,sliding-log,lease --pattern bursty \
 //        --tenants 100 --duration 30s --concurrency 64 [--rate 50 --burst 50 --factor 2 --seed 1]
 //        [--nodes 3 --lease-size 10 --lease-ttl-ms 1000] [--redis-url redis://localhost:6379/15] [--out file]
+//        [--offset-ms 0]   R1: start this many ms after a wall-clock second (500 = bursts straddle window edges)
 //
 // Writes docs/generated/limiter-bench/<run>.json (or --out) and prints a Markdown table. Uses database 15 by
 // default and deletes every key it created. Exit: 0 done, 1 failed, 64 usage.
@@ -52,6 +53,7 @@ export function parseArgs(argv: readonly string[]): BenchOptions & { redisUrl: s
     leaseSize: Math.floor(int('lease-size', 10)),
     leaseTtlMs: Math.floor(int('lease-ttl-ms', 1_000)),
     runId,
+    offsetMs: Math.floor(int('offset-ms', 0, 0)),
     redisUrl: a('redis-url', process.env.REDIS_URL || 'redis://localhost:6379/15') as string,
     out: a('out'),
   };
