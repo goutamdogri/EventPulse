@@ -19,6 +19,7 @@
     "src",
     "test",
     "vitest.config.r9.ts",
+    "vitest.config.r10.ts",
     "experiments"
   ]
 }

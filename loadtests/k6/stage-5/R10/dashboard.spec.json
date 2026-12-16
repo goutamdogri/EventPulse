@@ -1,0 +1,64 @@
+{
+  "name": "ep-r10-webhook-failures",
+  "title": "EventPulse R10 - Webhook endpoint failures",
+  "tags": ["eventpulse", "stage-5", "R10"],
+  "from": "now-1h", "refresh": "5s",
+  "cpu_groups": [{"name": "all", "cpus": "0-11"}],
+  "rows": [
+    {"title": "1. The verdict: do healthy tenants still get their webhooks fast?", "panels": [
+      {"title": "Delivery latency p50 / p99 (all tenants, created_at to 2xx)", "unit": "s", "width": 12,
+       "description": "ep_notifier_delivery_latency_seconds of the R10 notifier (:8070). It mixes the healthy and the bad tenant (no tenant label), so the per-tenant answer is in summary.tsv (h_fault_p99_ms, from the sim's records). Prediction: protected cells stay near the baseline (a few hundred ms); unprotected hang / slow push the healthy tenants to seconds (hang: up to the 15 s timeout).",
+       "queries": [{"expr": "histogram_quantile(0.5, sum by (le) (rate(ep_notifier_delivery_latency_seconds_bucket{job=\"eventpulse-notifier\"}[$__rate_interval])))", "legend": "p50"},
+                   {"expr": "histogram_quantile(0.99, sum by (le) (rate(ep_notifier_delivery_latency_seconds_bucket{job=\"eventpulse-notifier\"}[$__rate_interval])))", "legend": "p99"}]},
+      {"title": "Workers busy (of NOTIFIER_WORKERS = 32)", "unit": "short", "width": 12,
+       "description": "ep_notifier_workers_busy: the shared pool. Protected: the bad endpoint can hold at most its cap of 2. Unprotected hang / slow: it climbs to 32 and everyone waits for a worker (the bulkhead is missing).",
+       "queries": [{"expr": "max(ep_notifier_workers_busy{job=\"eventpulse-notifier\"})", "legend": "busy"}]}
+    ]},
+    {"title": "2. R10 - retries, breaker, DLQ", "panels": [
+      {"title": "Attempts by outcome (per s)", "unit": "reqps", "width": 8,
+       "description": "ep_notifier_attempts_total by outcome (success | transient | permanent), all endpoints. Unprotected 500: every action tries 4 times (1 + 3 tiers). Protected: transient attempts stop once the breaker opens (about 5, then a probe per half-open).",
+       "queries": [{"expr": "sum by (outcome) (rate(ep_notifier_attempts_total{job=\"eventpulse-notifier\"}[$__rate_interval]))", "legend": "{{outcome}}"}]},
+      {"title": "Retries by tier (per s)", "unit": "reqps", "width": 8,
+       "description": "ep_notifier_retry_total by tier: actions sent to actions.retry.N after a transient failure (deferrals are not counted here).",
+       "queries": [{"expr": "sum by (tier) (rate(ep_notifier_retry_total{job=\"eventpulse-notifier\"}[$__rate_interval]))", "legend": "tier {{tier}}"}]},
+      {"title": "Deferred without an attempt, by reason (per s)", "unit": "reqps", "width": 8,
+       "description": "ep_notifier_deferred_total: breaker (open), endpoint_cap, tenant_cap, in_flight. These are the protections working: the action waits on tier 1 and costs no attempt.",
+       "queries": [{"expr": "sum by (reason) (rate(ep_notifier_deferred_total{job=\"eventpulse-notifier\"}[$__rate_interval]))", "legend": "{{reason}}"}]},
+      {"title": "Breaker state per endpoint (0 closed, 1 half-open, 2 open)", "unit": "short", "width": 8,
+       "description": "ep_notifier_breaker_state. Protected 500 / hang / slow: opens a second or so after the fault (500) or about 6 s (hang, 2 s timeouts at a cap of 2), half-opens after 3, 6, 12 s; closes on the first probe after the fix.",
+       "queries": [{"expr": "max by (endpoint) (ep_notifier_breaker_state{job=\"eventpulse-notifier\"})", "legend": "{{endpoint}}"}]},
+      {"title": "DLQ growth by reason", "unit": "short", "width": 8,
+       "description": "ep_notifier_dlq_total by reason (increase). Unprotected 500: most of the bad actions sent more than about 5 s before the fix (retries exhausted). 400: every bad action, in both variants (permanent: no retry, no breaker).",
+       "queries": [{"expr": "sum by (reason) (increase(ep_notifier_dlq_total{job=\"eventpulse-notifier\"}[$__rate_interval]))", "legend": "{{reason}}"}]},
+      {"title": "Actions by result (per s)", "unit": "reqps", "width": 8,
+       "description": "ep_notifier_actions_total by result: delivered | retry | dlq | deferred | duplicate. After a DLQ replay: a burst of delivered, and duplicate stays 0.",
+       "queries": [{"expr": "sum by (result) (rate(ep_notifier_actions_total{job=\"eventpulse-notifier\"}[$__rate_interval]))", "legend": "{{result}}"}]}
+    ]},
+    {"title": "3. Resources", "panels": [
+      {"title": "Attempt duration p99 by endpoint", "unit": "s", "width": 8,
+       "description": "ep_notifier_delivery_duration_seconds (one HTTP attempt). The bad endpoint shows its timeout (2 s protected, 15 s unprotected) or its slowness; healthy endpoints a few ms.",
+       "queries": [{"expr": "histogram_quantile(0.99, sum by (le, endpoint) (rate(ep_notifier_delivery_duration_seconds_bucket{job=\"eventpulse-notifier\"}[$__rate_interval])))", "legend": "{{endpoint}}"}]},
+      {"title": "In-flight HTTP attempts by endpoint", "unit": "short", "width": 8,
+       "description": "ep_notifier_inflight: the per-endpoint bulkhead. Protected: the bad endpoint never above 2.",
+       "queries": [{"expr": "max by (endpoint) (ep_notifier_inflight{job=\"eventpulse-notifier\"})", "legend": "{{endpoint}}"}]},
+      {"title": "Notifier CPU and held retry records", "unit": "short", "width": 8,
+       "description": "process_cpu_seconds_total (cores) and ep_notifier_held_records (retry-tier records waiting in memory for their not_before).",
+       "queries": [{"expr": "rate(process_cpu_seconds_total{job=\"eventpulse-notifier\"}[$__rate_interval])", "legend": "cpu cores"},
+                   {"expr": "max(ep_notifier_held_records{job=\"eventpulse-notifier\"})", "legend": "held records"}]}
+    ]},
+    {"title": "4. Validity checks", "panels": [
+      {"title": "Duplicates suppressed", "unit": "short", "width": 6,
+       "description": "ep_notifier_duplicates_suppressed_total: a message whose key was delivered already (a replay of a delivered key). Expected 0: only dead-lettered keys are replayed.",
+       "queries": [{"expr": "sum(increase(ep_notifier_duplicates_suppressed_total{job=\"eventpulse-notifier\"}[$__rate_interval]))", "legend": "dup"}]},
+      {"title": "Undecodable", "unit": "short", "width": 6,
+       "description": "ep_notifier_undecodable_total: must stay 0.",
+       "queries": [{"expr": "sum(increase(ep_notifier_undecodable_total{job=\"eventpulse-notifier\"}[$__rate_interval]))", "legend": "undecodable"}]},
+      {"title": "SSRF blocked", "unit": "short", "width": 6,
+       "description": "ep_webhook_ssrf_blocked_total: must stay 0 (the lane lets 127.0.0.0/8 through for the sim); otherwise failures come from the guard, not the endpoint.",
+       "queries": [{"expr": "sum(increase(ep_webhook_ssrf_blocked_total{job=\"eventpulse-notifier\"}[$__rate_interval]))", "legend": "blocked"}]},
+      {"title": "Host CPU busy", "unit": "percentunit", "width": 6, "max": 1,
+       "description": "Busy share of all cpus ($cpu_all). Above about 0.8, healthy latency would include CPU queueing, not only the missing bulkhead.",
+       "queries": [{"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_all\"}[$__rate_interval]))", "legend": "host"}]}
+    ]}
+  ]
+}

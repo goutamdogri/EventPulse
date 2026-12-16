@@ -27,7 +27,7 @@ How EventPulse evaluates one rule (`packages/rules/src/state-machine.ts`):
 5. The transition, the new state, the action row and its outbox row are written in **one transaction**. The consumer
    offsets are saved after it.
 
-See also: [R10](../R10/) (what happens to the actions after this: webhook delivery), [ADR 0018](../../../../docs/adr/0018-rule-evaluation-and-idempotency.md)
+See also: [R10](../R10/Learnings.md) (what happens to the actions after this: webhook delivery), [ADR 0018](../../../../docs/adr/0018-rule-evaluation-and-idempotency.md)
 (action idempotency), and [Explanation.md](Explanation.md) for the hypothesis and predictions.
 
 ## Concepts
