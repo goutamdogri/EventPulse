@@ -132,6 +132,14 @@ scrape_configs:
     static_configs:
       - targets: ["pgbouncer-exporter:9127"]
 
+  # S1 (Stage 6 experiment): the experiment's own PgBouncer (pgbouncer-s1) through pgbouncer-exporter-s1. 2 s because
+  # S1 runs last 60 s. The target is down (up == 0) whenever the s1 profile is not running; nothing alerts on it.
+  - job_name: pgbouncer-s1
+    scrape_interval: 2s
+    scrape_timeout: 1500ms
+    static_configs:
+      - targets: ["pgbouncer-exporter-s1:9127"]
+
   # Stage 6 (step 0): the Stage 6 Postgres instances through postgres-exporter-stage6 in multi-target mode.
   # instance = the database ("pg-shard-2:5432/eventpulse"); the core database stays on job "postgres".
   - job_name: postgres-stage6

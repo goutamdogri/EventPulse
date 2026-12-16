@@ -585,7 +585,82 @@ services:
       retries: 60
     restart: "no"
 
+  # S1 (Stage 6 experiment, profile "s1" only): connection storm, direct vs PgBouncer. Its OWN Postgres and PgBouncer,
+  # so the experiment can open 1000 direct connections (max_connections 1100) and recreate PgBouncer with another
+  # pool size per run, without touching the core database, its replica or the real pgbouncer (whose sizing the
+  # services depend on). Same image, cpuset and cpus as "postgres", so the numbers compare with the core database.
+  # Started and stopped by loadtests/k6/stage-6/S1/run.sh; nothing else connects to it.
+  #   docker compose --profile s1 up -d pg-s1 pgbouncer-s1 pgbouncer-exporter-s1
+  pg-s1:
+    image: postgres:15
+    container_name: ep-pg-s1
+    profiles: ["s1"]
+    cpuset: *postgres-cpus
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in infra/compose/.env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in infra/compose/.env}
+      POSTGRES_DB: s1
+    # max_connections 1100: 1000 pgbench clients + the S1 activity exporter + PgBouncer's pool + a margin.
+    # Each allowed connection reserves a little shared memory (PGPROC, lock table slots) even when unused.
+    command: >
+      postgres
+      -c max_connections=${S1_MAX_CONNECTIONS:-1100}
+      -c shared_buffers=128MB
+      -c log_min_duration_statement=1000
+    cpus: 2
+    # 3 GB (the core database has 2 GB): 1000 backends each keep a few MB of private memory. If the container hits
+    # this limit the kernel OOM-kills a backend and Postgres restarts every connection, which S1 would see as a crash.
+    mem_limit: ${S1_PG_MEM:-3g}
+    memswap_limit: ${S1_PG_MEM:-3g}
+    shm_size: 512m
+    ports:
+      - "5437:5432"
+    volumes:
+      - pgs1data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d s1"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    restart: "no"
+
+  # S1: PgBouncer in front of pg-s1 only. POOL_SIZE is the server connections per (database, user); run.sh recreates
+  # the container with another value for the pool-size sweep. Pinned to 0,6 (the Node server's cpus; S1 runs no
+  # Node server), so PgBouncer's single thread does not steal CPU from pg-s1 or from pgbench.
+  pgbouncer-s1:
+    image: edoburu/pgbouncer:v1.26.1-p0
+    container_name: ep-pgbouncer-s1
+    profiles: ["s1"]
+    cpuset: "0,6"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in infra/compose/.env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in infra/compose/.env}
+      POOL_SIZE: ${S1_POOL_SIZE:-20}
+      MAX_CLIENT_CONN: ${S1_MAX_CLIENT_CONN:-2000}
+    entrypoint: ["/bin/sh", "/etc/pgbouncer-s1/entrypoint.sh"]
+    cpus: 1
+    mem_limit: 256m
+    ulimits:
+      nofile:
+        soft: 8192
+        hard: 8192
+    ports:
+      - "6433:6432"
+    volumes:
+      - ./pgbouncer/s1:/etc/pgbouncer-s1:ro
+    depends_on:
+      pg-s1:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=\"$$POSTGRES_PASSWORD\" psql -h 127.0.0.1 -p 6432 -U \"$$POSTGRES_USER\" -d pgbouncer -Atc 'SHOW VERSION' >/dev/null"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    restart: "no"
+
 volumes:
+  pgs1data:
+    name: eventpulse-s1-pg-data
   pgbenchdata:
     name: eventpulse-w1-pg-data
   pgdata:

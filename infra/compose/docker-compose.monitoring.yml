@@ -144,6 +144,19 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # S1 (profile "s1"): the same exporter for the experiment's own PgBouncer (pgbouncer-s1), Prometheus job
+  # pgbouncer-s1. Same metric names as job pgbouncer; the job label keeps them apart.
+  pgbouncer-exporter-s1:
+    image: prometheuscommunity/pgbouncer-exporter:v0.12.1
+    container_name: ep-pgbouncer-exporter-s1
+    profiles: ["s1"]
+    cpuset: *monitoring-cpus
+    command:
+      - --pgBouncer.connectionString=postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@pgbouncer-s1:6432/pgbouncer?sslmode=disable
+    ports:
+      - "9128:9127"       # curl localhost:9128/metrics
+    restart: unless-stopped
+
   # Redis memory, keys, ops and latency for Prometheus (Stage 3: Redis memory per million keys, C14).
   redis-exporter:
     image: oliver006/redis_exporter:v1.67.0
