@@ -1,0 +1,184 @@
+{
+ "name": "ep-w8-duplicates",
+ "title": "EventPulse W8 - Duplicates in ClickHouse",
+ "tags": [
+  "eventpulse",
+  "stage-4",
+  "W8"
+ ],
+ "from": "now-3h",
+ "refresh": "10s",
+ "rows": [
+  {
+   "title": "1. The verdict - which layer stops a duplicate? (scn: per table in scn.tsv; this row shows ClickHouse's own counters)",
+   "panels": [
+    {
+     "title": "Duplicate blocks dropped / s",
+     "unit": "short",
+     "width": 12,
+     "description": "ClickHouseProfileEvents_DuplicatedInsertedBlocks: inserted blocks ClickHouse recognised (same token, or same data hash) and did not write. Expected in the token and mvoff scenarios of the variants with non_replicated_deduplication_window = 1000 (rmt, plain): about 10 blocks per table. Never for notoken (inserted_at differs, so the data hash differs) or reshaped (different blocks). Never with window 0 (rmt0, plain0).",
+     "queries": [
+      {
+       "expr": "rate(ClickHouseProfileEvents_DuplicatedInsertedBlocks{job=\"clickhouse\"}[$__rate_interval])",
+       "legend": "dropped blocks/s"
+      }
+     ]
+    },
+    {
+     "title": "Rows inserted / s",
+     "unit": "short",
+     "width": 12,
+     "description": "ClickHouseProfileEvents_InsertedRows, server-wide: the base loads, the re-inserts (a dropped block writes 0 rows), the materialized views' rows, and the big table's loads in the final phase.",
+     "queries": [
+      {
+       "expr": "rate(ClickHouseProfileEvents_InsertedRows{job=\"clickhouse\"}[$__rate_interval])",
+       "legend": "rows/s"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "2. W8 - the price of FINAL (final phase: zoom to start_epoch .. end_epoch of a final line of runs.tsv)",
+   "panels": [
+    {
+     "title": "Rows read / s",
+     "unit": "short",
+     "width": 8,
+     "description": "ClickHouseProfileEvents_SelectedRows. FINAL reads the same rows as the plain query (plus the key columns it needs to compare), so rows read barely change; the cost is in the CPU of merging at read time. Per query in final.tsv (read_rows).",
+     "queries": [
+      {
+       "expr": "rate(ClickHouseProfileEvents_SelectedRows{job=\"clickhouse\"}[$__rate_interval])",
+       "legend": "rows/s"
+      }
+     ]
+    },
+    {
+     "title": "Average SELECT time",
+     "unit": "s",
+     "width": 8,
+     "description": "rate(SelectQueryTimeMicroseconds) / rate(SelectQuery) / 1e6, server-wide. Expected: the FINAL queries several times slower than the plain ones while unmerged (the duplicates sit in other parts), and much closer after OPTIMIZE FINAL. p50 / p95 per query: final.tsv.",
+     "queries": [
+      {
+       "expr": "rate(ClickHouseProfileEvents_SelectQueryTimeMicroseconds{job=\"clickhouse\"}[$__rate_interval]) / rate(ClickHouseProfileEvents_SelectQuery{job=\"clickhouse\"}[$__rate_interval]) / 1e6",
+       "legend": "avg select"
+      }
+     ]
+    },
+    {
+     "title": "Merges running and rows merged / s",
+     "unit": "short",
+     "width": 8,
+     "description": "ClickHouseMetrics_Merge and MergedRows: zero while merges are STOPPED (the unmerged state), a burst during OPTIMIZE FINAL (it rewrites the whole table), then zero again.",
+     "queries": [
+      {
+       "expr": "ClickHouseMetrics_Merge{job=\"clickhouse\"}",
+       "legend": "merges"
+      },
+      {
+       "expr": "rate(ClickHouseProfileEvents_MergedRows{job=\"clickhouse\"}[$__rate_interval])",
+       "legend": "merged rows/s"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "3. Resources and Path B (proc phase)",
+   "panels": [
+    {
+     "title": "ClickHouse memory",
+     "unit": "bytes",
+     "width": 8,
+     "description": "ClickHouseMetrics_MemoryTracking and the cgroup memory: FINAL and LIMIT BY keep state per key; OPTIMIZE FINAL holds a whole merge.",
+     "queries": [
+      {
+       "expr": "ClickHouseMetrics_MemoryTracking{job=\"clickhouse\"}",
+       "legend": "tracked"
+      },
+      {
+       "expr": "ClickHouseAsyncMetrics_CGroupMemoryUsed{job=\"clickhouse\"}",
+       "legend": "cgroup"
+      }
+     ]
+    },
+    {
+     "title": "Host CPU by mode",
+     "unit": "percentunit",
+     "width": 8,
+     "description": "Share of all CPUs. FINAL uses more CPU per row read than a plain scan.",
+     "queries": [
+      {
+       "expr": "sum by (mode) (rate(node_cpu_seconds_total{job=\"node\",mode!=\"idle\"}[$__rate_interval])) / scalar(count(count by (cpu) (node_cpu_seconds_total{job=\"node\"})))",
+       "legend": "{{mode}}"
+      }
+     ],
+     "stack": true,
+     "fill": 30,
+     "max": 1
+    },
+    {
+     "title": "Processor: events merged and duplicates skipped / s",
+     "unit": "short",
+     "width": 8,
+     "description": "ep_processor_events_total and ep_processor_duplicates_total (proc phase). With PROCESSOR_DEDUP=true about 10 % of the records are skipped as duplicates; with false none are, and Path B counts them.",
+     "queries": [
+      {
+       "expr": "sum(rate(ep_processor_events_total{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"}[$__rate_interval]))",
+       "legend": "merged/s"
+      },
+      {
+       "expr": "sum(rate(ep_processor_duplicates_total{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"}[$__rate_interval]))",
+       "legend": "duplicates skipped/s"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "4. Validity checks",
+   "panels": [
+    {
+     "title": "Failed queries / s",
+     "unit": "short",
+     "width": 8,
+     "description": "ClickHouseProfileEvents_FailedQuery: must be 0 (a failed insert or query is missing from the TSV files).",
+     "queries": [
+      {
+       "expr": "rate(ClickHouseProfileEvents_FailedQuery{job=\"clickhouse\"}[$__rate_interval])",
+       "legend": "failed/s"
+      }
+     ]
+    },
+    {
+     "title": "Processor side output and dead letters",
+     "unit": "short",
+     "width": 8,
+     "description": "ep_processor_side_output_total and ep_processor_dlq_total: must be 0 in the proc phase (the copies arrive a few positions after their original, far inside the dedup horizon).",
+     "queries": [
+      {
+       "expr": "sum(increase(ep_processor_side_output_total{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"}[1m]))",
+       "legend": "side output"
+      },
+      {
+       "expr": "sum(increase(ep_processor_dlq_total{job=\"eventpulse-processor\",instance=\"host.docker.internal:8042\"}[1m]))",
+       "legend": "dead letters"
+      }
+     ]
+    },
+    {
+     "title": "Queries / s (other load)",
+     "unit": "short",
+     "width": 8,
+     "description": "ClickHouseProfileEvents_Query: other workloads during the final phase's query windows would distort the times.",
+     "queries": [
+      {
+       "expr": "rate(ClickHouseProfileEvents_Query{job=\"clickhouse\"}[$__rate_interval])",
+       "legend": "queries/s"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
