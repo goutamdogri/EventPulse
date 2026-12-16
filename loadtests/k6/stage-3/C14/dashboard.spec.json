@@ -1,0 +1,343 @@
+{
+  "name": "ep-c14-correctness-tax",
+  "title": "EventPulse C14 - The correctness tax",
+  "tags": [
+    "eventpulse",
+    "stage-3",
+    "C14"
+  ],
+  "from": "now-3h",
+  "refresh": "10s",
+  "cpu_groups": [
+    {
+      "name": "app",
+      "cpus": "0,6"
+    },
+    {
+      "name": "brokers",
+      "cpus": "1,7,2,8"
+    },
+    {
+      "name": "k6",
+      "cpus": "3,9,4,10"
+    },
+    {
+      "name": "infra",
+      "cpus": "5,11"
+    },
+    {
+      "name": "postgres",
+      "cpus": "4,10"
+    }
+  ],
+  "rows": [
+    {
+      "title": "1. The verdict: what each guarantee costs",
+      "panels": [
+        {
+          "title": "Part A: accepted req/s by arm",
+          "unit": "reqps",
+          "width": 12,
+          "description": "202 answers per second by arm. At 2000 req/s all four arms sit on the same line. The arms separate where they saturate: expected all_off highest (about 8,000), no_avro and all_on about 25% lower. Surprising: an Avro arm far below its JSON twin, or a Redis arm not below its no-Redis twin. k6 series are not marked stale after a run, so the last value can linger for a few minutes.",
+          "queries": [
+            {
+              "expr": "sum by (variant) (rate(k6_resp_202_total{variant=~\"all_on|no_redis|no_avro|all_off\"}[$__rate_interval]))",
+              "legend": "{{variant}}"
+            }
+          ]
+        },
+        {
+          "title": "Part A: client p99 by arm",
+          "unit": "s",
+          "width": 12,
+          "description": "p99 as k6 sees it. The knee needs p99 under 0.5 s. Compare arms at the same offered rate only; at 3000 req/s the Redis arms should be 2-10 ms above the others. Past the knee p99 is mostly queueing and says little about a mechanism. k6 series are not marked stale after a run, so the last value can linger for a few minutes.",
+          "queries": [
+            {
+              "expr": "histogram_quantile(0.99, sum by (variant) (rate(k6_http_req_duration_seconds{variant=~\"all_on|no_redis|no_avro|all_off\"}[$__rate_interval])))",
+              "legend": "{{variant}}"
+            }
+          ],
+          "thresholds": [
+            [
+              0,
+              "green"
+            ],
+            [
+              0.5,
+              "red"
+            ]
+          ]
+        },
+        {
+          "title": "Part B: sink rows inserted per second",
+          "unit": "rowsps",
+          "width": 12,
+          "description": "Sum over the 3 sinks while a topic of 1M records drains. One hump per drain; match it to an arm with runs.tsv. Expected: avro_nokey 10-25% above avro_key, json_key within 5% of avro_key.",
+          "queries": [
+            {
+              "expr": "sum(rate(ep_sink_rows_inserted_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "inserted"
+            }
+          ]
+        },
+        {
+          "title": "Part C: config PUTs per second by arm and pass",
+          "unit": "reqps",
+          "width": 12,
+          "description": "200 answers per second. pass=rate is pinned at 300/s in every arm; pass=max is where the outbox shows, expected 20-35% lower with the outbox than without. k6 series are not marked stale after a run, so the last value can linger for a few minutes.",
+          "queries": [
+            {
+              "expr": "sum by (variant, pass) (rate(k6_resp_200_total{variant=~\"no_outbox|outbox|outbox_relay\"}[$__rate_interval]))",
+              "legend": "{{variant}} {{pass}}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "2. C14 mechanism: where each cost comes from",
+      "panels": [
+        {
+          "title": "Idempotency decisions at the API",
+          "unit": "reqps",
+          "width": 12,
+          "description": "Proof that the arm is what it says. all_on and no_avro: result=new at about the accepted rate. no_redis and all_off: no result=new at all. Any fail_open means Redis failed during the run and that run does not measure dedup.",
+          "queries": [
+            {
+              "expr": "sum by (result) (rate(ep_idem_requests_total{job=\"eventpulse-nodejs\"}[$__rate_interval]))",
+              "legend": "{{result}}"
+            }
+          ]
+        },
+        {
+          "title": "Server-side p99 of POST /v1/events",
+          "unit": "s",
+          "width": 12,
+          "description": "The API's own view of request latency. The gap between a Redis arm and its no-Redis twin at the same rate is the price of the two Redis round trips plus the CPU they take. Top bucket clamps the value.",
+          "queries": [
+            {
+              "expr": "histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"eventpulse-nodejs\",route=\"/v1/events\"}[$__rate_interval])))",
+              "legend": "p99"
+            }
+          ]
+        },
+        {
+          "title": "Redis memory used",
+          "unit": "bytes",
+          "width": 12,
+          "description": "From redis-exporter. During the Avro prefill of part B it should climb by roughly 276 MB per million events, then fall when run.sh flushes database 14. The exact number is in redis-memory.tsv.",
+          "queries": [
+            {
+              "expr": "max(redis_memory_used_bytes{job=\"redis\"})",
+              "legend": "used"
+            }
+          ]
+        },
+        {
+          "title": "Sink chunk write p99",
+          "unit": "s",
+          "width": 12,
+          "description": "One transaction of up to 500 rows. The unique key is paid here: avro_key should be above avro_nokey, and grow a little as the index grows inside a drain.",
+          "queries": [
+            {
+              "expr": "histogram_quantile(0.99, sum by (le) (rate(ep_consumer_db_write_seconds_bucket{job=\"eventpulse-consumer-sink\"}[$__rate_interval])))",
+              "legend": "p99"
+            }
+          ]
+        },
+        {
+          "title": "admin-api PUT latency p50 / p99",
+          "unit": "s",
+          "width": 12,
+          "description": "Server-side time of one config PUT. In the 300/s pass expect p50 0.3-1 ms higher with the outbox. Buckets are coarse (1, 2.5, 5, 10 ms...), so read the k6 p50 in outbox.tsv for the exact difference.",
+          "queries": [
+            {
+              "expr": "histogram_quantile(0.5, sum by (le) (rate(ep_admin_config_put_seconds_bucket{job=\"eventpulse-admin-api\"}[$__rate_interval])))",
+              "legend": "p50"
+            },
+            {
+              "expr": "histogram_quantile(0.99, sum by (le) (rate(ep_admin_config_put_seconds_bucket{job=\"eventpulse-admin-api\"}[$__rate_interval])))",
+              "legend": "p99"
+            }
+          ]
+        },
+        {
+          "title": "Outbox rows enqueued and backlog",
+          "unit": "short",
+          "width": 12,
+          "description": "enqueued/s is 0 in no_outbox and follows the PUT rate in the other two arms. unpublished (only reported while the relay runs) shows whether the relay keeps up with the max pass or finishes after it.",
+          "queries": [
+            {
+              "expr": "sum(rate(ep_outbox_enqueued_total{job=\"eventpulse-admin-api\"}[$__rate_interval]))",
+              "legend": "enqueued/s"
+            },
+            {
+              "expr": "max(ep_outbox_unpublished{job=\"eventpulse-outbox-relay\"})",
+              "legend": "unpublished rows"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "3. Resource view",
+      "panels": [
+        {
+          "title": "CPU busy per pinned group",
+          "unit": "percentunit",
+          "width": 12,
+          "description": "app = ingest-api in part A, admin-api in part C (and two of the three sinks in part B). postgres = cpus 4,10 are Postgres in parts B and C, but part of k6 in part A. infra = Redis and monitoring, plus Postgres in part A. In part A the app group should be the one that fills up.",
+          "queries": [
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_app\"}[$__rate_interval]))",
+              "legend": "app 0,6"
+            },
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_brokers\"}[$__rate_interval]))",
+              "legend": "brokers 1,7,2,8"
+            },
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_infra\"}[$__rate_interval]))",
+              "legend": "infra 5,11"
+            },
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_postgres\"}[$__rate_interval]))",
+              "legend": "cpus 4,10"
+            }
+          ],
+          "min": 0,
+          "max": 1
+        },
+        {
+          "title": "Event-loop lag p99 by job",
+          "unit": "s",
+          "width": 12,
+          "description": "A Node process whose main thread is full shows it here. Expected to rise first in ingest-api as part A passes its knee.",
+          "queries": [
+            {
+              "expr": "max by (job) (nodejs_eventloop_lag_p99_seconds{job=~\"eventpulse-nodejs|eventpulse-consumer-sink|eventpulse-admin-api\"})",
+              "legend": "{{job}}"
+            }
+          ]
+        },
+        {
+          "title": "Postgres commits per second",
+          "unit": "short",
+          "width": 12,
+          "description": "Part B: one commit per chunk. Part C: one commit per PUT, plus the relay's commits in outbox_relay. Flat at about 0 during part A.",
+          "queries": [
+            {
+              "expr": "sum(rate(pg_stat_database_xact_commit{job=\"postgres\"}[$__rate_interval]))",
+              "legend": "commits"
+            }
+          ]
+        },
+        {
+          "title": "Heap used by job",
+          "unit": "bytes",
+          "width": 12,
+          "description": "Should be similar across arms. A heap that keeps climbing in one arm would mean requests are piling up inside the process.",
+          "queries": [
+            {
+              "expr": "max by (job) (nodejs_heap_size_used_bytes{job=~\"eventpulse-nodejs|eventpulse-consumer-sink|eventpulse-admin-api\"})",
+              "legend": "{{job}}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "4. Validity checks",
+      "panels": [
+        {
+          "title": "k6 dropped iterations",
+          "unit": "short",
+          "width": 8,
+          "description": "Expected 0 below the knee. Above it drops are normal (all VUs are waiting for the API). Drops below the knee, or drops with the k6 CPUs above 70%, mean that step does not count as a server limit. k6 series are not marked stale after a run, so the last value can linger for a few minutes.",
+          "queries": [
+            {
+              "expr": "sum by (variant) (increase(k6_dropped_iterations_total[$__rate_interval]))",
+              "legend": "{{variant}}"
+            }
+          ]
+        },
+        {
+          "title": "k6 CPU busy (part A)",
+          "unit": "percentunit",
+          "width": 8,
+          "description": "Keep under 70%. Above that the generator may be the bottleneck and the knee is only a lower bound. Valid for part A; in part C k6 uses 3,9 only and outbox.tsv has its own column.",
+          "queries": [
+            {
+              "expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_k6\"}[$__rate_interval]))",
+              "legend": "k6 cpus"
+            }
+          ],
+          "min": 0,
+          "max": 1,
+          "thresholds": [
+            [
+              0,
+              "green"
+            ],
+            [
+              0.7,
+              "red"
+            ]
+          ]
+        },
+        {
+          "title": "Non-success responses",
+          "unit": "reqps",
+          "width": 8,
+          "description": "503 = the API shed load, other = 4xx, 500 or timeout. Both should be 0 below the knee and in all of part C. k6 series are not marked stale after a run, so the last value can linger for a few minutes.",
+          "queries": [
+            {
+              "expr": "sum by (variant) (rate(k6_resp_503_total[$__rate_interval]))",
+              "legend": "503 {{variant}}"
+            },
+            {
+              "expr": "sum by (variant) (rate(k6_resp_other_total[$__rate_interval]))",
+              "legend": "other {{variant}}"
+            }
+          ]
+        },
+        {
+          "title": "Schema registry requests",
+          "unit": "short",
+          "width": 8,
+          "description": "The claim is that lookups are per process, not per event: a few steps at process starts and a flat line while millions of events pass. A line that follows the event rate would be a real surprise.",
+          "queries": [
+            {
+              "expr": "sum by (job, op) (ep_schema_registry_requests_total)",
+              "legend": "{{job}} {{op}}"
+            }
+          ]
+        },
+        {
+          "title": "Sink lag",
+          "unit": "short",
+          "width": 8,
+          "description": "Falls from 1M to 0 during each drain. A plateau above 0 means a stuck partition and that drain is invalid.",
+          "queries": [
+            {
+              "expr": "sum(ep_consumer_lag{job=\"eventpulse-consumer-sink\"})",
+              "legend": "lag"
+            }
+          ]
+        },
+        {
+          "title": "Sink duplicates",
+          "unit": "short",
+          "width": 8,
+          "description": "Should stay 0: every prefilled event has its own uuid. Duplicates would come from a rebalance while the 3 sinks join and are also recorded in drain.tsv.",
+          "queries": [
+            {
+              "expr": "sum(increase(ep_sink_duplicates_total{job=\"eventpulse-consumer-sink\"}[$__rate_interval]))",
+              "legend": "duplicates"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

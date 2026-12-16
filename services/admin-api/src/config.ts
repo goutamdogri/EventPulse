@@ -21,6 +21,8 @@ export interface AppConfig {
   configTopic: string;
   /** NOTIFY outbox_new on enqueue so the relay publishes at once. */
   outboxNotify: boolean;
+  /** C14 (debug-only): false = a config PUT writes no outbox row, to measure what the outbox write costs. */
+  outboxEnqueue: boolean;
   schema: { registryUrl: string; registryTimeoutMs: number; initRetryMaxMs: number };
   retryAfterS: number;
   faults: FaultConfig;
@@ -31,6 +33,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   if (adminApiKey.length < 16) throw new Error('ADMIN_API_KEY must be set (at least 16 characters)');
   const databaseUrl = env.DATABASE_URL;
   if (!databaseUrl) throw new Error('DATABASE_URL is required');
+  const outboxEnqueue = envBool(env, 'OUTBOX_ENQUEUE_ENABLED', true);
+  if (!outboxEnqueue && !envBool(env, 'DEBUG_FAULTS', false)) {
+    throw new Error('OUTBOX_ENQUEUE_ENABLED=false needs DEBUG_FAULTS=true (it is a debug-only switch for experiment C14: config changes would never be published)');
+  }
   return {
     port: envInt(env, 'PORT', 8020, 0),
     adminApiKey,
@@ -41,6 +47,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     logEnabled: env.LOG_ENABLED === 'true',
     configTopic: env.CONFIG_TOPIC || TOPIC_CONFIG_CHANGED,
     outboxNotify: envBool(env, 'OUTBOX_NOTIFY', true),
+    outboxEnqueue,
     schema: {
       registryUrl: env.SCHEMA_REGISTRY_URL || 'http://localhost:8081',
       registryTimeoutMs: envInt(env, 'SCHEMA_REGISTRY_TIMEOUT_MS', 2_000, 1),

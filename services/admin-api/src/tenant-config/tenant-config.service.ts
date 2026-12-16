@@ -85,22 +85,26 @@ export class TenantConfigService {
       const version = Number(up.rows[0].version);
       const updatedAt: Date = up.rows[0].updated_at;
       const eventId = randomUUID();
-      const payload = this.serde.serde.encode({ eventId, tenantId, version, changedAt: updatedAt, config });
-      const outboxId = await enqueue(
-        c,
-        {
-          aggregateId: tenantId,
-          topic: this.cfg.configTopic,
-          key: tenantId,
-          payload,
-          headers: { [HEADER_EVENT_ID]: eventId, [HEADER_VERSION]: String(version), 'content-type': CONTENT_TYPE_CONFIG_AVRO },
-        },
-        { notify: this.cfg.outboxNotify },
-      );
+      // outboxEnqueue is false only in experiment C14 (debug-only); outbox_id is then empty.
+      let outboxId = '';
+      if (this.cfg.outboxEnqueue) {
+        const payload = this.serde.serde.encode({ eventId, tenantId, version, changedAt: updatedAt, config });
+        outboxId = await enqueue(
+          c,
+          {
+            aggregateId: tenantId,
+            topic: this.cfg.configTopic,
+            key: tenantId,
+            payload,
+            headers: { [HEADER_EVENT_ID]: eventId, [HEADER_VERSION]: String(version), 'content-type': CONTENT_TYPE_CONFIG_AVRO },
+          },
+          { notify: this.cfg.outboxNotify },
+        );
+      }
       this.faults.hit('admin:after-update-before-commit');
       this.faults.maybeFail('admin:after-update-before-commit');
       await c.query('COMMIT');
-      this.metrics.enqueued.labels(this.cfg.configTopic).inc();
+      if (this.cfg.outboxEnqueue) this.metrics.enqueued.labels(this.cfg.configTopic).inc();
       return { tenant_id: tenantId, config, version, updated_at: updatedAt.toISOString(), event_id: eventId, outbox_id: outboxId };
     } catch (e) {
       try {
