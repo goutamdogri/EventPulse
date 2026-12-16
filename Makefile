@@ -241,6 +241,21 @@ w9-chart: ## W9: charts of a result: make w9-chart NAME=w9-20261216-1900 -> resu
 	python3 loadtests/k6/analyze.py chart $$D/summary.tsv --x fault --series '' --facet '' --y max_lag --y first_insert_s --y drain_s --y sink_drain_after_stream_s; \
 	python3 loadtests/k6/analyze.py chart $$D/summary.tsv --x fault --series '' --facet '' --y produce_rate_fault --y send_p99_ms_fault --y proc_rate_fault --y sink_rate_fault; \
 	python3 loadtests/k6/analyze.py chart $$D/summary.tsv --x fault --series '' --facet '' --y retries --y token_hits --y dup_rows --y missing_offsets
+# --- Experiment W10: partition granularity (loadtests/k6/stage-4/W10/README.md) ---
+.PHONY: w10-dry w10-run w10-chart w10-drop
+w10-dry: ## W10: print the plan and the time estimate (changes nothing)
+	DRY_RUN=1 loadtests/k6/stage-4/W10/run.sh
+w10-run: ## W10: hour / day / month partitions x 3: base load, late-data inserts, queries, dropping a day (ClickHouse eventpulse_w10). Env: see run.sh
+	loadtests/k6/stage-4/W10/run.sh
+w10-chart: ## W10: charts of a result: make w10-chart NAME=w10-20261216-2000 -> results/NAME/charts/
+	@test -n "$(NAME)" || { echo 'usage: make w10-chart NAME=<results name>'; exit 64; }
+	@D=loadtests/k6/stage-4/W10/results/$(NAME); \
+	python3 loadtests/k6/analyze.py chart $$D/summary.tsv --x variant --series state --facet query --log --y p50_ms --y read_rows --y selected_parts; \
+	python3 loadtests/k6/analyze.py chart $$D/live.tsv --x variant --series '' --facet '' --log --y parts_per_insert --y peak_parts --y insert_p99_ms --y merged_rows --y settle_s; \
+	python3 loadtests/k6/analyze.py chart $$D/lifecycle.tsv --x variant --series '' --facet '' --log --y drop_ms --y mutated_written_bytes
+w10-drop: ## W10: DESTRUCTIVE: drop the ClickHouse database eventpulse_w10 (asks first; results stay)
+	@read -r -p "Drop the ClickHouse database eventpulse_w10? Type yes: " a && [ "$$a" = yes ] || { echo aborted; exit 1; }
+	@$(CH_EXEC) 'clickhouse-client --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" -q "DROP DATABASE IF EXISTS eventpulse_w10"'
 
 path-a-backfill: ## One-off: copy events_raw rows older than the Path A views into their targets (refuses a 2nd run)
 	@pnpm --filter @eventpulse/clickhouse --filter @eventpulse/windowing --filter @eventpulse/agg-queries build >/dev/null

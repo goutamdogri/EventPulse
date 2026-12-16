@@ -1,0 +1,192 @@
+{
+ "name": "ep-w10-partition-granularity",
+ "title": "EventPulse W10 - Partition granularity",
+ "tags": [
+  "eventpulse",
+  "stage-4",
+  "W10"
+ ],
+ "from": "now-3h",
+ "refresh": "10s",
+ "rows": [
+  {
+   "title": "1. The verdict - parts per insert and the part count (zoom to one table: start_epoch .. end_epoch in runs.tsv)",
+   "panels": [
+    {
+     "title": "Parts written / s vs inserts / s",
+     "unit": "short",
+     "width": 12,
+     "description": "ClickHouseProfileEvents_MergeTreeDataWriterBlocks (one per new part) against InsertQuery. Their ratio is parts per insert: one INSERT writes one part per partition it touches. Expected in the live phase: about 50 with hour partitions (late rows spread over many hours), about 8 with day, 1 with month. Per table: live.tsv parts_per_insert.",
+     "queries": [
+      {
+       "expr": "rate(ClickHouseProfileEvents_MergeTreeDataWriterBlocks{job=\"clickhouse\"}[$__rate_interval])",
+       "legend": "parts written/s"
+      },
+      {
+       "expr": "rate(ClickHouseProfileEvents_InsertQuery{job=\"clickhouse\"}[$__rate_interval])",
+       "legend": "inserts/s"
+      }
+     ]
+    },
+    {
+     "title": "Active parts: the worst partition and the whole server",
+     "unit": "short",
+     "width": 12,
+     "description": "ClickHouseAsyncMetrics_MaxPartCountForPartition (the partition with most parts, which is what parts_to_delay_insert = 1000 and parts_to_throw_insert = 3000 watch) and TotalPartsOfMergeTreeTables. Expected: a high total with hour partitions (thousands, spread over many partitions); the per-partition maximum in the newest hour, where every insert lands. Per table and per 2 s: timeline.tsv.",
+     "queries": [
+      {
+       "expr": "ClickHouseAsyncMetrics_MaxPartCountForPartition{job=\"clickhouse\"}",
+       "legend": "max parts in one partition"
+      },
+      {
+       "expr": "ClickHouseAsyncMetrics_TotalPartsOfMergeTreeTables{job=\"clickhouse\"}",
+       "legend": "total active parts"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "2. W10 - merges, query cost, and dropping a day",
+   "panels": [
+    {
+     "title": "Merges running and rows merged / s",
+     "unit": "short",
+     "width": 8,
+     "description": "ClickHouseMetrics_Merge and rate(MergedRows). Merges never cross partitions: hour partitions give many small merges in parallel, month fewer and bigger. The settle time after the live phase is in live.tsv (settle_s, merged_rows).",
+     "queries": [
+      {
+       "expr": "ClickHouseMetrics_Merge{job=\"clickhouse\"}",
+       "legend": "merges running"
+      },
+      {
+       "expr": "rate(ClickHouseProfileEvents_MergedRows{job=\"clickhouse\"}[$__rate_interval])",
+       "legend": "merged rows/s"
+      }
+     ]
+    },
+    {
+     "title": "Average SELECT time and parts opened per SELECT",
+     "unit": "short",
+     "width": 8,
+     "description": "rate(SelectQueryTimeMicroseconds) / rate(SelectQuery) in ms, and SelectedParts per select. q3 (30 days) opens about 720+ parts with hour partitions. Per query and state: summary.tsv.",
+     "queries": [
+      {
+       "expr": "rate(ClickHouseProfileEvents_SelectQueryTimeMicroseconds{job=\"clickhouse\"}[$__rate_interval]) / rate(ClickHouseProfileEvents_SelectQuery{job=\"clickhouse\"}[$__rate_interval]) / 1000",
+       "legend": "avg select ms"
+      },
+      {
+       "expr": "rate(ClickHouseProfileEvents_SelectedParts{job=\"clickhouse\"}[$__rate_interval]) / rate(ClickHouseProfileEvents_SelectQuery{job=\"clickhouse\"}[$__rate_interval])",
+       "legend": "parts per select"
+      }
+     ]
+    },
+    {
+     "title": "Delayed and rejected inserts",
+     "unit": "short",
+     "width": 8,
+     "description": "DelayedInserts and RejectedInserts: ClickHouse slowing or refusing inserts because one partition has too many parts (parts_to_delay_insert / parts_to_throw_insert). Expected 0 for day and month; possible for hour only if merges in the newest hour fall behind.",
+     "queries": [
+      {
+       "expr": "rate(ClickHouseProfileEvents_DelayedInserts{job=\"clickhouse\"}[$__rate_interval])",
+       "legend": "delayed/s"
+      },
+      {
+       "expr": "rate(ClickHouseProfileEvents_RejectedInserts{job=\"clickhouse\"}[$__rate_interval])",
+       "legend": "rejected/s"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "3. Resources",
+   "panels": [
+    {
+     "title": "ClickHouse memory",
+     "unit": "bytes",
+     "width": 8,
+     "description": "ClickHouseMetrics_MemoryTracking and the cgroup memory. Many partitions and parts cost memory for part metadata and primary indexes.",
+     "queries": [
+      {
+       "expr": "ClickHouseMetrics_MemoryTracking{job=\"clickhouse\"}",
+       "legend": "tracked"
+      },
+      {
+       "expr": "ClickHouseAsyncMetrics_CGroupMemoryUsed{job=\"clickhouse\"}",
+       "legend": "cgroup"
+      }
+     ]
+    },
+    {
+     "title": "Host CPU by mode",
+     "unit": "percentunit",
+     "width": 8,
+     "description": "Share of all CPUs: inserts, merges, and the month variant's mutation when the oldest day is deleted.",
+     "queries": [
+      {
+       "expr": "sum by (mode) (rate(node_cpu_seconds_total{job=\"node\",mode!=\"idle\"}[$__rate_interval])) / scalar(count(count by (cpu) (node_cpu_seconds_total{job=\"node\"})))",
+       "legend": "{{mode}}"
+      }
+     ],
+     "stack": true,
+     "fill": 30,
+     "max": 1
+    },
+    {
+     "title": "Disk written bytes / s",
+     "unit": "bytes",
+     "width": 8,
+     "description": "node_disk_written_bytes_total: the base load, the merges (write amplification) and the mutation that rewrites a month to delete one day.",
+     "queries": [
+      {
+       "expr": "sum(rate(node_disk_written_bytes_total{job=\"node\"}[$__rate_interval]))",
+       "legend": "written/s"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "4. Validity checks",
+   "panels": [
+    {
+     "title": "Failed queries / s",
+     "unit": "short",
+     "width": 8,
+     "description": "ClickHouseProfileEvents_FailedQuery: must be 0 (a failed insert would leave the variants with different data).",
+     "queries": [
+      {
+       "expr": "rate(ClickHouseProfileEvents_FailedQuery{job=\"clickhouse\"}[$__rate_interval])",
+       "legend": "failed/s"
+      }
+     ]
+    },
+    {
+     "title": "Queries / s (other load)",
+     "unit": "short",
+     "width": 8,
+     "description": "ClickHouseProfileEvents_Query: other workloads in the query windows would distort the times.",
+     "queries": [
+      {
+       "expr": "rate(ClickHouseProfileEvents_Query{job=\"clickhouse\"}[$__rate_interval])",
+       "legend": "queries/s"
+      }
+     ]
+    },
+    {
+     "title": "Mutations running",
+     "unit": "short",
+     "width": 8,
+     "description": "ClickHouseMetrics_PartMutation: non-zero only while the month variant deletes the oldest day (ALTER TABLE ... DELETE rewrites its parts).",
+     "queries": [
+      {
+       "expr": "ClickHouseMetrics_PartMutation{job=\"clickhouse\"}",
+       "legend": "mutations"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
