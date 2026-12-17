@@ -1,0 +1,40 @@
+# PRD section 8, experiment I12 (Who watches the watchers): 5 cells run together by loadtests/k6/stage-7/I12/run.sh (x 3
+# repeats). Each run: 100 events/s through the edge for 16 min, the fault from 2 min. While a run goes, run.sh reads the
+# deadman checker's /metrics (ep-app, through the API server, not Prometheus) every 10 s and posts a probe page
+# (alertname I12ProbePage, severity page, its own group) to Alertmanager every 30 s; after the run it reads which probe
+# pages and deadman alarms reached webhook-sim. The runner tolerates being blind only while Prometheus is stopped.
+# prom-down-10m: the same, long enough for the deadman (3 min of silence after the heartbeats stop) to alarm.
+id: I12-prometheus-down-10m
+prd: I12
+title: Stop Prometheus for 10 minutes
+status: not-run
+hypothesis: >
+  Adding a high-cardinality label (such as a tenant id) to a hot metric blows up Prometheus memory; a down Prometheus or
+  Alertmanager leaves you blind unless something watches the watchers.
+environments: [local, cloud]
+steady_state:
+  - { name: prometheus-up, promql: 'min(up{job=~".*prometheus"})', min: 1 }
+  - { name: alertmanager-up, promql: 'min(up{job=~".*alertmanager"})', min: 1 }
+  - { name: ingest-errors-1m, promql: '(1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])))', max: 0.001 }
+  - { name: canary-lost, promql: 'increase(ep_canary_lost_total[5m])', max: 0 }
+load: { rate: 100, duration: 16m }
+blast_radius: { namespaces: [ep-observability], cluster_wide: true }
+inject:
+  - { at: 2m, action: stop-component, component: prometheus, duration: 10m }
+abort:
+  - { name: acknowledged-loss, promql: 'increase(ep_canary_lost_total[10m]) > 0' }
+expect: { alerts: [], recover_within: 300s, audit: reconciles }
+slos: []
+record:
+  - prom_series
+  - alerts_fired
+  - { name: deadman_age, promql: 'max(ep_deadman_last_heartbeat_age_seconds)' }
+  - { name: deadman_alarm, promql: 'max(ep_deadman_alarm)' }
+  - { name: deadman_beats, promql: 'sum(increase(ep_deadman_heartbeats_total[2m]))' }
+  - { name: watchdog, promql: 'count(ALERTS{alertname="Watchdog",alertstate="firing"})' }
+  - { name: am_notifications, promql: 'sum by (integration) (increase(alertmanager_notifications_total[2m]))' }
+  - { name: am_alerts, promql: 'sum(alertmanager_alerts{state="active"})' }
+  - { name: prom_head_series, promql: 'max(prometheus_tsdb_head_series)' }
+  - { name: prom_memory, promql: 'max(process_resident_memory_bytes{job=~".*prometheus"})' }
+  - { name: up_targets, promql: 'count(up == 1)' }
+notes: Prometheus' own series have a gap while it is stopped; the watcher's file (runs/<testid>.watch.tsv) and webhook-sim's deliveries are the record for that window. The high-cardinality part of the hypothesis needs a load over many tenants (the runner sends one) and is not in these cells.

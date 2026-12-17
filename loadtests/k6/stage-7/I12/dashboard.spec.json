@@ -1,0 +1,214 @@
+{
+ "name": "ep-i12-watchers",
+ "title": "EventPulse I12 - Who watches the watchers",
+ "tags": [
+  "eventpulse",
+  "stage-7",
+  "I12",
+  "chaos"
+ ],
+ "from": "now-30m",
+ "refresh": "10s",
+ "rows": [
+  {
+   "title": "1. The verdict: did anyone notice the pipeline was broken? (gaps here are the fault itself)",
+   "panels": [
+    {
+     "title": "Deadman: seconds since the last heartbeat",
+     "unit": "s",
+     "width": 8,
+     "description": "ep_deadman_last_heartbeat_age_seconds (the deadman in ep-app). It climbs while no Watchdog arrives; at 180 s the deadman alarms. While Prometheus is down this panel has a gap too: the watcher's file in the results is the record.",
+     "queries": [
+      {
+       "expr": "max(ep_deadman_last_heartbeat_age_seconds)",
+       "legend": "age"
+      },
+      {
+       "expr": "180",
+       "legend": "alarm threshold"
+      }
+     ]
+    },
+    {
+     "title": "Deadman alarm",
+     "unit": "short",
+     "width": 8,
+     "description": "ep_deadman_alarm: 1 while the alerting pipeline is silent past DEADMAN_SILENCE_MS and the alarm went out (POST to webhook-sim /alerts/deadman).",
+     "queries": [
+      {
+       "expr": "max(ep_deadman_alarm)",
+       "legend": "alarm"
+      }
+     ],
+     "min": 0,
+     "max": 1
+    },
+    {
+     "title": "Notifications sent by Alertmanager",
+     "unit": "short",
+     "width": 8,
+     "description": "increase of alertmanager_notifications_total by integration. The Watchdog every minute, the probe pages every 30 s (to webhook-sim, or to nobody when misrouted: a blackhole receiver has no integration).",
+     "queries": [
+      {
+       "expr": "sum by (integration) (increase(alertmanager_notifications_total[2m]))",
+       "legend": "{{integration}}"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "2. I12 - the watchers: Prometheus, Alertmanager, the heartbeat",
+   "panels": [
+    {
+     "title": "Targets up",
+     "unit": "short",
+     "width": 8,
+     "description": "count(up == 1): Prometheus' own view. A flat gap is Prometheus not running.",
+     "queries": [
+      {
+       "expr": "count(up == 1)",
+       "legend": "targets up"
+      }
+     ]
+    },
+    {
+     "title": "Watchdog firing",
+     "unit": "short",
+     "width": 8,
+     "description": "ALERTS{alertname=Watchdog}: always 1 while Prometheus evaluates. The heartbeat starts here.",
+     "queries": [
+      {
+       "expr": "count(ALERTS{alertname=\"Watchdog\",alertstate=\"firing\"})",
+       "legend": "Watchdog"
+      }
+     ],
+     "min": 0
+    },
+    {
+     "title": "Alerts held by Alertmanager",
+     "unit": "short",
+     "width": 8,
+     "description": "alertmanager_alerts{state=active}. Alertmanager keeps a firing alert until its endsAt (~4 min after Prometheus last sent it), which is why the heartbeats outlive Prometheus.",
+     "queries": [
+      {
+       "expr": "sum(alertmanager_alerts{state=\"active\"})",
+       "legend": "active"
+      }
+     ]
+    },
+    {
+     "title": "Heartbeats received by the deadman",
+     "unit": "short",
+     "width": 12,
+     "description": "increase of ep_deadman_heartbeats_total over 2 min: ~2 normally (one a minute).",
+     "queries": [
+      {
+       "expr": "sum(increase(ep_deadman_heartbeats_total[2m]))",
+       "legend": "heartbeats / 2 min"
+      }
+     ]
+    },
+    {
+     "title": "Alertmanager notification failures",
+     "unit": "short",
+     "width": 12,
+     "description": "increase of alertmanager_notifications_failed_total by integration: a receiver that could not be reached.",
+     "queries": [
+      {
+       "expr": "sum by (integration) (increase(alertmanager_notifications_failed_total[2m]))",
+       "legend": "{{integration}}"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "3. Resources of the watchers",
+   "panels": [
+    {
+     "title": "Prometheus head series",
+     "unit": "short",
+     "width": 8,
+     "description": "prometheus_tsdb_head_series: the active series. A new high-cardinality label would show here first.",
+     "queries": [
+      {
+       "expr": "max(prometheus_tsdb_head_series)",
+       "legend": "head series"
+      }
+     ]
+    },
+    {
+     "title": "Prometheus memory",
+     "unit": "bytes",
+     "width": 8,
+     "description": "process_resident_memory_bytes of Prometheus. After a restart it replays the WAL: memory and start time grow with the series.",
+     "queries": [
+      {
+       "expr": "max(process_resident_memory_bytes{job=~\".*prometheus\"})",
+       "legend": "prometheus RSS"
+      }
+     ]
+    },
+    {
+     "title": "Prometheus and Alertmanager up",
+     "unit": "short",
+     "width": 8,
+     "description": "up of the prometheus and alertmanager jobs (Prometheus scrapes both): how long each took to be back after its stop. Prometheus replays its WAL first.",
+     "queries": [
+      {
+       "expr": "max(up{job=~\".*prometheus\"})",
+       "legend": "prometheus up"
+      },
+      {
+       "expr": "max(up{job=~\".*alertmanager\"})",
+       "legend": "alertmanager up"
+      }
+     ],
+     "min": 0
+    }
+   ]
+  },
+  {
+   "title": "4. Validity checks",
+   "panels": [
+    {
+     "title": "Ingest errors",
+     "unit": "percentunit",
+     "width": 8,
+     "description": "1 - 202 / non-4xx of ingest-api. The data plane must not notice the monitoring outage.",
+     "queries": [
+      {
+       "expr": "1 - sum(rate(http_server_requests_total{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\",code=\"202\"}[$__rate_interval])) / sum(rate(http_server_requests_total{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\",code!~\"4..\"}[$__rate_interval]))",
+       "legend": "error ratio"
+      }
+     ]
+    },
+    {
+     "title": "Canary lost events",
+     "unit": "short",
+     "width": 8,
+     "description": "increase of ep_canary_lost_total over 10 min. Must stay 0.",
+     "queries": [
+      {
+       "expr": "increase(ep_canary_lost_total[10m])",
+       "legend": "lost"
+      }
+     ]
+    },
+    {
+     "title": "Restarts in the observability namespace",
+     "unit": "short",
+     "width": 8,
+     "description": "increase of kube_pod_container_status_restarts_total in ep-observability and ep-app. A stop is a scale to 0, not a restart: must stay 0.",
+     "queries": [
+      {
+       "expr": "sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total{namespace=~\"ep-observability|ep-app\"}[$__rate_interval])) > 0",
+       "legend": "{{pod}}"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
