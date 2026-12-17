@@ -1,0 +1,61 @@
+{
+  "name": "ep-i1-pod-kill",
+  "title": "EventPulse I1 - Kill pods under load",
+  "tags": ["eventpulse", "stage-7", "I1", "chaos"],
+  "from": "now-30m", "refresh": "10s",
+  "rows": [
+    {"title": "1. The verdict: did the kill cost acknowledged requests?", "panels": [
+      {"title": "Ingest error ratio (5xx / non-4xx)", "unit": "percentunit", "width": 8, "min": 0,
+       "description": "Server-side share of POST /v1/events answered 5xx. The steady state allows 0.1 %. A short spike right after the kill is the 'brief window' the hypothesis allows; a plateau means the component is a single point of failure for ingest. Requests that died inside the killed pod never reach this metric (k6's network_error column in summary.tsv counts them).",
+       "queries": [{"expr": "(sum(rate(http_server_requests_total{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\",code=~\"5..\"}[$__rate_interval])) or vector(0)) / sum(rate(http_server_requests_total{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\",code!~\"4..\"}[$__rate_interval]))", "legend": "error ratio"}]},
+      {"title": "Ingest responses by code", "unit": "reqps", "width": 8, "stack": true,
+       "description": "rate of http_server_requests_total by code. 202 should stay near 300/s (the load). 503 means ingest could not write to Kafka (broker kill) or shed load. A dip in total with no 5xx means requests failed before reaching a pod (Envoy or the killed pod).",
+       "queries": [{"expr": "sum by (code) (rate(http_server_requests_total{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\"}[$__rate_interval]))", "legend": "{{code}}"}]},
+      {"title": "Ingest p99 latency", "unit": "s", "width": 8,
+       "description": "histogram_quantile(0.99) of http_server_request_duration_seconds for ingest-api. Redis or Kafka failover shows up here as a latency spike before (or instead of) errors. Surprising: a p99 that stays high after the pods are Ready again.",
+       "queries": [{"expr": "histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{service=\"ingest-api\"}[$__rate_interval])))", "legend": "p99"}]}
+    ]},
+    {"title": "2. I1 - recovery: pods, lag, rebalances, failover", "panels": [
+      {"title": "Ready pods per workload (ep-app)", "unit": "short", "width": 12,
+       "description": "kube_deployment_status_replicas_available by deployment. The killed component drops by 1 and comes back; the gap is the time to a Ready replacement (image is local, so mostly start-up + readiness probe). A single-replica consumer goes to 0 here: that is its outage.",
+       "queries": [{"expr": "sum by (deployment) (kube_deployment_status_replicas_available{namespace=\"ep-app\"})", "legend": "{{deployment}}"}]},
+      {"title": "Ready pods (ep-data)", "unit": "short", "width": 12,
+       "description": "Ready pods in ep-data by name (Kafka brokers eventpulse-combined-N, redis, redis-replica, postgres, postgres-replica...). Strimzi pods are not a StatefulSet, so this uses kube_pod_status_ready.",
+       "queries": [{"expr": "sum by (pod) (kube_pod_status_ready{namespace=\"ep-data\",condition=\"true\"})", "legend": "{{pod}}"}]},
+      {"title": "Consumer lag by group", "unit": "short", "width": 12,
+       "description": "kafka_consumergroup_lag by group. A killed consumer's group climbs at about 300/s (the load) until the new pod is assigned its partitions, then drains. Lag that never drains means the consumer did not come back on its own.",
+       "queries": [{"expr": "sum by (consumergroup) (kafka_consumergroup_lag)", "legend": "{{consumergroup}}"}]},
+      {"title": "Consumer rebalances", "unit": "short", "width": 12,
+       "description": "increase of ep_consumer_rebalances_total by group and reason. A killed consumer should cause one rebalance when its session times out (force kill: no LeaveGroup) and one when the replacement joins. Many rebalances = flapping.",
+       "queries": [{"expr": "sum by (group, reason) (increase(ep_consumer_rebalances_total[$__rate_interval]))", "legend": "{{group}} {{reason}}"}]},
+      {"title": "Kafka brokers", "unit": "short", "width": 8, "min": 0,
+       "description": "kafka_brokers (kafka-exporter). 3 normally, 2 while a broker restarts. Below 2 (min.insync.replicas) every acks=all write fails and KafkaBrokersDown pages after 1 min.",
+       "queries": [{"expr": "max(kafka_brokers)", "legend": "brokers"}]},
+      {"title": "Postgres core heartbeat writes", "unit": "ops", "width": 8,
+       "description": "rate of ep_pg_heartbeat_writes_total by result (admin-api writing to the core primary through PgBouncer). A Postgres kill shows a gap in ok; PostgresCoreDown pages only if no ok write happens for 2 min + 1 min.",
+       "queries": [{"expr": "sum by (result) (rate(ep_pg_heartbeat_writes_total[$__rate_interval]))", "legend": "{{result}}"}]},
+      {"title": "Alerts firing", "unit": "short", "width": 8,
+       "description": "ALERTS{alertstate=firing} by name. The experiment expects none (expect.alerts: []): any page here refutes the run. Watchdog is always on and is ignored.",
+       "queries": [{"expr": "count by (alertname) (ALERTS{alertstate=\"firing\",alertname!=\"Watchdog\"})", "legend": "{{alertname}}"}]}
+    ]},
+    {"title": "3. Resources", "panels": [
+      {"title": "CPU by namespace", "unit": "short", "width": 12,
+       "description": "Cores used by containers in ep-app, ep-data and ep-observability. A recovering consumer catching up uses more CPU; the laptop has 12 cores, so a namespace near that number means the cluster itself limits the recovery.",
+       "queries": [{"expr": "sum by (namespace) (rate(container_cpu_usage_seconds_total{namespace=~\"ep-.*\",container!=\"\"}[$__rate_interval]))", "legend": "{{namespace}}"}]},
+      {"title": "Memory working set by namespace", "unit": "bytes", "width": 12,
+       "description": "container_memory_working_set_bytes by namespace. The machine has about 14 GB; the processor restoring state after a kill can spike its heap.",
+       "queries": [{"expr": "sum by (namespace) (container_memory_working_set_bytes{namespace=~\"ep-.*\",container!=\"\"})", "legend": "{{namespace}}"}]}
+    ]},
+    {"title": "4. Validity checks", "panels": [
+      {"title": "Container restarts", "unit": "short", "width": 8,
+       "description": "increase of kube_pod_container_status_restarts_total. A deleted pod is replaced, not restarted, so this should stay 0. A restart elsewhere (OOM, failed probe) means a second fault was in the run: mark the run contaminated.",
+       "queries": [{"expr": "sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total{namespace=~\"ep-.*\"}[$__rate_interval])) > 0", "legend": "{{pod}}"}]},
+      {"title": "Canary lost events", "unit": "short", "width": 8,
+       "description": "increase of ep_canary_lost_total over 5 min. Must stay 0: any lost canary event is an acknowledged-loss abort.",
+       "queries": [{"expr": "increase(ep_canary_lost_total[5m])", "legend": "lost"}]},
+      {"title": "Host CPU busy", "unit": "percentunit", "width": 8, "max": 1,
+       "description": "1 - idle share of node_cpu_seconds_total over all cpus (k3d nodes and k6 share the laptop; nothing is pinned). Keep under ~70 %, else the generator or the cluster is the bottleneck and latency numbers are not about the kill.",
+       "queries": [{"expr": "1 - avg(rate(node_cpu_seconds_total{mode=\"idle\"}[$__rate_interval]))", "legend": "busy"}]}
+    ]}
+  ]
+}

@@ -494,9 +494,9 @@ postmortem-check: ## S7-F11: every postmortem has the PRD sections; every action
 # Kube context: EP_KUBE_CONTEXT (default k3d-eventpulse), only the contexts in CHAOS_CONTEXTS. Before a game day:
 # docs/runbooks/chaos-game-day.md.
 .PHONY: chaos chaos-list chaos-validate chaos-self-test chaos-revert-all chaos-note chaos-report
-chaos: ## S7-F10: run one experiment: make chaos EXP=I1-pod-kill [DRY_RUN=1] (preflight, load, inject, abort, revert, record)
+chaos: ## S7-F10: run one experiment: make chaos EXP=I1-pod-kill [DRY_RUN=1] [FILE=path/I1-pod-kill.yaml] (preflight, load, inject, abort, revert, record)
 	@test -n "$(EXP)" || { echo "EXP=<id> (make chaos-list)"; exit 2; }
-	node chaos/runner/cli.ts run $(EXP) $(if $(filter 1,$(DRY_RUN)),--dry-run,)
+	node chaos/runner/cli.ts run $(EXP) $(if $(filter 1,$(DRY_RUN)),--dry-run,) $(if $(FILE),--file $(FILE),)
 chaos-list: ## S7-F10: the experiments, their status and latest result
 	node chaos/runner/cli.ts list
 chaos-validate: ## S7-F10 (CI): every experiment file against the schema and the injectors' checks; the catalog I1-I14 complete; docs/chaos-report.md current

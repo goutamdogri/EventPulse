@@ -1,0 +1,38 @@
+# PRD section 8, experiment I1 (Kill pods under load): one file per component, run together by
+# loadtests/k6/stage-7/I1/run.sh (8 components x 3 repeats). Each kills ONE pod by force (SIGKILL, no grace: a crash)
+# 90 s into 5 min of 300 events/s. The steady state uses a 1 min error ratio, not the SLO's 5 min recording rule,
+# so the recovery time is not stretched by the rate window.
+# rule-engine has 1 replica (partition-parallel, ADR 0032).
+id: I1-pod-kill-rule-engine
+prd: I1
+title: Kill the rule-engine pod under load
+status: not-run
+hypothesis: >
+  Killing any single stateless pod causes no failed acknowledged requests beyond a brief window and no data loss;
+  killing a consumer pod causes a rebalance and recovery without manual action.
+environments: [local, cloud]
+steady_state:
+  - { name: ingest-errors-1m, promql: '(1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])))', max: 0.001 }
+  - { name: lag-rule-engine, promql: 'sum(kafka_consumergroup_lag{consumergroup="rule-engine"})', max: 1000 }
+  - { name: canary-lost, promql: 'increase(ep_canary_lost_total[5m])', max: 0 }
+load: { rate: 300, duration: 5m }
+blast_radius: { namespaces: [ep-app], selector: app.kubernetes.io/name=rule-engine, max_pods: 1 }
+inject:
+  - { at: 90s, action: pod-kill, target: { ns: ep-app, selector: app.kubernetes.io/name=rule-engine }, count: 1, force: true }
+abort:
+  - name: ingest-errors-5pct
+    promql: '1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])) > 0.05'
+    for: 60s
+  - { name: acknowledged-loss, promql: 'increase(ep_canary_lost_total[5m]) > 0' }
+expect: { alerts: [], recover_within: 120s, audit: reconciles }
+record:
+  - error_rate
+  - p99
+  - lag
+  - restarts
+  - alerts_fired
+  - rebalances
+  - replicas
+  - { name: ingest_5xx, promql: 'sum by (code) (rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code=~"5.."}[1m]))' }
+  - { name: data_ready, promql: 'sum by (statefulset) (kube_statefulset_status_replicas_ready{namespace="ep-data"})' }
+  - { name: ready_by_pod, promql: 'sum by (namespace, pod) (kube_pod_status_ready{namespace=~"ep-app|ep-data",condition="true"})' }

@@ -2,7 +2,10 @@
 //
 //   list                      the experiments, their status and latest result
 //   validate [file...]        schema + semantics of every experiment (or the files given); exit 1 on any error
-//   run <id> [--dry-run]      one experiment (make chaos EXP=<id>); the report is regenerated after it
+//   run <id> [--dry-run] [--file <path>]
+//                             one experiment (make chaos EXP=<id>); the report is regenerated after it. --file: load
+//                             the experiment from that file instead of chaos/experiments/<id>.yaml (same checks; its
+//                             id must be <id>). I1's run.sh uses it for a copy aimed at the current Redis / PG primary.
 //   self-test [--only a,b] [--nodes] [--keep] [--no-runner]
 //                             every injector against chaos-target, then the runner's self-test experiments
 //   revert-all                every revert the lock still holds (a crashed run), plus anything labelled
@@ -86,10 +89,13 @@ async function main(): Promise<number> {
       return bad ? 1 : 0;
     }
     case 'run': {
-      const id = args.find((a) => !a.startsWith('--'));
-      if (!id) throw new Error('usage: chaos run <id> [--dry-run]');
+      const file = opt('--file');
+      const id = args.find((a) => !a.startsWith('--') && a !== file);
+      if (!id) throw new Error('usage: chaos run <id> [--dry-run] [--file <path>]');
+      const e = load(file ? resolve(file) : byId(id));
+      if (e.id !== id) throw new Error(`${file} holds experiment ${e.id}, not ${id}`);
       needContext();
-      const r = await runExperiment(load(byId(id)), { kubeContext: CTX, dryRun: flag('--dry-run') });
+      const r = await runExperiment(e, { kubeContext: CTX, dryRun: flag('--dry-run') });
       if (!r) return 0;
       writeReport();
       console.log(`[chaos] ${r.experiment}: ${resultLabel(r)}; MTTD ${r.mttd_s ?? '-'} s (${r.detected_by ?? 'not detected'}), MTTR ${r.mttr_s ?? '-'} s; budget ${JSON.stringify(r.budget)}; audit ${r.audit ? `${r.audit.lost} lost, ${r.audit.duplicates} dup.` : '-'}`);
@@ -151,7 +157,7 @@ async function main(): Promise<number> {
       writeReport();
       return 0;
     default:
-      console.log('usage: chaos list | validate [file...] | run <id> [--dry-run] | self-test [--only a,b] [--nodes] [--keep] | revert-all | note [--human] <text> | report');
+      console.log('usage: chaos list | validate [file...] | run <id> [--dry-run] [--file <path>] | self-test [--only a,b] [--nodes] [--keep] | revert-all | note [--human] <text> | report');
       return cmd ? 2 : 0;
   }
 }

@@ -12,6 +12,13 @@ tab-separated file (summary.tsv) and prints the whole file as a compact table:
     suggest   coarse-pass summary.tsv -> the rates for a finer pass (RATES=...)
     chart     any summary.tsv (also non-k6 ones, e.g. W1's) -> PNG line charts, one per --y column
               (needs matplotlib; added for W1, generic: --x, --y, --series, --facet, --where, --log)
+    pgbench   one pgbench run (its output + its per-transaction log) -> ONE ROW of a pgbench summary.tsv
+              (added for S1; for experiments where pgbench, not k6, drives Postgres). Columns:
+              testid phase [--var] tps tps_report txns failed aborted conn_ms p50_ms p95_ms p99_ms max_ms
+              p99_over_p50 samples [--extra] verdict
+    jsonrow   one flat JSON object (a driver's result: S2) -> ONE ROW of a summary.tsv, columns in the JSON's
+              key order, plus --extra columns before "verdict". Same header check as row.
+    table --all   print every column (for jsonrow summaries, whose columns differ per experiment)
 
 Every row has the same fixed columns, so experiments can be compared:
 
@@ -74,9 +81,12 @@ NOTES
 """
 
 import argparse
+import glob
 import importlib.util
 import json
+import math
 import os
+import re
 import sys
 
 DEFAULT_P99_LIMIT_MS = 1000.0  # "collapsed": p99 above 1 s
@@ -252,6 +262,143 @@ def cmd_row(a):
         f.write("\t".join(values) + "\n")
 
 
+def _pctl(sorted_vals, q):
+    """Nearest-rank percentile of an already sorted list (q in 0..1)."""
+    if not sorted_vals:
+        return None
+    k = max(0, min(len(sorted_vals) - 1, int(math.ceil(q * len(sorted_vals))) - 1))
+    return sorted_vals[k]
+
+
+def build_pgbench_row(a):
+    """One pgbench run -> (columns, values).
+
+    --stdout   pgbench's stdout+stderr in one file: the -P progress lines ("progress: 12.0 s, 4567.8 tps, lat ...")
+               and the final report ("initial connection time = ...", "number of failed transactions: ...").
+    --log      the per-transaction log files (pgbench --log, with or without --sampling-rate). Line format:
+               client_id transaction_no time script_no time_epoch time_us [schedule_lag retries]
+               time = latency in microseconds ("failed"/"skipped" for those transactions).
+    Only transactions that END at least --warm-s seconds after the first one are used (warm-up dropped), and
+    only progress lines after --warm-s count for the steady tps.
+    """
+    text = open(a.stdout, errors="replace").read() if a.stdout and os.path.exists(a.stdout) else ""
+
+    def find(pattern, cast=float):
+        m = re.search(pattern, text, re.M)
+        return cast(m.group(1)) if m else None
+
+    prog = [(float(t), float(v)) for t, v in re.findall(r"^progress: ([0-9.]+) s, ([0-9.]+) tps", text, re.M)]
+    steady = [v for t, v in prog if t > a.warm_s]
+    tps = sum(steady) / len(steady) if steady else None
+    tps_report = find(r"^tps = ([0-9.]+)")
+    txns = find(r"^number of transactions actually processed: ([0-9]+)", int)
+    failed = find(r"^number of failed transactions: ([0-9]+)", int) or 0
+    aborted = len(re.findall(r"client \d+ aborted", text))
+    # -C (a new connection per transaction) prints "average connection time"; otherwise "initial connection time".
+    conn_ms = find(r"^average connection time = ([0-9.]+) ms")
+    if conn_ms is None:
+        conn_ms = find(r"^initial connection time = ([0-9.]+) ms")
+
+    lat, ends = [], []
+    for path in sorted(glob.glob(a.log)) if a.log else []:
+        with open(path, errors="replace") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) < 6 or not parts[2].isdigit():
+                    continue
+                ends.append(int(parts[4]) + int(parts[5]) / 1e6)
+                lat.append(int(parts[2]) / 1000.0)
+    if ends:
+        t0 = min(ends) + a.warm_s
+        lat = sorted(l for l, e in zip(lat, ends) if e >= t0)
+    p50, p95, p99 = _pctl(lat, 0.50), _pctl(lat, 0.95), _pctl(lat, 0.99)
+    mx = lat[-1] if lat else None
+
+    def f(v, nd=2):
+        return "" if v is None else f"{v:.{nd}f}"
+
+    vars_ = [kv.split("=", 1) for kv in (a.var or [])]
+    extras = [kv.split("=", 1) for kv in (a.extra or [])]
+    done = (txns or 0) + failed
+    err_pct = 100.0 * failed / done if done else 0.0
+    why = []
+    if txns is None and not lat:
+        why.append("no_data")
+    if aborted:
+        why.append(f"aborted={aborted}")
+    if err_pct > a.err_limit_pct:
+        why.append(f"failed={err_pct:.1f}%")
+    if p99 is not None and p99 > a.p99_limit_ms:
+        why.append(f"p99>{a.p99_limit_ms:g}ms")
+    verdict = "OK" if not why else "COLLAPSED:" + ",".join(why)
+
+    cols = (["testid", "phase"] + [k for k, _ in vars_]
+            + ["tps", "tps_report", "txns", "failed", "aborted", "conn_ms",
+               "p50_ms", "p95_ms", "p99_ms", "max_ms", "p99_over_p50", "samples"]
+            + [k for k, _ in extras] + ["verdict"])
+    values = ([a.testid, a.phase] + [v for _, v in vars_]
+              + [f(tps, 1), f(tps_report, 1), "" if txns is None else txns, failed, aborted, f(conn_ms, 1),
+                 f(p50), f(p95), f(p99), f(mx), f(p99 / p50 if p50 else None), len(lat)]
+              + [v for _, v in extras] + [verdict])
+    return cols, [str(v) for v in values]
+
+
+def cmd_pgbench(a):
+    cols, values = build_pgbench_row(a)
+    if not a.out:
+        print("\t".join(values))
+        return
+    header = "\t".join(cols)
+    if os.path.exists(a.out) and os.path.getsize(a.out) > 0:
+        with open(a.out) as fh:
+            if fh.readline().rstrip("\n") != header:
+                sys.exit(f"{a.out}: existing header differs from this row's columns. Use the same --var/--extra.")
+        mode = "a"
+    else:
+        mode = "w"
+    with open(a.out, mode) as fh:
+        if mode == "w":
+            fh.write(header + "\n")
+        fh.write("\t".join(values) + "\n")
+
+
+def cmd_jsonrow(a):
+    with open(a.json) as fh:
+        lines = [l for l in fh.read().strip().splitlines() if l.strip()]
+    if not lines:
+        sys.exit(f"{a.json}: empty")
+    # default: the last line holds the object; --all-lines (S5): every line is one row
+    for line in (lines if a.all_lines else lines[-1:]):
+        _jsonrow_one(a, json.loads(line))
+
+
+def _jsonrow_one(a, obj):
+    if not isinstance(obj, dict):
+        sys.exit(f"{a.json}: not a JSON object")
+    verdict = obj.pop("verdict", None)
+    items = [(k, "" if v is None else v) for k, v in obj.items()]
+    items += [tuple(kv.split("=", 1)) for kv in (a.extra or [])]
+    if verdict is not None:
+        items.append(("verdict", verdict))
+    cols = [k for k, _ in items]
+    values = [str(v) for _, v in items]
+    if not a.out:
+        print("\t".join(values))
+        return
+    header = "\t".join(cols)
+    if os.path.exists(a.out) and os.path.getsize(a.out) > 0:
+        with open(a.out) as fh:
+            if fh.readline().rstrip("\n") != header:
+                sys.exit(f"{a.out}: existing header differs from this row's columns (one summary per case).")
+        mode = "a"
+    else:
+        mode = "w"
+    with open(a.out, mode) as fh:
+        if mode == "w":
+            fh.write(header + "\n")
+        fh.write("\t".join(values) + "\n")
+
+
 def read_rows(path):
     out = []
     with open(path) as f:
@@ -297,6 +444,17 @@ def cmd_table(a):
         + extras
         + ["verdict"]
     )
+    if "tps" in hdr and "samples" in hdr and "rate" not in hdr:
+        # a pgbench summary (S1): vars sit between phase and tps, extras between samples and verdict
+        show = (
+            ["testid"]
+            + hdr[hdr.index("phase") + 1 : hdr.index("tps")]
+            + ["tps", "conn_ms", "p50_ms", "p95_ms", "p99_ms", "p99_over_p50", "failed", "aborted"]
+            + hdr[hdr.index("samples") + 1 : hdr.index("verdict")]
+            + ["verdict"]
+        )
+    if getattr(a, "all", False):
+        show = hdr
     show = [c for c in show if c in hdr]
     widths = {c: max([len(c)] + [len(r[c]) for r in rows]) for c in show}
     print("  ".join(c.ljust(widths[c]) for c in show))
@@ -460,6 +618,7 @@ def main():
 
     t = sub.add_parser("table")
     t.add_argument("tsv")
+    t.add_argument("--all", action="store_true", help="print every column")
     t.set_defaults(fn=cmd_table)
 
     s = sub.add_parser("suggest")
@@ -477,6 +636,26 @@ def main():
     c.add_argument("--log", action="store_true", help="log scale on y")
     c.add_argument("--outdir", default=None, help="default: <tsv folder>/charts")
     c.set_defaults(fn=cmd_chart)
+
+    g = sub.add_parser("pgbench", help="one pgbench run -> one summary row (S1)")
+    g.add_argument("--stdout", required=True, help="pgbench stdout+stderr (progress lines and report)")
+    g.add_argument("--log", default=None, help="glob of the per-transaction log files (pgbench --log)")
+    g.add_argument("--testid", required=True)
+    g.add_argument("--phase", default="measured")
+    g.add_argument("--warm-s", type=float, default=10.0, help="seconds dropped at the start")
+    g.add_argument("--var", action="append", help="NAME=VALUE (repeatable)")
+    g.add_argument("--extra", action="append", help="NAME=VALUE before verdict (repeatable)")
+    g.add_argument("--p99-limit-ms", type=float, default=1e12, help="default: no latency limit")
+    g.add_argument("--err-limit-pct", type=float, default=0.0)
+    g.add_argument("--out", default=None)
+    g.set_defaults(fn=cmd_pgbench)
+
+    j = sub.add_parser("jsonrow", help="one flat JSON object -> one summary row (S2)")
+    j.add_argument("--json", required=True, help="file whose last line is a JSON object")
+    j.add_argument("--extra", action="append", help="NAME=VALUE before verdict (repeatable)")
+    j.add_argument("--out", default=None)
+    j.add_argument("--all-lines", action="store_true", help="every line is one object -> one row each (S5)")
+    j.set_defaults(fn=cmd_jsonrow)
 
     args = ap.parse_args()
     if args.cmd == "chart":
