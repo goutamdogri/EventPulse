@@ -1,0 +1,69 @@
+{
+  "name": "ep-s3-replica-lag-failover",
+  "title": "EventPulse S3 - Replica lag and failover",
+  "tags": ["eventpulse", "stage-6", "S3"],
+  "from": "now-2h", "refresh": "5s",
+  "cpu_groups": [{"name": "postgres", "cpus": "1,7,2,8"}, {"name": "load", "cpus": "3,9,4,10"}],
+  "rows": [
+    {"title": "1. The verdict: how far behind, how stale, how long without writes", "panels": [
+      {"title": "Replica lag (seconds, heartbeat)", "unit": "s", "width": 8,
+       "description": "ep:pg_replica_lag_seconds (Stage 6 recording rule: replica heartbeat age minus primary heartbeat age; admin-api writes the heartbeat every second) and ep_pg_replica_observed_lag_seconds (admin-api's own probe, what the read router decides on; upper bound, includes one heartbeat interval). Expected: near 0 when idle, grows in the lag part with the burst size, grows towards max_standby_streaming_delay in the conflict part while replay waits.",
+       "queries": [{"expr": "max(ep:pg_replica_lag_seconds)", "legend": "heartbeat lag (rule)"},
+                   {"expr": "max by (service) (ep_pg_replica_observed_lag_seconds)", "legend": "app probe {{service}}"}]},
+      {"title": "Replica lag (bytes of WAL not replayed)", "unit": "bytes", "width": 8,
+       "description": "ep:pg_replica_lag_bytes = pg_stat_replication_pg_wal_lsn_diff on the primary: WAL sent beyond what the standby replayed. Bytes work even without a heartbeat; seconds are what a reader feels. run.sh also samples this every 0.5 s directly (runs/<testid>/lag.tsv) for the summary.",
+       "queries": [{"expr": "max by (application_name) (ep:pg_replica_lag_bytes)", "legend": "{{application_name}}"}]},
+      {"title": "S3 driver outcomes per second", "unit": "short", "width": 8,
+       "description": "ep_s3_ops_total (ADDED BY S3: driver.mjs textfile) by run and outcome. ryw raw: fresh / stale (row not yet on the replica); ryw api: fresh_primary, fresh_replica, stale_replica (stale_primary must never appear); failover writer: ok, err_*, skipped (all 16 writer connections were waiting), reconnect.",
+       "queries": [{"expr": "sum by (testid, outcome) (rate(ep_s3_ops_total{job=\"node\"}[$__rate_interval]))", "legend": "{{testid}} {{outcome}}"}]},
+      {"title": "Failover writer: latency max and p99 per second", "unit": "ms", "width": 12,
+       "description": "ep_s3_latency_max_ms / ep_s3_latency_p99_ms (ADDED BY S3) of the 200/s writer. During a planned switch PgBouncer HOLDS clients (PAUSE): the outage shows as one long latency spike (about a second), not as errors. After a crash, writes in flight fail and new ones may fail until the promote.",
+       "queries": [{"expr": "max by (testid) (ep_s3_latency_max_ms{job=\"node\",part=\"failover\"})", "legend": "max {{testid}}"},
+                   {"expr": "max by (testid) (ep_s3_latency_p99_ms{job=\"node\",part=\"failover\"})", "legend": "p99 {{testid}}"}]},
+      {"title": "Which node is primary (in_recovery = 0)", "unit": "short", "width": 12, "max": 1.2,
+       "description": "ep_pg_replica_in_recovery per scraped core node: 0 = primary, 1 = standby. Label server = the node the exporter queries (same filter as the CoreSplitBrain alert). Every failover run flips them and the failback flips them back; a moment with both at 0 would be split brain (alert CoreSplitBrain). A gap = the node is down or fenced.",
+       "queries": [{"expr": "max by (server) (ep_pg_replica_in_recovery{server=~\"postgres(-replica)?:5432\"})", "legend": "{{server}}"}]}
+    ]},
+    {"title": "2. S3 - replay, conflicts and routing", "panels": [
+      {"title": "Replica queries cancelled by replay, by reason", "unit": "short", "width": 8,
+       "description": "ep_pg_replica_conflicts_snapshot / _lock / _bufferpin (pg_stat_database_conflicts on the replica, Stage 6 exporter query). Snapshot = replay had to remove rows a replica query could still see (VACUUM on the primary) and the query was cancelled after max_standby_streaming_delay. Expected in the conflict part with hot_standby_feedback=off, not with it on.",
+       "queries": [{"expr": "sum(increase(ep_pg_replica_conflicts_snapshot{job=\"postgres-stage6\"}[$__rate_interval]))", "legend": "snapshot"},
+                   {"expr": "sum(increase(ep_pg_replica_conflicts_lock{job=\"postgres-stage6\"}[$__rate_interval]))", "legend": "lock"},
+                   {"expr": "sum(increase(ep_pg_replica_conflicts_bufferpin{job=\"postgres-stage6\"}[$__rate_interval]))", "legend": "bufferpin"}]},
+      {"title": "Replay and write lag (pg_stat_replication)", "unit": "s", "width": 8,
+       "description": "ep_pg_replication_replay_lag_seconds and write_lag_seconds on the primary: time from a commit until the standby wrote / replayed its WAL. Write lag small and replay lag large = WAL arrives in time but replay cannot keep up (single replay process) or is waiting on a conflict.",
+       "queries": [{"expr": "max(ep_pg_replication_replay_lag_seconds{job=\"postgres\"})", "legend": "replay lag"},
+                   {"expr": "max(ep_pg_replication_write_lag_seconds{job=\"postgres\"})", "legend": "write lag"}]},
+      {"title": "admin-api read routing: target and reason", "unit": "short", "width": 8,
+       "description": "ep_pg_read_route_total by target and reason (packages/pg router). In the ryw api runs, eventual reads go to the replica (reason ok) unless the app probe sees more than REPLICA_MAX_LAG_MS (3000 ms) of lag (target primary, reason lag); strong reads are class primary.",
+       "queries": [{"expr": "sum by (target, reason) (rate(ep_pg_read_route_total{job=\"eventpulse-admin-api\"}[$__rate_interval]))", "legend": "{{target}} {{reason}}"}]},
+      {"title": "Dead rows in s3_burst on the primary", "unit": "short", "width": 12,
+       "description": "pg_stat_user_tables_n_dead_tup for s3_burst (postgres_exporter built-in collector; if this panel is empty the collector is off, and the summary's n_dead_tup_after / vacuum_kept_dead columns, read directly, are the source). With hot_standby_feedback=on the replica's open snapshot holds back VACUUM on the primary: dead rows stay.",
+       "queries": [{"expr": "max(pg_stat_user_tables_n_dead_tup{job=\"postgres\",relname=\"s3_burst\"})", "legend": "n_dead_tup"}]},
+      {"title": "Replication slot: WAL retained", "unit": "bytes", "width": 12,
+       "description": "pg_replication_slots_pg_wal_lsn_diff: WAL the primary keeps for each slot. Grows while a standby is behind or down (the fenced old primary's slot during a failover run), limited by max_slot_wal_keep_size (4 GB).",
+       "queries": [{"expr": "max by (slot_name) (pg_replication_slots_pg_wal_lsn_diff{job=~\"postgres|postgres-stage6\"})", "legend": "{{slot_name}}"}]}
+    ]},
+    {"title": "3. Resources", "panels": [
+      {"title": "CPU busy: Postgres cpus vs load generator cpus", "unit": "percentunit", "width": 12, "max": 1,
+       "description": "Busy share of the cpus shared by both core nodes, the directory, the shards and Redis ($cpu_postgres), and of pgbench + the driver ($cpu_load). Primary and replica share the same cpus: during a big burst the replay process competes with the primary's backends, which can itself make the replica fall behind (a single-machine effect).",
+       "queries": [{"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_postgres\"}[$__rate_interval]))", "legend": "postgres cpus"},
+                   {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_load\"}[$__rate_interval]))", "legend": "load cpus"}]},
+      {"title": "Disk write throughput (host)", "unit": "Bps", "width": 12,
+       "description": "node_disk_written_bytes_total, all devices: the primary writes WAL and data, the standby writes the same WAL again and replays it. Both on one disk here.",
+       "queries": [{"expr": "sum(rate(node_disk_written_bytes_total{job=\"node\"}[$__rate_interval]))", "legend": "written"}]}
+    ]},
+    {"title": "4. Validity checks", "panels": [
+      {"title": "Heartbeat writer alive (primary heartbeat age)", "unit": "s", "width": 8,
+       "description": "ep_pg_heartbeat_age_seconds{role=primary}: about 1 s while admin-api writes the heartbeat. If it grows, the seconds-lag panel is meaningless (ReplicationHeartbeatStale). During a failover it jumps for a moment.",
+       "queries": [{"expr": "min(ep_pg_heartbeat_age_seconds{role=\"primary\"})", "legend": "primary heartbeat age"}]},
+      {"title": "Standbys streaming", "unit": "short", "width": 8, "max": 1.5,
+       "description": "ep_pg_replication_streaming: 1 when the standby is connected. 0 during the failover runs until the rebuild, otherwise it must be 1 (else lag numbers are about a disconnected standby).",
+       "queries": [{"expr": "sum(ep_pg_replication_streaming{job=~\"postgres|postgres-stage6\"})", "legend": "streaming standbys"}]},
+      {"title": "Exporters up", "unit": "short", "width": 8, "max": 1.2,
+       "description": "up of the core exporters and admin-api. A gap inside a run window means the Prometheus columns of that run are missing.",
+       "queries": [{"expr": "up{job=~\"postgres|eventpulse-admin-api\"}", "legend": "{{job}}"},
+                   {"expr": "min(up{job=\"postgres-stage6\",instance=~\"postgres-replica.*\"})", "legend": "postgres-stage6 replica"}]}
+    ]}
+  ]
+}
