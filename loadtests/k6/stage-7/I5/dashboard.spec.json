@@ -1,0 +1,208 @@
+{
+ "name": "ep-i5-disk-fill",
+ "title": "EventPulse I5 - Disk fill",
+ "tags": [
+  "eventpulse",
+  "stage-7",
+  "I5",
+  "chaos"
+ ],
+ "from": "now-30m",
+ "refresh": "10s",
+ "rows": [
+  {
+   "title": "1. The verdict: did the fill hurt the pipeline?",
+   "panels": [
+    {
+     "title": "Ingest responses by code",
+     "unit": "reqps",
+     "width": 8,
+     "description": "rate of http_server_requests_total by code. A disk fill on ClickHouse or Postgres should not touch ingest; on a Kafka broker a really full log dir would take the broker's partitions offline. With a 1 GiB fill on an unlimited local-path volume, nothing should change here.",
+     "queries": [
+      {
+       "expr": "sum by (code) (rate(http_server_requests_total{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\"}[$__rate_interval]))",
+       "legend": "{{code}}"
+      }
+     ],
+     "stack": true
+    },
+    {
+     "title": "Ingest p99",
+     "unit": "s",
+     "width": 8,
+     "description": "histogram_quantile(0.99) of http_server_request_duration_seconds. Writing 1 GiB on the shared laptop disk competes for IO with Kafka's log writes for a few seconds; a short bump at the fill is possible, nothing after.",
+     "queries": [
+      {
+       "expr": "histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{service=\"ingest-api\",route=\"/v1/events\"}[$__rate_interval])))",
+       "legend": "p99"
+      }
+     ]
+    },
+    {
+     "title": "Consumer lag by group",
+     "unit": "short",
+     "width": 8,
+     "description": "kafka_consumergroup_lag. A full ClickHouse disk would stop the sink's inserts and grow sink-clickhouse lag by ~300/s. Expected flat locally.",
+     "queries": [
+      {
+       "expr": "sum by (consumergroup) (kafka_consumergroup_lag)",
+       "legend": "{{consumergroup}}"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "2. I5 - who can see the disk: volume metrics, node filesystem, pressure, alerts",
+   "panels": [
+    {
+     "title": "Volume used (kubelet, per PVC)",
+     "unit": "bytes",
+     "width": 12,
+     "description": "kubelet_volume_stats_used_bytes by PVC in ep-data. This is what a per-volume disk alert would use. local-path volumes are plain host directories, so kubelet may report nothing for them: an empty panel here is itself a result (a disk alert built on this metric would be blind locally).",
+     "queries": [
+      {
+       "expr": "sum by (persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace=\"ep-data\"})",
+       "legend": "{{persistentvolumeclaim}}"
+      }
+     ]
+    },
+    {
+     "title": "Node filesystem free",
+     "unit": "bytes",
+     "width": 12,
+     "description": "node_filesystem_avail_bytes at mountpoint / per node (node_exporter). The k3d nodes share the laptop's disk, so the 1 GiB fill should show up as a ~1 GiB drop on every node at once, then come back at the delete.",
+     "queries": [
+      {
+       "expr": "min by (instance) (node_filesystem_avail_bytes{mountpoint=\"/\"})",
+       "legend": "{{instance}}"
+      }
+     ]
+    },
+    {
+     "title": "Node filesystem free (%)",
+     "unit": "percentunit",
+     "width": 8,
+     "description": "avail / size at /. this cluster's hard eviction threshold is nodefs.available < 5 % (deploy/k3d/cluster.yaml); below it the node reports DiskPressure and evicts pods. The runner aborts at 2 %.",
+     "queries": [
+      {
+       "expr": "min by (instance) (node_filesystem_avail_bytes{mountpoint=\"/\"} / node_filesystem_size_bytes{mountpoint=\"/\"})",
+       "legend": "{{instance}}"
+      }
+     ],
+     "min": 0,
+     "max": 1
+    },
+    {
+     "title": "DiskPressure by node",
+     "unit": "short",
+     "width": 8,
+     "description": "kube_node_status_condition{condition=DiskPressure,status=true}. 1 means kubelet is evicting pods to free disk: on a laptop disk this full, the realistic local failure is node pressure, not a full volume. The runner aborts after 30 s of it.",
+     "queries": [
+      {
+       "expr": "sum by (node) (kube_node_status_condition{condition=\"DiskPressure\",status=\"true\"})",
+       "legend": "{{node}}"
+      }
+     ],
+     "min": 0
+    },
+    {
+     "title": "Evicted pods",
+     "unit": "short",
+     "width": 8,
+     "description": "kube_pod_status_reason{reason=Evicted} by namespace: pods kubelet removed under pressure. Must stay 0; any eviction is the fill hurting components other than its target.",
+     "queries": [
+      {
+       "expr": "sum by (namespace) (kube_pod_status_reason{reason=\"Evicted\",namespace=~\"ep-.*\"})",
+       "legend": "{{namespace}}"
+      }
+     ]
+    },
+    {
+     "title": "Alerts firing",
+     "unit": "short",
+     "width": 24,
+     "description": "ALERTS firing (Watchdog excluded). Stage 7 has no disk-usage alert, so I expect nothing here: the hypothesis's 'an alert should fire long before exhaustion' cannot be confirmed with the current rules.",
+     "queries": [
+      {
+       "expr": "count by (alertname) (ALERTS{alertstate=\"firing\",alertname!=\"Watchdog\"})",
+       "legend": "{{alertname}}"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "3. Resources",
+   "panels": [
+    {
+     "title": "Disk write throughput by node",
+     "unit": "Bps",
+     "width": 12,
+     "description": "rate of node_disk_written_bytes_total per node and device: the fill itself (fallocate is nearly free; the dd fallback writes 1 GiB) plus Kafka, ClickHouse and Postgres writes.",
+     "queries": [
+      {
+       "expr": "sum by (instance, device) (rate(node_disk_written_bytes_total[$__rate_interval]))",
+       "legend": "{{instance}} {{device}}"
+      }
+     ]
+    },
+    {
+     "title": "Disk IO time",
+     "unit": "percentunit",
+     "width": 12,
+     "description": "rate of node_disk_io_time_seconds_total: share of time the device was busy. Near 1 = the disk is saturated and every IO-bound component slows.",
+     "queries": [
+      {
+       "expr": "max by (instance, device) (rate(node_disk_io_time_seconds_total[$__rate_interval]))",
+       "legend": "{{instance}} {{device}}"
+      }
+     ],
+     "max": 1
+    }
+   ]
+  },
+  {
+   "title": "4. Validity checks",
+   "panels": [
+    {
+     "title": "Container restarts",
+     "unit": "short",
+     "width": 8,
+     "description": "increase of kube_pod_container_status_restarts_total. Must stay 0.",
+     "queries": [
+      {
+       "expr": "sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total{namespace=~\"ep-.*\"}[$__rate_interval])) > 0",
+       "legend": "{{pod}}"
+      }
+     ]
+    },
+    {
+     "title": "Canary lost events",
+     "unit": "short",
+     "width": 8,
+     "description": "increase of ep_canary_lost_total over 5 min. Must stay 0.",
+     "queries": [
+      {
+       "expr": "increase(ep_canary_lost_total[5m])",
+       "legend": "lost"
+      }
+     ]
+    },
+    {
+     "title": "Host CPU busy",
+     "unit": "percentunit",
+     "width": 8,
+     "description": "1 - idle over all cpus. Keep under ~70 %.",
+     "queries": [
+      {
+       "expr": "1 - avg(rate(node_cpu_seconds_total{mode=\"idle\"}[$__rate_interval]))",
+       "legend": "busy"
+      }
+     ],
+     "max": 1
+    }
+   ]
+  }
+ ]
+}

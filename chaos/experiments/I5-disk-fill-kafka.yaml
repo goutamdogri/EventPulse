@@ -1,0 +1,41 @@
+# PRD section 8, experiment I5 (Disk fill): 3 targets run together by loadtests/k6/stage-7/I5/run.sh (3 x 3 repeats).
+# One file of a FIXED size (1 GiB, capped) is written onto the volume at 60 s and deleted at 300 s, under 6 min of
+# 300 events/s. Locally the local-path volumes are directories on the laptop's disk without a size limit, so the fill
+# cannot exhaust the volume; what it can show is which metric sees it, whether the node reaches DiskPressure, and
+# whether any alert fires. Real exhaustion (a sized EBS volume, percent: 95) is a cloud run.
+# Kafka broker: a full log dir takes the broker's partitions offline (it stops, the others lead); writes keep working with 2 in sync.
+id: I5-disk-fill-kafka
+prd: I5
+title: Fill a Kafka broker's volume with 1 GiB
+status: not-run
+hypothesis: >
+  A disk filling on a Kafka broker, ClickHouse, or Postgres degrades or stops that component; an alert on disk usage
+  trend should fire long before exhaustion.
+environments: [local, cloud]
+steady_state:
+  - { name: ingest-errors-1m, promql: '(1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])))', max: 0.001 }
+  - { name: lag-sink-clickhouse, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"})', max: 5000 }
+  - { name: canary-lost, promql: 'increase(ep_canary_lost_total[5m])', max: 0 }
+load: { rate: 300, duration: 6m }
+blast_radius: { namespaces: [ep-data], selector: strimzi.io/pool-name=combined, max_pods: 1 }
+inject:
+  - { at: 60s, action: disk-fill, target: { ns: ep-data, selector: strimzi.io/pool-name=combined, container: kafka }, path: /var/lib/kafka/data-0, size: 1Gi, max_size: 1Gi, duration: 4m }
+abort:
+  - { name: acknowledged-loss, promql: 'increase(ep_canary_lost_total[5m]) > 0' }
+  - { name: volume-almost-full, promql: 'min(kubelet_volume_stats_available_bytes{namespace="ep-data"} / kubelet_volume_stats_capacity_bytes{namespace="ep-data"}) < 0.02' }
+  - { name: host-disk-almost-full, promql: 'min(node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}) < 0.02' }
+  - { name: node-disk-pressure, promql: 'max(kube_node_status_condition{condition="DiskPressure",status="true"}) > 0', for: 30s }
+expect: { alerts: [], recover_within: 360s, audit: reconciles }
+record:
+  - disk_free
+  - lag
+  - error_rate
+  - p99
+  - alerts_fired
+  - restarts
+  - { name: pvc_used, promql: 'sum by (persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace="ep-data"})' }
+  - { name: node_fs_avail, promql: 'min by (instance) (node_filesystem_avail_bytes{mountpoint="/"})' }
+  - { name: disk_pressure, promql: 'sum by (node) (kube_node_status_condition{condition="DiskPressure",status="true"})' }
+  - { name: evicted, promql: 'sum by (namespace) (kube_pod_status_reason{reason="Evicted",namespace=~"ep-.*"})' }
+  - { name: ingest_5xx, promql: 'sum by (code) (rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code=~"5.."}[1m]))' }
+notes: The hypothesis predicts a disk-trend alert; Stage 7 has none (expect.alerts is empty on purpose). The run records whether any disk metric even sees the fill.
