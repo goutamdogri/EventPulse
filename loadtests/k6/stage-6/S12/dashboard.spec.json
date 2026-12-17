@@ -1,0 +1,58 @@
+{
+  "name": "ep-s12-stale-map",
+  "title": "EventPulse S12 - Stale shard map and control-plane failure",
+  "tags": ["eventpulse", "stage-6", "S12"],
+  "from": "now-30m", "refresh": "5s",
+  "cpu_groups": [{"name": "postgres", "cpus": "1,7,2,8"}, {"name": "driver", "cpus": "3,9,4,10"}],
+  "rows": [
+    {"title": "1. The verdict: does the data plane keep working, and is the stale window safe", "panels": [
+      {"title": "Directory reachable", "unit": "short", "width": 8, "max": 1,
+       "description": "ep_s12_directory_reachable: 1 while the driver's directory proxy passes traffic, 0 during a cut (down, down-hang, flip-then-down). Everything else on this dashboard is read against it.",
+       "queries": [{"expr": "max(ep_s12_directory_reachable{job=\"node\"})", "legend": "reachable"},
+                   {"expr": "max by (variant) (ep_s12_run_active{job=\"node\"})", "legend": "run {{variant}}"}]},
+      {"title": "Writes per second by tenant and result", "unit": "ops", "width": 8,
+       "description": "rate(ep_s12_writes_total) by tenant (moving | neighbour) and result. During an outage the neighbour line must not move (the data plane uses the cached map); in flip-then-down the moving tenant fails until the directory is back.",
+       "queries": [{"expr": "sum by (tenant, result) (rate(ep_s12_writes_total{job=\"node\"}[5s]))", "legend": "{{tenant}} {{result}}"}]},
+      {"title": "Misrouted writes (old shard after the flip)", "unit": "short", "width": 8,
+       "description": "ep_s12_misrouted_total: writes of the moving tenant committed on the old shard after the directory flip. Fencing should keep it at 0; poll-only-nofence shows how many a stale router lets through.",
+       "queries": [{"expr": "max(ep_s12_misrouted_total{job=\"node\"})", "legend": "misrouted"}]},
+      {"title": "Stale routers", "unit": "short", "width": 8,
+       "description": "ep_s12_stale_routers: routers whose map epoch is below the move's epoch. Its width after the move is the propagation window.",
+       "queries": [{"expr": "max(ep_s12_stale_routers{job=\"node\"})", "legend": "stale routers"}]},
+      {"title": "Map epoch per router", "unit": "short", "width": 8,
+       "description": "ep_shard_map_epoch{service=s12-*}: each router's epoch; the steps show when each one learned the move (event, poll or fence).",
+       "queries": [{"expr": "max by (service) (ep_shard_map_epoch{job=\"node\",service=~\"s12-.*\"})", "legend": "{{service}}"}]},
+      {"title": "Map age per router", "unit": "s", "width": 8,
+       "description": "ep_shard_map_age_seconds: seconds since the directory last confirmed the router's map. It grows through an outage (the routers serve from cache) and resets at the first poll after the restore.",
+       "queries": [{"expr": "max by (service) (ep_shard_map_age_seconds{job=\"node\",service=~\"s12-.*\"})", "legend": "{{service}}"}]}
+    ]},
+    {"title": "2. S12 - fences, refreshes and tenant creation", "panels": [
+      {"title": "Fenced writes by reason", "unit": "ops", "width": 8,
+       "description": "rate(ep_fenced_writes_total) by reason: frozen (EP002, during the freeze before the flip) and moved (EP001, a stale router writing to the old shard: it refreshes and retries on the new one).",
+       "queries": [{"expr": "sum by (reason) (rate(ep_fenced_writes_total{job=\"node\"}[5s]))", "legend": "{{reason}}"}]},
+      {"title": "Map refreshes by trigger and result", "unit": "ops", "width": 8,
+       "description": "rate(ep_shard_map_refresh_total{service=s12-*}) by trigger (event | poll | fenced | miss) and result. Errors climb during an outage: the routers keep trying and keep routing.",
+       "queries": [{"expr": "sum by (trigger, result) (rate(ep_shard_map_refresh_total{job=\"node\",service=~\"s12-.*\"}[5s]))", "legend": "{{trigger}} {{result}}"}]},
+      {"title": "New-tenant placements", "unit": "ops", "width": 8,
+       "description": "rate(ep_s12_placements_total) by result: one attempt a second in the outage variants. Tenant creation needs the directory: all fail while it is cut (503 directory_unavailable at admin-api), and succeed again after the restore.",
+       "queries": [{"expr": "sum by (result) (rate(ep_s12_placements_total{job=\"node\"}[5s]))", "legend": "{{result}}"}]},
+      {"title": "Routing errors by reason", "unit": "ops", "width": 12,
+       "description": "rate(ep_shard_route_errors_total) by reason: directory_unavailable (a cache miss or a fenced tenant that needs the directory) and not_placed.",
+       "queries": [{"expr": "sum by (reason) (rate(ep_shard_route_errors_total{job=\"node\"}[5s]))", "legend": "{{reason}}"}]},
+      {"title": "Router transaction duration per shard", "unit": "s", "width": 12,
+       "description": "Mean of ep_shard_tx_duration_seconds per shard: the data plane's latency, which should not change during an outage (the cached map needs no directory).",
+       "queries": [{"expr": "sum by (shard) (rate(ep_shard_tx_duration_seconds_sum{job=\"node\"}[5s])) / sum by (shard) (rate(ep_shard_tx_duration_seconds_count{job=\"node\"}[5s]))", "legend": "{{shard}}"}]}
+    ]},
+    {"title": "3. Resources", "panels": [
+      {"title": "CPU busy by group", "unit": "percentunit", "width": 24, "max": 1,
+       "description": "Busy share of the Postgres cpus ($cpu_postgres) and the driver's ($cpu_driver).",
+       "queries": [{"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_postgres\"}[$__rate_interval]))", "legend": "postgres cpus"},
+                   {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_driver\"}[$__rate_interval]))", "legend": "driver cpus"}]}
+    ]},
+    {"title": "4. Validity checks", "panels": [
+      {"title": "Neighbour write failures", "unit": "short", "width": 24,
+       "description": "increase of failed neighbour writes: must stay 0 in every run. The neighbour never moves and its placement is cached, so any failure means the outage leaked into the data plane.",
+       "queries": [{"expr": "sum(increase(ep_s12_writes_total{job=\"node\",tenant=\"neighbour\",result=\"failed\"}[1m]))", "legend": "neighbour failures / 1m"}]}
+    ]}
+  ]
+}
