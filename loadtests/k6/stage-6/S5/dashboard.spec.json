@@ -1,0 +1,48 @@
+{
+  "name": "ep-s5-modulo-vs-consistent-hashing",
+  "title": "EventPulse S5 - Modulo vs consistent hashing",
+  "tags": ["eventpulse", "stage-6", "S5"],
+  "from": "now-15m", "refresh": "5s",
+  "cpu_groups": [{"name": "bench", "cpus": "3"}],
+  "rows": [
+    {"title": "1. The verdict: share of keys moved, 3 -> 4 nodes and back", "panels": [
+      {"title": "Fraction of keys moved, by scheme and transition", "unit": "percentunit", "width": 12, "max": 1,
+       "description": "ep_s5_moved_fraction (ADDED BY S5: movement.mjs textfile, one value per repeat, keyset, scheme and transition; constant while the run's metrics exist). Theory for 3 -> 4: modulo 3/4, ring and rendezvous 1/4. The exact numbers per repeat are in summary-transition.tsv.",
+       "queries": [{"expr": "avg by (scheme, transition) (ep_s5_moved_fraction{job=\"node\",transition!~\"add_.*\"})", "legend": "{{scheme}} {{transition}}"}]},
+      {"title": "Moved vs the minimum that had to move (add 3 -> 4)", "unit": "percentunit", "width": 12, "max": 1,
+       "description": "ep_s5_moved_fraction vs ep_s5_minimum_fraction (the keys the new node ends up owning: they must move whatever the scheme). Equal for the ring and rendezvous; modulo moves about 3x the minimum.",
+       "queries": [{"expr": "avg by (scheme) (ep_s5_moved_fraction{job=\"node\",transition=\"add\"})", "legend": "{{scheme}} moved"},
+                   {"expr": "avg by (scheme) (ep_s5_minimum_fraction{job=\"node\",transition=\"add\"})", "legend": "{{scheme}} minimum"}]},
+      {"title": "Sweep N -> N+1: fraction moved", "unit": "percentunit", "width": 24, "max": 1,
+       "description": "ep_s5_moved_fraction for transitions add_N_(N+1), N = 1..9, averaged over repeats and keysets. Theory: modulo N/(N+1) (gets WORSE as the cluster grows: 1/2, 2/3, ... 9/10), ring and rendezvous 1/(N+1). The x axis of this panel is time, so read it as one line per transition; the table in summary-sweep.tsv has the curve.",
+       "queries": [{"expr": "avg by (scheme, transition) (ep_s5_moved_fraction{job=\"node\",transition=~\"add_.*\"})", "legend": "{{scheme}} {{transition}}"}]}
+    ]},
+    {"title": "2. S5 - where the moved keys go", "panels": [
+      {"title": "Add 3 -> 4: keys moved TO each node", "unit": "short", "width": 12,
+       "description": "ep_s5_moved_keys{direction=to} for the add transition (repeat 1, tenant ids). Ring and rendezvous: only the new node (node-3) receives. Modulo: every node receives keys, the old ones from each other.",
+       "queries": [{"expr": "max by (scheme, node) (ep_s5_moved_keys{job=\"node\",direction=\"to\",repeat=\"1\",keyset=\"tenant\"})", "legend": "{{scheme}} -> {{node}}"}]},
+      {"title": "Add 3 -> 4: keys moved FROM each node", "unit": "short", "width": 12,
+       "description": "ep_s5_moved_keys{direction=from}: who gives keys up. Ring with 256 vnodes and rendezvous: all three old nodes about equally (1/12 of all keys each). Ring with 1 point per node: exactly one node, the one whose arc the new point landed in.",
+       "queries": [{"expr": "max by (scheme, node) (ep_s5_moved_keys{job=\"node\",direction=\"from\",repeat=\"1\",keyset=\"tenant\"})", "legend": "{{scheme}} {{node}} ->"}]},
+      {"title": "Unnecessary moves (share of moved keys that went between surviving nodes)", "unit": "percentunit", "width": 12, "max": 1,
+       "description": "ep_s5_unnecessary_fraction: moved keys whose old AND new node exist before and after the change. Nothing required those moves. Theory: modulo 2/3 for 3 -> 4 (N-1)/N in general; ring and rendezvous 0.",
+       "queries": [{"expr": "avg by (scheme, transition) (ep_s5_unnecessary_fraction{job=\"node\",transition!~\"add_.*\"})", "legend": "{{scheme}} {{transition}}"}]},
+      {"title": "Balance after the change (max node / average)", "unit": "short", "width": 12,
+       "description": "ep_s5_max_over_avg{state=after}: 1.0 = perfectly even. Modulo and rendezvous are close to 1; the ring with 256 vnodes about 1.05-1.1; the ring with 1 point per node can be 2 or more (arcs of random length).",
+       "queries": [{"expr": "avg by (scheme, transition) (ep_s5_max_over_avg{job=\"node\",state=\"after\",transition!~\"add_.*\"})", "legend": "{{scheme}} {{transition}}"}]}
+    ]},
+    {"title": "3. Resources", "panels": [
+      {"title": "Lookup cost (ns per key)", "unit": "ns", "width": 12,
+       "description": "ep_s5_lookup_ns: average time of one lookup over 200k keys, on one pinned cpu. Modulo: one hash. Ring: one hash + a binary search over N x 256 points. Rendezvous: N hashes per key, so it grows with the node count (see the sweep transitions).",
+       "queries": [{"expr": "avg by (scheme) (ep_s5_lookup_ns{job=\"node\",transition=~\"add|add_9_10\"})", "legend": "{{scheme}}"}]},
+      {"title": "CPU busy on the bench cpu", "unit": "percentunit", "width": 12, "max": 1,
+       "description": "Busy share of the cpu movement.mjs is pinned to ($cpu_bench). If something else ran on it during a repeat, the lookup times of that repeat are not comparable (the key counts are unaffected).",
+       "queries": [{"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_bench\"}[$__rate_interval]))", "legend": "bench cpu"}]}
+    ]},
+    {"title": "4. Validity checks", "panels": [
+      {"title": "Result series per repeat", "unit": "short", "width": 24,
+       "description": "How many ep_s5_moved_fraction series each repeat published: keysets x schemes x 13 comparisons (104 with the defaults) once a repeat is finished. Fewer = the repeat failed part way (see movement.log).",
+       "queries": [{"expr": "count by (repeat) (ep_s5_moved_fraction{job=\"node\"})", "legend": "repeat {{repeat}}"}]}
+    ]}
+  ]
+}

@@ -364,7 +364,15 @@ def cmd_pgbench(a):
 
 def cmd_jsonrow(a):
     with open(a.json) as fh:
-        obj = json.loads(fh.read().strip().splitlines()[-1])  # the last line holds the object
+        lines = [l for l in fh.read().strip().splitlines() if l.strip()]
+    if not lines:
+        sys.exit(f"{a.json}: empty")
+    # default: the last line holds the object; --all-lines (S5): every line is one row
+    for line in (lines if a.all_lines else lines[-1:]):
+        _jsonrow_one(a, json.loads(line))
+
+
+def _jsonrow_one(a, obj):
     if not isinstance(obj, dict):
         sys.exit(f"{a.json}: not a JSON object")
     verdict = obj.pop("verdict", None)
@@ -646,6 +654,7 @@ def main():
     j.add_argument("--json", required=True, help="file whose last line is a JSON object")
     j.add_argument("--extra", action="append", help="NAME=VALUE before verdict (repeatable)")
     j.add_argument("--out", default=None)
+    j.add_argument("--all-lines", action="store_true", help="every line is one object -> one row each (S5)")
     j.set_defaults(fn=cmd_jsonrow)
 
     args = ap.parse_args()
