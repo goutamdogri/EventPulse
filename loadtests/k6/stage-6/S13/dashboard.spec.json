@@ -1,0 +1,49 @@
+{
+  "name": "ep-s13-fanout-tail",
+  "title": "EventPulse S13 - Fan-out tail latency",
+  "tags": ["eventpulse", "stage-6", "S13"],
+  "from": "now-1h", "refresh": "5s",
+  "cpu_groups": [{"name": "postgres", "cpus": "1,7,2,8"}, {"name": "driver", "cpus": "3,9,4,10"}],
+  "rows": [
+    {"title": "1. The verdict: the gather waits for the slowest shard", "panels": [
+      {"title": "Gather latency p50 / p99", "unit": "s", "width": 8,
+       "description": "histogram_quantile of ep_scatter_gather_duration_seconds (the router's own: the whole scatter, capped by the per-shard timeout). Compare with the per-shard p99 next to it: the gather tracks the worst shard.",
+       "queries": [{"expr": "histogram_quantile(0.5, sum by (le) (rate(ep_scatter_gather_duration_seconds_bucket{job=\"node\"}[10s])))", "legend": "p50"},
+                   {"expr": "histogram_quantile(0.99, sum by (le) (rate(ep_scatter_gather_duration_seconds_bucket{job=\"node\"}[10s])))", "legend": "p99"}]},
+      {"title": "Per-shard p99", "unit": "s", "width": 8,
+       "description": "histogram_quantile(0.99) of ep_scatter_shard_duration_seconds by shard (answered and timed-out parts). With one slow shard its line sits above the others and the gather p99 follows it.",
+       "queries": [{"expr": "histogram_quantile(0.99, sum by (le, shard) (rate(ep_scatter_shard_duration_seconds_bucket{job=\"node\"}[10s])))", "legend": "{{shard}}"}]},
+      {"title": "Gathers per second by result", "unit": "ops", "width": 8,
+       "description": "rate(ep_s13_gathers_total) by result: complete, partial (mode partial, a shard missed the timeout) and error (mode all-or-error). The closed loop runs 8 at a time, so the rate falls as latency rises.",
+       "queries": [{"expr": "sum by (result) (rate(ep_s13_gathers_total{job=\"node\"}[10s]))", "legend": "{{result}}"}]},
+      {"title": "Which run is active", "unit": "short", "width": 8,
+       "description": "ep_s13_run_active{scenario,shards}: 1 during the measured part of each run.",
+       "queries": [{"expr": "max by (scenario, shards) (ep_s13_run_active{job=\"node\"})", "legend": "{{scenario}} x{{shards}}"}]},
+      {"title": "Partial gathers (router)", "unit": "ops", "width": 8,
+       "description": "rate(ep_scatter_partial_total) by mode: scatters where at least one shard failed or timed out.",
+       "queries": [{"expr": "sum by (mode) (rate(ep_scatter_partial_total{job=\"node\"}[10s]))", "legend": "{{mode}}"}]},
+      {"title": "Shard parts by result", "unit": "ops", "width": 8,
+       "description": "rate of ep_scatter_shard_duration_seconds_count by shard and result (ok | timeout | error).",
+       "queries": [{"expr": "sum by (shard, result) (rate(ep_scatter_shard_duration_seconds_count{job=\"node\"}[10s]))", "legend": "{{shard}} {{result}}"}]}
+    ]},
+    {"title": "2. S13 - mean latencies", "panels": [
+      {"title": "Mean shard latency", "unit": "s", "width": 12,
+       "description": "Mean of ep_scatter_shard_duration_seconds by shard.",
+       "queries": [{"expr": "sum by (shard) (rate(ep_scatter_shard_duration_seconds_sum{job=\"node\"}[10s])) / sum by (shard) (rate(ep_scatter_shard_duration_seconds_count{job=\"node\"}[10s]))", "legend": "{{shard}}"}]},
+      {"title": "Mean gather latency", "unit": "s", "width": 12,
+       "description": "Mean of ep_scatter_gather_duration_seconds by mode.",
+       "queries": [{"expr": "sum by (mode) (rate(ep_scatter_gather_duration_seconds_sum{job=\"node\"}[10s])) / sum by (mode) (rate(ep_scatter_gather_duration_seconds_count{job=\"node\"}[10s]))", "legend": "{{mode}}"}]}
+    ]},
+    {"title": "3. Resources", "panels": [
+      {"title": "CPU busy by group", "unit": "percentunit", "width": 24, "max": 1,
+       "description": "Busy share of the Postgres cpus ($cpu_postgres) and the driver's ($cpu_driver). A busy driver would add its own latency to every gather.",
+       "queries": [{"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_postgres\"}[$__rate_interval]))", "legend": "postgres cpus"},
+                   {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_driver\"}[$__rate_interval]))", "legend": "driver cpus"}]}
+    ]},
+    {"title": "4. Validity checks", "panels": [
+      {"title": "Shard errors (not timeouts)", "unit": "ops", "width": 24,
+       "description": "rate of shard parts with result error: must stay 0 (a timeout is expected in the timeout scenarios; an error means a shard or proxy problem).",
+       "queries": [{"expr": "sum by (shard) (rate(ep_scatter_shard_duration_seconds_count{job=\"node\",result=\"error\"}[10s]))", "legend": "{{shard}}"}]}
+    ]}
+  ]
+}
