@@ -1,0 +1,46 @@
+{
+  "name": "ep-s6-vnode-sweep-weights",
+  "title": "EventPulse S6 - Virtual node sweep and weights",
+  "tags": ["eventpulse", "stage-6", "S6"],
+  "from": "now-15m", "refresh": "5s",
+  "cpu_groups": [{"name": "bench", "cpus": "3"}],
+  "rows": [
+    {"title": "1. The verdict: balance vs virtual nodes, and its price", "panels": [
+      {"title": "Max node load / average, by vnodes (worst over 2..10 nodes)", "unit": "short", "width": 12,
+       "description": "max over node counts of ep_s6_max_over_avg (ADDED BY S6: sweep.mjs textfile; one value per repeat, vnodes and node count, flat while the run's metrics exist). 1.0 = perfectly even. Expected: about 2-4 at 1 vnode, falling roughly like 1/sqrt(vnodes): about 1.3 at 16, 1.15 at 64, 1.1 at 256, 1.05 at 1024. The exact table is summary-sweep.tsv.",
+       "queries": [{"expr": "max by (vnodes) (ep_s6_max_over_avg{job=\"node\"})", "legend": "vnodes {{vnodes}}"}]},
+      {"title": "Stddev / average of keys per node (4 nodes)", "unit": "short", "width": 12,
+       "description": "ep_s6_cv at 4 nodes, averaged over repeats: the spread of node loads. Theory roughly 1/sqrt(vnodes) (a node's share is the sum of vnodes random arcs).",
+       "queries": [{"expr": "avg by (vnodes) (ep_s6_cv{job=\"node\",nodes=\"4\"})", "legend": "vnodes {{vnodes}}"}]},
+      {"title": "Lookup time (ns per key)", "unit": "ns", "width": 12,
+       "description": "ep_s6_lookup_ns (murmur3 of the key + binary search over nodes x vnodes points, best of 3 rounds over 1M keys, one pinned cpu) at 4 and 10 nodes; ep_s6_search_ns is the search alone (precomputed hashes). The search grows with log2(points) plus cache misses once the points no longer fit the L1/L2 cache.",
+       "queries": [{"expr": "avg by (vnodes, nodes) (ep_s6_lookup_ns{job=\"node\"})", "legend": "lookup v{{vnodes}} n{{nodes}}"},
+                   {"expr": "avg by (vnodes, nodes) (ep_s6_search_ns{job=\"node\"})", "legend": "search v{{vnodes}} n{{nodes}}"}]},
+      {"title": "Memory of the ring (bytes) and build time (ms), 10 nodes", "unit": "short", "width": 12,
+       "description": "ep_s6_memory_bytes = points x 12 bytes (sorted point hashes, owner index, per-node hashes; Uint32/Int32 arrays) and ep_s6_build_ms (hash every point, sort) at 10 nodes. Both grow linearly with vnodes; a membership change rebuilds the ring on every router.",
+       "queries": [{"expr": "avg by (vnodes) (ep_s6_memory_bytes{job=\"node\",nodes=\"10\"})", "legend": "bytes v{{vnodes}}"},
+                   {"expr": "avg by (vnodes) (ep_s6_build_ms{job=\"node\",nodes=\"10\"})", "legend": "build ms v{{vnodes}}"}]}
+    ]},
+    {"title": "2. S6 - the mechanism: per node count, movement, weights", "panels": [
+      {"title": "Max / average by node count (256 vnodes, the EventPulse default)", "unit": "short", "width": 8,
+       "description": "ep_s6_max_over_avg{vnodes=256} per node count and repeat: how the default behaves from 2 to 10 nodes (more nodes = more chances for one to be the heaviest).",
+       "queries": [{"expr": "max by (nodes) (ep_s6_max_over_avg{job=\"node\",vnodes=\"256\"})", "legend": "{{nodes}} nodes"}]},
+      {"title": "Adding a 4th node: how evenly the 3 old nodes give keys", "unit": "short", "width": 8,
+       "description": "ep_s6_givers_cv: stddev / average of the keys each old node gives to the new one. 1 vnode: one node gives everything (cv about 1.4); many vnodes: each gives about 1/12 of all keys (cv near 0).",
+       "queries": [{"expr": "avg by (vnodes) (ep_s6_givers_cv{job=\"node\"})", "legend": "vnodes {{vnodes}}"}]},
+      {"title": "Weighted node: share / expected share", "unit": "short", "width": 8,
+       "description": "ep_s6_weight_share_ratio: the node 'big' of weight W next to three of weight 1 should own W/(3+W) of the keys (0.4 for W=2). 1.0 = exactly proportional. Ring at every vnodes count vs rendezvous. At 1 vnode, weight 0.5 rounds to 1 point = the same as weight 1.",
+       "queries": [{"expr": "avg by (scheme, vnodes, weight) (ep_s6_weight_share_ratio{job=\"node\"})", "legend": "{{scheme}} v{{vnodes}} w{{weight}}"}]}
+    ]},
+    {"title": "3. Resources", "panels": [
+      {"title": "CPU busy on the bench cpu", "unit": "percentunit", "width": 24, "max": 1,
+       "description": "Busy share of the cpu sweep.mjs is pinned to ($cpu_bench). Lookup times of a repeat during which something else ran on that cpu are not comparable (the key counts are unaffected).",
+       "queries": [{"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_bench\"}[$__rate_interval]))", "legend": "bench cpu"}]}
+    ]},
+    {"title": "4. Validity checks", "panels": [
+      {"title": "Result series per repeat", "unit": "short", "width": 24,
+       "description": "How many ep_s6_max_over_avg series each repeat published: vnodes counts x node counts (63 with the defaults) once its sweep part is done. Fewer = the repeat failed part way (sweep.log).",
+       "queries": [{"expr": "count by (repeat) (ep_s6_max_over_avg{job=\"node\"})", "legend": "repeat {{repeat}}"}]}
+    ]}
+  ]
+}
