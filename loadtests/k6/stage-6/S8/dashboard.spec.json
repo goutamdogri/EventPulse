@@ -1,0 +1,68 @@
+{
+  "name": "ep-s8-tenant-migration",
+  "title": "EventPulse S8 - Tenant migration under load",
+  "tags": ["eventpulse", "stage-6", "S8"],
+  "from": "now-1h", "refresh": "5s",
+  "cpu_groups": [{"name": "postgres", "cpus": "1,7,2,8"}, {"name": "load", "cpus": "3,9,4,10"}],
+  "rows": [
+    {"title": "1. The verdict: where the busy tenant's writes land, and what they cost", "panels": [
+      {"title": "Committed writes per writer group and shard", "unit": "ops", "width": 8,
+       "description": "ep_s8_writes_total (driver.mjs, textfile): committed write transactions by group (busy = 3 routers that follow the map, stale = one router that never polls, neighbour_source / neighbour_target) and the shard they committed on. Expected: busy moves from s1 to s2 at the flip; stale moves only after its first EP001 (fencing on). With fencing off, stale keeps committing on s1 after the flip: those writes are lost.",
+       "queries": [{"expr": "sum by (group, shard) (rate(ep_s8_writes_total{job=\"node\"}[5s]))", "legend": "{{group}} on {{shard}}"}]},
+      {"title": "Fenced writes (EP001 moved / EP002 frozen)", "unit": "ops", "width": 8,
+       "description": "ep_fenced_writes_total from the driver's routers: moved = the source said the tenant moved (map refreshed, retried once on the new shard); frozen = a write during the cutover freeze (retried with backoff); moved_read = a stale read redirected. Expected: a short burst of frozen at the cutover, a few moved from the stale router just after it, nothing with fencing off.",
+       "queries": [{"expr": "sum by (reason) (rate(ep_fenced_writes_total{job=\"node\"}[5s]))", "legend": "{{reason}}"}]},
+      {"title": "Write p99 by group (last 5 s)", "unit": "ms", "width": 8,
+       "description": "ep_s8_write_p99_ms: p99 of committed write transactions over the last 5 s, from the driver. Expected: busy p99 rises during the copy (the source is busier, the capture trigger adds about 40 us per row) and jumps to about the freeze length at the cutover; neighbours rise a little during the copy only.",
+       "queries": [{"expr": "max by (group) (ep_s8_write_p99_ms{job=\"node\"})", "legend": "{{group}}"}]},
+      {"title": "Failed writes (after the router's retries)", "unit": "ops", "width": 8,
+       "description": "ep_s8_write_errors_total: a write that still failed after retryFenced (frozen longer than FREEZE_RETRY_MS 5 s, or a moved retry that failed). Expected: 0, except in the crash variants that stop with the tenant frozen (after-freeze-before-drain) where the freeze lasts until the restarted migrator takes the lease (3 s).",
+       "queries": [{"expr": "sum by (group) (rate(ep_s8_write_errors_total{job=\"node\"}[5s]))", "legend": "{{group}}"}]},
+      {"title": "Migration state", "unit": "short", "width": 8,
+       "description": "ep_s8_migration_state (the driver's view, from the directory: survives migrator restarts) and ep_migration_state (the migrator's gauge). One line per state that was current.",
+       "queries": [{"expr": "max by (state) (ep_s8_migration_state{job=\"node\"})", "legend": "{{state}}"}]},
+      {"title": "Freeze length", "unit": "s", "width": 8,
+       "description": "ep_migration_freeze_seconds (histogram) from the migrator, mean over the last minute: how long writes of the tenant were frozen at the cutover (fence 'freezing' until the moved fence). Bounded by CUTOVER_MAX_FREEZE_MS (3000 here).",
+       "queries": [{"expr": "sum(increase(ep_migration_freeze_seconds_sum{job=\"eventpulse-tenant-migrator\"}[1m])) / sum(increase(ep_migration_freeze_seconds_count{job=\"eventpulse-tenant-migrator\"}[1m]))", "legend": "mean freeze (1 min)"}]}
+    ]},
+    {"title": "2. S8 - the state machine at work", "panels": [
+      {"title": "Rows copied per second", "unit": "ops", "width": 8,
+       "description": "rate(ep_migration_rows_copied_total) by table: COPYING. The throttled variant is capped at MIGRATION_ROWS_PER_S 5000. A restarted migrator starts its counters at 0.",
+       "queries": [{"expr": "sum by (table) (rate(ep_migration_rows_copied_total{job=\"eventpulse-tenant-migrator\"}[5s]))", "legend": "{{table}}"}]},
+      {"title": "Changelog lag (rows)", "unit": "short", "width": 8,
+       "description": "ep_migration_changelog_lag_rows: captured changes not yet applied to the target. It grows during the copy (every write of the tenant is captured) and drains in DUAL_WRITE; CATCHUP_MAX_ROWS 50 for 500 ms ends the catch-up.",
+       "queries": [{"expr": "max by (migration) (ep_migration_changelog_lag_rows{job=\"eventpulse-tenant-migrator\"})", "legend": "lag"}]},
+      {"title": "Verification and cutover results", "unit": "short", "width": 8,
+       "description": "ep_migration_verify_total{phase,result} (pre-check and the final check inside the freeze) and ep_migration_cutover_total{result}. A mismatch sends the migration back to DUAL_WRITE.",
+       "queries": [{"expr": "sum by (phase, result) (increase(ep_migration_verify_total{job=\"eventpulse-tenant-migrator\"}[1m]))", "legend": "verify {{phase}} {{result}}"},
+                   {"expr": "sum by (result) (increase(ep_migration_cutover_total{job=\"eventpulse-tenant-migrator\"}[1m]))", "legend": "cutover {{result}}"}]},
+      {"title": "Time per phase", "unit": "s", "width": 8,
+       "description": "ep_migration_duration_seconds{phase}: rate of sum / rate of count = the mean phase time in the window. The summary has every run's state durations from migration_transitions (they survive crashes).",
+       "queries": [{"expr": "sum by (phase) (rate(ep_migration_duration_seconds_sum{job=\"eventpulse-tenant-migrator\"}[2m])) / sum by (phase) (rate(ep_migration_duration_seconds_count{job=\"eventpulse-tenant-migrator\"}[2m]))", "legend": "{{phase}}"}]},
+      {"title": "Handler errors and cleanup", "unit": "short", "width": 8,
+       "description": "ep_migration_handler_errors_total{state} (a handler failed; retried after MIGRATION_RETRY_MS) and ep_migration_cleanup_rows_deleted_total (the source copy removed after the safety period, 5 s here).",
+       "queries": [{"expr": "sum by (state) (increase(ep_migration_handler_errors_total{job=\"eventpulse-tenant-migrator\"}[1m]))", "legend": "errors {{state}}"},
+                   {"expr": "sum(rate(ep_migration_cleanup_rows_deleted_total{job=\"eventpulse-tenant-migrator\"}[5s]))", "legend": "cleanup rows/s"}]},
+      {"title": "Shard transaction p99 (driver's routers)", "unit": "s", "width": 8,
+       "description": "histogram_quantile(0.99) of ep_shard_tx_duration_seconds by shard, every tenant transaction the driver's routers ran (attempts, including fenced ones).",
+       "queries": [{"expr": "histogram_quantile(0.99, sum by (le, shard) (rate(ep_shard_tx_duration_seconds_bucket{job=\"node\"}[10s])))", "legend": "{{shard}}"}]}
+    ]},
+    {"title": "3. Resources", "panels": [
+      {"title": "CPU busy by group", "unit": "percentunit", "width": 12, "max": 1,
+       "description": "Busy share of the Postgres / shard cpus ($cpu_postgres) and of the driver + migrator cpus ($cpu_load). A saturated load group makes writer latency a CPU effect, not a migration effect.",
+       "queries": [{"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_postgres\"}[$__rate_interval]))", "legend": "postgres cpus"},
+                   {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_load\"}[$__rate_interval]))", "legend": "driver + migrator cpus"}]},
+      {"title": "Postgres transactions per database", "unit": "ops", "width": 12,
+       "description": "pg_stat_database_xact_commit of the core (s1) and Stage 6 Postgres: the copy and catch-up show up on the source and target.",
+       "queries": [{"expr": "sum by (job, datname) (rate(pg_stat_database_xact_commit{job=~\"postgres|postgres-stage6\",datname!~\"template.*|postgres\"}[10s]))", "legend": "{{job}} {{datname}}"}]}
+    ]},
+    {"title": "4. Validity checks", "panels": [
+      {"title": "Run active", "unit": "short", "width": 12,
+       "description": "ep_s8_run_active: 1 while a run is writing (variant, rep). Zoom to one run before reading the other panels.",
+       "queries": [{"expr": "max by (variant, rep) (ep_s8_run_active{job=\"node\"})", "legend": "{{variant}} n{{rep}}"}]},
+      {"title": "Migrator up", "unit": "short", "width": 12,
+       "description": "up of the tenant-migrator job (:8100). It drops to 0 when a crash variant kills it and comes back after the restart; anything else is a broken run.",
+       "queries": [{"expr": "up{job=\"eventpulse-tenant-migrator\"}", "legend": "migrator"}]}
+    ]}
+  ]
+}
