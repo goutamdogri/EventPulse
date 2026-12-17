@@ -7,7 +7,7 @@ Why this experiment and what I expect: see `notebook/stage-6/experiments/S12/Exp
 - 2 **observers** that only hold the map;
 - 1 **placer** that tries to create new tenants.
 
-Every router reaches the directory through a TCP proxy inside the driver (127.0.0.1:16432 → PgBouncer :6432), so
+Every router reaches the directory through a TCP proxy inside the driver (127.0.0.1:16532 → PgBouncer :6432; 16432 is taken by the Toxiproxy "pgbouncer" proxy), so
 "the directory is down" means the driver cuts that proxy. The rest of the dev stack keeps its directory. The shards
 are reached directly.
 
@@ -32,7 +32,7 @@ fence, the directory flip, then a `moved` fence. No data is copied.
 
 `make up`: PgBouncer :6432 with the directory and shards s2, s3, the schema registry :8081, Kafka, outbox-relay
 (it publishes the directory's `config.changed`), Prometheus and node_exporter (textfile).
-- Port 16432 must be free.
+- Port 16532 must be free.
 - No ingest-api, admin-api or tenant-migrator is needed. The running services do receive the run's
   `config.changed` events, and they just reload their maps.
 
@@ -97,7 +97,7 @@ Results go to `results/<RESULTS_NAME>/`:
 - Each move and new-tenant placement is a real directory change: the epoch moves on, a `directory_audit` row is
   written (it stays), and a `config.changed` event goes to Kafka.
 - Builds `@eventpulse/shard-router` and `@eventpulse/kafka-config` (git-ignored `dist/`).
-- Opens 127.0.0.1:16432 while a run is active.
+- Opens 127.0.0.1:16532 while a run is active.
 - Writes `infra/compose/textfile/ep_s12.prom` (removed at the end).
 - No sudo, no docker commands: the real `pg-directory` container is never stopped.
 

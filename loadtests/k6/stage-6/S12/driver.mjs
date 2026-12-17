@@ -25,7 +25,7 @@
 // During the down variants a router tries to place a new tenant every second (tenant creation).
 // Env: POSTGRES_USER / POSTGRES_PASSWORD, PGB_HOST (localhost:6432), SCHEMA_REGISTRY_URL, KAFKA_BROKERS, FROM (s2),
 //      TO (s3), WRITERS (4), OBSERVERS (2), POLL_MS (5000), EVENT_DELAY_MS (2000), WARM_S (10), DOWN_S (20), RUN_S (40),
-//      WRITE_PAUSE_MS (20), NEIGHBOUR_PAUSE_MS (50), PROXY_PORT (16432), TEXTFILE.
+//      WRITE_PAUSE_MS (20), NEIGHBOUR_PAUSE_MS (50), PROXY_PORT (16532), TEXTFILE.
 import net from "node:net";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
@@ -54,7 +54,7 @@ const FROM = E.FROM ?? "s2", TO = E.TO ?? "s3";
 const WRITERS = num("WRITERS", 4), OBSERVERS = num("OBSERVERS", 2), POLL_MS = num("POLL_MS", 5000);
 const EVENT_DELAY_MS = VARIANT === "event-delay" ? num("EVENT_DELAY_MS", 2000) : 0;
 const WARM_S = num("WARM_S", 10), DOWN_S = num("DOWN_S", 20), RUN_S = num("RUN_S", 40);
-const WRITE_PAUSE_MS = num("WRITE_PAUSE_MS", 20), NEIGHBOUR_PAUSE_MS = num("NEIGHBOUR_PAUSE_MS", 50), PROXY_PORT = num("PROXY_PORT", 16432);
+const WRITE_PAUSE_MS = num("WRITE_PAUSE_MS", 20), NEIGHBOUR_PAUSE_MS = num("NEIGHBOUR_PAUSE_MS", 50), PROXY_PORT = num("PROXY_PORT", 16532);
 const TEXTFILE = E.TEXTFILE ?? "";
 const MOVES = !["down", "down-hang"].includes(VARIANT);
 const FENCES = VARIANT !== "poll-only-nofence";
