@@ -1,0 +1,68 @@
+{
+  "name": "ep-s10-hot-partition",
+  "title": "EventPulse S10 - Hot partition in Kafka",
+  "tags": ["eventpulse", "stage-6", "S10"],
+  "from": "now-1h", "refresh": "5s",
+  "cpu_groups": [{"name": "ingest", "cpus": "0,6"}, {"name": "load", "cpus": "3,9,4,10"}],
+  "rows": [
+    {"title": "1. The verdict: does one tenant pile onto one partition, and does salting spread it", "panels": [
+      {"title": "Produced events per partition (events.raw)", "unit": "ops", "width": 8,
+       "description": "rate(ep_ingest_produced_total{topic=events.raw}) by partition, from the two S10 ingest processes. Unsalted (K = 0 or 1) one partition carries the hot tenant's 80 % (about 1600 of 2000 events/s) plus its share of the rest; with K buckets the hot tenant spreads over the partitions its K bucket keys hash to (fewer than K: keys collide on partitions).",
+       "queries": [{"expr": "sum by (partition) (rate(ep_ingest_produced_total{topic=\"events.raw\",job=\"eventpulse-nodejs\"}[10s]))", "legend": "p{{partition}}"}]},
+      {"title": "Partition skew: busiest partition / average", "unit": "short", "width": 8,
+       "description": "max over partitions of the produce rate divided by the average (total / 6 partitions). 1 = even; unsalted with a hot tenant at 80 % it is about 0.83 x 6 = 5.",
+       "queries": [{"expr": "max(sum by (partition) (rate(ep_ingest_produced_total{topic=\"events.raw\",job=\"eventpulse-nodejs\"}[10s]))) / (sum(rate(ep_ingest_produced_total{topic=\"events.raw\",job=\"eventpulse-nodejs\"}[10s])) / 6)", "legend": "max / avg"}]},
+      {"title": "Processor consumer lag per partition", "unit": "short", "width": 8,
+       "description": "ep_processor_consumer_lag{partition}: log end minus committed offset of the processor's group. If one partition carries more than the processor can handle for one lane, its lag grows while the others stay near 0: the hot partition is saturated.",
+       "queries": [{"expr": "max by (partition) (ep_processor_consumer_lag{job=\"eventpulse-processor\"})", "legend": "p{{partition}}"}]},
+      {"title": "Processor events per partition", "unit": "ops", "width": 8,
+       "description": "rate(ep_processor_events_total) by partition: what the processor actually merged into window state. Below the produce rate of the same partition = falling behind.",
+       "queries": [{"expr": "sum by (partition) (rate(ep_processor_events_total{job=\"eventpulse-processor\"}[10s]))", "legend": "p{{partition}}"}]},
+      {"title": "Watermark lag", "unit": "s", "width": 8,
+       "description": "ep_processor_watermark_lag_seconds: how far event time is behind wall time at the processor. A saturated partition holds the global watermark back (it is the minimum over partitions), so windows of every tenant fire late.",
+       "queries": [{"expr": "max(ep_processor_watermark_lag_seconds{job=\"eventpulse-processor\"})", "legend": "watermark lag"}]},
+      {"title": "Ingest latency p99 by status", "unit": "s", "width": 8,
+       "description": "histogram_quantile(0.99) of http_request_duration_seconds at the two S10 ingest processes (k6 has the hot vs normal split in the summary). Salting is a hash per event: no latency cost expected.",
+       "queries": [{"expr": "histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}[10s])))", "legend": "p99"}]}
+    ]},
+    {"title": "2. S10 - salting, merge cost and the partition increase", "panels": [
+      {"title": "Salted events per second by K", "unit": "ops", "width": 8,
+       "description": "rate(ep_ingest_salted_events_total) by buckets: confirms which K the ingest nodes used in each run (0 = no line).",
+       "queries": [{"expr": "sum by (buckets) (rate(ep_ingest_salted_events_total[10s]))", "legend": "K={{buckets}}"}]},
+      {"title": "Processor state entries", "unit": "short", "width": 8,
+       "description": "sum of ep_processor_state_entries: live window entries. Each bucket of the hot tenant is its own partial per window on its own partition, so state grows with the number of partitions the hot tenant uses.",
+       "queries": [{"expr": "sum(ep_processor_state_entries{job=\"eventpulse-processor\"})", "legend": "entries"}]},
+      {"title": "Partials per window at the rule engine", "unit": "short", "width": 8,
+       "description": "Mean of ep_agg_partials_per_window by tenant class (rule engine, when it runs): the merge cost of salting. A hot tenant window is assembled from one partial per partition it used.",
+       "queries": [{"expr": "sum by (tenant_class) (rate(ep_agg_partials_per_window_sum[1m])) / sum by (tenant_class) (rate(ep_agg_partials_per_window_count[1m]))", "legend": "{{tenant_class}}"}]},
+      {"title": "Partition increase: messages per partition", "unit": "ops", "width": 8,
+       "description": "ep_s10_part_messages_total (partitions.mjs, textfile): what the consumer received per partition of the test topic. Partitions 4..7 appear after the alter, once the producer has refreshed its metadata (METADATA_REFRESH_MS).",
+       "queries": [{"expr": "sum by (partition) (rate(ep_s10_part_messages_total{job=\"node\"}[5s]))", "legend": "p{{partition}}"}]},
+      {"title": "Partition increase: ordering violations", "unit": "short", "width": 8,
+       "description": "ep_s10_part_violations_total: messages the consumer received with a lower per-key seq than one it already had. A key that moved to a new, empty partition is read ahead of its own backlog on the old one.",
+       "queries": [{"expr": "max(ep_s10_part_violations_total{job=\"node\"})", "legend": "violations"}]},
+      {"title": "Partition increase: produced vs received", "unit": "short", "width": 8,
+       "description": "ep_s10_part_produced_total and ep_s10_part_received_total: the consumer catching up; at the end they must be equal (no loss).",
+       "queries": [{"expr": "max(ep_s10_part_produced_total{job=\"node\"})", "legend": "produced"},
+                   {"expr": "max(ep_s10_part_received_total{job=\"node\"})", "legend": "received"}]}
+    ]},
+    {"title": "3. Resources", "panels": [
+      {"title": "CPU busy by group", "unit": "percentunit", "width": 12, "max": 1,
+       "description": "Busy share of the ingest cpus ($cpu_ingest) and of k6 / the drivers ($cpu_load). If ingest is saturated the offered 2000/s is not reached and the partition picture is about ingest, not Kafka.",
+       "queries": [{"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_ingest\"}[$__rate_interval]))", "legend": "ingest cpus"},
+                   {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_load\"}[$__rate_interval]))", "legend": "k6 / driver cpus"}]},
+      {"title": "Kafka consumer group lag (exporter)", "unit": "short", "width": 12,
+       "description": "kafka_consumergroup_lag summed by consumer group and topic (kafka-exporter): the broker's view of every group, sinks included.",
+       "queries": [{"expr": "sum by (consumergroup, topic) (kafka_consumergroup_lag{topic=\"events.raw\"})", "legend": "{{consumergroup}}"}]}
+    ]},
+    {"title": "4. Validity checks", "panels": [
+      {"title": "Offered vs produced events", "unit": "ops", "width": 12,
+       "description": "http_requests_total at the S10 ingest processes vs ep_ingest_produced_total: both at TOTAL_RPS (2000/s) for the whole run, or the run did not offer what it says.",
+       "queries": [{"expr": "sum(rate(http_requests_total{job=\"eventpulse-nodejs\",instance=~\".*:800[12]\"}[10s]))", "legend": "requests/s"},
+                   {"expr": "sum(rate(ep_ingest_produced_total{topic=\"events.raw\",job=\"eventpulse-nodejs\"}[10s]))", "legend": "produced/s"}]},
+      {"title": "Errors at ingest", "unit": "ops", "width": 12,
+       "description": "http_requests_total status 4xx / 5xx at the S10 ingest processes. 429 from the normal tenants would mean their limits are too low for the share they get.",
+       "queries": [{"expr": "sum by (status) (rate(http_requests_total{job=\"eventpulse-nodejs\",instance=~\".*:800[12]\",status=~\"[45]..\"}[10s]))", "legend": "{{status}}"}]}
+    ]}
+  ]
+}

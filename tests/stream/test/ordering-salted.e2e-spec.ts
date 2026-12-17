@@ -7,13 +7,23 @@
 // Nothing in EventPulse depends on cross-event order: aggregates are order-insensitive (Stage 4, ADR 0008), dedup is
 // per (tenant, event_id) within one partition and the same event_id always maps to the same bucket. See ADR 0026.
 import { randomUUID } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { HEADER_BUCKET } from '@eventpulse/kafka-config';
 import type { GoldenEvent } from '../src/golden.js';
 import { createTopic, deleteTopic, produceGolden, readTopic } from '../src/processes.js';
 
 const topics: string[] = [];
+// S10: ORDERING_SALTED_KS (default 1,4,8) and ORDERING_SALTED_REPORT (a JSON of what each K showed; none by default)
+const KS = (process.env.ORDERING_SALTED_KS ?? '1,4,8').split(',').map(Number);
+const REPORT = process.env.ORDERING_SALTED_REPORT;
+const report: Record<string, unknown> = { generated_at: new Date().toISOString(), partitions: 8, events: 2_000, runs: {} };
 afterAll(async () => {
   for (const t of topics) await deleteTopic(t);
+  if (REPORT) {
+    mkdirSync(dirname(resolve(REPORT)), { recursive: true });
+    writeFileSync(resolve(REPORT), `${JSON.stringify(report, null, 2)}\n`);
+  }
 });
 
 function sequence(tenant: string, n: number): GoldenEvent[] {
@@ -25,7 +35,7 @@ function sequence(tenant: string, n: number): GoldenEvent[] {
 const descents = (seqs: number[]) => seqs.reduce((n, s, i) => n + (i > 0 && s < seqs[i - 1] ? 1 : 0), 0);
 
 describe('[G30.ordering] ordering with salting', () => {
-  it.each([1, 4, 8])('K = %i: per-bucket order kept; across buckets lost when K > 1', async (k) => {
+  it.each(KS)('K = %i: per-bucket order kept; across buckets lost when K > 1', async (k) => {
     const topic = await createTopic(8);
     topics.push(topic);
     const tenant = `ord_${randomUUID().slice(0, 8)}`;
@@ -49,6 +59,8 @@ describe('[G30.ordering] ordering with salting', () => {
     // across the tenant, as the consumer received it
     const arrival = recs.map(seqOf);
     const partitions = new Set(recs.map((r) => r.partition)).size;
+    const perPartition = [...new Set(recs.map((r) => r.partition))].map((p) => recs.filter((r) => r.partition === p).length);
+    (report.runs as Record<string, unknown>)[`K=${k}`] = { keys: byKey.size, partitions_used: partitions, max_partition_share: Math.max(...perPartition) / n, descents: descents(arrival) };
     if (k === 1) {
       expect(partitions).toBe(1);
       expect(descents(arrival)).toBe(0);

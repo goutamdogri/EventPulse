@@ -29,7 +29,8 @@ import { aggregateReader, fullyCommitted, metricValue, processedEvents, produceG
 const PARTITIONS = 8;
 const GRACE_MS = 5_000; // RULE_EVAL_GRACE_MS default
 const RANGE = { from: '2026-11-27T22:00:00Z', to: '2026-11-28T03:00:00Z' };
-const REPORT = resolve(import.meta.dirname, '../../../docs/generated/golden-salted.json');
+// S10 writes its repeats elsewhere (GOLDEN_SALTED_REPORT); the default is the step 7b report
+const REPORT = process.env.GOLDEN_SALTED_REPORT ? resolve(process.env.GOLDEN_SALTED_REPORT) : resolve(import.meta.dirname, '../../../docs/generated/golden-salted.json');
 const BASE = { hot: 'golden_acme', normal: ['golden_globex', 'golden|pipe'] };
 
 /** The golden log, sorted, with BASE.hot carrying 80 % of the events (every i % 10 < 8), the rest on two tenants. */
