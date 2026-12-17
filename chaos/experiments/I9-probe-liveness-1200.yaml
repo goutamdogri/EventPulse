@@ -1,0 +1,45 @@
+# PRD section 8, experiment I9 (Probes): 6 cells run together by loadtests/k6/stage-7/I9/run.sh (x 3 repeats). Each run:
+# 1200 events/s for 8 min; at 60 s a Helm values override of ingest-api's probes (a rolling restart) held for 5 min, then
+# helm rollback (a second rolling restart). Value paths per deploy/helm/ep-service/service.schema.json (probes.*).
+# live-aggr-1200: the same probe while 2 pods take 600 events/s each (near the ~850m knee of one event loop) until the HPA adds pods; one late /healthz answer restarts a pod and moves its load to the others.
+id: I9-probe-liveness-1200
+prd: I9
+title: An aggressive liveness probe on ingest-api at 1200 events/s
+status: not-run
+hypothesis: >
+  An aggressive liveness probe under load restarts healthy pods in a loop; no readiness probe sends traffic to cold
+  pods; a dependency-checking liveness probe turns a database blip into a full restart storm.
+environments: [local, cloud]
+steady_state:
+  - { name: ingest-errors-1m, promql: '(1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])))', max: 0.001 }
+  - { name: latency-bad-1m, promql: '(1 - (sum(rate(http_server_request_duration_seconds_bucket{service="ingest-api",route="/v1/events",method="POST",le="0.05"}[1m])) or vector(0)) / sum(rate(http_server_request_duration_seconds_count{service="ingest-api",route="/v1/events",method="POST"}[1m])))', max: 0.01 }
+  - { name: edge-errors-1m, promql: '((sum(rate(envoy_http_downstream_rq_xx{envoy_http_conn_manager_prefix="edge",envoy_response_code_class="5"}[1m])) or vector(0)) / sum(rate(envoy_http_downstream_rq_xx{envoy_http_conn_manager_prefix="edge"}[1m])))', max: 0.001 }
+  - { name: lag-sink-clickhouse, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"})', max: 20000 }
+  - { name: canary-lost, promql: 'increase(ep_canary_lost_total[5m])', max: 0 }
+load: { rate: 1200, duration: 8m }
+blast_radius: { namespaces: [ep-app], selector: app.kubernetes.io/name=ingest-api }
+inject:
+  - { at: 60s, action: values-override, release: ingest-api, set: { probes.liveness.timeoutSeconds: 1, probes.liveness.periodSeconds: 2, probes.liveness.failureThreshold: 1 }, timeout_s: 240, duration: 5m }
+abort:
+  - { name: acknowledged-loss, promql: 'increase(ep_canary_lost_total[5m]) > 0' }
+  - { name: restart-storm, promql: 'sum(increase(kube_pod_container_status_restarts_total{namespace="ep-app",container="ingest-api"}[5m])) > 30' }
+expect: { alerts: [], recover_within: 600s, audit: reconciles }
+slos: [ingest-availability, ingest-latency]
+record:
+  - restarts
+  - error_rate
+  - p99
+  - replicas
+  - { name: ingest_restarts, promql: 'sum by (pod) (kube_pod_container_status_restarts_total{namespace="ep-app",container="ingest-api"})' }
+  - { name: crashloop, promql: 'sum(kube_pod_container_status_waiting_reason{namespace="ep-app",container="ingest-api",reason="CrashLoopBackOff"})' }
+  - { name: probe_failures, promql: 'sum by (probe_type) (rate(prober_probe_total{namespace="ep-app",container="ingest-api",result="failed"}[1m]))' }
+  - { name: ingest_ready, promql: 'sum(kube_deployment_status_replicas_available{namespace="ep-app",deployment="ingest-api"})' }
+  - { name: ingest_pods, promql: 'sum(kube_deployment_status_replicas{namespace="ep-app",deployment="ingest-api"})' }
+  - { name: ingest_cpu, promql: 'sum by (pod) (rate(container_cpu_usage_seconds_total{namespace="ep-app",container="ingest-api"}[1m]))' }
+  - { name: loop_lag_p99, promql: 'max(nodejs_eventloop_lag_p99_seconds{namespace="ep-app",pod=~"ingest-api-.*"})' }
+  - { name: ingest_p99, promql: 'histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{service="ingest-api",route="/v1/events",method="POST"}[1m])))' }
+  - { name: ingest_by_code, promql: 'sum by (code) (rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST"}[1m]))' }
+  - { name: http_503, promql: 'sum by (reason) (rate(ep_http_503_total[1m]))' }
+  - { name: edge_by_class, promql: 'sum by (envoy_response_code_class) (rate(envoy_http_downstream_rq_xx{envoy_http_conn_manager_prefix="edge"}[1m]))' }
+  - { name: alerts_by_slo, promql: 'count by (alertname, slo) (ALERTS{alertstate="firing",alertname=~"ErrorBudget.*"})' }
+notes: Compare each probe cell with its control (control-1200 for the 1200 events/s cell, blip-normal for the dependency liveness, the rollout part of blip-normal for no-readiness).
