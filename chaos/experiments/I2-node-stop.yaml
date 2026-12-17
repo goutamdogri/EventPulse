@@ -1,0 +1,46 @@
+# PRD section 8, experiment I2 (Kill and drain nodes): two files, run alternately by loadtests/k6/stage-7/I2/run.sh
+# (drain vs stop x 3 repeats). The fault hits ONE agent node that runs a Kafka broker, 2 min into 12 min of 300
+# events/s, and lasts 6 min. run.sh picks the node (the template's `of:` may resolve to the k3d server, which the
+# injectors refuse) and runs a copy with `node: <name>` (chaos run --file). The steady state uses a 1 min error ratio
+# (not the SLO's 5 min recording rule); recover_within counts from the injection, so it includes the 6 min fault.
+# Hard stop: k3d docker stop of the node container (cloud: EC2 stop), started again after 6 min. Nothing is evicted
+# politely: the node goes NotReady after the node-monitor grace period, pods are evicted only after their 300 s
+# not-ready toleration.
+id: I2-node-stop
+prd: I2
+title: Hard-stop the agent node that runs a Kafka broker, under load
+status: not-run
+hypothesis: >
+  PodDisruptionBudgets and anti-affinity keep the service available during a drain; a hard node loss (including a spot
+  interruption simulation) causes a longer recovery.
+environments: [local, cloud]
+steady_state:
+  - { name: ingest-errors-1m, promql: '(1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])))', max: 0.001 }
+  - { name: lag-sink-clickhouse, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"})', max: 5000 }
+  - { name: lag-processor, promql: 'sum(kafka_consumergroup_lag{consumergroup="processor"})', max: 5000 }
+  - { name: canary-lost, promql: 'increase(ep_canary_lost_total[5m])', max: 0 }
+load: { rate: 300, duration: 12m }
+blast_radius: { namespaces: [ep-app, ep-data], max_nodes: 1, cluster_wide: true }
+inject:
+  - { at: 2m, action: node-stop, of: { ns: ep-data, selector: strimzi.io/pool-name=combined }, duration: 6m }
+abort:
+  - name: ingest-errors-5pct
+    promql: '1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])) > 0.05'
+    for: 60s
+  - { name: acknowledged-loss, promql: 'increase(ep_canary_lost_total[5m]) > 0' }
+expect: { alerts: [], recover_within: 600s, audit: reconciles }
+record:
+  - error_rate
+  - p99
+  - lag
+  - restarts
+  - alerts_fired
+  - replicas
+  - rebalances
+  - { name: node_ready, promql: 'sum by (node) (kube_node_status_condition{condition="Ready",status="true"})' }
+  - { name: pending_pods, promql: 'sum by (namespace) (kube_pod_status_phase{namespace=~"ep-app|ep-data",phase="Pending"})' }
+  - { name: under_replicated, promql: 'sum(kafka_topic_partition_under_replicated_partition)' }
+  - { name: kafka_brokers, promql: 'max(kafka_brokers)' }
+  - { name: ingest_5xx, promql: 'sum by (code) (rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code=~"5.."}[1m]))' }
+  - { name: ready_by_pod, promql: 'sum by (namespace, pod) (kube_pod_status_ready{namespace=~"ep-app|ep-data",condition="true"})' }
+notes: Observe rescheduling time, partition leadership changes (kafka-exporter), stateful pod recovery and SLO impact.

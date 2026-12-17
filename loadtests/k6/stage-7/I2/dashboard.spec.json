@@ -1,0 +1,238 @@
+{
+ "name": "ep-i2-node-drain-stop",
+ "title": "EventPulse I2 - Kill and drain nodes",
+ "tags": [
+  "eventpulse",
+  "stage-7",
+  "I2",
+  "chaos"
+ ],
+ "from": "now-30m",
+ "refresh": "10s",
+ "rows": [
+  {
+   "title": "1. The verdict: did losing a node cost requests?",
+   "panels": [
+    {
+     "title": "Ingest error ratio (5xx / non-4xx)",
+     "unit": "percentunit",
+     "width": 8,
+     "min": 0,
+     "description": "Server-side share of POST /v1/events answered 5xx; the steady state allows 0.1 %. A drain should keep this flat (PDBs + spread). A hard stop can show errors until the node is NotReady and its endpoints leave the Services (~40-50 s): requests that reach the dead node never get here at all, so compare with k6's network_error count in summary.tsv.",
+     "queries": [
+      {
+       "expr": "(sum(rate(http_server_requests_total{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\",code=~\"5..\"}[$__rate_interval])) or vector(0)) / sum(rate(http_server_requests_total{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\",code!~\"4..\"}[$__rate_interval]))",
+       "legend": "error ratio"
+      }
+     ]
+    },
+    {
+     "title": "Ingest responses by code",
+     "unit": "reqps",
+     "width": 8,
+     "stack": true,
+     "description": "rate of http_server_requests_total by code. 202 should stay near 300/s. A dip in the total with no 5xx means requests died before reaching any ingest pod (the stopped node, Envoy on it).",
+     "queries": [
+      {
+       "expr": "sum by (code) (rate(http_server_requests_total{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\"}[$__rate_interval]))",
+       "legend": "{{code}}"
+      }
+     ]
+    },
+    {
+     "title": "Ingest p99 latency",
+     "unit": "s",
+     "width": 8,
+     "description": "histogram_quantile(0.99) of http_server_request_duration_seconds for ingest-api. Kafka leader moves show up here as a spike. Surprising: p99 still high minutes after the node is back.",
+     "queries": [
+      {
+       "expr": "histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{service=\"ingest-api\"}[$__rate_interval])))",
+       "legend": "p99"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "2. I2 - the node, rescheduling and stateful recovery",
+   "panels": [
+    {
+     "title": "Node Ready",
+     "unit": "short",
+     "width": 8,
+     "min": 0,
+     "max": 1,
+     "description": "kube_node_status_condition{condition=Ready,status=true} by node. A drain keeps the node Ready (only cordoned). A stop takes it to 0 after the node-monitor grace period; that delay is how long the cluster keeps sending traffic to a dead node.",
+     "queries": [
+      {
+       "expr": "sum by (node) (kube_node_status_condition{condition=\"Ready\",status=\"true\"})",
+       "legend": "{{node}}"
+      }
+     ]
+    },
+    {
+     "title": "Cordoned nodes",
+     "unit": "short",
+     "width": 8,
+     "min": 0,
+     "description": "kube_node_spec_unschedulable by node: 1 while drained (until the uncordon 6 min later). Should be 0 for every node after the run.",
+     "queries": [
+      {
+       "expr": "sum by (node) (kube_node_spec_unschedulable)",
+       "legend": "{{node}}"
+      }
+     ]
+    },
+    {
+     "title": "Pending pods by namespace",
+     "unit": "short",
+     "width": 8,
+     "min": 0,
+     "description": "kube_pod_status_phase{phase=Pending}. Stateless pods reschedule within seconds; pods bound to a local-path volume on the lost node (Kafka, ClickHouse, Redis, Postgres) cannot run anywhere else and stay Pending until the node is back. For a stop, evictions only start after the 300 s not-ready toleration.",
+     "queries": [
+      {
+       "expr": "sum by (namespace) (kube_pod_status_phase{namespace=~\"ep-app|ep-data\",phase=\"Pending\"})",
+       "legend": "{{namespace}}"
+      }
+     ]
+    },
+    {
+     "title": "Ready pods per workload (ep-app)",
+     "unit": "short",
+     "width": 12,
+     "description": "kube_deployment_status_replicas_available by deployment. With a drain, PDBs should keep every multi-replica workload at >= 1; single-replica consumers go to 0 until rescheduled.",
+     "queries": [
+      {
+       "expr": "sum by (deployment) (kube_deployment_status_replicas_available{namespace=\"ep-app\"})",
+       "legend": "{{deployment}}"
+      }
+     ]
+    },
+    {
+     "title": "Ready pods (ep-data)",
+     "unit": "short",
+     "width": 12,
+     "description": "kube_pod_status_ready by pod in ep-data: which stateful pods were on the node and when they came back.",
+     "queries": [
+      {
+       "expr": "sum by (pod) (kube_pod_status_ready{namespace=\"ep-data\",condition=\"true\"})",
+       "legend": "{{pod}}"
+      }
+     ]
+    },
+    {
+     "title": "Kafka brokers and under-replicated partitions",
+     "unit": "short",
+     "width": 8,
+     "description": "max(kafka_brokers) and sum(kafka_topic_partition_under_replicated_partition) (kafka-exporter). One broker gone: 2 brokers, every partition it held under-replicated until it is back and caught up. Below 2 brokers every write fails.",
+     "queries": [
+      {
+       "expr": "max(kafka_brokers)",
+       "legend": "brokers"
+      },
+      {
+       "expr": "sum(kafka_topic_partition_under_replicated_partition)",
+       "legend": "under-replicated"
+      }
+     ]
+    },
+    {
+     "title": "Consumer lag by group",
+     "unit": "short",
+     "width": 8,
+     "description": "kafka_consumergroup_lag. If ClickHouse sits on the lost node, the sink cannot insert and its lag climbs ~300/s for as long as ClickHouse is down (6 min = ~108 000), then drains.",
+     "queries": [
+      {
+       "expr": "sum by (consumergroup) (kafka_consumergroup_lag)",
+       "legend": "{{consumergroup}}"
+      }
+     ]
+    },
+    {
+     "title": "Alerts firing",
+     "unit": "short",
+     "width": 8,
+     "description": "ALERTS firing (Watchdog excluded). Expected: none (expect.alerts: []). A Postgres or ClickHouse pod stuck Pending for 6 min could page; that would refute the run but tell me which alert covers a node loss.",
+     "queries": [
+      {
+       "expr": "count by (alertname) (ALERTS{alertstate=\"firing\",alertname!=\"Watchdog\"})",
+       "legend": "{{alertname}}"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "3. Resources",
+   "panels": [
+    {
+     "title": "CPU by node",
+     "unit": "percentunit",
+     "width": 12,
+     "max": 1,
+     "description": "1 - idle share per node (node_exporter inside k3d sees the host cpus, so the nodes look alike; it shows the laptop's load, not a node's quota). The surviving nodes take the evicted pods.",
+     "queries": [
+      {
+       "expr": "1 - avg by (instance) (rate(node_cpu_seconds_total{mode=\"idle\"}[$__rate_interval]))",
+       "legend": "{{instance}}"
+      }
+     ]
+    },
+    {
+     "title": "Memory working set by namespace",
+     "unit": "bytes",
+     "width": 12,
+     "description": "container_memory_working_set_bytes by namespace. Evicted pods restart on the remaining nodes; about 14 GB is shared by everything.",
+     "queries": [
+      {
+       "expr": "sum by (namespace) (container_memory_working_set_bytes{namespace=~\"ep-.*\",container!=\"\"})",
+       "legend": "{{namespace}}"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "4. Validity checks",
+   "panels": [
+    {
+     "title": "Container restarts",
+     "unit": "short",
+     "width": 8,
+     "description": "increase of kube_pod_container_status_restarts_total. A hard stop restarts the stopped node's containers when it comes back; anything else (OOM, probes on the surviving nodes) is a second fault.",
+     "queries": [
+      {
+       "expr": "sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total{namespace=~\"ep-.*\"}[$__rate_interval])) > 0",
+       "legend": "{{pod}}"
+      }
+     ]
+    },
+    {
+     "title": "Canary lost events",
+     "unit": "short",
+     "width": 8,
+     "description": "increase of ep_canary_lost_total over 5 min. Must stay 0.",
+     "queries": [
+      {
+       "expr": "increase(ep_canary_lost_total[5m])",
+       "legend": "lost"
+      }
+     ]
+    },
+    {
+     "title": "Host CPU busy",
+     "unit": "percentunit",
+     "width": 8,
+     "max": 1,
+     "description": "1 - idle over all cpus. Keep under ~70 %; above that the recovery is limited by the laptop.",
+     "queries": [
+      {
+       "expr": "1 - avg(rate(node_cpu_seconds_total{mode=\"idle\"}[$__rate_interval]))",
+       "legend": "busy"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
