@@ -1,0 +1,59 @@
+{
+  "name": "ep-s11-skew-pinning",
+  "title": "EventPulse S11 - Skewed tenant sizes and pinning",
+  "tags": ["eventpulse", "stage-6", "S11"],
+  "from": "now-1h", "refresh": "5s",
+  "cpu_groups": [{"name": "postgres", "cpus": "1,7,2,8"}, {"name": "driver", "cpus": "3,9,4,10"}],
+  "rows": [
+    {"title": "1. The verdict: balanced keys, unbalanced load", "panels": [
+      {"title": "Tenants per shard", "unit": "short", "width": 8,
+       "description": "ep_s11_tenants{shard}: how many S11 tenants the run placed on each shard. The ring keeps these close (about 40 each of 120 on 3 shards); pins move a few heavy tenants.",
+       "queries": [{"expr": "max by (shard) (ep_s11_tenants{job=\"node\"})", "legend": "{{shard}}"}]},
+      {"title": "Transactions per shard (router's own count)", "unit": "ops", "width": 8,
+       "description": "rate(ep_shard_route_total{kind=txn}) by shard, from the S11 driver's ShardRouter: the load each shard actually takes. With Zipf load one shard carries far more than its share of tenants.",
+       "queries": [{"expr": "sum by (shard) (rate(ep_shard_route_total{job=\"node\",kind=\"txn\"}[15s]))", "legend": "{{shard}}"}]},
+      {"title": "Load skew vs key skew (max / average)", "unit": "short", "width": 8,
+       "description": "Load skew: busiest shard's routing rate / the average. Key skew: most tenants on a shard / the average. The S11 signature is key skew near 1 with load skew well above it; pinning should bring load skew down to near 1.",
+       "queries": [{"expr": "max(sum by (shard) (rate(ep_shard_route_total{job=\"node\",kind=\"txn\"}[15s]))) / avg(sum by (shard) (rate(ep_shard_route_total{job=\"node\",kind=\"txn\"}[15s])))", "legend": "load skew"},
+                   {"expr": "max(ep_s11_tenants{job=\"node\"}) / avg(ep_s11_tenants{job=\"node\"})", "legend": "key skew"}]},
+      {"title": "Expected load share per shard", "unit": "percentunit", "width": 8, "max": 1,
+       "description": "ep_s11_expected_load_share{shard}: the share each shard should get from the Zipf weights and where the tenants were placed. The measured share should match it; it is the operator's 'which shard is hot and why' answer.",
+       "queries": [{"expr": "max by (shard) (ep_s11_expected_load_share{job=\"node\"})", "legend": "{{shard}}"}]},
+      {"title": "Transaction p99 per shard", "unit": "s", "width": 8,
+       "description": "histogram_quantile(0.99) of ep_s11_tx_seconds by shard (driver side: connect, read, commit through PgBouncer). A hot shard should be slower if the load reaches what it can handle.",
+       "queries": [{"expr": "histogram_quantile(0.99, sum by (le, shard) (rate(ep_s11_tx_seconds_bucket{job=\"node\"}[15s])))", "legend": "{{shard}}"}]},
+      {"title": "Pins in the run", "unit": "short", "width": 8,
+       "description": "ep_s11_pins: directory overrides the pinned variant set (0 in ring runs). Overlay with ep_s11_run_active to see which run is which.",
+       "queries": [{"expr": "max(ep_s11_pins{job=\"node\"})", "legend": "pins"},
+                   {"expr": "max by (variant, zipf) (ep_s11_run_active{job=\"node\"})", "legend": "active {{variant}} s={{zipf}}"}]}
+    ]},
+    {"title": "2. S11 - the shard databases and the alert rules", "panels": [
+      {"title": "Commits per shard database", "unit": "ops", "width": 12,
+       "description": "rate(pg_stat_database_xact_commit{datname=eventpulse}): s1 is the core Postgres (job postgres), s2/s3 are pg-shard-2/3 (job postgres-stage6). Includes the rest of the dev stack's work, so it is a cross-check of the router count.",
+       "queries": [{"expr": "sum(rate(pg_stat_database_xact_commit{job=\"postgres\",datname=\"eventpulse\"}[30s]))", "legend": "s1 (core)"},
+                   {"expr": "sum by (instance) (rate(pg_stat_database_xact_commit{job=\"postgres-stage6\",instance=~\"pg-shard-.*\",datname=\"eventpulse\"}[30s]))", "legend": "{{instance}}"}]},
+      {"title": "Skew recording rules (5 m windows)", "unit": "short", "width": 12,
+       "description": "ep:shard_load:skew and ep:shard_tenants:skew, what the ShardLoadSkewHigh (> 1.5 for 15 m) and ShardKeyBalancedLoadImbalanced alerts read. The 5 m rate smooths a 60 s run, so they lag the panels above.",
+       "queries": [{"expr": "max(ep:shard_load:skew)", "legend": "load skew (rule)"},
+                   {"expr": "max(ep:shard_tenants:skew)", "legend": "tenant skew (rule)"}]},
+      {"title": "Router transaction duration per shard", "unit": "s", "width": 12,
+       "description": "Mean of ep_shard_tx_duration_seconds (the router's own histogram) per shard: the same latency from inside withTenantTx.",
+       "queries": [{"expr": "sum by (shard) (rate(ep_shard_tx_duration_seconds_sum{job=\"node\"}[15s])) / sum by (shard) (rate(ep_shard_tx_duration_seconds_count{job=\"node\"}[15s]))", "legend": "{{shard}}"}]},
+      {"title": "Postgres connections per shard", "unit": "short", "width": 12,
+       "description": "pg_stat_database_numbackends: open server connections per shard database; the hot shard's pool is the busiest.",
+       "queries": [{"expr": "sum(pg_stat_database_numbackends{job=\"postgres\",datname=\"eventpulse\"})", "legend": "s1 (core)"},
+                   {"expr": "sum by (instance) (pg_stat_database_numbackends{job=\"postgres-stage6\",instance=~\"pg-shard-.*\",datname=\"eventpulse\"})", "legend": "{{instance}}"}]}
+    ]},
+    {"title": "3. Resources", "panels": [
+      {"title": "CPU busy by group", "unit": "percentunit", "width": 24, "max": 1,
+       "description": "Busy share of the Postgres cpus ($cpu_postgres) and of the driver's ($cpu_driver). If the driver saturates its cpus the offered rate is not reached.",
+       "queries": [{"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_postgres\"}[$__rate_interval]))", "legend": "postgres cpus"},
+                   {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_driver\"}[$__rate_interval]))", "legend": "driver cpus"}]}
+    ]},
+    {"title": "4. Validity checks", "panels": [
+      {"title": "Offered transactions and errors", "unit": "ops", "width": 24,
+       "description": "rate(ep_s11_tx_total) by result: ok should be about RATE (1500/s) through each run; any error means a run is not valid.",
+       "queries": [{"expr": "sum by (result) (rate(ep_s11_tx_total{job=\"node\"}[15s]))", "legend": "{{result}}"}]}
+    ]}
+  ]
+}
