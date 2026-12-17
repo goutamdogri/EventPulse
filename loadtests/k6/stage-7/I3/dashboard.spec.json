@@ -1,0 +1,242 @@
+{
+ "name": "ep-i3-net-latency-loss",
+ "title": "EventPulse I3 - Network latency and loss",
+ "tags": [
+  "eventpulse",
+  "stage-7",
+  "I3",
+  "chaos"
+ ],
+ "from": "now-30m",
+ "refresh": "10s",
+ "rows": [
+  {
+   "title": "1. The verdict: did slowness become latency, or an outage?",
+   "panels": [
+    {
+     "title": "Ingest p50 / p99",
+     "unit": "s",
+     "width": 8,
+     "description": "histogram_quantile of http_server_request_duration_seconds for ingest-api. Kafka +200 ms should lift p99 by about one to two added round trips (one batch in flight at a time). Redis delays should NOT lift it much (50 ms command timeout + fail-open). The latency SLO threshold is 50 ms.",
+     "queries": [
+      {
+       "expr": "histogram_quantile(0.5, sum by (le) (rate(http_server_request_duration_seconds_bucket{service=\"ingest-api\",route=\"/v1/events\"}[$__rate_interval])))",
+       "legend": "p50"
+      },
+      {
+       "expr": "histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{service=\"ingest-api\",route=\"/v1/events\"}[$__rate_interval])))",
+       "legend": "p99"
+      }
+     ]
+    },
+    {
+     "title": "Ingest error ratio (5xx / non-4xx)",
+     "unit": "percentunit",
+     "width": 8,
+     "description": "Share of POST /v1/events answered 5xx. Slowness alone should not make errors; errors here mean a timeout turned slowness into failures (KAFKA_SEND_TIMEOUT_MS 5 s, KAFKA_ACK_TIMEOUT_MS 30 s) or the queue filled.",
+     "queries": [
+      {
+       "expr": "(sum(rate(http_server_requests_total{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\",code=~\"5..\"}[$__rate_interval])) or vector(0)) / sum(rate(http_server_requests_total{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\",code!~\"4..\"}[$__rate_interval]))",
+       "legend": "error ratio"
+      }
+     ],
+     "min": 0
+    },
+    {
+     "title": "Latency SLI: share under 50 ms",
+     "unit": "percentunit",
+     "width": 8,
+     "description": "good/total of the ingest-latency SLO (le=0.05 bucket over count). Target 99 %. Any delay >= 50 ms on the Kafka path should push this towards 0 during the fault: that is the latency budget the run burns (budget_latency in summary.tsv).",
+     "queries": [
+      {
+       "expr": "sum(rate(http_server_request_duration_seconds_bucket{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\",le=\"0.05\"}[$__rate_interval])) / sum(rate(http_server_request_duration_seconds_count{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\"}[$__rate_interval]))",
+       "legend": "under 50 ms"
+      }
+     ],
+     "min": 0,
+     "max": 1
+    }
+   ]
+  },
+  {
+   "title": "2. I3 - where the time goes: Kafka, Redis, Postgres",
+   "panels": [
+    {
+     "title": "Kafka send p99 (per batch)",
+     "unit": "s",
+     "width": 8,
+     "description": "histogram_quantile(0.99) of ep_kafka_send_seconds: producer.send until the acks. The netem delay lands here first. Compare with the ingest p99: the gap is queueing behind the one batch in flight.",
+     "queries": [
+      {
+       "expr": "histogram_quantile(0.99, sum by (le) (rate(ep_kafka_send_seconds_bucket[$__rate_interval])))",
+       "legend": "send p99"
+      }
+     ]
+    },
+    {
+     "title": "Batcher queue wait p99",
+     "unit": "s",
+     "width": 8,
+     "description": "histogram_quantile(0.99) of ep_batcher_queue_wait_seconds: how long a message waits before its batch is sent. Grows when sends get slower and only one may be in flight.",
+     "queries": [
+      {
+       "expr": "histogram_quantile(0.99, sum by (le) (rate(ep_batcher_queue_wait_seconds_bucket[$__rate_interval])))",
+       "legend": "queue wait p99"
+      }
+     ]
+    },
+    {
+     "title": "503s and rejections by reason",
+     "unit": "ops",
+     "width": 8,
+     "description": "ep_http_503_total by reason and ep_batcher_rejected_total by reason. Bounded queues should reject (fast 503) instead of letting latency grow without limit; non-zero means a bound or breaker acted.",
+     "queries": [
+      {
+       "expr": "sum by (reason) (rate(ep_http_503_total[$__rate_interval]))",
+       "legend": "503 {{reason}}"
+      },
+      {
+       "expr": "sum by (reason) (rate(ep_batcher_rejected_total[$__rate_interval]))",
+       "legend": "rejected {{reason}}"
+      }
+     ]
+    },
+    {
+     "title": "Idempotency outcomes",
+     "unit": "ops",
+     "width": 8,
+     "description": "ep_idem_requests_total by result. Normal: new. With Redis delayed past its 50 ms command timeout the breaker opens and requests go fail_open (accepted without a dedup check): availability kept, duplicates possible.",
+     "queries": [
+      {
+       "expr": "sum by (result) (rate(ep_idem_requests_total[$__rate_interval]))",
+       "legend": "{{result}}"
+      }
+     ]
+    },
+    {
+     "title": "Redis errors and command p99",
+     "unit": "short",
+     "width": 8,
+     "description": "ep_idem_redis_errors_total by op (timeouts) and the p99 of ep_redis_command_duration_seconds (seconds). Errors rise when the delay passes 50 ms; with 1 % loss only the commands hit by a retransmit (>= 200 ms) time out.",
+     "queries": [
+      {
+       "expr": "sum by (op) (rate(ep_idem_redis_errors_total[$__rate_interval]))",
+       "legend": "errors {{op}}/s"
+      },
+      {
+       "expr": "histogram_quantile(0.99, sum by (le) (rate(ep_redis_command_duration_seconds_bucket[$__rate_interval])))",
+       "legend": "command p99 s"
+      }
+     ]
+    },
+    {
+     "title": "Consumer batch p99 by service",
+     "unit": "s",
+     "width": 8,
+     "description": "histogram_quantile(0.99) of ep_consumer_batch_duration_seconds by service. The Postgres cells slow rule-engine's batches (writes through PgBouncer); lag only grows if a batch now takes longer than the time its messages take to arrive.",
+     "queries": [
+      {
+       "expr": "histogram_quantile(0.99, sum by (le, service) (rate(ep_consumer_batch_duration_seconds_bucket[$__rate_interval])))",
+       "legend": "{{service}}"
+      }
+     ]
+    },
+    {
+     "title": "Consumer lag by group",
+     "unit": "short",
+     "width": 12,
+     "description": "kafka_consumergroup_lag. The Kafka cells can slow the consumers too if their fetches share the delayed path (they do not here: the fault is only on ingest-api's egress). rule-engine lag is the Postgres cells' signal.",
+     "queries": [
+      {
+       "expr": "sum by (consumergroup) (kafka_consumergroup_lag)",
+       "legend": "{{consumergroup}}"
+      }
+     ]
+    },
+    {
+     "title": "Requests in flight (ingest)",
+     "unit": "short",
+     "width": 12,
+     "description": "http_server_requests_in_flight for ingest-api. Little's law: in flight = rate x latency, so 300/s x 0.4 s = 120. Unbounded growth means requests pile up faster than they finish.",
+     "queries": [
+      {
+       "expr": "sum by (service) (http_server_requests_in_flight{service=\"ingest-api\"})",
+       "legend": "{{service}}"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "3. Resources",
+   "panels": [
+    {
+     "title": "CPU by namespace",
+     "unit": "short",
+     "width": 12,
+     "description": "Cores used per namespace. Waiting on the network should not cost CPU; a rise in ep-app means retries or retransmits are doing work.",
+     "queries": [
+      {
+       "expr": "sum by (namespace) (rate(container_cpu_usage_seconds_total{namespace=~\"ep-.*\",container!=\"\"}[$__rate_interval]))",
+       "legend": "{{namespace}}"
+      }
+     ]
+    },
+    {
+     "title": "Memory working set (ep-app)",
+     "unit": "bytes",
+     "width": 12,
+     "description": "container_memory_working_set_bytes by pod in ep-app. The batcher queue is bounded (BATCH_MAX_QUEUE 10 000, 64 MB); memory that keeps growing during the fault means something is not bounded.",
+     "queries": [
+      {
+       "expr": "sum by (pod) (container_memory_working_set_bytes{namespace=\"ep-app\",container!=\"\"})",
+       "legend": "{{pod}}"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "4. Validity checks",
+   "panels": [
+    {
+     "title": "Alerts firing",
+     "unit": "short",
+     "width": 8,
+     "description": "ALERTS firing (Watchdog excluded). Expected: none (expect.alerts: []); a 3 min fault is too short for the 1 h long window of the fast burn rule. A page here refutes the run.",
+     "queries": [
+      {
+       "expr": "count by (alertname) (ALERTS{alertstate=\"firing\",alertname!=\"Watchdog\"})",
+       "legend": "{{alertname}}"
+      }
+     ]
+    },
+    {
+     "title": "Canary lost events",
+     "unit": "short",
+     "width": 8,
+     "description": "increase of ep_canary_lost_total over 5 min. Must stay 0.",
+     "queries": [
+      {
+       "expr": "increase(ep_canary_lost_total[5m])",
+       "legend": "lost"
+      }
+     ]
+    },
+    {
+     "title": "Host CPU busy",
+     "unit": "percentunit",
+     "width": 8,
+     "description": "1 - idle over all cpus. Keep under ~70 %, else latency is the laptop's, not the network's.",
+     "queries": [
+      {
+       "expr": "1 - avg(rate(node_cpu_seconds_total{mode=\"idle\"}[$__rate_interval]))",
+       "legend": "busy"
+      }
+     ],
+     "max": 1
+    }
+   ]
+  }
+ ]
+}

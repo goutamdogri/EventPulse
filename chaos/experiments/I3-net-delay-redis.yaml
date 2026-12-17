@@ -1,0 +1,42 @@
+# PRD section 8, experiment I3 (Network latency and loss): 3 links x 3 faults, run together by
+# loadtests/k6/stage-7/I3/run.sh (9 cells x 3 repeats). tc netem in the source pods' network namespace, only towards
+# the dependency's pods and Service ClusterIPs, from 60 s to 240 s of 5 min of 300 events/s. netem acts on egress, so
+# the delay is added to what the source sends (requests), not to the replies. The steady state uses a 1 min error
+# ratio; recover_within counts from the injection, so it includes the 3 min fault.
+# This cell: 200 ms on both ingest-api pods towards the Redis main pair (idempotency keys; REDIS_COMMAND_TIMEOUT_MS 50, IDEM_FAILURE_POLICY open)
+id: I3-net-delay-redis
+prd: I3
+title: 200 ms between ingest-api and Redis
+status: not-run
+hypothesis: >
+  Added latency or loss to Kafka, Redis, or Postgres raises p99 proportionally; missing timeouts convert slowness into
+  outages; circuit breakers and bounded queues limit damage.
+environments: [local, cloud]
+steady_state:
+  - { name: ingest-errors-1m, promql: '(1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])))', max: 0.001 }
+  - { name: lag-sink-clickhouse, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"})', max: 5000 }
+  - { name: canary-lost, promql: 'increase(ep_canary_lost_total[5m])', max: 0 }
+load: { rate: 300, duration: 5m }
+blast_radius: { namespaces: [ep-app], selector: app.kubernetes.io/name=ingest-api, max_pods: 2 }
+inject:
+  - { at: 60s, action: net-delay, target: { ns: ep-app, selector: app.kubernetes.io/name=ingest-api }, count: 2, to: { ns: ep-data, selector: eventpulse.io/group=redis-main }, delay: 200ms, jitter: 20ms, duration: 3m }
+abort:
+  - name: ingest-errors-5pct
+    promql: '1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])) > 0.05'
+    for: 60s
+  - { name: acknowledged-loss, promql: 'increase(ep_canary_lost_total[5m]) > 0' }
+expect: { alerts: [], recover_within: 300s, audit: reconciles }
+slos: [ingest-availability, ingest-latency]
+record:
+  - error_rate
+  - p99
+  - in_flight
+  - lag
+  - alerts_fired
+  - { name: kafka_send_p99, promql: 'histogram_quantile(0.99, sum by (le) (rate(ep_kafka_send_seconds_bucket[1m])))' }
+  - { name: idem_results, promql: 'sum by (result) (rate(ep_idem_requests_total[1m]))' }
+  - { name: idem_redis_errors, promql: 'sum by (op) (rate(ep_idem_redis_errors_total[1m]))' }
+  - { name: http_503, promql: 'sum by (reason) (rate(ep_http_503_total[1m]))' }
+  - { name: batcher_rejected, promql: 'sum by (reason) (rate(ep_batcher_rejected_total[1m]))' }
+  - { name: consumer_batch_p99, promql: 'histogram_quantile(0.99, sum by (le, service) (rate(ep_consumer_batch_duration_seconds_bucket[1m])))' }
+  - { name: ingest_5xx, promql: 'sum by (code) (rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code=~"5.."}[1m]))' }
