@@ -1,0 +1,229 @@
+{
+ "name": "ep-i11-autoscaling-consumers",
+ "title": "EventPulse I11 - Autoscaling consumers",
+ "tags": [
+  "eventpulse",
+  "stage-7",
+  "I11",
+  "chaos"
+ ],
+ "from": "now-30m",
+ "refresh": "10s",
+ "rows": [
+  {
+   "title": "1. The verdict: how fast the backlog went, and what it cost",
+   "panels": [
+    {
+     "title": "Processor lag",
+     "unit": "short",
+     "width": 8,
+     "description": "kafka_consumergroup_lag of the processor group. Each pause builds ~500 events/s of lag; the slope after the resume is the drain speed.",
+     "queries": [
+      {
+       "expr": "sum(kafka_consumergroup_lag{consumergroup=\"processor\"})",
+       "legend": "processor lag"
+      },
+      {
+       "expr": "5000",
+       "legend": "steady-state limit"
+      }
+     ]
+    },
+    {
+     "title": "Processor replicas vs KEDA's wish",
+     "unit": "short",
+     "width": 8,
+     "description": "kube_deployment_status_replicas and the HPA's desired replicas (keda-hpa-processor). Flapping is replicas going up and down between bursts; 0 is a pause.",
+     "queries": [
+      {
+       "expr": "sum(kube_deployment_status_replicas{namespace=\"ep-app\",deployment=\"processor\"})",
+       "legend": "replicas"
+      },
+      {
+       "expr": "sum(kube_deployment_status_replicas_available{namespace=\"ep-app\",deployment=\"processor\"})",
+       "legend": "ready"
+      },
+      {
+       "expr": "max(kube_horizontalpodautoscaler_status_desired_replicas{namespace=\"ep-app\",horizontalpodautoscaler=\"keda-hpa-processor\"})",
+       "legend": "HPA desired"
+      },
+      {
+       "expr": "6",
+       "legend": "partitions"
+      }
+     ],
+     "min": 0
+    },
+    {
+     "title": "Processor throughput",
+     "unit": "ops",
+     "width": 8,
+     "description": "rate of ep_processor_events_total: events merged per second, all pods. With 6 vs 8 replicas the drain rate should be the same.",
+     "queries": [
+      {
+       "expr": "sum(rate(ep_processor_events_total[$__rate_interval]))",
+       "legend": "events/s"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "2. I11 - scale events, rebalances, idle consumers",
+   "panels": [
+    {
+     "title": "Rebalances",
+     "unit": "short",
+     "width": 8,
+     "description": "increase of ep_consumer_rebalances_total{group=processor} by reason: every scale event moves partitions.",
+     "queries": [
+      {
+       "expr": "sum by (reason) (increase(ep_consumer_rebalances_total{group=\"processor\"}[1m]))",
+       "legend": "{{reason}}"
+      }
+     ]
+    },
+    {
+     "title": "Partitions per pod",
+     "unit": "short",
+     "width": 8,
+     "description": "ep_consumer_assigned_partitions per pod. With 8 replicas two pods should hold 0.",
+     "queries": [
+      {
+       "expr": "sum by (pod) (ep_consumer_assigned_partitions{group=\"processor\"})",
+       "legend": "{{pod}}"
+      }
+     ],
+     "min": 0
+    },
+    {
+     "title": "Checkpoint restores and replay",
+     "unit": "ops",
+     "width": 8,
+     "description": "increase of ep_processor_restore_total and rate of ep_processor_replayed_events_total: what each new owner of a partition does before it consumes.",
+     "queries": [
+      {
+       "expr": "sum(increase(ep_processor_restore_total[1m]))",
+       "legend": "restores a minute"
+      },
+      {
+       "expr": "sum(rate(ep_processor_replayed_events_total[$__rate_interval]))",
+       "legend": "replayed/s"
+      }
+     ]
+    },
+    {
+     "title": "Processor CPU by pod",
+     "unit": "short",
+     "width": 12,
+     "description": "rate of container_cpu_usage_seconds_total (cores). An idle consumer shows near-zero CPU.",
+     "queries": [
+      {
+       "expr": "sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"ep-app\",container=\"processor\"}[$__rate_interval]))",
+       "legend": "{{pod}}"
+      }
+     ]
+    },
+    {
+     "title": "SLO alerts by SLO",
+     "unit": "short",
+     "width": 12,
+     "description": "ALERTS{alertname=~ErrorBudget.*} by alert and slo. A 4 min pause makes data stale: freshness is the one that could burn.",
+     "queries": [
+      {
+       "expr": "count by (alertname, slo) (ALERTS{alertstate=\"firing\",alertname=~\"ErrorBudget.*\"})",
+       "legend": "{{alertname}} {{slo}}"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "3. Resources downstream: do more consumers overwhelm the stores?",
+   "panels": [
+    {
+     "title": "PgBouncer clients waiting and server connections",
+     "unit": "short",
+     "width": 8,
+     "description": "pgbouncer_pools_client_waiting_connections and _server_active_connections. More processor pods = more Postgres clients (checkpoints).",
+     "queries": [
+      {
+       "expr": "sum(pgbouncer_pools_client_waiting_connections)",
+       "legend": "clients waiting"
+      },
+      {
+       "expr": "sum(pgbouncer_pools_server_active_connections)",
+       "legend": "server active"
+      }
+     ]
+    },
+    {
+     "title": "ClickHouse insert p99",
+     "unit": "s",
+     "width": 8,
+     "description": "histogram_quantile(0.99) of ep_ch_sink_insert_duration_seconds: a drained backlog reaches the sink as a burst.",
+     "queries": [
+      {
+       "expr": "histogram_quantile(0.99, sum by (le) (rate(ep_ch_sink_insert_duration_seconds_bucket[$__rate_interval])))",
+       "legend": "insert p99"
+      }
+     ]
+    },
+    {
+     "title": "Sink lag",
+     "unit": "short",
+     "width": 8,
+     "description": "kafka_consumergroup_lag of sink-clickhouse.",
+     "queries": [
+      {
+       "expr": "sum(kafka_consumergroup_lag{consumergroup=\"sink-clickhouse\"})",
+       "legend": "sink lag"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "4. Validity checks",
+   "panels": [
+    {
+     "title": "Ingest errors",
+     "unit": "percentunit",
+     "width": 8,
+     "description": "1 - 202 / non-4xx of ingest-api. The pauses happen behind Kafka: must stay ~0.",
+     "queries": [
+      {
+       "expr": "1 - sum(rate(http_server_requests_total{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\",code=\"202\"}[$__rate_interval])) / sum(rate(http_server_requests_total{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\",code!~\"4..\"}[$__rate_interval]))",
+       "legend": "error ratio"
+      }
+     ]
+    },
+    {
+     "title": "Canary lost events",
+     "unit": "short",
+     "width": 8,
+     "description": "increase of ep_canary_lost_total over 5 min. Must stay 0.",
+     "queries": [
+      {
+       "expr": "increase(ep_canary_lost_total[5m])",
+       "legend": "lost"
+      }
+     ]
+    },
+    {
+     "title": "Host CPU busy",
+     "unit": "percentunit",
+     "width": 8,
+     "description": "1 - idle over all cpus. 8 processor pods restoring at once load the laptop.",
+     "queries": [
+      {
+       "expr": "1 - avg(rate(node_cpu_seconds_total{mode=\"idle\"}[$__rate_interval]))",
+       "legend": "busy"
+      }
+     ],
+     "max": 1
+    }
+   ]
+  }
+ ]
+}

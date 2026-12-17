@@ -1,0 +1,54 @@
+# PRD section 8, experiment I11 (Autoscaling consumers): 5 cells run together by loadtests/k6/stage-7/I11/run.sh (x 3
+# repeats), 500 events/s through the edge. The runner's load is constant, so the bursts of lag come from pausing the
+# processor (pause-consumer: KEDA paused-replicas 0) and resuming it. Flap cells: 4 pauses of 60 s (90, 270, 450, 630 s)
+# under a values override from 30 s. Drain cells: one 4 min pause from 60 s, then the processor held at N replicas
+# (scale: paused-replicas N) from 305 s for 4 min. Value paths per deploy/helm/ep-service/service.schema.json.
+# drain-6: the same backlog drained by 6 replicas, one per partition of events.raw.
+id: I11-drain-6
+prd: I11
+title: A processor backlog drained by 6 replicas (one per partition)
+status: not-run
+hypothesis: >
+  Scaling consumers beyond the partition count adds nothing; short cooldowns cause flapping; each scale event triggers
+  rebalances; HPA on CPU misjudges an IO-bound service; scaling consumers up can overwhelm Postgres or ClickHouse.
+environments: [local, cloud]
+steady_state:
+  - { name: ingest-errors-1m, promql: '(1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])))', max: 0.001 }
+  - { name: edge-errors-1m, promql: '((sum(rate(envoy_http_downstream_rq_xx{envoy_http_conn_manager_prefix="edge",envoy_response_code_class="5"}[1m])) or vector(0)) / sum(rate(envoy_http_downstream_rq_xx{envoy_http_conn_manager_prefix="edge"}[1m])))', max: 0.001 }
+  - { name: lag-processor, promql: 'sum(kafka_consumergroup_lag{consumergroup="processor"})', max: 5000 }
+  - { name: lag-sink-clickhouse, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"})', max: 50000 }
+  - { name: canary-lost, promql: 'increase(ep_canary_lost_total[5m])', max: 0 }
+load: { rate: 500, duration: 12m }
+blast_radius: { namespaces: [ep-app], selector: app.kubernetes.io/name=processor }
+inject:
+  - { at: 60s, action: pause-consumer, ns: ep-app, resource: deployment/processor, duration: 240s }
+  - { at: 305s, action: scale, ns: ep-app, resource: deployment/processor, replicas: 6, duration: 240s }
+abort:
+  - name: ingest-errors-5pct
+    promql: '1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])) > 0.05'
+    for: 60s
+  - { name: acknowledged-loss, promql: 'increase(ep_canary_lost_total[5m]) > 0' }
+expect: { alerts: [], recover_within: 600s, audit: reconciles }
+slos: [ingest-availability, freshness]
+record:
+  - replicas
+  - lag
+  - rebalances
+  - p99
+  - error_rate
+  - { name: proc_replicas, promql: 'sum(kube_deployment_status_replicas{namespace="ep-app",deployment="processor"})' }
+  - { name: proc_ready, promql: 'sum(kube_deployment_status_replicas_available{namespace="ep-app",deployment="processor"})' }
+  - { name: hpa_desired, promql: 'max(kube_horizontalpodautoscaler_status_desired_replicas{namespace="ep-app",horizontalpodautoscaler="keda-hpa-processor"})' }
+  - { name: lag_processor, promql: 'sum(kafka_consumergroup_lag{consumergroup="processor"})' }
+  - { name: proc_rebalances, promql: 'sum by (reason) (increase(ep_consumer_rebalances_total{group="processor"}[1m]))' }
+  - { name: proc_assigned, promql: 'sum by (pod) (ep_consumer_assigned_partitions{group="processor"})' }
+  - { name: proc_events, promql: 'sum(rate(ep_processor_events_total[1m]))' }
+  - { name: proc_restores, promql: 'sum(increase(ep_processor_restore_total[1m]))' }
+  - { name: proc_replayed, promql: 'sum(rate(ep_processor_replayed_events_total[1m]))' }
+  - { name: proc_cpu, promql: 'sum by (pod) (rate(container_cpu_usage_seconds_total{namespace="ep-app",container="processor"}[1m]))' }
+  - { name: pgb_waiting, promql: 'sum(pgbouncer_pools_client_waiting_connections)' }
+  - { name: pgb_server_active, promql: 'sum(pgbouncer_pools_server_active_connections)' }
+  - { name: ch_insert_p99, promql: 'histogram_quantile(0.99, sum by (le) (rate(ep_ch_sink_insert_duration_seconds_bucket[1m])))' }
+  - { name: lag_sink, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"})' }
+  - { name: alerts_by_slo, promql: 'count by (alertname, slo) (ALERTS{alertstate="firing",alertname=~"ErrorBudget.*"})' }
+notes: Compare flap-fast with flap-control (scale events, rebalances, lag recovery per burst), and drain-1, -6, -8 with each other (time to drain the same backlog; 8 vs 6 shows what replicas beyond the partitions add). The HPA-on-CPU part of the hypothesis needs a CPU-scaled consumer and is not in these cells.
