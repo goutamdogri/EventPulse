@@ -1,0 +1,47 @@
+# PRD section 8, experiment I6 (A slow, not dead, dependency): 4 cells run together by loadtests/k6/stage-7/I6/run.sh
+# (3 slow cells + 1 dead cell, x 3 repeats). Each run: 300 events/s for 7 min, the fault from 60 s for 4 min.
+# The comparison for the two slow cells: ClickHouse gone for the same 4 min (replicas 0, revert: the replicas before).
+id: I6-stop-clickhouse
+prd: I6
+title: A dead ClickHouse (StatefulSet scaled to 0), the comparison
+status: not-run
+hypothesis: >
+  A slow ClickHouse or Redis is worse than a dead one because health checks pass while latency rises everywhere.
+environments: [local, cloud]
+steady_state:
+  - { name: ingest-errors-1m, promql: '(1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])))', max: 0.001 }
+  - { name: ingest-p99-1m, promql: 'histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{service="ingest-api",route="/v1/events"}[1m])))', max: 0.25 }
+  - { name: freshness-bad-1m, promql: '(1 - (sum(rate(ep_freshness_seconds_bucket{path="mv",le="5"}[1m])) or vector(0)) / (sum(rate(ep_freshness_seconds_count{path="mv"}[1m])) + (sum(rate(ep_freshness_probe_timeouts_total{path="mv"}[1m])) or vector(0))))', max: 0.05 }
+  - { name: lag-sink-clickhouse, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"})', max: 5000 }
+  - { name: canary-lost, promql: 'increase(ep_canary_lost_total[5m])', max: 0 }
+load: { rate: 300, duration: 7m }
+blast_radius: { namespaces: [ep-data], selector: app.kubernetes.io/name=clickhouse, max_pods: 1 }
+inject:
+  - { at: 60s, action: stop-component, component: statefulset/clickhouse, ns: ep-data, duration: 4m }
+abort:
+  - name: ingest-errors-5pct
+    promql: '(1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m]))) > 0.05'
+    for: 60s
+  - { name: acknowledged-loss, promql: 'increase(ep_canary_lost_total[5m]) > 0' }
+  - { name: sink-lag-runaway, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"}) > 200000' }
+expect: { alerts: [ErrorBudgetFastBurn], recover_within: 420s, audit: reconciles }
+slos: [ingest-availability, ingest-latency, freshness]
+record:
+  - p99
+  - lag
+  - error_rate
+  - alerts_fired
+  - restarts
+  - { name: alerts_by_slo, promql: 'count by (alertname, slo) (ALERTS{alertstate="firing",alertname=~"ErrorBudget.*"})' }
+  - { name: ch_up, promql: 'min(ep_ch_sink_clickhouse_up)' }
+  - { name: ch_insert_p99, promql: 'histogram_quantile(0.99, sum by (le) (rate(ep_ch_sink_insert_duration_seconds_bucket[1m])))' }
+  - { name: ch_rows_per_s, promql: 'sum(rate(ep_ch_sink_rows_inserted_total[1m]))' }
+  - { name: ch_retries, promql: 'sum(rate(ep_ch_sink_retries_total[1m]))' }
+  - { name: freshness_p99, promql: 'histogram_quantile(0.99, sum by (le) (rate(ep_freshness_seconds_bucket{path="mv"}[1m])))' }
+  - { name: freshness_bad, promql: '(1 - (sum(rate(ep_freshness_seconds_bucket{path="mv",le="5"}[1m])) or vector(0)) / (sum(rate(ep_freshness_seconds_count{path="mv"}[1m])) + (sum(rate(ep_freshness_probe_timeouts_total{path="mv"}[1m])) or vector(0))))' }
+  - { name: redis_p99, promql: 'histogram_quantile(0.99, sum by (le, op) (rate(ep_idem_redis_latency_seconds_bucket[1m])))' }
+  - { name: redis_errors, promql: 'sum(rate(ep_idem_redis_errors_total[1m]))' }
+  - { name: ingest_p99, promql: 'histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{service="ingest-api",route="/v1/events"}[1m])))' }
+  - { name: target_cpu, promql: 'sum by (pod) (rate(container_cpu_usage_seconds_total{namespace="ep-data",container=~"clickhouse|redis"}[1m]))' }
+  - { name: ready_by_pod, promql: 'sum by (namespace, pod) (kube_pod_status_ready{namespace="ep-data",condition="true",pod=~"clickhouse.*|redis.*"})' }
+notes: The slow cells are compared with the dead one (ClickHouse here, Redis in I1). The question is which one is detected, how fast, and what the health checks say meanwhile.
