@@ -1,0 +1,239 @@
+{
+ "name": "ep-i4-net-partition",
+ "title": "EventPulse I4 - Network partition",
+ "tags": [
+  "eventpulse",
+  "stage-7",
+  "I4",
+  "chaos"
+ ],
+ "from": "now-30m",
+ "refresh": "10s",
+ "rows": [
+  {
+   "title": "1. The verdict: fast 503s at the edge, or hanging requests?",
+   "panels": [
+    {
+     "title": "Edge responses by class",
+     "unit": "reqps",
+     "width": 8,
+     "description": "rate of envoy_http_downstream_rq_xx (edge listener) by response class: what the client really gets, including the 503s Envoy makes itself when ingest-api has no ready pod. Expected during a Kafka partition: 2xx drops to ~0 and 5xx rises to ~300/s within ~10-15 s.",
+     "queries": [
+      {
+       "expr": "sum by (envoy_response_code_class) (rate(envoy_http_downstream_rq_xx{envoy_http_conn_manager_prefix=\"edge\"}[$__rate_interval]))",
+       "legend": "{{envoy_response_code_class}}xx"
+      }
+     ],
+     "stack": true
+    },
+    {
+     "title": "Edge error ratio vs ingest error ratio",
+     "unit": "percentunit",
+     "width": 8,
+     "description": "Edge 5xx share (the steady state) next to the ingest-api server-side 5xx share (the SLO's SLI). Surprising but expected here: once ingest-api is unready, the server ratio has no traffic at all (gap or NaN), while the edge shows 100 %. That gap is a monitoring blind spot.",
+     "queries": [
+      {
+       "expr": "(sum(rate(envoy_http_downstream_rq_xx{envoy_http_conn_manager_prefix=\"edge\",envoy_response_code_class=\"5\"}[$__rate_interval])) or vector(0)) / sum(rate(envoy_http_downstream_rq_xx{envoy_http_conn_manager_prefix=\"edge\"}[$__rate_interval]))",
+       "legend": "edge"
+      },
+      {
+       "expr": "(sum(rate(http_server_requests_total{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\",code=~\"5..\"}[$__rate_interval])) or vector(0)) / sum(rate(http_server_requests_total{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\",code!~\"4..\"}[$__rate_interval]))",
+       "legend": "ingest server"
+      }
+     ],
+     "min": 0,
+     "max": 1
+    },
+    {
+     "title": "Ingest p99 (server side)",
+     "unit": "s",
+     "width": 8,
+     "description": "histogram_quantile(0.99) of http_server_request_duration_seconds for ingest-api. With DROP, the requests that reach ingest-api before its pods turn unready wait for the 5 s send timeout or the breaker; with REJECT they fail in milliseconds.",
+     "queries": [
+      {
+       "expr": "histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{service=\"ingest-api\",route=\"/v1/events\"}[$__rate_interval])))",
+       "legend": "p99"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "2. I4 - failure policies: readiness, breaker, queues, consumers",
+   "panels": [
+    {
+     "title": "ingest-api ready replicas",
+     "unit": "short",
+     "width": 8,
+     "description": "kube_deployment_status_replicas_available for ingest-api. /readyz includes the Kafka health check (every 2 s) and the probe needs 3 failures 2 s apart, so both pods should leave the Service ~6-10 s after the partition and come back after the heal.",
+     "queries": [
+      {
+       "expr": "sum(kube_deployment_status_replicas_available{namespace=\"ep-app\",deployment=\"ingest-api\"})",
+       "legend": "ready"
+      }
+     ],
+     "min": 0
+    },
+    {
+     "title": "503s by reason and send errors",
+     "unit": "ops",
+     "width": 8,
+     "description": "ep_http_503_total by reason (breaker open, queue full, ack timeout...) and ep_kafka_send_errors_total by type, inside ingest-api. They only move while requests still reach ingest-api (before it turns unready).",
+     "queries": [
+      {
+       "expr": "sum by (reason) (rate(ep_http_503_total[$__rate_interval]))",
+       "legend": "503 {{reason}}"
+      },
+      {
+       "expr": "sum by (type) (rate(ep_kafka_send_errors_total[$__rate_interval]))",
+       "legend": "send error {{type}}"
+      }
+     ]
+    },
+    {
+     "title": "ingest-api memory (working set)",
+     "unit": "bytes",
+     "width": 8,
+     "description": "container_memory_working_set_bytes for ingest-api. The batcher queue is bounded (10 000 messages / 64 MB) and the breaker stops new batches, so memory should stay flat. The abort fires above 90 % of the limit (384 Mi).",
+     "queries": [
+      {
+       "expr": "sum by (pod) (container_memory_working_set_bytes{namespace=\"ep-app\",container=\"ingest-api\"})",
+       "legend": "{{pod}}"
+      }
+     ]
+    },
+    {
+     "title": "Processor checkpoints by outcome",
+     "unit": "ops",
+     "width": 8,
+     "description": "rate of ep_processor_checkpoints_total by outcome. Cut off from PgBouncer the outcome turns to error (retried on the next tick) while the processor keeps consuming: checkpoints age, lag should not grow.",
+     "queries": [
+      {
+       "expr": "sum by (outcome) (rate(ep_processor_checkpoints_total[$__rate_interval]))",
+       "legend": "{{outcome}}"
+      }
+     ]
+    },
+    {
+     "title": "Consumer batch p99 by service",
+     "unit": "s",
+     "width": 8,
+     "description": "histogram_quantile(0.99) of ep_consumer_batch_duration_seconds. rule-engine batches block on Postgres during its partition (no progress until a query times out or the heal).",
+     "queries": [
+      {
+       "expr": "histogram_quantile(0.99, sum by (le, service) (rate(ep_consumer_batch_duration_seconds_bucket[$__rate_interval])))",
+       "legend": "{{service}}"
+      }
+     ]
+    },
+    {
+     "title": "Consumer lag by group",
+     "unit": "short",
+     "width": 8,
+     "description": "kafka_consumergroup_lag. rule-engine should grow during its partition and drain after; processor should stay flat; sink-clickhouse drops to ~0 during the Kafka partition (nothing new arrives).",
+     "queries": [
+      {
+       "expr": "sum by (consumergroup) (kafka_consumergroup_lag)",
+       "legend": "{{consumergroup}}"
+      }
+     ]
+    },
+    {
+     "title": "Alerts firing",
+     "unit": "short",
+     "width": 12,
+     "description": "ALERTS firing (Watchdog excluded). The Kafka cells expect ErrorBudgetFastBurn; if it never fires, the SLI (server side) did not see the 503s Envoy made: a detection gap. The consumer cells expect no page.",
+     "queries": [
+      {
+       "expr": "count by (alertname) (ALERTS{alertstate=\"firing\",alertname!=\"Watchdog\"})",
+       "legend": "{{alertname}}"
+      }
+     ]
+    },
+    {
+     "title": "Requests in flight (ingest)",
+     "unit": "short",
+     "width": 12,
+     "description": "http_server_requests_in_flight for ingest-api. With DROP, requests wait up to the 5 s send timeout before the breaker opens: in flight can briefly reach rate x 5 s \u2248 1500 split over the pods.",
+     "queries": [
+      {
+       "expr": "sum by (service) (http_server_requests_in_flight{service=\"ingest-api\"})",
+       "legend": "{{service}}"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "3. Resources",
+   "panels": [
+    {
+     "title": "CPU by namespace",
+     "unit": "short",
+     "width": 12,
+     "description": "Cores per namespace. Retries and reconnect loops cost CPU; a REJECT partition can make clients spin faster than a DROP one.",
+     "queries": [
+      {
+       "expr": "sum by (namespace) (rate(container_cpu_usage_seconds_total{namespace=~\"ep-.*\",container!=\"\"}[$__rate_interval]))",
+       "legend": "{{namespace}}"
+      }
+     ]
+    },
+    {
+     "title": "Envoy upstream retries",
+     "unit": "ops",
+     "width": 12,
+     "description": "rate of envoy_cluster_upstream_rq_retry by cluster: Envoy retrying connect failures towards ingest-api (num_retries 1).",
+     "queries": [
+      {
+       "expr": "sum by (envoy_cluster_name) (rate(envoy_cluster_upstream_rq_retry[$__rate_interval]))",
+       "legend": "{{envoy_cluster_name}}"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "4. Validity checks",
+   "panels": [
+    {
+     "title": "Container restarts",
+     "unit": "short",
+     "width": 8,
+     "description": "increase of kube_pod_container_status_restarts_total. Liveness (/healthz) has no dependency checks, so a partition should restart nothing; a restart means a probe or OOM reacted to the partition (worth knowing, but a second fault).",
+     "queries": [
+      {
+       "expr": "sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total{namespace=~\"ep-.*\"}[$__rate_interval])) > 0",
+       "legend": "{{pod}}"
+      }
+     ]
+    },
+    {
+     "title": "Canary lost events",
+     "unit": "short",
+     "width": 8,
+     "description": "increase of ep_canary_lost_total over 5 min. Must stay 0 (canary events that got a 202 before the partition must still arrive).",
+     "queries": [
+      {
+       "expr": "increase(ep_canary_lost_total[5m])",
+       "legend": "lost"
+      }
+     ]
+    },
+    {
+     "title": "Host CPU busy",
+     "unit": "percentunit",
+     "width": 8,
+     "description": "1 - idle over all cpus. Keep under ~70 %.",
+     "queries": [
+      {
+       "expr": "1 - avg(rate(node_cpu_seconds_total{mode=\"idle\"}[$__rate_interval]))",
+       "legend": "busy"
+      }
+     ],
+     "max": 1
+    }
+   ]
+  }
+ ]
+}

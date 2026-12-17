@@ -1,0 +1,43 @@
+# PRD section 8, experiment I4 (Network partition): 4 cells run together by loadtests/k6/stage-7/I4/run.sh
+# (4 cells x 3 repeats). iptables REJECT both ways between the source pods and the destination's pod and Service IPs
+# (in the pods' network namespace), from 60 s to 240 s of 5 min of 300 events/s.
+# The steady state measures errors at the edge (Envoy), not in ingest-api: when ingest-api loses Kafka its /readyz
+# fails, both pods leave the Service and Envoy itself answers 503, which the server-side SLI never sees.
+# REJECT: every packet to a broker is answered with an ICMP error, so connects and sends fail immediately.
+id: I4-net-partition-kafka-reject
+prd: I4
+title: Partition ingest-api from Kafka (REJECT, refused at once)
+status: not-run
+hypothesis: >
+  Partitioning API from Kafka yields fast 503s with bounded memory; partitioning consumers from Postgres grows lag but
+  loses nothing.
+environments: [local, cloud]
+steady_state:
+  - { name: edge-errors-1m, promql: '(sum(rate(envoy_http_downstream_rq_xx{envoy_http_conn_manager_prefix="edge",envoy_response_code_class="5"}[1m])) or vector(0)) / sum(rate(envoy_http_downstream_rq_xx{envoy_http_conn_manager_prefix="edge"}[1m]))', max: 0.001 }
+  - { name: lag-sink-clickhouse, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"})', max: 5000 }
+  - { name: canary-lost, promql: 'increase(ep_canary_lost_total[5m])', max: 0 }
+load: { rate: 300, duration: 5m }
+blast_radius: { namespaces: [ep-app], selector: app.kubernetes.io/name=ingest-api, max_pods: 4 }
+inject:
+  - { at: 60s, action: net-partition, target: { ns: ep-app, selector: app.kubernetes.io/name=ingest-api }, count: 4, to: { ns: ep-data, selector: strimzi.io/pool-name=combined }, mode: reject, duration: 3m }
+abort:
+  - { name: acknowledged-loss, promql: 'increase(ep_canary_lost_total[5m]) > 0' }
+  - { name: ingest-memory, promql: 'max(container_memory_working_set_bytes{namespace="ep-app",container="ingest-api"} / container_spec_memory_limit_bytes{namespace="ep-app",container="ingest-api"}) > 0.9', for: 30s }
+expect: { alerts: [ErrorBudgetFastBurn], recover_within: 300s, audit: reconciles }
+record:
+  - error_rate
+  - p99
+  - memory
+  - in_flight
+  - lag
+  - alerts_fired
+  - restarts
+  - replicas
+  - rebalances
+  - { name: edge_by_class, promql: 'sum by (envoy_response_code_class) (rate(envoy_http_downstream_rq_xx{envoy_http_conn_manager_prefix="edge"}[1m]))' }
+  - { name: http_503, promql: 'sum by (reason) (rate(ep_http_503_total[1m]))' }
+  - { name: kafka_send_errors, promql: 'sum by (type) (rate(ep_kafka_send_errors_total[1m]))' }
+  - { name: ingest_memory, promql: 'max(container_memory_working_set_bytes{namespace="ep-app",container="ingest-api"})' }
+  - { name: checkpoints, promql: 'sum by (outcome) (rate(ep_processor_checkpoints_total[1m]))' }
+  - { name: consumer_batch_p99, promql: 'histogram_quantile(0.99, sum by (le, service) (rate(ep_consumer_batch_duration_seconds_bucket[1m])))' }
+notes: 503s are expected during a Kafka partition (fast, bounded); the abort is on loss and memory, not on errors. Duplicates after healing come from the audit (rows - unique event ids).
