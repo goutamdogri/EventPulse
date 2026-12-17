@@ -1,7 +1,8 @@
-# PRD section 8 experiment template (Stage 7 step 10.1): pre-filled, NOT run by this plan (status not-run). Before a
-# game day: review the targets and numbers for the environment, set status: ready, write the prediction in
-# chaos/predictions.md, then: make chaos EXP=<id> (docs/runbooks/chaos-game-day.md).
-# Variants: mode crashloop | notready | slow | errors | leak (the BAD_MODE builds of step 7b).
+# PRD section 8, experiment I7 (Bad deploy): 5 modes run together by loadtests/k6/stage-7/I7/run.sh (x 3 repeats). Each run
+# ships a BAD_MODE ingest-api build (step 7b) through the real pipeline, scripts/k8s/deploy.sh (60 s baseline, rollout
+# watcher, smoke, 180 s bake, automatic rollback), at 60 s, under 300 events/s. The image is built once by run.sh
+# (build: false here); the pipeline's record is .run/chaos/<run>/deploy/deploy.json.
+# slow (the catalog original): +80 ms on every POST /v1/events. The bake compares ingest p99 with the baseline (+40 ms allowed).
 id: I7-deploy-bad
 prd: I7
 title: Ship a slow ingest-api build through the pipeline under load
@@ -11,19 +12,37 @@ hypothesis: >
   wrong config, memory leak) is caught only by SLO alerts or canary analysis.
 environments: [local]
 steady_state:
-  - { name: ingest-availability, promql: 'slo:sli_error:ratio_rate5m{slo="ingest-availability"}', max: 0.001 }
-  - { name: lag-raw, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"})', max: 50000 }
+  - { name: ingest-errors-1m, promql: '(1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])))', max: 0.001 }
+  - { name: latency-bad-1m, promql: '(1 - (sum(rate(http_server_request_duration_seconds_bucket{service="ingest-api",route="/v1/events",method="POST",le="0.05"}[1m])) or vector(0)) / sum(rate(http_server_request_duration_seconds_count{service="ingest-api",route="/v1/events",method="POST"}[1m])))', max: 0.01 }
+  - { name: edge-errors-1m, promql: '((sum(rate(envoy_http_downstream_rq_xx{envoy_http_conn_manager_prefix="edge",envoy_response_code_class="5"}[1m])) or vector(0)) / sum(rate(envoy_http_downstream_rq_xx{envoy_http_conn_manager_prefix="edge"}[1m])))', max: 0.001 }
+  - { name: lag-sink-clickhouse, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"})', max: 5000 }
   - { name: canary-lost, promql: 'increase(ep_canary_lost_total[5m])', max: 0 }
-load: { rate: 200, duration: 15m }
+load: { rate: 300, duration: 9m }
 blast_radius: { namespaces: [ep-app], selector: app.kubernetes.io/name=ingest-api }
 inject:
-  - { at: 2m, action: deploy-bad, mode: slow }
+  - { at: 60s, action: deploy-bad, mode: slow, build: false }
 abort:
-  - name: ingest-errors-5pct
-    promql: '1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])) > 0.05'
+  - name: ingest-errors-20pct
+    promql: '(1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m]))) > 0.2'
     for: 60s
   - { name: acknowledged-loss, promql: 'increase(ep_canary_lost_total[5m]) > 0' }
 expect: { alerts: [], recover_within: 600s, audit: reconciles }
 slos: [ingest-availability, ingest-latency]
-record: [p99, error_rate, restarts, replicas, alerts_fired, memory]
-notes: The pipeline (deploy.sh bake) is expected to detect and roll back; record detection and rollback time from .run/chaos/<run>/deploy/deploy.json too.
+record:
+  - p99
+  - error_rate
+  - restarts
+  - replicas
+  - alerts_fired
+  - memory
+  - { name: ingest_versions, promql: 'count by (version) (ep_build_info{service="ingest-api"})' }
+  - { name: ingest_ready, promql: 'sum(kube_deployment_status_replicas_available{namespace="ep-app",deployment="ingest-api"})' }
+  - { name: ingest_restarts, promql: 'sum by (pod) (kube_pod_container_status_restarts_total{namespace="ep-app",container="ingest-api"})' }
+  - { name: ingest_oom, promql: 'sum(kube_pod_container_status_last_terminated_reason{namespace="ep-app",container="ingest-api",reason="OOMKilled"})' }
+  - { name: ingest_memory, promql: 'sum by (pod) (container_memory_working_set_bytes{namespace="ep-app",container="ingest-api"})' }
+  - { name: ingest_p99, promql: 'histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{service="ingest-api",route="/v1/events",method="POST"}[1m])))' }
+  - { name: latency_bad, promql: '(1 - (sum(rate(http_server_request_duration_seconds_bucket{service="ingest-api",route="/v1/events",method="POST",le="0.05"}[1m])) or vector(0)) / sum(rate(http_server_request_duration_seconds_count{service="ingest-api",route="/v1/events",method="POST"}[1m])))' }
+  - { name: ingest_5xx, promql: 'sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code=~"5.."}[1m]))' }
+  - { name: edge_by_class, promql: 'sum by (envoy_response_code_class) (rate(envoy_http_downstream_rq_xx{envoy_http_conn_manager_prefix="edge"}[1m]))' }
+  - { name: alerts_by_slo, promql: 'count by (alertname, slo) (ALERTS{alertstate="firing",alertname=~"ErrorBudget.*"})' }
+notes: Which layer stops each bad build (rolling update + readiness, the bake, an SLO alert, nothing) and how long users were exposed; the pipeline's own detection and rollback times are in deploy.json.

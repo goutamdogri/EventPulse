@@ -1,0 +1,253 @@
+{
+ "name": "ep-i7-bad-deploy",
+ "title": "EventPulse I7 - Bad deploy",
+ "tags": [
+  "eventpulse",
+  "stage-7",
+  "I7",
+  "chaos"
+ ],
+ "from": "now-30m",
+ "refresh": "10s",
+ "rows": [
+  {
+   "title": "1. The verdict: what users got while the bad build was out",
+   "panels": [
+    {
+     "title": "Edge responses by class",
+     "unit": "reqps",
+     "width": 8,
+     "description": "rate of envoy_http_downstream_rq_xx (edge listener) by class: what clients got, including 503s Envoy makes when no ingest-api pod is ready (the leak's OOM kills).",
+     "queries": [
+      {
+       "expr": "sum by (envoy_response_code_class) (rate(envoy_http_downstream_rq_xx{envoy_http_conn_manager_prefix=\"edge\"}[$__rate_interval]))",
+       "legend": "{{envoy_response_code_class}}xx"
+      }
+     ],
+     "stack": true
+    },
+    {
+     "title": "Ingest p99 and p50",
+     "unit": "s",
+     "width": 8,
+     "description": "histogram_quantile of http_server_request_duration_seconds (POST /v1/events). slow adds 80 ms to every request on the new pods; the bake compares p99 with its baseline + 40 ms.",
+     "queries": [
+      {
+       "expr": "histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\"}[$__rate_interval])))",
+       "legend": "p99"
+      },
+      {
+       "expr": "histogram_quantile(0.5, sum by (le) (rate(http_server_request_duration_seconds_bucket{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\"}[$__rate_interval])))",
+       "legend": "p50"
+      },
+      {
+       "expr": "0.05",
+       "legend": "latency SLO (50 ms)"
+      }
+     ]
+    },
+    {
+     "title": "Ingest 5xx ratio and latency-bad ratio",
+     "unit": "percentunit",
+     "width": 8,
+     "description": "Server-side 5xx share (errors mode: 5 % on the new pods) and the share of requests slower than 50 ms (the ingest-latency SLI; slow mode: ~100 % on the new pods), both over 1 min.",
+     "queries": [
+      {
+       "expr": "(sum(rate(http_server_requests_total{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\",code=~\"5..\"}[1m])) or vector(0)) / sum(rate(http_server_requests_total{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\"}[1m]))",
+       "legend": "5xx"
+      },
+      {
+       "expr": "1 - (sum(rate(http_server_request_duration_seconds_bucket{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\",le=\"0.05\"}[1m])) or vector(0)) / sum(rate(http_server_request_duration_seconds_count{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\"}[1m]))",
+       "legend": "slower than 50 ms"
+      }
+     ],
+     "min": 0,
+     "max": 1
+    }
+   ]
+  },
+  {
+   "title": "2. I7 - which layer stopped it: rollout, bake, alert, nothing",
+   "panels": [
+    {
+     "title": "ingest-api pods by version",
+     "unit": "short",
+     "width": 12,
+     "description": "count by (version) of ep_build_info for ingest-api: the bad build's tag ends in -bad-<mode>. It shows how long the bad version served and when the rollback replaced it. crashloop never reports (it exits before /metrics).",
+     "queries": [
+      {
+       "expr": "count by (version) (ep_build_info{service=\"ingest-api\"})",
+       "legend": "{{version}}"
+      }
+     ],
+     "stack": true
+    },
+    {
+     "title": "Ready and updated replicas",
+     "unit": "short",
+     "width": 12,
+     "description": "kube_deployment_status_replicas_available and _updated for ingest-api. maxSurge 1 / maxUnavailable 0: a new pod must be Ready before an old one goes, so crashloop and notready leave 2 old pods serving and the rollout stuck.",
+     "queries": [
+      {
+       "expr": "sum(kube_deployment_status_replicas_available{namespace=\"ep-app\",deployment=\"ingest-api\"})",
+       "legend": "available"
+      },
+      {
+       "expr": "sum(kube_deployment_status_replicas_updated{namespace=\"ep-app\",deployment=\"ingest-api\"})",
+       "legend": "updated"
+      },
+      {
+       "expr": "sum(kube_deployment_status_replicas{namespace=\"ep-app\",deployment=\"ingest-api\"})",
+       "legend": "total"
+      }
+     ],
+     "min": 0
+    },
+    {
+     "title": "Container restarts and OOM kills",
+     "unit": "short",
+     "width": 8,
+     "description": "kube_pod_container_status_restarts_total by pod, and pods whose last termination was OOMKilled. crashloop restarts in back-off; leak gets OOM killed at the 384 Mi limit.",
+     "queries": [
+      {
+       "expr": "sum by (pod) (kube_pod_container_status_restarts_total{namespace=\"ep-app\",container=\"ingest-api\"})",
+       "legend": "restarts {{pod}}"
+      },
+      {
+       "expr": "sum(kube_pod_container_status_last_terminated_reason{namespace=\"ep-app\",container=\"ingest-api\",reason=\"OOMKilled\"})",
+       "legend": "OOMKilled"
+      }
+     ]
+    },
+    {
+     "title": "ingest-api memory vs limit",
+     "unit": "bytes",
+     "width": 8,
+     "description": "container_memory_working_set_bytes per pod and the limit. leak keeps 2 KiB per event in Buffers (outside the V8 heap, so --max-old-space-size does not stop it): at ~150 events/s a pod that is ~18 MB a minute.",
+     "queries": [
+      {
+       "expr": "sum by (pod) (container_memory_working_set_bytes{namespace=\"ep-app\",container=\"ingest-api\"})",
+       "legend": "{{pod}}"
+      },
+      {
+       "expr": "max(container_spec_memory_limit_bytes{namespace=\"ep-app\",container=\"ingest-api\"})",
+       "legend": "limit"
+      }
+     ]
+    },
+    {
+     "title": "SLO alerts by SLO",
+     "unit": "short",
+     "width": 8,
+     "description": "ALERTS{alertname=~ErrorBudget.*} by alert and slo. The pipeline should stop slow and errors long before an alert; nothing pages on a leak (Stage 7 has no memory or restart alert).",
+     "queries": [
+      {
+       "expr": "count by (alertname, slo) (ALERTS{alertstate=\"firing\",alertname=~\"ErrorBudget.*\"})",
+       "legend": "{{alertname}} {{slo}}"
+      }
+     ]
+    },
+    {
+     "title": "Ingest 5xx by code",
+     "unit": "reqps",
+     "width": 12,
+     "description": "rate of http_server_requests_total with a 5xx code: the errors build's 500s, and the 503s of a pod under memory pressure.",
+     "queries": [
+      {
+       "expr": "sum by (code) (rate(http_server_requests_total{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\",code=~\"5..\"}[$__rate_interval]))",
+       "legend": "{{code}}"
+      }
+     ]
+    },
+    {
+     "title": "Latency SLI burn (5m and 1h)",
+     "unit": "percentunit",
+     "width": 12,
+     "description": "slo:sli_error:ratio_rate5m and _rate1h for ingest-latency and ingest-availability. Fast burn needs both above 14.4x the budget (14.4 % latency, 1.44 % availability).",
+     "queries": [
+      {
+       "expr": "slo:sli_error:ratio_rate5m{slo=~\"ingest-latency|ingest-availability\"}",
+       "legend": "5m {{slo}}"
+      },
+      {
+       "expr": "slo:sli_error:ratio_rate1h{slo=~\"ingest-latency|ingest-availability\"}",
+       "legend": "1h {{slo}}"
+      }
+     ],
+     "min": 0
+    }
+   ]
+  },
+  {
+   "title": "3. Resources",
+   "panels": [
+    {
+     "title": "ingest-api CPU by pod",
+     "unit": "short",
+     "width": 12,
+     "description": "rate of container_cpu_usage_seconds_total for ingest-api. slow holds requests longer but costs no CPU; leak costs GC time as the heap and external memory grow.",
+     "queries": [
+      {
+       "expr": "sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"ep-app\",container=\"ingest-api\"}[$__rate_interval]))",
+       "legend": "{{pod}}"
+      }
+     ]
+    },
+    {
+     "title": "Requests in flight",
+     "unit": "short",
+     "width": 12,
+     "description": "http_server_requests_in_flight for ingest-api: slow adds 80 ms to each request, so in flight grows by about rate x 0.08 s \u2248 24.",
+     "queries": [
+      {
+       "expr": "sum by (pod) (http_server_requests_in_flight{service=\"ingest-api\"})",
+       "legend": "{{pod}}"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "4. Validity checks",
+   "panels": [
+    {
+     "title": "Restarts outside ingest-api",
+     "unit": "short",
+     "width": 8,
+     "description": "increase of kube_pod_container_status_restarts_total for every other container. Must stay 0.",
+     "queries": [
+      {
+       "expr": "sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total{namespace=~\"ep-.*\",container!=\"ingest-api\"}[$__rate_interval])) > 0",
+       "legend": "{{pod}}"
+      }
+     ]
+    },
+    {
+     "title": "Canary lost events",
+     "unit": "short",
+     "width": 8,
+     "description": "increase of ep_canary_lost_total over 5 min. Must stay 0.",
+     "queries": [
+      {
+       "expr": "increase(ep_canary_lost_total[5m])",
+       "legend": "lost"
+      }
+     ]
+    },
+    {
+     "title": "Host CPU busy",
+     "unit": "percentunit",
+     "width": 8,
+     "description": "1 - idle over all cpus. Keep under ~70 %.",
+     "queries": [
+      {
+       "expr": "1 - avg(rate(node_cpu_seconds_total{mode=\"idle\"}[$__rate_interval]))",
+       "legend": "busy"
+      }
+     ],
+     "max": 1
+    }
+   ]
+  }
+ ]
+}
