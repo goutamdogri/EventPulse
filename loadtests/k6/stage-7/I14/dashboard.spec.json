@@ -1,0 +1,243 @@
+{
+ "name": "ep-i14-alert-styles",
+ "title": "EventPulse I14 - Alert styles",
+ "tags": [
+  "eventpulse",
+  "stage-7",
+  "I14",
+  "chaos"
+ ],
+ "from": "now-30m",
+ "refresh": "10s",
+ "rows": [
+  {
+   "title": "1. The verdict: which alerts fired, and were users hurt at the time?",
+   "panels": [
+    {
+     "title": "Cause alerts firing",
+     "unit": "short",
+     "width": 8,
+     "description": "ALERTS{style=cause, alertstate=firing} by alert: the rules from chaos/alert-styles/cause.yaml (severity none: they notify nobody).",
+     "queries": [
+      {
+       "expr": "count by (alertname) (ALERTS{alertstate=\"firing\",style=\"cause\"})",
+       "legend": "{{alertname}}"
+      }
+     ],
+     "stack": true,
+     "min": 0
+    },
+    {
+     "title": "Burn-rate alerts firing",
+     "unit": "short",
+     "width": 8,
+     "description": "ALERTS{alertname=~ErrorBudget.*} by alert and slo: the pages (FastBurn, SlowBurn) and tickets.",
+     "queries": [
+      {
+       "expr": "count by (alertname, slo) (ALERTS{alertstate=\"firing\",alertname=~\"ErrorBudget.*\"})",
+       "legend": "{{alertname}} {{slo}}"
+      }
+     ],
+     "stack": true,
+     "min": 0
+    },
+    {
+     "title": "What users got: bad ratios (1 min)",
+     "unit": "percentunit",
+     "width": 8,
+     "description": "the share of ingest requests failing, slower than 50 ms, and of freshness probes over 5 s, each over 1 min. This is the ground truth an alert is judged against.",
+     "queries": [
+      {
+       "expr": "1 - sum(rate(http_server_requests_total{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\",code=\"202\"}[$__rate_interval])) / sum(rate(http_server_requests_total{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\",code!~\"4..\"}[$__rate_interval]))",
+       "legend": "errors"
+      },
+      {
+       "expr": "1 - sum(rate(http_server_request_duration_seconds_bucket{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\",le=\"0.05\"}[$__rate_interval])) / sum(rate(http_server_request_duration_seconds_count{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\"}[$__rate_interval]))",
+       "legend": "latency > 50 ms"
+      },
+      {
+       "expr": "1 - sum(rate(ep_freshness_seconds_bucket{path=\"mv\",le=\"5\"}[$__rate_interval])) / sum(rate(ep_freshness_seconds_count{path=\"mv\"}[$__rate_interval]))",
+       "legend": "freshness > 5 s"
+      }
+     ],
+     "max": 1
+    }
+   ]
+  },
+  {
+   "title": "2. I14 - why each style fired: the burn windows and the causes",
+   "panels": [
+    {
+     "title": "Latency SLO burn windows",
+     "unit": "percentunit",
+     "width": 8,
+     "description": "slo:sli_error:ratio_rate5m and _rate1h of ingest-latency vs the fast-burn threshold 0.144 (both must be above it).",
+     "queries": [
+      {
+       "expr": "slo:sli_error:ratio_rate5m{slo=\"ingest-latency\"}",
+       "legend": "5 m"
+      },
+      {
+       "expr": "slo:sli_error:ratio_rate1h{slo=\"ingest-latency\"}",
+       "legend": "1 h"
+      },
+      {
+       "expr": "0.144",
+       "legend": "fast-burn threshold"
+      }
+     ]
+    },
+    {
+     "title": "Freshness SLO burn windows",
+     "unit": "percentunit",
+     "width": 8,
+     "description": "slo:sli_error:ratio_rate5m and _rate1h of freshness vs 0.144.",
+     "queries": [
+      {
+       "expr": "slo:sli_error:ratio_rate5m{slo=\"freshness\"}",
+       "legend": "5 m"
+      },
+      {
+       "expr": "slo:sli_error:ratio_rate1h{slo=\"freshness\"}",
+       "legend": "1 h"
+      },
+      {
+       "expr": "0.144",
+       "legend": "fast-burn threshold"
+      }
+     ]
+    },
+    {
+     "title": "Alerts pending (for: not yet met)",
+     "unit": "short",
+     "width": 8,
+     "description": "ALERTS{alertstate=pending} by alert and style: a condition that is true but has not lasted its for: yet.",
+     "queries": [
+      {
+       "expr": "count by (alertname, style) (ALERTS{alertstate=\"pending\",alertname!=\"Watchdog\"})",
+       "legend": "{{alertname}} {{style}}"
+      }
+     ],
+     "min": 0
+    },
+    {
+     "title": "Pod CPU (the CPU cause)",
+     "unit": "short",
+     "width": 8,
+     "description": "rate of container_cpu_usage_seconds_total per pod in ep-app (cores); CauseHighCpu fires above 0.8 for 2 min.",
+     "queries": [
+      {
+       "expr": "topk(5, sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"ep-app\",container!=\"\"}[$__rate_interval])))",
+       "legend": "{{pod}}"
+      },
+      {
+       "expr": "0.8",
+       "legend": "cause threshold"
+      }
+     ]
+    },
+    {
+     "title": "Consumer lag (the lag cause)",
+     "unit": "short",
+     "width": 8,
+     "description": "kafka_consumergroup_lag by group; CauseConsumerLag fires above 10 000 for 1 min.",
+     "queries": [
+      {
+       "expr": "sum by (consumergroup) (kafka_consumergroup_lag)",
+       "legend": "{{consumergroup}}"
+      },
+      {
+       "expr": "10000",
+       "legend": "cause threshold"
+      }
+     ]
+    },
+    {
+     "title": "Ingest p99",
+     "unit": "s",
+     "width": 8,
+     "description": "histogram_quantile(0.99) of ingest-api: the slow-ingest cell moves this, and almost no cause.",
+     "queries": [
+      {
+       "expr": "histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\"}[$__rate_interval])))",
+       "legend": "p99"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "3. Resources",
+   "panels": [
+    {
+     "title": "Memory vs limit (the memory cause)",
+     "unit": "percentunit",
+     "width": 12,
+     "description": "container_memory_working_set_bytes / limit per pod in ep-app; CauseHighMemory fires above 0.8.",
+     "queries": [
+      {
+       "expr": "topk(5, max by (pod) (container_memory_working_set_bytes{namespace=\"ep-app\",container!=\"\"} / container_spec_memory_limit_bytes{namespace=\"ep-app\",container!=\"\"} < +Inf))",
+       "legend": "{{pod}}"
+      }
+     ],
+     "max": 1
+    },
+    {
+     "title": "Host CPU busy",
+     "unit": "percentunit",
+     "width": 12,
+     "description": "1 - idle over all cpus.",
+     "queries": [
+      {
+       "expr": "1 - avg(rate(node_cpu_seconds_total{mode=\"idle\"}[$__rate_interval]))",
+       "legend": "busy"
+      }
+     ],
+     "max": 1
+    }
+   ]
+  },
+  {
+   "title": "4. Validity checks",
+   "panels": [
+    {
+     "title": "Canary lost events",
+     "unit": "short",
+     "width": 8,
+     "description": "increase of ep_canary_lost_total over 5 min. Must stay 0.",
+     "queries": [
+      {
+       "expr": "increase(ep_canary_lost_total[5m])",
+       "legend": "lost"
+      }
+     ]
+    },
+    {
+     "title": "Container restarts",
+     "unit": "short",
+     "width": 8,
+     "description": "increase of kube_pod_container_status_restarts_total in ep-*: would also fire CausePodRestarted.",
+     "queries": [
+      {
+       "expr": "sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total{namespace=~\"ep-.*\"}[$__rate_interval])) > 0",
+       "legend": "{{pod}}"
+      }
+     ]
+    },
+    {
+     "title": "Cause rules loaded",
+     "unit": "short",
+     "width": 8,
+     "description": "count of the cause rule group's rules evaluated (prometheus_rule_group_rules): present from 30 s, gone after the run.",
+     "queries": [
+      {
+       "expr": "sum(prometheus_rule_group_rules{rule_group=~\".*chaos-cause-alerts.*\"})",
+       "legend": "cause rules"
+      }
+     ],
+     "min": 0
+    }
+   ]
+  }
+ ]
+}
