@@ -1,28 +1,53 @@
-# PRD section 8 experiment template (Stage 7 step 10.1): pre-filled, NOT run by this plan (status not-run). Before a
-# game day: review the targets and numbers for the environment, set status: ready, write the prediction in
-# chaos/predictions.md, then: make chaos EXP=<id> (docs/runbooks/chaos-game-day.md).
-# Second variant: resources.limits.memory below the Node heap (e.g. 160Mi with NODE_OPTIONS=--max-old-space-size=256): OOM kills.
+# PRD section 8, experiment I8 (Resource limits): 5 cells run together by loadtests/k6/stage-7/I8/run.sh (x 3 repeats). Each run:
+# 300 events/s for 8 min; at 60 s a Helm values override of ingest-api (a rolling restart of both pods) held for 5 min,
+# then helm rollback (a second rolling restart). The HPA is off in every cell so the replicas stay at 2.
+# cpu-300m (the catalog cell, 200m in the template): ~211m average a pod at 150 events/s (1.3m per event/s + 16m idle, make autoscaling-calibrate), so ~70 % of the quota on average. The request has to be lowered with the limit (a limit below the request is invalid), and the HPA is off: it would otherwise add pods at 90 % of the request and hide the throttling.
 id: I8-cpu-limit
 prd: I8
-title: A low CPU limit on ingest-api
+title: A CPU limit of 300m on ingest-api (~70 % of its average use)
 status: not-run
 hypothesis: >
   A low CPU limit causes throttling and p99 spikes while average CPU looks fine; a memory limit below the Node heap
   setting produces OOM kills.
 environments: [local, cloud]
 steady_state:
-  - { name: ingest-availability, promql: 'slo:sli_error:ratio_rate5m{slo="ingest-availability"}', max: 0.001 }
-  - { name: lag-raw, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"})', max: 50000 }
+  - { name: ingest-errors-1m, promql: '(1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])))', max: 0.001 }
+  - { name: latency-bad-1m, promql: '(1 - (sum(rate(http_server_request_duration_seconds_bucket{service="ingest-api",route="/v1/events",method="POST",le="0.05"}[1m])) or vector(0)) / sum(rate(http_server_request_duration_seconds_count{service="ingest-api",route="/v1/events",method="POST"}[1m])))', max: 0.01 }
+  - { name: edge-errors-1m, promql: '((sum(rate(envoy_http_downstream_rq_xx{envoy_http_conn_manager_prefix="edge",envoy_response_code_class="5"}[1m])) or vector(0)) / sum(rate(envoy_http_downstream_rq_xx{envoy_http_conn_manager_prefix="edge"}[1m])))', max: 0.001 }
+  - { name: lag-sink-clickhouse, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"})', max: 5000 }
   - { name: canary-lost, promql: 'increase(ep_canary_lost_total[5m])', max: 0 }
-load: { rate: 300, duration: 12m }
+load: { rate: 300, duration: 8m }
 blast_radius: { namespaces: [ep-app], selector: app.kubernetes.io/name=ingest-api }
 inject:
-  - { at: 2m, action: values-override, release: ingest-api, set_string: { resources.limits.cpu: 200m }, duration: 6m }
+  - { at: 60s, action: values-override, release: ingest-api, set: { autoscaling.hpa.enabled: false }, set_string: { resources.requests.cpu: 300m, resources.limits.cpu: 300m }, timeout_s: 240, duration: 5m }
 abort:
-  - name: ingest-errors-5pct
-    promql: '1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])) > 0.05'
+  - name: ingest-errors-20pct
+    promql: '(1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m]))) > 0.2'
     for: 60s
   - { name: acknowledged-loss, promql: 'increase(ep_canary_lost_total[5m]) > 0' }
-expect: { alerts: [], recover_within: 300s, audit: reconciles }
+expect: { alerts: [], recover_within: 600s, audit: reconciles }
 slos: [ingest-availability, ingest-latency]
-record: [throttling, p99, oom_kills, restarts, error_rate]
+record:
+  - throttling
+  - p99
+  - oom_kills
+  - restarts
+  - error_rate
+  - { name: ingest_throttled, promql: 'sum(rate(container_cpu_cfs_throttled_periods_total{namespace="ep-app",container="ingest-api"}[1m])) / sum(rate(container_cpu_cfs_periods_total{namespace="ep-app",container="ingest-api"}[1m]))' }
+  - { name: ingest_throttled_s, promql: 'sum(rate(container_cpu_cfs_throttled_seconds_total{namespace="ep-app",container="ingest-api"}[1m]))' }
+  - { name: ingest_cpu, promql: 'sum by (pod) (rate(container_cpu_usage_seconds_total{namespace="ep-app",container="ingest-api"}[1m]))' }
+  - { name: ingest_cpu_limit, promql: 'max(kube_pod_container_resource_limits{namespace="ep-app",container="ingest-api",resource="cpu"})' }
+  - { name: ingest_mem_limit, promql: 'max(kube_pod_container_resource_limits{namespace="ep-app",container="ingest-api",resource="memory"})' }
+  - { name: ingest_memory, promql: 'sum by (pod) (container_memory_working_set_bytes{namespace="ep-app",container="ingest-api"})' }
+  - { name: heap_used, promql: 'sum by (pod) (nodejs_heap_size_used_bytes{namespace="ep-app",pod=~"ingest-api-.*"})' }
+  - { name: loop_lag_p99, promql: 'max(nodejs_eventloop_lag_p99_seconds{namespace="ep-app",pod=~"ingest-api-.*"})' }
+  - { name: gc_s, promql: 'sum(rate(nodejs_gc_duration_seconds_sum{namespace="ep-app",pod=~"ingest-api-.*"}[1m]))' }
+  - { name: ingest_p50, promql: 'histogram_quantile(0.5, sum by (le) (rate(http_server_request_duration_seconds_bucket{service="ingest-api",route="/v1/events",method="POST"}[1m])))' }
+  - { name: ingest_p99, promql: 'histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{service="ingest-api",route="/v1/events",method="POST"}[1m])))' }
+  - { name: latency_bad, promql: '(1 - (sum(rate(http_server_request_duration_seconds_bucket{service="ingest-api",route="/v1/events",method="POST",le="0.05"}[1m])) or vector(0)) / sum(rate(http_server_request_duration_seconds_count{service="ingest-api",route="/v1/events",method="POST"}[1m])))' }
+  - { name: http_503, promql: 'sum by (reason) (rate(ep_http_503_total[1m]))' }
+  - { name: ingest_ready, promql: 'sum(kube_deployment_status_replicas_available{namespace="ep-app",deployment="ingest-api"})' }
+  - { name: ingest_restarts, promql: 'sum by (pod) (kube_pod_container_status_restarts_total{namespace="ep-app",container="ingest-api"})' }
+  - { name: terminated_reason, promql: 'sum by (reason) (kube_pod_container_status_last_terminated_reason{namespace="ep-app",container="ingest-api"})' }
+  - { name: edge_by_class, promql: 'sum by (envoy_response_code_class) (rate(envoy_http_downstream_rq_xx{envoy_http_conn_manager_prefix="edge"}[1m]))' }
+notes: The control cell's two rollouts are the baseline for the others. Throttling with a calm average is the CPU half of the hypothesis; OOM kills (or a V8 heap crash) the memory half.

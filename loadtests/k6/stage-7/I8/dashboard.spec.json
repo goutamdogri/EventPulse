@@ -1,0 +1,253 @@
+{
+ "name": "ep-i8-resource-limits",
+ "title": "EventPulse I8 - Resource limits",
+ "tags": [
+  "eventpulse",
+  "stage-7",
+  "I8",
+  "chaos"
+ ],
+ "from": "now-30m",
+ "refresh": "10s",
+ "rows": [
+  {
+   "title": "1. The verdict: what the limits did to requests",
+   "panels": [
+    {
+     "title": "Ingest p50 and p99",
+     "unit": "s",
+     "width": 8,
+     "description": "histogram_quantile of http_server_request_duration_seconds (POST /v1/events). Throttling shows up in the tail first: p50 barely moves while p99 jumps, because only requests that hit the end of a CFS period wait for the next one (up to 100 ms).",
+     "queries": [
+      {
+       "expr": "histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\"}[$__rate_interval])))",
+       "legend": "p99"
+      },
+      {
+       "expr": "histogram_quantile(0.5, sum by (le) (rate(http_server_request_duration_seconds_bucket{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\"}[$__rate_interval])))",
+       "legend": "p50"
+      },
+      {
+       "expr": "0.05",
+       "legend": "latency SLO (50 ms)"
+      }
+     ]
+    },
+    {
+     "title": "Latency-bad ratio (> 50 ms)",
+     "unit": "percentunit",
+     "width": 8,
+     "description": "Share of requests slower than 50 ms over 1 min: the ingest-latency SLI and the steady-state check (max 1 %).",
+     "queries": [
+      {
+       "expr": "1 - (sum(rate(http_server_request_duration_seconds_bucket{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\",le=\"0.05\"}[1m])) or vector(0)) / sum(rate(http_server_request_duration_seconds_count{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\"}[1m]))",
+       "legend": "> 50 ms"
+      }
+     ],
+     "min": 0,
+     "max": 1
+    },
+    {
+     "title": "Edge responses by class",
+     "unit": "reqps",
+     "width": 8,
+     "description": "rate of envoy_http_downstream_rq_xx (edge listener) by class: what clients got, including 503s while no ingest-api pod is ready (OOM kills, rollouts).",
+     "queries": [
+      {
+       "expr": "sum by (envoy_response_code_class) (rate(envoy_http_downstream_rq_xx{envoy_http_conn_manager_prefix=\"edge\"}[$__rate_interval]))",
+       "legend": "{{envoy_response_code_class}}xx"
+      }
+     ],
+     "stack": true
+    }
+   ]
+  },
+  {
+   "title": "2. I8 - throttling hidden by the average, OOM below the heap",
+   "panels": [
+    {
+     "title": "CPU per pod vs its limit",
+     "unit": "short",
+     "width": 12,
+     "description": "rate of container_cpu_usage_seconds_total per ingest-api pod (cores, averaged over the scrape window) and the CPU limit. The hypothesis: this line stays comfortably under the limit (~70-85 %) while the pod is throttled.",
+     "queries": [
+      {
+       "expr": "sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"ep-app\",container=\"ingest-api\"}[$__rate_interval]))",
+       "legend": "{{pod}}"
+      },
+      {
+       "expr": "max(kube_pod_container_resource_limits{namespace=\"ep-app\",container=\"ingest-api\",resource=\"cpu\"})",
+       "legend": "limit"
+      }
+     ]
+    },
+    {
+     "title": "Throttled periods (share)",
+     "unit": "percentunit",
+     "width": 12,
+     "description": "container_cpu_cfs_throttled_periods_total / container_cpu_cfs_periods_total for ingest-api: the share of 100 ms CFS periods in which the container used its whole quota and had to wait. 0 without a limit.",
+     "queries": [
+      {
+       "expr": "sum by (pod) (rate(container_cpu_cfs_throttled_periods_total{namespace=\"ep-app\",container=\"ingest-api\"}[$__rate_interval])) / sum by (pod) (rate(container_cpu_cfs_periods_total{namespace=\"ep-app\",container=\"ingest-api\"}[$__rate_interval]))",
+       "legend": "{{pod}}"
+      }
+     ],
+     "min": 0,
+     "max": 1
+    },
+    {
+     "title": "Event-loop lag p99",
+     "unit": "s",
+     "width": 8,
+     "description": "nodejs_eventloop_lag_p99_seconds per pod: how late the Node event loop runs its callbacks. A throttled process cannot run at all until the next period, so the lag jumps by up to the period.",
+     "queries": [
+      {
+       "expr": "max by (pod) (nodejs_eventloop_lag_p99_seconds{namespace=\"ep-app\",pod=~\"ingest-api-.*\"})",
+       "legend": "{{pod}}"
+      }
+     ]
+    },
+    {
+     "title": "Throttled time",
+     "unit": "s",
+     "width": 8,
+     "description": "rate of container_cpu_cfs_throttled_seconds_total: seconds per second the container's threads waited for quota.",
+     "queries": [
+      {
+       "expr": "sum by (pod) (rate(container_cpu_cfs_throttled_seconds_total{namespace=\"ep-app\",container=\"ingest-api\"}[$__rate_interval]))",
+       "legend": "{{pod}}"
+      }
+     ]
+    },
+    {
+     "title": "GC time",
+     "unit": "s",
+     "width": 8,
+     "description": "rate of nodejs_gc_duration_seconds_sum: seconds per second in garbage collection. A small heap (160Mi limit) makes V8 collect more often.",
+     "queries": [
+      {
+       "expr": "sum by (pod) (rate(nodejs_gc_duration_seconds_sum{namespace=\"ep-app\",pod=~\"ingest-api-.*\"}[$__rate_interval]))",
+       "legend": "{{pod}}"
+      }
+     ]
+    },
+    {
+     "title": "Memory working set vs limit",
+     "unit": "bytes",
+     "width": 8,
+     "description": "container_memory_working_set_bytes per pod and the memory limit. The kernel OOM-kills the container when it would go over the limit.",
+     "queries": [
+      {
+       "expr": "sum by (pod) (container_memory_working_set_bytes{namespace=\"ep-app\",container=\"ingest-api\"})",
+       "legend": "{{pod}}"
+      },
+      {
+       "expr": "max(kube_pod_container_resource_limits{namespace=\"ep-app\",container=\"ingest-api\",resource=\"memory\"})",
+       "legend": "limit"
+      }
+     ]
+    },
+    {
+     "title": "V8 heap used",
+     "unit": "bytes",
+     "width": 8,
+     "description": "nodejs_heap_size_used_bytes per pod. --max-old-space-size is 75 % (or 90 %) of the limit; the rest of the working set (Buffers, librdkafka, code, stacks) lives outside the heap.",
+     "queries": [
+      {
+       "expr": "sum by (pod) (nodejs_heap_size_used_bytes{namespace=\"ep-app\",pod=~\"ingest-api-.*\"})",
+       "legend": "{{pod}}"
+      }
+     ]
+    },
+    {
+     "title": "Restarts and last termination reason",
+     "unit": "short",
+     "width": 8,
+     "description": "kube_pod_container_status_restarts_total by pod and kube_pod_container_status_last_terminated_reason by reason: OOMKilled = the kernel killed it at the limit; Error = the process exited (a V8 'heap out of memory' abort).",
+     "queries": [
+      {
+       "expr": "sum by (pod) (kube_pod_container_status_restarts_total{namespace=\"ep-app\",container=\"ingest-api\"})",
+       "legend": "restarts {{pod}}"
+      },
+      {
+       "expr": "sum by (reason) (kube_pod_container_status_last_terminated_reason{namespace=\"ep-app\",container=\"ingest-api\"})",
+       "legend": "last: {{reason}}"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "3. Resources",
+   "panels": [
+    {
+     "title": "Ready replicas",
+     "unit": "short",
+     "width": 12,
+     "description": "kube_deployment_status_replicas_available for ingest-api. The HPA is off, so 2 unless a pod is restarting; the two rollouts (override, rollback) surge to 3 briefly.",
+     "queries": [
+      {
+       "expr": "sum(kube_deployment_status_replicas_available{namespace=\"ep-app\",deployment=\"ingest-api\"})",
+       "legend": "available"
+      }
+     ],
+     "min": 0
+    },
+    {
+     "title": "503s by reason (ingest)",
+     "unit": "ops",
+     "width": 12,
+     "description": "rate of ep_http_503_total by reason: queue full, breaker, shedding. A throttled pod falls behind and its queues fill.",
+     "queries": [
+      {
+       "expr": "sum by (reason) (rate(ep_http_503_total[$__rate_interval]))",
+       "legend": "{{reason}}"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "4. Validity checks",
+   "panels": [
+    {
+     "title": "Restarts outside ingest-api",
+     "unit": "short",
+     "width": 8,
+     "description": "increase of kube_pod_container_status_restarts_total for every other container. Must stay 0.",
+     "queries": [
+      {
+       "expr": "sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total{namespace=~\"ep-.*\",container!=\"ingest-api\"}[$__rate_interval])) > 0",
+       "legend": "{{pod}}"
+      }
+     ]
+    },
+    {
+     "title": "Canary lost events",
+     "unit": "short",
+     "width": 8,
+     "description": "increase of ep_canary_lost_total over 5 min. Must stay 0.",
+     "queries": [
+      {
+       "expr": "increase(ep_canary_lost_total[5m])",
+       "legend": "lost"
+      }
+     ]
+    },
+    {
+     "title": "Host CPU busy",
+     "unit": "percentunit",
+     "width": 8,
+     "description": "1 - idle over all cpus. Keep under ~70 %: a busy host slows pods even without limits.",
+     "queries": [
+      {
+       "expr": "1 - avg(rate(node_cpu_seconds_total{mode=\"idle\"}[$__rate_interval]))",
+       "legend": "busy"
+      }
+     ],
+     "max": 1
+    }
+   ]
+  }
+ ]
+}
