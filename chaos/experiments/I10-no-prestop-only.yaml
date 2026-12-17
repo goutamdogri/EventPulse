@@ -1,0 +1,55 @@
+# PRD section 8, experiment I10 (Graceful shutdown): 5 cells run together by loadtests/k6/stage-7/I10/run.sh (x 3 repeats).
+# Each run: 300 events/s for 8 min. At 60 s a Helm values override of ingest-api (a rolling update) held for 5 min, then
+# helm rollback (a second rolling update). A pod shuts down with its OWN spec, so the override's rollout stops pods with
+# the normal settings; the changed pods are stopped by the two pod kills (150 s, 240 s, graceful SIGTERM) and by the
+# rollback. Value paths per deploy/helm/ep-service/service.schema.json (preStop.sleepSeconds, env).
+# api-no-prestop: preStop 0 only. SIGTERM arrives while Envoy may still send to the pod; the app still drains for up to 25 s.
+id: I10-no-prestop-only
+prd: I10
+title: ingest-api without preStop, with its normal drain
+status: not-run
+hypothesis: >
+  Without preStop and readiness handling, rolling updates produce a burst of connection errors; consumers that exit
+  without a clean leave cause rebalance storms and duplicates.
+environments: [local, cloud]
+steady_state:
+  - { name: ingest-errors-1m, promql: '(1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])))', max: 0.001 }
+  - { name: latency-bad-1m, promql: '(1 - (sum(rate(http_server_request_duration_seconds_bucket{service="ingest-api",route="/v1/events",method="POST",le="0.05"}[1m])) or vector(0)) / sum(rate(http_server_request_duration_seconds_count{service="ingest-api",route="/v1/events",method="POST"}[1m])))', max: 0.01 }
+  - { name: edge-errors-1m, promql: '((sum(rate(envoy_http_downstream_rq_xx{envoy_http_conn_manager_prefix="edge",envoy_response_code_class="5"}[1m])) or vector(0)) / sum(rate(envoy_http_downstream_rq_xx{envoy_http_conn_manager_prefix="edge"}[1m])))', max: 0.001 }
+  - { name: lag-processor, promql: 'sum(kafka_consumergroup_lag{consumergroup="processor"})', max: 5000 }
+  - { name: lag-sink-clickhouse, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"})', max: 5000 }
+  - { name: canary-lost, promql: 'increase(ep_canary_lost_total[5m])', max: 0 }
+load: { rate: 300, duration: 8m }
+blast_radius: { namespaces: [ep-app], selector: app.kubernetes.io/name=ingest-api, max_pods: 4 }
+inject:
+  - { at: 60s, action: values-override, release: ingest-api, set: { preStop.sleepSeconds: 0 }, timeout_s: 240, duration: 5m }
+  - { at: 150s, action: pod-kill, target: { ns: ep-app, selector: app.kubernetes.io/name=ingest-api }, count: 1 }
+  - { at: 240s, action: pod-kill, target: { ns: ep-app, selector: app.kubernetes.io/name=ingest-api }, count: 1 }
+abort:
+  - name: ingest-errors-5pct
+    promql: '1 - sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code="202"}[1m])) / sum(rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST",code!~"4.."}[1m])) > 0.05'
+    for: 60s
+  - { name: acknowledged-loss, promql: 'increase(ep_canary_lost_total[5m]) > 0' }
+expect: { alerts: [], recover_within: 300s, audit: reconciles }
+slos: [ingest-availability, ingest-latency]
+record:
+  - error_rate
+  - rebalances
+  - restarts
+  - p99
+  - { name: edge_by_class, promql: 'sum by (envoy_response_code_class) (rate(envoy_http_downstream_rq_xx{envoy_http_conn_manager_prefix="edge"}[1m]))' }
+  - { name: ingest_by_code, promql: 'sum by (code) (rate(http_server_requests_total{service="ingest-api",route="/v1/events",method="POST"}[1m]))' }
+  - { name: ingest_p99, promql: 'histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{service="ingest-api",route="/v1/events",method="POST"}[1m])))' }
+  - { name: upstream_reset, promql: 'sum(rate(envoy_cluster_upstream_cx_destroy_remote_with_active_rq[1m]))' }
+  - { name: upstream_connect_fail, promql: 'sum(rate(envoy_cluster_upstream_cx_connect_fail[1m]))' }
+  - { name: upstream_retry, promql: 'sum(rate(envoy_cluster_upstream_rq_retry[1m]))' }
+  - { name: http_503, promql: 'sum by (reason) (rate(ep_http_503_total[1m]))' }
+  - { name: proc_rebalances, promql: 'sum by (reason) (increase(ep_consumer_rebalances_total{group="processor"}[1m]))' }
+  - { name: proc_assigned, promql: 'sum(ep_consumer_assigned_partitions{group="processor"})' }
+  - { name: proc_duplicates, promql: 'sum(rate(ep_processor_duplicates_total[1m]))' }
+  - { name: lag_processor, promql: 'sum(kafka_consumergroup_lag{consumergroup="processor"})' }
+  - { name: lag_sink, promql: 'sum(kafka_consumergroup_lag{consumergroup="sink-clickhouse"})' }
+  - { name: target_pods, promql: 'sum(kube_deployment_status_replicas{namespace="ep-app",deployment="ingest-api"})' }
+  - { name: target_ready, promql: 'sum(kube_deployment_status_replicas_available{namespace="ep-app",deployment="ingest-api"})' }
+  - { name: alerts_by_slo, promql: 'count by (alertname, slo) (ALERTS{alertstate="firing",alertname=~"ErrorBudget.*"})' }
+notes: Compare each cell with its control (api-control for the two ingest-api cells, proc-control for the processor). make rollout-audit ACTION=negative measures the same per request.

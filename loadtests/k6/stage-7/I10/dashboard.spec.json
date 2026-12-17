@@ -1,0 +1,247 @@
+{
+ "name": "ep-i10-graceful-shutdown",
+ "title": "EventPulse I10 - Graceful shutdown",
+ "tags": [
+  "eventpulse",
+  "stage-7",
+  "I10",
+  "chaos"
+ ],
+ "from": "now-30m",
+ "refresh": "10s",
+ "rows": [
+  {
+   "title": "1. The verdict: what users and the pipeline got while pods stopped",
+   "panels": [
+    {
+     "title": "Edge responses by class",
+     "unit": "reqps",
+     "width": 8,
+     "description": "rate of envoy_http_downstream_rq_xx (edge listener) by class. A pod that exits with requests in flight, or one Envoy still sends to after SIGTERM, shows here as 5xx.",
+     "queries": [
+      {
+       "expr": "sum by (envoy_response_code_class) (rate(envoy_http_downstream_rq_xx{envoy_http_conn_manager_prefix=\"edge\"}[$__rate_interval]))",
+       "legend": "{{envoy_response_code_class}}xx"
+      }
+     ],
+     "stack": true
+    },
+    {
+     "title": "Processor lag",
+     "unit": "short",
+     "width": 8,
+     "description": "kafka_consumergroup_lag of the processor group. A consumer that exits without leaving keeps its partitions until the 30 s session timeout: lag grows by ~300 events/s for that time.",
+     "queries": [
+      {
+       "expr": "sum(kafka_consumergroup_lag{consumergroup=\"processor\"})",
+       "legend": "processor"
+      },
+      {
+       "expr": "sum(kafka_consumergroup_lag{consumergroup=\"sink-clickhouse\"})",
+       "legend": "sink-clickhouse"
+      }
+     ]
+    },
+    {
+     "title": "Ingest p99",
+     "unit": "s",
+     "width": 8,
+     "description": "histogram_quantile(0.99) of http_server_request_duration_seconds. A killed pod moves its load to the other.",
+     "queries": [
+      {
+       "expr": "histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\"}[$__rate_interval])))",
+       "legend": "p99"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "2. I10 - the shutdown: connections cut, partitions orphaned, events redone",
+   "panels": [
+    {
+     "title": "Envoy upstream resets with an active request",
+     "unit": "ops",
+     "width": 8,
+     "description": "rate of envoy_cluster_upstream_cx_destroy_remote_with_active_rq: the upstream closed a connection while a request was on it. The signature of a process exiting without a drain.",
+     "queries": [
+      {
+       "expr": "sum by (envoy_cluster_name) (rate(envoy_cluster_upstream_cx_destroy_remote_with_active_rq[$__rate_interval]))",
+       "legend": "{{envoy_cluster_name}}"
+      }
+     ]
+    },
+    {
+     "title": "Envoy connect failures and retries",
+     "unit": "ops",
+     "width": 8,
+     "description": "rate of envoy_cluster_upstream_cx_connect_fail and _rq_retry. Without preStop, Envoy may still pick a pod that has stopped listening.",
+     "queries": [
+      {
+       "expr": "sum(rate(envoy_cluster_upstream_cx_connect_fail[$__rate_interval]))",
+       "legend": "connect fail"
+      },
+      {
+       "expr": "sum(rate(envoy_cluster_upstream_rq_retry[$__rate_interval]))",
+       "legend": "retries"
+      }
+     ]
+    },
+    {
+     "title": "Ingest responses by code",
+     "unit": "reqps",
+     "width": 8,
+     "description": "rate of http_server_requests_total by code inside ingest-api: 503 while draining (readiness off, shutting down).",
+     "queries": [
+      {
+       "expr": "sum by (code) (rate(http_server_requests_total{service=\"ingest-api\",route=\"/v1/events\",method=\"POST\"}[$__rate_interval]))",
+       "legend": "{{code}}"
+      }
+     ],
+     "stack": true
+    },
+    {
+     "title": "Processor partitions held by live members",
+     "unit": "short",
+     "width": 8,
+     "description": "ep_consumer_assigned_partitions of the processor group, summed. Below 6: partitions still owned by a member that has gone (unclean exit) or in a rebalance.",
+     "queries": [
+      {
+       "expr": "sum(ep_consumer_assigned_partitions{group=\"processor\"})",
+       "legend": "assigned"
+      },
+      {
+       "expr": "6",
+       "legend": "partitions"
+      }
+     ],
+     "min": 0
+    },
+    {
+     "title": "Processor rebalances",
+     "unit": "short",
+     "width": 8,
+     "description": "increase of ep_consumer_rebalances_total{group=processor} by reason (assign, revoke). A storm is many in a row.",
+     "queries": [
+      {
+       "expr": "sum by (reason) (increase(ep_consumer_rebalances_total{group=\"processor\"}[1m]))",
+       "legend": "{{reason}}"
+      }
+     ]
+    },
+    {
+     "title": "Processor duplicates skipped",
+     "unit": "ops",
+     "width": 8,
+     "description": "rate of ep_processor_duplicates_total: events read again after an exit without committing, caught by the processor's dedup.",
+     "queries": [
+      {
+       "expr": "sum(rate(ep_processor_duplicates_total[$__rate_interval]))",
+       "legend": "duplicates skipped"
+      }
+     ]
+    },
+    {
+     "title": "Ready vs total pods",
+     "unit": "short",
+     "width": 12,
+     "description": "kube_deployment_status_replicas_available and _replicas for ingest-api and processor.",
+     "queries": [
+      {
+       "expr": "sum by (deployment) (kube_deployment_status_replicas_available{namespace=\"ep-app\",deployment=~\"ingest-api|processor\"})",
+       "legend": "{{deployment}} ready"
+      },
+      {
+       "expr": "sum by (deployment) (kube_deployment_status_replicas{namespace=\"ep-app\",deployment=~\"ingest-api|processor\"})",
+       "legend": "{{deployment}} pods"
+      }
+     ],
+     "min": 0
+    },
+    {
+     "title": "SLO alerts by SLO",
+     "unit": "short",
+     "width": 12,
+     "description": "ALERTS{alertname=~ErrorBudget.*} by alert and slo. No cell expects one.",
+     "queries": [
+      {
+       "expr": "count by (alertname, slo) (ALERTS{alertstate=\"firing\",alertname=~\"ErrorBudget.*\"})",
+       "legend": "{{alertname}} {{slo}}"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "3. Resources",
+   "panels": [
+    {
+     "title": "503s by reason (ingest)",
+     "unit": "ops",
+     "width": 12,
+     "description": "rate of ep_http_503_total by reason inside ingest-api.",
+     "queries": [
+      {
+       "expr": "sum by (reason) (rate(ep_http_503_total[$__rate_interval]))",
+       "legend": "{{reason}}"
+      }
+     ]
+    },
+    {
+     "title": "CPU by pod",
+     "unit": "short",
+     "width": 12,
+     "description": "rate of container_cpu_usage_seconds_total for ingest-api and processor (cores). A new processor restores its checkpoints first.",
+     "queries": [
+      {
+       "expr": "sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"ep-app\",container=~\"ingest-api|processor\"}[$__rate_interval]))",
+       "legend": "{{pod}}"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "4. Validity checks",
+   "panels": [
+    {
+     "title": "Restarts outside the target",
+     "unit": "short",
+     "width": 8,
+     "description": "increase of kube_pod_container_status_restarts_total in ep-*. A kill is a pod delete, not a restart: this must stay 0.",
+     "queries": [
+      {
+       "expr": "sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total{namespace=~\"ep-.*\"}[$__rate_interval])) > 0",
+       "legend": "{{pod}}"
+      }
+     ]
+    },
+    {
+     "title": "Canary lost events",
+     "unit": "short",
+     "width": 8,
+     "description": "increase of ep_canary_lost_total over 5 min. Must stay 0.",
+     "queries": [
+      {
+       "expr": "increase(ep_canary_lost_total[5m])",
+       "legend": "lost"
+      }
+     ]
+    },
+    {
+     "title": "Host CPU busy",
+     "unit": "percentunit",
+     "width": 8,
+     "description": "1 - idle over all cpus. Above ~70 % the run measures the laptop too.",
+     "queries": [
+      {
+       "expr": "1 - avg(rate(node_cpu_seconds_total{mode=\"idle\"}[$__rate_interval]))",
+       "legend": "busy"
+      }
+     ],
+     "max": 1
+    }
+   ]
+  }
+ ]
+}
