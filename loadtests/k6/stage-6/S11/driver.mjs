@@ -14,7 +14,7 @@
 //    ep_shard_tx_duration_seconds per shard; the driver adds its own per-shard counts and latencies.
 // 4. Result: tenants and load per shard, key-count skew vs load skew (max / average), the hot shard (expected from the
 //    weights vs measured), p99 per shard, pins. Then every S11 tenant, row and override is removed.
-// Env: POSTGRES_USER / POSTGRES_PASSWORD (infra/compose/.env), PGB_HOST (localhost:6432), TENANTS (120), RATE (1500),
+// Env: POSTGRES_USER / POSTGRES_PASSWORD (infra/compose/.env), PGB_HOST (localhost:6432), SCHEMA_REGISTRY_URL (:8081), TENANTS (120), RATE (1500),
 //      RUN_S (60), MEASURE_FROM_S (15), INFLIGHT (64), HEAVY_SHARE (0.02), PIN_MAX (10), TEXTFILE.
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
@@ -28,6 +28,10 @@ const SR = resolve(REPO, "packages/shard-router");
 const req = createRequire(resolve(SR, "package.json"));
 const { Registry, Counter, Gauge, Histogram } = await import(pathToFileURL(req.resolve("@prometheus-io/client")).href);
 const { ShardRouter, openDirectory } = await import(pathToFileURL(resolve(SR, "dist/index.js")).href);
+// directory changes (placements, overrides) are published as config.changed: they need the Avro encoder from the registry
+const OUTBOX = req.resolve("@eventpulse/outbox");
+const { ConfigChangedSerde, TOPIC_CONFIG_CHANGED } = await import(pathToFileURL(OUTBOX).href);
+const { RegistryClient } = await import(pathToFileURL(createRequire(OUTBOX).resolve("@eventpulse/schema")).href);
 
 // ---- arguments and settings ----------------------------------------------------------------------------------------
 const arg = (n, d) => { const i = process.argv.indexOf(`--${n}`); return i > 0 ? process.argv[i + 1] : d; };
@@ -83,7 +87,9 @@ async function cleanup() {
 }
 
 try {
-  dir = openDirectory({ url: DIR_URL, name: "s11-driver", max: 4 });
+  const serde = new ConfigChangedSerde(new RegistryClient({ url: E.SCHEMA_REGISTRY_URL ?? "http://localhost:8081", timeoutMs: 3_000 }));
+  await serde.init();
+  dir = openDirectory({ url: DIR_URL, name: "s11-driver", max: 4, topic: TOPIC_CONFIG_CHANGED, encode: (e) => serde.encode(e) });
   router = await new ShardRouter({ directory: dir, service: "s11-driver", credentialsFrom: CORE_URL, pollMs: 1000, poolMax: INFLIGHT, registry }).start();
   await cleanup(); // a previous run that was killed may have left these names placed
   await router.refresh("manual");

@@ -13,8 +13,9 @@ compares tenants per shard (key skew) with transactions per shard (load skew).
 
 ## 1. Run the server
 
-`make up`: Postgres core (shard s1), pg-shard-2/3 (s2, s3), pg-directory, PgBouncer on :6432, Prometheus,
-node_exporter with the textfile directory.
+`make up`: Postgres core (shard s1), pg-shard-2/3 (s2, s3), pg-directory, PgBouncer on :6432, the schema registry
+on :8081 (directory changes are published as `config.changed`, Avro), Prometheus, node_exporter with the textfile
+directory.
 - The directory must have at least 2 active shards (normally s1..s3; s4 spare).
 - Nothing else is needed: no ingest-api, admin-api or tenant-migrator. The driver uses the directory and the shards
   directly, as the services do.
@@ -82,8 +83,9 @@ Results go to `results/<RESULTS_NAME>/`:
 ## 6. What this script changes on my machine
 
 - Writes and then deletes, per run: 120 `tenant_placement` rows and up to 10 `tenant_override` rows in the
-  directory, and 120 `tenants` rows on the shards. Each placement and override also adds a `directory_audit` row
-  and moves the map epoch on. Those stay.
+  directory, and 120 `tenants` rows on the shards. Each placement and override also adds a `directory_audit` row,
+  moves the map epoch on and publishes a `config.changed` event (kind `shard_map`, through the directory's outbox),
+  so running services reload their maps. Those stay.
 - Builds `@eventpulse/shard-router` (git-ignored `dist/`).
 - Writes `infra/compose/textfile/ep_s11.prom` (removed at the end).
 - No sudo, no sysctl, no docker commands.
