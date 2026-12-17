@@ -1,0 +1,68 @@
+{
+  "name": "ep-s9-add-remove-shard",
+  "title": "EventPulse S9 - Add and remove a shard",
+  "tags": ["eventpulse", "stage-6", "S9"],
+  "from": "now-1h", "refresh": "5s",
+  "cpu_groups": [{"name": "postgres", "cpus": "1,7,2,8"}, {"name": "load", "cpus": "3,9,4,10"}],
+  "rows": [
+    {"title": "1. The verdict: tenants moving, and what the users of those tenants feel", "panels": [
+      {"title": "Plan progress: tenants by state", "unit": "short", "width": 8,
+       "description": "ep_rebalance_tenants{plan,state} from the rebalancer (queued | moving | moved | aborted). add-shard s4 moves about 1/4 of the tenants (the ring's 1/(N+1)); drain-shard s4 moves the same tenants back. Expected: moved rises in steps of the batch size; kill shows a flat stretch (lease expiry); pause a flat stretch of DOWN_S; abort turns the queued ones into aborted, then a second plan starts.",
+       "queries": [{"expr": "sum by (plan, state) (ep_rebalance_tenants{job=\"eventpulse-tenant-migrator\"})", "legend": "{{plan}} {{state}}"}]},
+      {"title": "Admin write latency p99", "unit": "s", "width": 8,
+       "description": "histogram_quantile(0.99) of ep_admin_write_duration_seconds by kind: tenant config writes are routed to the tenant's shard and wait out a cutover's freeze (EP002 retried). Expected: within a few ms of the baseline, a max of about the freeze (tens of ms).",
+       "queries": [{"expr": "histogram_quantile(0.99, sum by (le, kind) (rate(ep_admin_write_duration_seconds_bucket{job=\"eventpulse-admin-api\"}[15s])))", "legend": "{{kind}}"}]},
+      {"title": "Fenced writes at admin-api", "unit": "ops", "width": 8,
+       "description": "ep_fenced_writes_total by reason at admin-api: frozen = a write during a freeze (retried), moved = admin-api routed to the old shard after a flip (map refreshed, retried once). Expected: short bursts at each tenant's cutover, never sustained.",
+       "queries": [{"expr": "sum by (reason) (rate(ep_fenced_writes_total{job=\"eventpulse-admin-api\"}[10s]))", "legend": "{{reason}}"}]},
+      {"title": "Admin config writes by result", "unit": "ops", "width": 8,
+       "description": "ep_admin_config_puts_total by result. Expected: only successes; a failed result during a move means a write could not wait out the freeze (503 tenant_migrating).",
+       "queries": [{"expr": "sum by (result) (rate(ep_admin_config_puts_total{job=\"eventpulse-admin-api\"}[10s]))", "legend": "{{result}}"}]},
+      {"title": "Routings per shard (admin-api)", "unit": "ops", "width": 8,
+       "description": "rate(ep_shard_route_total) by shard at admin-api: s4 takes about a quarter of the writes after add-shard and none after the drain.",
+       "queries": [{"expr": "sum by (shard) (rate(ep_shard_route_total{job=\"eventpulse-admin-api\"}[10s]))", "legend": "{{shard}}"}]},
+      {"title": "Plan paused (guard rail or operator)", "unit": "short", "width": 8,
+       "description": "ep_rebalance_paused{plan,reason}: 1 while a plan is PAUSED. Expected: only in the pause variant, for DOWN_S (3 s). A pause in another variant means a guard rail tripped (ingest p99, 5xx, replica lag, shard tx p99) and the tool stopped (TOOL_FAILED).",
+       "queries": [{"expr": "max by (plan, reason) (ep_rebalance_paused{job=\"eventpulse-tenant-migrator\"})", "legend": "{{plan}} {{reason}}"}]}
+    ]},
+    {"title": "2. S9 - each tenant move inside the plan", "panels": [
+      {"title": "Migrations by state", "unit": "short", "width": 8,
+       "description": "count by state of ep_migration_state (the migrator's current migrations): how many tenants are copying, catching up, verifying or cutting over at once (bounded by max_parallel: 2, or 4 in the fast variant).",
+       "queries": [{"expr": "count by (state) (ep_migration_state{job=\"eventpulse-tenant-migrator\"} == 1)", "legend": "{{state}}"}]},
+      {"title": "Rows copied per second", "unit": "ops", "width": 8,
+       "description": "rate(ep_migration_rows_copied_total): copy throughput of all moving tenants. A killed migrator restarts its counters at 0.",
+       "queries": [{"expr": "sum(rate(ep_migration_rows_copied_total{job=\"eventpulse-tenant-migrator\"}[10s]))", "legend": "rows/s"}]},
+      {"title": "Freeze per cutover", "unit": "s", "width": 8,
+       "description": "Mean ep_migration_freeze_seconds over the last minute: the write freeze of each tenant's cutover.",
+       "queries": [{"expr": "sum(increase(ep_migration_freeze_seconds_sum{job=\"eventpulse-tenant-migrator\"}[1m])) / sum(increase(ep_migration_freeze_seconds_count{job=\"eventpulse-tenant-migrator\"}[1m]))", "legend": "mean freeze"}]},
+      {"title": "Plan durations", "unit": "s", "width": 8,
+       "description": "ep_rebalance_duration_seconds (histogram, by scope): mean over the last 5 minutes.",
+       "queries": [{"expr": "sum by (scope) (rate(ep_rebalance_duration_seconds_sum{job=\"eventpulse-tenant-migrator\"}[5m])) / sum by (scope) (rate(ep_rebalance_duration_seconds_count{job=\"eventpulse-tenant-migrator\"}[5m]))", "legend": "{{scope}}"}]},
+      {"title": "Verification and cutover results", "unit": "short", "width": 8,
+       "description": "ep_migration_verify_total and ep_migration_cutover_total by result over a minute: a mismatch or a backed-off cutover sends a tenant back to DUAL_WRITE.",
+       "queries": [{"expr": "sum by (phase, result) (increase(ep_migration_verify_total{job=\"eventpulse-tenant-migrator\"}[1m]))", "legend": "verify {{phase}} {{result}}"},
+                   {"expr": "sum by (result) (increase(ep_migration_cutover_total{job=\"eventpulse-tenant-migrator\"}[1m]))", "legend": "cutover {{result}}"}]},
+      {"title": "Migration handler errors", "unit": "short", "width": 8,
+       "description": "ep_migration_handler_errors_total by state over a minute: failed handler runs (retried after MIGRATION_RETRY_MS).",
+       "queries": [{"expr": "sum by (state) (increase(ep_migration_handler_errors_total{job=\"eventpulse-tenant-migrator\"}[1m]))", "legend": "{{state}}"}]}
+    ]},
+    {"title": "3. Resources", "panels": [
+      {"title": "CPU busy by group", "unit": "percentunit", "width": 12, "max": 1,
+       "description": "Busy share of the Postgres / shard cpus ($cpu_postgres) and of the tool + services cpus ($cpu_load). Latency that follows these is a single-machine effect.",
+       "queries": [{"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_postgres\"}[$__rate_interval]))", "legend": "postgres cpus"},
+                   {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_load\"}[$__rate_interval]))", "legend": "tool + services cpus"}]},
+      {"title": "Postgres transactions per database", "unit": "ops", "width": 12,
+       "description": "pg_stat_database_xact_commit of the core (s1) and the Stage 6 Postgres (s2..s4, directory): where the copy and the catch-up land.",
+       "queries": [{"expr": "sum by (job, datname) (rate(pg_stat_database_xact_commit{job=~\"postgres|postgres-stage6\",datname!~\"template.*|postgres\"}[10s]))", "legend": "{{job}} {{datname}}"}]}
+    ]},
+    {"title": "4. Validity checks", "panels": [
+      {"title": "Services up", "unit": "short", "width": 12,
+       "description": "up of admin-api, ingest-api (:8000) and the tenant-migrator. Only the kill variant takes the migrator down (for about DOWN_S).",
+       "queries": [{"expr": "up{job=~\"eventpulse-admin-api|eventpulse-tenant-migrator\"}", "legend": "{{job}}"},
+                   {"expr": "up{job=\"eventpulse-nodejs\",instance=~\".*:8000\"}", "legend": "ingest-api"}]},
+      {"title": "Ingest requests by status", "unit": "reqps", "width": 12,
+       "description": "rate(http_requests_total) of ingest-api by status: the offered load (300/s) must stay flat, and 5xx at 0.",
+       "queries": [{"expr": "sum by (status) (rate(http_requests_total{job=\"eventpulse-nodejs\",instance=~\".*:8000\"}[10s]))", "legend": "{{status}}"}]}
+    ]}
+  ]
+}

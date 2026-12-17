@@ -16,6 +16,17 @@
 //
 // Options: --tenants N, --phase-s S, --ingest-rps R, --admin-rps W, --batch B, --parallel P, --keep (tenants stay),
 // SHORT=1 (30 tenants, 20 s phases, smaller tenants). Directory: DIRECTORY_URL or PgBouncer localhost:6432/directory.
+// Experiment S9 (defaults = the measured run above):
+//   --interrupt kill | pause | abort | none   what happens to the drain at --interrupt-at (default kill):
+//       kill   SIGKILL the migrator, restart it --down-s later (the plan continues on its own)
+//       pause  pause the plan (no new batch; moving tenants finish), resume it --down-s later
+//       abort  abort the plan (moves past their flip are kept, the rest go back), then a second drain plan finishes
+//       none   no interruption
+//   --interrupt-at F   fraction of the drain's tenants moved before the interruption (default 1/3)
+//   --down-s S         seconds the migrator is down / the plan is paused (default 3)
+//   --out-json P, --out-md P   where the report goes (default docs/generated/rebalance.json, docs/reports/...)
+//   --max-rows R       the biggest tenant's alert transitions (default 20000, SHORT 3000)
+// Every run ends with a placement check: each tenant's rows on exactly the shard the directory names.
 import { execFileSync, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -40,7 +51,13 @@ const INGEST_RPS = Number(arg('ingest-rps') ?? (SHORT ? 100 : 300));
 const ADMIN_RPS = Number(arg('admin-rps') ?? (SHORT ? 20 : 50));
 const BATCH = Number(arg('batch') ?? 5);
 const PARALLEL = Number(arg('parallel') ?? 2);
-const MAX_ROWS = SHORT ? 3_000 : 20_000; // the biggest tenant's alert transitions (Zipf s = 1.1 below it)
+const MAX_ROWS = Number(arg('max-rows') ?? (SHORT ? 3_000 : 20_000)); // the biggest tenant's alert transitions (Zipf s = 1.1 below it)
+const INTERRUPT = (arg('interrupt') ?? 'kill') as 'kill' | 'pause' | 'abort' | 'none';
+if (!['kill', 'pause', 'abort', 'none'].includes(INTERRUPT)) throw new Error(`--interrupt must be kill, pause, abort or none, got ${INTERRUPT}`);
+const INTERRUPT_AT = Number(arg('interrupt-at') ?? 1 / 3);
+const DOWN_S = Number(arg('down-s') ?? 3);
+const OUT_JSON = arg('out-json');
+const OUT_MD = arg('out-md');
 const KEEP = process.argv.includes('--keep');
 const SPARE = 's4';
 const RUN = randomUUID().slice(0, 6);
@@ -180,7 +197,8 @@ interface Phase {
 async function main() {
   const admin: Proc = { name: 'admin-api', port: 8020, env: {} };
   const ingest: Proc = { name: 'ingest-api', port: 8000, env: { AUTH_SOURCE: 'postgres', LOG_ENABLED: 'false' } };
-  const migratorEnv = { MIGRATOR_CONCURRENCY: String(Math.max(4, PARALLEL * 2)), MIGRATION_SAFETY_PERIOD_MS: '5000', REBALANCE_TICK_MS: '500', HOT_DETECT: 'off', MIGRATION_RETRY_MS: '1000', DATABASE_URL: CORE, LOG_ENABLED: 'true' };
+  const migratorEnv: Record<string, string> = { MIGRATOR_CONCURRENCY: String(Math.max(4, PARALLEL * 2)), MIGRATION_SAFETY_PERIOD_MS: '5000', REBALANCE_TICK_MS: '500', HOT_DETECT: 'off', MIGRATION_RETRY_MS: '1000', DATABASE_URL: CORE, LOG_ENABLED: 'true' };
+  if (process.env.REBALANCE_GUARDS) migratorEnv.REBALANCE_GUARDS = process.env.REBALANCE_GUARDS;
   const migrator: Proc = { name: 'tenant-migrator', port: 8100, env: migratorEnv };
   procs.push(admin, ingest, migrator);
   for (const p of procs) if (!(await portFree(p.port))) throw new Error(`:${p.port} is in use (${p.name}): stop your own instance first, the run starts its own`);
@@ -280,35 +298,63 @@ async function main() {
     placementsAfterAdd = await placementOf(dir, tenants.map((t) => t.id));
   });
   await phase('steady', hold);
+  let drainPlan2: RebalancePlan | undefined;
+  const movedOf = async (id: string) => (await plans.migrationsOf(id)).filter((m) => m.state === 'CLEANUP' || m.state === 'DONE').length;
   await phase('drain_shard', async () => {
     drainPlan = (await plans.create({ kind: 'drain_shard', shardId: SPARE, batchSize: BATCH, maxParallel: PARALLEL, tenantPrefix: PREFIX, createdBy: 'rebalance-report' })).plan;
     const total = drainPlan.totals.planned as number;
-    log(`drain-shard ${SPARE}: plan ${drainPlan.planId}, ${total} tenants; the migrator is killed after ${Math.ceil(total / 3)} moved`);
-    for (;;) {
-      const moved = (await plans.migrationsOf(drainPlan.planId)).filter((m) => m.state === 'CLEANUP' || m.state === 'DONE').length;
-      if (moved >= Math.ceil(total / 3) || total === 0) break;
-      await sleep(200);
+    const at = Math.max(1, Math.ceil(total * INTERRUPT_AT));
+    interruption.kind = INTERRUPT;
+    log(`drain-shard ${SPARE}: plan ${drainPlan.planId}, ${total} tenants; interruption ${INTERRUPT}${INTERRUPT === 'none' ? '' : ` after ${at} moved`}`);
+    if (INTERRUPT === 'none' || total === 0) {
+      drainPlan = await waitPlan(plans, drainPlan.planId);
+      return;
     }
+    while ((await movedOf(drainPlan.planId)) < at) await sleep(200);
     const ms = await plans.migrationsOf(drainPlan.planId);
     interruption.killed_at = new Date().toISOString();
     interruption.at_kill = { moved: ms.filter((m) => ['CLEANUP', 'DONE'].includes(m.state)).length, moving: ms.filter((m) => !m.queued && !['CLEANUP', 'DONE', 'ABORTED'].includes(m.state)).map((m) => `${m.tenantId} ${m.state}`), queued: ms.filter((m) => m.queued).length };
+    const movedAtKill = (interruption.at_kill as { moved: number }).moved;
     const killedAt = Date.now();
-    await stopProc(migrator, 'SIGKILL');
-    log('tenant-migrator SIGKILLed');
-    await sleep(3_000);
-    startProc(migrator);
-    await ready(migrator);
+    if (INTERRUPT === 'abort') {
+      const r = await plans.abort(drainPlan.planId, 'rebalance-report', 'S9 abort midway');
+      await waitFinal(plans, drainPlan.planId);
+      const after = await plans.migrationsOf(drainPlan.planId);
+      Object.assign(interruption, { aborted: r.aborted, kept: r.kept, settled_ms: Date.now() - killedAt, moved_after_abort: after.filter((m) => m.state === 'DONE').length, rolled_back: after.filter((m) => m.state === 'ABORTED').length });
+      interruption.placement_after_abort = await placementCheck(dir, shardPool, tenants.map((t) => t.id));
+      log(`aborted: ${r.aborted} migrations rolled back, ${r.kept} kept; placement check ${JSON.stringify(interruption.placement_after_abort)}`);
+      await sleep(DOWN_S * 1000);
+      const restartedAt = Date.now();
+      drainPlan2 = (await plans.create({ kind: 'drain_shard', shardId: SPARE, batchSize: BATCH, maxParallel: PARALLEL, tenantPrefix: PREFIX, createdBy: 'rebalance-report' })).plan;
+      interruption.second_plan_tenants = drainPlan2.totals.planned;
+      log(`second drain-shard plan ${drainPlan2.planId}: ${drainPlan2.totals.planned} tenants left on ${SPARE}`);
+      drainPlan2 = await waitPlan(plans, drainPlan2.planId);
+      interruption.restarted_at = new Date(restartedAt).toISOString();
+      interruption.plan_done_after_restart_ms = (drainPlan2.finishedAt?.getTime() ?? Date.now()) - restartedAt;
+      interruption.down_ms = restartedAt - killedAt;
+      return;
+    }
+    if (INTERRUPT === 'kill') {
+      await stopProc(migrator, 'SIGKILL');
+      log('tenant-migrator SIGKILLed');
+      await sleep(DOWN_S * 1000);
+      startProc(migrator);
+      await ready(migrator);
+    } else {
+      await plans.pause(drainPlan.planId, 'S9 operator pause');
+      log('plan paused');
+      await sleep(DOWN_S * 1000);
+      interruption.moved_while_paused = (await movedOf(drainPlan.planId)) - movedAtKill;
+      await plans.resume(drainPlan.planId);
+      log('plan resumed');
+    }
     const restartedAt = Date.now();
     interruption.restarted_at = new Date(restartedAt).toISOString();
-    const movedAtKill = (interruption.at_kill as { moved: number }).moved;
-    for (;;) {
-      const moved = (await plans.migrationsOf(drainPlan.planId)).filter((m) => m.state === 'CLEANUP' || m.state === 'DONE').length;
-      if (moved > movedAtKill) break;
-      await sleep(200);
-    }
+    const movedAtRestart = await movedOf(drainPlan.planId);
+    while ((await movedOf(drainPlan.planId)) <= movedAtRestart && movedAtRestart < total) await sleep(200);
     interruption.next_move_after_restart_ms = Date.now() - restartedAt;
     interruption.down_ms = restartedAt - killedAt;
-    log(`restarted: the next tenant moved ${interruption.next_move_after_restart_ms} ms after the restart (no resume needed: the plan stayed RUNNING)`);
+    log(`${INTERRUPT === 'kill' ? 'restarted' : 'resumed'}: the next tenant moved ${interruption.next_move_after_restart_ms} ms later`);
     drainPlan = await waitPlan(plans, drainPlan.planId);
     interruption.plan_done_after_restart_ms = (drainPlan.finishedAt?.getTime() ?? Date.now()) - restartedAt;
   });
@@ -318,7 +364,7 @@ async function main() {
   await sleep(2_000);
 
   // the old copies are deleted after the safety period: wait for every migration to be final
-  for (const p of [addPlan!, drainPlan!]) await waitFinal(plans, p.planId);
+  for (const p of [addPlan!, drainPlan!, ...(drainPlan2 ? [drainPlan2] : [])]) await waitFinal(plans, p.planId);
 
   // ------------------------------------------------------------------ collect
   const placementsAfter = await placementOf(dir, tenants.map((t) => t.id));
@@ -338,6 +384,8 @@ async function main() {
   }
   results.phases = perPhase;
   results.plans = [await planReport(plans, addPlan!, tenants, shardPool), { ...(await planReport(plans, drainPlan!, tenants, shardPool)), interruption }];
+  if (drainPlan2) (results.plans as unknown[]).push(await planReport(plans, drainPlan2, tenants, shardPool));
+  results.placement_check = await placementCheck(dir, shardPool, tenants.map((t) => t.id));
   results.tenants_by_shard = { before: count(placementsBefore), after_add: count(placementsAfterAdd), after: count(placementsAfter) };
 
   let commit = 'unknown';
@@ -352,13 +400,13 @@ async function main() {
     generated_at: new Date().toISOString(),
     commit,
     short: SHORT,
-    setup: { tenants: N, tenant_prefix: PREFIX, metadata: `Zipf s=1.1: ${sizes[0]} .. ${sizes.at(-1)} alert transitions per tenant`, phase_s: PHASE_S, ingest_rps: INGEST_RPS, admin_rps: ADMIN_RPS, load: 'Zipf s=1 over the tenants; ingest POST /v1/events (AUTH_SOURCE=postgres), admin PUT /v1/admin/tenants/:id/config', batch_size: BATCH, max_parallel: PARALLEL, migrator: migratorEnv },
+    setup: { tenants: N, tenant_prefix: PREFIX, interrupt: INTERRUPT, interrupt_at: INTERRUPT_AT, down_s: DOWN_S, metadata: `Zipf s=1.1: ${sizes[0]} .. ${sizes.at(-1)} alert transitions per tenant`, phase_s: PHASE_S, ingest_rps: INGEST_RPS, admin_rps: ADMIN_RPS, load: 'Zipf s=1 over the tenants; ingest POST /v1/events (AUTH_SOURCE=postgres), admin PUT /v1/admin/tenants/:id/config', batch_size: BATCH, max_parallel: PARALLEL, migrator: migratorEnv },
     ...results,
   };
-  const json = resolve(ROOT, 'docs/generated/rebalance.json');
+  const json = OUT_JSON ? resolve(OUT_JSON) : resolve(ROOT, 'docs/generated/rebalance.json');
   mkdirSync(dirname(json), { recursive: true });
   writeFileSync(json, `${JSON.stringify(report, null, 2)}\n`);
-  const md = resolve(ROOT, 'docs/reports/stage-6-rebalance.md');
+  const md = OUT_MD ? resolve(OUT_MD) : resolve(ROOT, 'docs/reports/stage-6-rebalance.md');
   mkdirSync(dirname(md), { recursive: true });
   writeFileSync(md, renderReport(report));
   log(`wrote ${json} and ${md}`);
@@ -461,6 +509,31 @@ async function planReport(plans: RebalanceStore, plan: RebalancePlan, tenants: {
     errors: ms.filter((m) => m.error).map((m) => ({ tenant: m.tenantId, error: m.error!.slice(0, 200) })),
     totals: p.totals,
   };
+}
+
+/**
+ * S9: where each tenant's rows are. Every shard is scanned for the tenants' `tenants` row; a tenant is placed right when
+ * it is on exactly the shard the directory names (a moved tenant's old copy is gone after its CLEANUP).
+ */
+async function placementCheck(dir: DirectoryStore, shardPool: (id: string) => Promise<pg.Pool>, ids: string[]) {
+  const placed = await placementOf(dir, ids);
+  const holders = new Map<string, string[]>();
+  for (const s of await dir.shards()) {
+    const rows = (await (await shardPool(s.shardId)).query<{ tenant_id: string }>('SELECT tenant_id FROM tenants WHERE tenant_id = ANY($1)', [ids])).rows;
+    for (const r of rows) holders.set(r.tenant_id, [...(holders.get(r.tenant_id) ?? []), s.shardId]);
+  }
+  let right = 0;
+  let wrong = 0;
+  let multiple = 0;
+  let none = 0;
+  for (const id of ids) {
+    const h = holders.get(id) ?? [];
+    if (h.length === 0) none++;
+    else if (h.length > 1) multiple++;
+    else if (h[0] === placed.get(id)) right++;
+    else wrong++;
+  }
+  return { tenants: ids.length, right, wrong_shard: wrong, on_several_shards: multiple, on_no_shard: none };
 }
 
 /** Pre-seeded metadata on the tenant's shard, sized like Zipf: alert transitions dominate, plus a few of the rest. */
