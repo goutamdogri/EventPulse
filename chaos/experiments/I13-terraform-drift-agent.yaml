@@ -1,0 +1,29 @@
+# PRD section 8, experiment I13 (Infrastructure drift): 4 cells run together by loadtests/k6/stage-7/I13/run.sh (x 3
+# repeats), cloud only: against cloud-test created by make cloud-up (ap-south-1, deploy/terraform/envs/cloud-test).
+# Each run lasts 10 min with the fault at 1 min. run.sh runs `terraform plan` before (must be clean), 1 min after the
+# fault (what Terraform sees), after the runner's revert, and after its own repair (force-unlock + apply) when needed.
+# drift-agent: the same tag on a node of an autoscaling group. Terraform manages the group and its launch template, not the instances, so the plan should show nothing.
+id: I13-terraform-drift-agent
+prd: I13
+title: A hand-made change to a cloud-test node made by an autoscaling group
+status: not-run
+hypothesis: >
+  Manual changes cause drift that Terraform reverts or breaks on; an interrupted apply leaves partial state; a forgotten
+  destroy leaks cost.
+environments: [cloud]
+steady_state:
+  - { name: ingest-availability, promql: 'slo:sli_error:ratio_rate5m{slo="ingest-availability"}', max: 0.001 }
+  - { name: canary-lost, promql: 'increase(ep_canary_lost_total[5m])', max: 0 }
+load: null
+duration: 10m
+blast_radius: { namespaces: [], cluster_wide: true }  # AWS, not Kubernetes
+inject:
+  - { at: 1m, action: terraform-drift, env: cloud-test, region: ap-south-1, role: k3s-agent }
+abort:
+  - { name: acknowledged-loss, promql: 'increase(ep_canary_lost_total[5m]) > 0' }
+expect: { alerts: [], recover_within: 600s, audit: none }
+slos: []
+record:
+  - { name: nodes_ready, promql: 'sum(kube_node_status_condition{condition="Ready",status="true"})' }
+  - { name: canary_lost, promql: 'increase(ep_canary_lost_total[5m])' }
+notes: The record of what Terraform saw is run.sh's plan files (runs/<testid>.plan-*.jsonl) and the row in summary.tsv. A forgotten destroy (the third part of the hypothesis) is the budget alarm's job (make cloud-up HOURS=..., step 8b) and is not in these cells.

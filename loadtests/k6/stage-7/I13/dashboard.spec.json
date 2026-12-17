@@ -1,0 +1,147 @@
+{
+ "name": "ep-i13-infra-drift",
+ "title": "EventPulse I13 - Infrastructure drift",
+ "tags": [
+  "eventpulse",
+  "stage-7",
+  "I13",
+  "chaos",
+  "cloud"
+ ],
+ "from": "now-30m",
+ "refresh": "30s",
+ "rows": [
+  {
+   "title": "1. The verdict: did the cluster or its users notice the infrastructure change? (Terraform's view is in summary.tsv)",
+   "panels": [
+    {
+     "title": "Ingest availability SLI (5 m)",
+     "unit": "percentunit",
+     "width": 8,
+     "description": "slo:sli_error:ratio_rate5m{slo=ingest-availability}: the error ratio users would see. A tag change or a launch template replacement should not move it.",
+     "queries": [
+      {
+       "expr": "slo:sli_error:ratio_rate5m{slo=\"ingest-availability\"}",
+       "legend": "error ratio"
+      }
+     ]
+    },
+    {
+     "title": "Canary lost events",
+     "unit": "short",
+     "width": 8,
+     "description": "increase of ep_canary_lost_total over 5 min. Must stay 0.",
+     "queries": [
+      {
+       "expr": "increase(ep_canary_lost_total[5m])",
+       "legend": "lost"
+      }
+     ]
+    },
+    {
+     "title": "Ready nodes",
+     "unit": "short",
+     "width": 8,
+     "description": "kube_node_status_condition{condition=Ready,status=true}: a half-replaced launch template must not take nodes away (the group only uses it for new instances).",
+     "queries": [
+      {
+       "expr": "sum(kube_node_status_condition{condition=\"Ready\",status=\"true\"})",
+       "legend": "ready nodes"
+      }
+     ],
+     "min": 0
+    }
+   ]
+  },
+  {
+   "title": "2. I13 - the cluster under the change: nodes and pods",
+   "panels": [
+    {
+     "title": "Nodes in the cluster",
+     "unit": "short",
+     "width": 12,
+     "description": "count(kube_node_info): a node added or lost while the launch template was being replaced would show here.",
+     "queries": [
+      {
+       "expr": "count(kube_node_info)",
+       "legend": "nodes"
+      }
+     ],
+     "min": 0
+    },
+    {
+     "title": "Pods not ready",
+     "unit": "short",
+     "width": 12,
+     "description": "pods in ep-* whose Ready condition is false.",
+     "queries": [
+      {
+       "expr": "sum by (namespace) (kube_pod_status_ready{namespace=~\"ep-.*\",condition=\"false\"})",
+       "legend": "{{namespace}}"
+      }
+     ],
+     "min": 0
+    }
+   ]
+  },
+  {
+   "title": "3. Resources",
+   "panels": [
+    {
+     "title": "Node CPU busy",
+     "unit": "percentunit",
+     "width": 12,
+     "description": "1 - idle per node.",
+     "queries": [
+      {
+       "expr": "1 - avg by (instance) (rate(node_cpu_seconds_total{mode=\"idle\"}[$__rate_interval]))",
+       "legend": "{{instance}}"
+      }
+     ],
+     "max": 1
+    },
+    {
+     "title": "Node memory available",
+     "unit": "bytes",
+     "width": 12,
+     "description": "node_memory_MemAvailable_bytes per node.",
+     "queries": [
+      {
+       "expr": "node_memory_MemAvailable_bytes",
+       "legend": "{{instance}}"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "4. Validity checks",
+   "panels": [
+    {
+     "title": "Container restarts",
+     "unit": "short",
+     "width": 12,
+     "description": "increase of kube_pod_container_status_restarts_total in ep-*: must stay 0.",
+     "queries": [
+      {
+       "expr": "sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total{namespace=~\"ep-.*\"}[$__rate_interval])) > 0",
+       "legend": "{{pod}}"
+      }
+     ]
+    },
+    {
+     "title": "Firing alerts",
+     "unit": "short",
+     "width": 12,
+     "description": "ALERTS by alertname, severity page or ticket: none expected.",
+     "queries": [
+      {
+       "expr": "count by (alertname) (ALERTS{alertstate=\"firing\",severity=~\"page|ticket\"})",
+       "legend": "{{alertname}}"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

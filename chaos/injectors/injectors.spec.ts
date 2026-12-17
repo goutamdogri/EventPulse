@@ -27,6 +27,8 @@ describe('injectors (step 10.3)', () => {
     expect(INJECTORS['stop-component'].check({ component: 'prometheus' })).toEqual([]);
     expect(INJECTORS['node-drain'].check({ node: 'k3d-eventpulse-server-0' })).toEqual(['refusing a control-plane node']);
     expect(INJECTORS['deploy-bad'].check({ mode: 'oops' })[0]).toMatch(/mode must be one of/);
+    expect(INJECTORS['terraform-drift'].check({ env: 'cloud-test', region: 'ap-south-1', role: 'k3s-server' })).toEqual([]);
+    expect(INJECTORS['terraform-drift'].check({ env: 'cloud-test', region: 'ap-south-1', role: 'worker' })[0]).toMatch(/role must be one of/);
   });
   it('the dead man\'s switch: apply, marker, sleep with its pid, revert on the way out', () => {
     const s = deadManScript('tc qdisc add dev eth0 root netem delay 1s', 'tc qdisc del dev eth0 root || true', 600);
