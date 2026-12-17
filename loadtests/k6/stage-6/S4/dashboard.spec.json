@@ -1,0 +1,69 @@
+{
+  "name": "ep-s4-partition-pruning-retention",
+  "title": "EventPulse S4 - Partition pruning and retention",
+  "tags": ["eventpulse", "stage-6", "S4"],
+  "from": "now-1h", "refresh": "5s",
+  "cpu_groups": [{"name": "load", "cpus": "3,9,4,10"}],
+  "rows": [
+    {"title": "1. The verdict: latency per query and table, disk after retention", "panels": [
+      {"title": "Query latency p50 per run (ms)", "unit": "ms", "width": 12,
+       "description": "ep_s4_latency_p50_ms (ADDED BY S4: driver.mjs textfile, per second) by table and query. One run = one table x one query shape for QUERY_S seconds. Expected: key_month much faster on ev_part (one partition vs the whole table), by_id and tenant_latest slower on ev_part (every partition probed), key_hour about equal, func_day slow on both.",
+       "queries": [{"expr": "max by (table, query) (ep_s4_latency_p50_ms{job=\"node\",part=\"query\"})", "legend": "{{table}} {{query}}"}]},
+      {"title": "Query latency p99 per run (ms)", "unit": "ms", "width": 12,
+       "description": "ep_s4_latency_p99_ms (ADDED BY S4). The exact p50/p95/p99 over the whole run, and the planning time and partitions scanned from EXPLAIN, are in summary-query.tsv.",
+       "queries": [{"expr": "max by (table, query) (ep_s4_latency_p99_ms{job=\"node\",part=\"query\"})", "legend": "{{table}} {{query}}"}]},
+      {"title": "Table size on disk (heap + indexes)", "unit": "bytes", "width": 12,
+       "description": "ep_pg_tablestat_bytes (ADDED BY S4: infra/scripts/pg-table-exporter.sh), summed over partitions. In the retention part: DROP makes ev_part smaller at once; DELETE leaves ev_flat the same size (the rows are dead, the space stays in the file), and VACUUM only marks it reusable, it does not give it back.",
+       "queries": [{"expr": "sum by (table) (ep_pg_tablestat_bytes{job=\"node\",table=~\"ev_flat|ev_part\"})", "legend": "{{table}}"}]},
+      {"title": "Retention: background reader latency max (ms)", "unit": "ms", "width": 12,
+       "description": "ep_s4_latency_max_ms of the background reader (key_hour queries, one connection) on the table being cleaned. DETACH takes an ACCESS EXCLUSIVE lock on ev_part: readers wait for it for a moment. DELETE takes no lock that blocks readers but competes for cpu and disk.",
+       "queries": [{"expr": "max by (table) (ep_s4_latency_max_ms{job=\"node\",part=\"retention\"})", "legend": "{{table}} max"},
+                   {"expr": "max by (table) (ep_s4_latency_p99_ms{job=\"node\",part=\"retention\"})", "legend": "{{table}} p99"}]}
+    ]},
+    {"title": "2. S4 - the mechanism: dead rows, vacuum, WAL, partitions", "panels": [
+      {"title": "Dead rows", "unit": "short", "width": 8,
+       "description": "ep_pg_tablestat_rows{kind=dead} (n_dead_tup, summed over partitions). A DELETE of one month leaves about ROWS/12 dead rows in ev_flat until VACUUM; a DROP leaves none. Autovacuum starts only above autovacuum_vacuum_threshold + 0.2 x live rows, which a month of a big table does not reach.",
+       "queries": [{"expr": "sum by (table) (ep_pg_tablestat_rows{job=\"node\",kind=\"dead\"})", "legend": "{{table}}"}]},
+      {"title": "VACUUM running and progress", "unit": "percentunit", "width": 8, "max": 1,
+       "description": "ep_pg_tablestat_vacuum_progress_ratio (heap blocks scanned / total, pg_stat_progress_vacuum) while a VACUUM runs; ep_pg_tablestat_vacuum_total counts finished ones (auto vs manual). The manual VACUUM after a DELETE reads the whole ev_flat heap and every index.",
+       "queries": [{"expr": "max by (table) (ep_pg_tablestat_vacuum_progress_ratio{job=\"node\"})", "legend": "{{table}} progress"},
+                   {"expr": "sum by (table, kind) (increase(ep_pg_tablestat_vacuum_total{job=\"node\"}[$__rate_interval]))", "legend": "{{table}} {{kind}} finished"}]},
+      {"title": "WAL written per second", "unit": "Bps", "width": 8,
+       "description": "rate of ep_pg_tablestat_wal_bytes_total (pg_current_wal_lsn). The DELETE writes a WAL record per row (and full-page images after a checkpoint), VACUUM writes again; DETACH + DROP writes a few catalog records.",
+       "queries": [{"expr": "rate(ep_pg_tablestat_wal_bytes_total{job=\"node\"}[$__rate_interval])", "legend": "WAL"}]},
+      {"title": "Partitions per table", "unit": "short", "width": 8,
+       "description": "ep_pg_tablestat_partitions: ev_part 13 (12 months + DEFAULT), one fewer after each DROP; ev_many 10 / 100 / 1000 / 5000 in the many part (built, measured, dropped).",
+       "queries": [{"expr": "max by (table) (ep_pg_tablestat_partitions{job=\"node\"})", "legend": "{{table}}"}]},
+      {"title": "Backends waiting, by wait event", "unit": "short", "width": 8,
+       "description": "ep_pg_activity_active_waits (S1 exporter) on pg-s1: Lock while readers queue behind DETACH, IO (DataFileRead) while the unpartitioned table is scanned from disk, CPU otherwise. A snapshot per second: short waits are rarely caught.",
+       "queries": [{"expr": "sum by (wait_type, wait_event) (ep_pg_activity_active_waits{job=\"node\",db=\"s1\"})", "legend": "{{wait_type}} {{wait_event}}"}]},
+      {"title": "Database size", "unit": "bytes", "width": 8,
+       "description": "ep_pg_tablestat_database_bytes (pg_database_size). Goes down when a partition or ev_many is dropped, not when rows are deleted.",
+       "queries": [{"expr": "max(ep_pg_tablestat_database_bytes{job=\"node\",db=\"s1\"})", "legend": "s1"}]}
+    ]},
+    {"title": "3. Resources", "panels": [
+      {"title": "CPU: pg-s1 container vs load cpus", "unit": "percentunit", "width": 8,
+       "description": "pg-s1's cpu use in cores (ep_pg_container_cpu_seconds_total, S1 option LABEL_CONTAINER; quota 2) and the busy share of the load cpus ($cpu_load) where the driver runs. A query that scans every partition costs cpu in Postgres; planning many partitions too.",
+       "queries": [{"expr": "sum(rate(ep_pg_container_cpu_seconds_total{job=\"node\",container=\"ep-pg-s1\"}[$__rate_interval]))", "legend": "pg-s1 cores"},
+                   {"expr": "1 - avg(rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\",cpu=~\"$cpu_load\"}[$__rate_interval]))", "legend": "load cpus busy"}]},
+      {"title": "pg-s1 disk read and write", "unit": "Bps", "width": 8,
+       "description": "ep_pg_container_disk_bytes_total by direction (cgroup io.stat of pg-s1). Reads = pages not in memory (the 20M-row tables do not fit in shared_buffers 128 MB, and the container's 3 GB limit includes its page cache).",
+       "queries": [{"expr": "sum by (direction) (rate(ep_pg_container_disk_bytes_total{job=\"node\",container=\"ep-pg-s1\"}[$__rate_interval]))", "legend": "{{direction}}"}]},
+      {"title": "pg-s1 memory", "unit": "bytes", "width": 8,
+       "description": "ep_pg_container_memory_bytes (cgroup memory.current, page cache included). With many partitions every backend's relation cache grows (backend_mem_mb in summary-many.tsv).",
+       "queries": [{"expr": "max(ep_pg_container_memory_bytes{job=\"node\",container=\"ep-pg-s1\"})", "legend": "memory"}]}
+    ]},
+    {"title": "4. Validity checks", "panels": [
+      {"title": "Driver errors", "unit": "short", "width": 8,
+       "description": "ep_s4_ops_total{outcome=error}: must stay 0 (a failing query shape would make its latency meaningless).",
+       "queries": [{"expr": "sum by (testid) (increase(ep_s4_ops_total{job=\"node\",outcome=\"error\"}[$__rate_interval]))", "legend": "{{testid}}"}]},
+      {"title": "pg-s1 CPU throttled", "unit": "s", "width": 8,
+       "description": "ep_pg_container_cpu_throttled_seconds_total: time the container wanted more than its 2-cpu quota. High during the unpartitioned scans and the DELETE.",
+       "queries": [{"expr": "sum(rate(ep_pg_container_cpu_throttled_seconds_total{job=\"node\",container=\"ep-pg-s1\"}[$__rate_interval]))", "legend": "throttled s/s"}]},
+      {"title": "Exporters alive", "unit": "short", "width": 8, "max": 1.2,
+       "description": "Whether the textfile metrics exist: 1 while pg-table-exporter and pg-activity-exporter write their files. A gap inside a run window means that run's Prometheus panels are incomplete (the summaries do not depend on them).",
+       "queries": [{"expr": "count(ep_pg_tablestat_database_bytes{job=\"node\"}) > bool 0", "legend": "table exporter"},
+                   {"expr": "count(ep_pg_activity_max_connections{job=\"node\",db=\"s1\"}) > bool 0", "legend": "activity exporter"}]}
+    ]}
+  ]
+}
